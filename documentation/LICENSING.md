@@ -47,12 +47,10 @@ for any licences they need.
 The system carries the licence texts of every part of it that is not
 Veda's own, as each part's release has them, in `/system/licences/<part>`,
 and `/system/licences/README` lists the parts: each one's version,
-licence, what it is in the system and where its texts are. About Veda
-shows the list and each part's texts (its Licences button), as it does
-Veda's own licence (`/system/LICENSE.txt`) and the fonts'
-(`/system/fonts/OFL.txt`). Settings lists the parts and their licences on
-its About page, whose Licence texts button opens About Veda on them
-(`about licences`).
+licence, what it is in the system and where its texts are. Settings shows
+the list on its About page (`settings about`), and the texts of the part
+chosen there, Veda's own licence (`/system/LICENSE.txt`) and the fonts'
+(`/system/fonts/OFL.txt`) among them.
 
 | In `/system/licences` | The texts of | Gathered by |
 |-----------------------|--------------|-------------|
@@ -81,4 +79,4 @@ build adds without its texts in the `LICENCE_FILES` of its script, a
 firmware file without the licence it comes under, a crate whose package
 has no licence file and is not among those whose terms
 `automation/source/notices.rs` says where to find (`UNPACKAGED`), or a part
-that `notices.rs` does not describe for About Veda (`PARTS`).
+that `notices.rs` does not describe for Settings (`PARTS`).

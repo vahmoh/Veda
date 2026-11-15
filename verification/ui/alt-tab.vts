@@ -4,10 +4,10 @@
 # Window switching (1280x800): open a second application from the start menu
 # with the keyboard, hold Alt and press Tab to show the switcher, then release
 # Alt to bring the other window to the front.
-boot-cmdline "run=about"
+boot-cmdline "run=calculator"
 fail-on "PANIC"
 wait-serial "desktop ready" 90
-wait-serial "started about" 60
+wait-serial "started calculator" 60
 wait 3
 key meta_l
 wait 2

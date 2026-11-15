@@ -11,18 +11,18 @@ wait 3
 # Maximise the window (Super+Up): the positions below assume it.
 key meta_l-up
 wait 2
-# Start About from the start menu, to have an application to end.
+# Start the Calculator from the start menu, to have an application to end.
 key meta_l
 wait 2
-type "about"
+type "calculator"
 key ret
-wait-serial "started about" 30
+wait-serial "started calculator" 30
 wait 3
 shot target/veda/task-manager-1-processes.png
-# Search for it (the search box is right of About's window), select it with
-# Enter, end it with Delete and confirm.
+# Search for it (the search box is right of the Calculator's window), select
+# it with Enter, end it with Delete and confirm.
 click 0.795 0.081
-type "about"
+type "calculator"
 wait 1
 key ret
 wait 1
@@ -30,7 +30,7 @@ key delete
 wait 1
 shot target/veda/task-manager-2-confirm.png
 key ret
-wait-serial "about exited with code -1002" 30
+wait-serial "calculator exited with code -1002" 30
 # A system process asks with a stronger warning; Esc cancels.
 click 0.795 0.081
 key ctrl-a

@@ -60,15 +60,16 @@ wait-serial "terminal: vsh-search-ok" 30
 type "ps | grep terminal && logger vsh-ps-ok"
 key ret
 wait-serial "terminal: vsh-ps-ok" 30
-# Start About, take the focus back (click outside About) and end it.
-type "run about"
+# Start the Calculator, take the focus back (click outside its window) and
+# end it.
+type "run calculator"
 key ret
-wait-serial "started about" 30
+wait-serial "started calculator" 30
 wait 3
 click 0.05 0.9
-type "kill about"
+type "kill calculator"
 key ret
-wait-serial "about exited with code -1002" 30
+wait-serial "calculator exited with code -1002" 30
 # Double-click a word of the output, copy it and paste it as an argument.
 type "clear"
 key ret

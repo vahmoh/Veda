@@ -52,7 +52,6 @@ members = [
     "implementation/services/agent",
     "implementation/services/package-manager",
     "implementation/services/driver-virtual-machine",
-    "implementation/applications/about",
     "implementation/applications/editor",
     "implementation/applications/photos",
     "implementation/applications/music",

@@ -115,7 +115,6 @@ pub const PROGRAMS: &[Program] = &[
     Program::native("network"),
     Program::native("wland").named("wlan"),
     Program::native("compositor"),
-    Program::std("about"),
     Program::std("interceptor"),
     Program::native("audiod").named("audio"),
     Program::std("agent"),

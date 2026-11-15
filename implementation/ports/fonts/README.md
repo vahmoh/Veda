@@ -13,5 +13,5 @@ redistributed under the SIL Open Font License 1.1 (see `OFL.txt`).
 | `JetBrainsMono-Regular.ttf`, `JetBrainsMono-Bold.ttf` | JetBrains Mono (monospace) | Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono) | SIL OFL 1.1 |
 
 The authoritative copyright and licence strings are embedded in each font's
-`name` table (records 0, 13 and 14). About Veda's licences name the three
-fonts, their authors and their licence.
+`name` table (records 0, 13 and 14). The licences on Settings' About page
+name the three fonts, their authors and their licence.

@@ -5,5 +5,5 @@ name=Settings
 exe=/system/bin/settings
 icon=settings
 category=System
-description=Wallpaper, display and system details
+description=Wallpaper, display, system details and About Veda
 pinned=true

@@ -9,17 +9,17 @@ wait-serial "desktop ready" 120
 mic-silence 1
 agent-connected 120
 wait-serial "interface attached" 30
-agent-call open_app '{"app":"about"}' 60
-wait-serial "started about" 30
+agent-call open_app '{"app":"calculator"}' 60
+wait-serial "started calculator" 30
 agent-call tasks '{"operation":"list"}' 30
-agent-result '"name":"about"'
+agent-result '"name":"calculator"'
 agent-result '"id":'
-agent-call tasks '{"operation":"end","name":"about"}' 30
+agent-call tasks '{"operation":"end","name":"calculator"}' 30
 agent-result waiting_for_approval
-wait-serial "approval 1 requested: End about" 10
+wait-serial "approval 1 requested: End calculator" 10
 wait 2
 agent-mark
 click 0.9438 0.8875
 wait-serial "approval 1 allowed" 10
-wait-serial "about exited" 10
+wait-serial "calculator exited" 10
 agent-expect "it was done" 20

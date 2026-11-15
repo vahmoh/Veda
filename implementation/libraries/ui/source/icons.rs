@@ -884,7 +884,7 @@ impl Icon {
             "rocket" => Icon::Rocket,
             "chess" => Icon::Chess,
             "cube" => Icon::Cube,
-            "info" | "about" => Icon::Info,
+            "info" => Icon::Info,
             "clock" => Icon::Clock,
             "calendar" => Icon::Calendar,
             "palette" => Icon::Palette,

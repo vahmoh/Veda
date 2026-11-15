@@ -223,7 +223,7 @@ pub(super) fn cmd_sysinfo(_sh: &mut Shell, io: &mut Io, _args: &[String]) -> i32
     info.push(("Shell", "vsh 0.1".to_string()));
     info.push(("Terminal", "Veda Terminal".to_string()));
     info.push(("Font", "JetBrains Mono".to_string()));
-    // The logo: the ring, like the About window's (round in cells about
+    // The logo: the ring, like Settings' About page's (round in cells about
     // twice as tall as they are wide).
     const RING: [&str; 7] = [
         "    ████████    ",

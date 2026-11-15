@@ -360,7 +360,7 @@ impl Desktop {
             Some(3) => Some(Action::Launch("terminal".into(), Vec::new())),
             Some(4) => Some(Action::Launch("files".into(), vec![HOME.into()])),
             Some(6) => Some(Action::RefreshDesktop),
-            Some(7) => Some(Action::Launch("about".into(), Vec::new())),
+            Some(7) => Some(Action::Launch("settings".into(), vec!["about".into()])),
             _ => None,
         };
         if let Some(a) = action {

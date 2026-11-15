@@ -3,8 +3,8 @@
 
 //! The licences of the system's parts, as `/system/licences/README` lists
 //! them (the image build writes it): each part's name, version, licence,
-//! what it is in the system and where its texts are. About Veda shows them,
-//! and Settings lists them.
+//! what it is in the system and where its texts are. Settings shows them on
+//! its About page, with their texts.
 
 use alloc::format;
 use alloc::string::{String, ToString};

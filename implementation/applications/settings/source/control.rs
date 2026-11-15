@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Settings for the voice agent: which page is shown, and the agent's own
-//! voice, speaking rate, name and language model — so the user can say
-//! "talk a little slower" and the change is made where it belongs, in the
-//! system settings. The Deepgram key is never offered.
+//! Settings for the voice agent: which page is shown, what the System and
+//! About pages show (the licences of the system's parts among it), and the
+//! agent's own voice, speaking rate, name and language model — so the user
+//! can say "talk a little slower" and the change is made where it belongs,
+//! in the system settings. The Deepgram key is never offered.
 //!
 //! The agent's settings change through the agent service like the Agent
 //! page's do (only Settings may change them), one field at a time over
@@ -33,9 +34,16 @@ const PAGES: [&str; 7] = ["personalization", "lock", "agent", "network", "displa
 pub fn info() -> AppAgentInfo {
     api::info(
         "System settings: the wallpaper, the lock screen's password (which only the user types), the agent's \
-         voice, name and language model, network, display, system details and version.",
+         voice, name and language model, network, display, system details, and the version and the licences of \
+         the system's parts.",
         vec![
             Action::new("show_page", "Shows a page of Settings").choice("page", "The page", true, &PAGES).build(),
+            Action::new(
+                "show_licences",
+                "Shows the licences of the system's parts on the About page, or one part's licence texts",
+            )
+            .param("part", "string", "A part whose texts to show, by its name in the list of licences", false)
+            .build(),
             Action::new("set_agent_voice", "Changes how the agent (you) sounds: its voice, its speaking rate, or both")
                 .param("voice", "string", "A voice name from list_voices, such as Helena or Orion", false)
                 .param("speed", "number", "Speaking rate from 0.7 (slow) to 1.5 (fast); 1 is normal", false)
@@ -175,13 +183,31 @@ pub fn state(s: &Settings) -> Value {
             "has_deepgram_key": c.has_key,
         })
     });
-    json!({
+    let mut v = json!({
         "page": section_name(s.section),
         "pages": Value::from(PAGES.iter().map(|p| Value::from(*p)).collect::<Vec<Value>>()),
         "wallpaper": (!s.current.is_empty()).then(|| Settings::title_of(&s.current)),
         "screen": s.screen.map(|i| format!("{} x {}", i.width, i.height)),
         "agent": agent,
-    })
+    });
+    // What the System and About pages show, while they are shown.
+    let i = &s.info;
+    match s.section {
+        Section::System => {
+            v["system"] = json!({
+                "version": crate::cstr(&i.version),
+                "processor": crate::cstr(&i.cpu_brand),
+                "cores": i.cpu_count,
+                "memory": s.memory(),
+                "uptime": crate::format_uptime(i.uptime_ns),
+                "processes": i.process_count,
+                "threads": i.thread_count,
+            })
+        }
+        Section::About => v["about"] = s.about.state(&crate::cstr(&i.version)),
+        _ => {}
+    }
+    v
 }
 
 impl Settings {
@@ -196,6 +222,10 @@ impl Settings {
                     .ok_or_else(|| format!("Settings has no page called {page}; it has {}", PAGES.join(", ")))?;
                 self.section = section;
                 Ok(json!({ "showing": section_name(section) }))
+            }
+            "show_licences" => {
+                self.section = Section::About;
+                self.about.show_licences(&self.fs, arg_opt_str(args, "part"))
             }
             "set_agent_voice" => {
                 let voice = arg_opt_str(args, "voice");

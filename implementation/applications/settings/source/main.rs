@@ -23,20 +23,22 @@
 //! * **Display**: the screen resolution and the work area left by panels.
 //! * **System**: version, processor, memory and uptime, refreshed live.
 //! * **About**: the version, and the licences of the system's parts as
-//!   `/system/licences/README` lists them; About Veda shows their texts.
+//!   `/system/licences/README` lists them, with each part's texts
+//!   ([`about`]).
 //!
-//! [`control`] lets the voice agent show pages and change its own voice,
-//! name and language model; nothing lets it change the firewall.
+//! [`control`] lets the voice agent show pages and the licences, and change
+//! its own voice, name and language model; nothing lets it change the
+//! firewall.
 //!
 //! Usage: `settings [personalization|lock|agent|network|display|system|about]`.
 
+mod about;
 mod agent;
 mod control;
 mod firewall;
 mod lock;
 mod network;
 
-use apps_common::licences::{self, NOTICE, Part};
 use gfx::{Bitmap, FillRule, Filter, LineJoin, Path, StrokeStyle};
 use proto::display::{ScreenInfo, modifiers};
 use proto::init::launcher;
@@ -51,6 +53,9 @@ use proto::shell::{ShellLink, ShellReply};
 const PROCEDURAL: &str = "procedural";
 const WALLPAPER_DIR: &str = "/system/wallpapers";
 const SIDEBAR_W: i32 = 230;
+/// The space above and below a page, which scrolls when it is taller than
+/// the window's height less these.
+const PAGE_MARGIN: i32 = 30;
 /// How long closing waits for the agent to take changes still on their way.
 const CLOSE_WAIT_NS: u64 = 2_000_000_000;
 
@@ -107,9 +112,7 @@ struct Settings {
     info: abi::SystemInfo,
     info_at: u64,
     screen: Option<ScreenInfo>,
-    /// The system's parts and their licences, read when the About page is
-    /// first shown.
-    parts: Vec<Part>,
+    about: about::AboutPage,
     /// Keyboard cursor in the wallpaper gallery (index into choices()).
     cursor: Option<usize>,
     /// Height of the content drawn last frame (for scrolling).
@@ -276,7 +279,7 @@ impl Settings {
             info: runtime::object::system_info().unwrap_or_default(),
             info_at: 0,
             screen: None,
-            parts: Vec::new(),
+            about: about::AboutPage::new(),
             cursor: None,
             content_h: 600,
             net: network::NetworkPage::new(),
@@ -321,6 +324,8 @@ impl Settings {
                     t.cancel_queued();
                 }
             }
+            // A licence text shown goes.
+            Section::About => self.about.leave(),
             _ => {}
         }
         if self.section == Section::Personalization {
@@ -394,18 +399,6 @@ impl Settings {
             let args = args.iter().map(|a| a.to_string()).collect();
             let _ = launcher::Client::new(ch).launch_app(id.into(), args);
         }
-    }
-
-    /// The system's parts and their licences, as `/system/licences/README`
-    /// lists them; Veda's and its fonts' alone without it.
-    fn read_parts(&self) -> Vec<Part> {
-        let text = self.fs.read_limited(licences::README, 1 << 20).unwrap_or_default();
-        let parts = licences::parse(&String::from_utf8_lossy(&text));
-        if parts.is_empty() {
-            println!("no {}: the licences of Veda and its fonts alone", licences::README);
-            return licences::fallback();
-        }
-        parts
     }
 
     // ---- drawing -----------------------------------------------------------
@@ -848,6 +841,13 @@ impl Settings {
         y + 70 - r.y
     }
 
+    /// The memory in use and free, as the System page shows it.
+    fn memory(&self) -> String {
+        let i = &self.info;
+        let used = i.total_memory.saturating_sub(i.free_memory);
+        format!("{} in use of {} ({} free)", mib(used), mib(i.total_memory), mib(i.free_memory))
+    }
+
     fn system(&mut self, ui: &mut Ui, r: Rect) -> i32 {
         let mut y = Self::page_header(ui, r, "System", "What this computer is running on. Updated every second.");
         let i = self.info;
@@ -869,15 +869,7 @@ impl Settings {
             Self::info_row(ui, x, ry, w, *icon, label, value);
             ry += 38;
         }
-        Self::info_row(
-            ui,
-            x,
-            ry,
-            w,
-            Icon::Chart,
-            "Memory",
-            &format!("{} in use of {} ({} free)", mib(used), mib(i.total_memory), mib(i.free_memory)),
-        );
+        Self::info_row(ui, x, ry, w, Icon::Chart, "Memory", &self.memory());
         let frac = if i.total_memory > 0 { used as f32 / i.total_memory as f32 } else { 0.0 };
         ui.progress(Rect::new(x + 190, ry + 34, (w - 190).min(360), 6), frac);
         y = card.bottom() + 20;
@@ -892,68 +884,18 @@ impl Settings {
         y + 50 - r.y
     }
 
-    fn about(&mut self, ui: &mut Ui, r: Rect) -> i32 {
-        let t = ui.theme().clone();
-        let mut y = r.y;
-        // The Veda logo: the ring.
-        ui::draw_logo(&mut ui.canvas, Rect::new(r.x, y + 4, 64, 64));
-        ui.label(Rect::new(r.x + 88, y, r.w - 88, 40), "Veda", Font::Bold, t.title_size + 4.0, t.text, Align::Left);
-        let version = cstr(&self.info.version);
-        ui.label(
-            Rect::new(r.x + 90, y + 40, r.w - 90, 22),
-            &format!("{version} · microkernel edition"),
-            Font::Regular,
-            t.font_size,
-            t.text_dim,
-            Align::Left,
-        );
-        y += 92;
-        let blurb = "Veda is an operating system written from scratch in Rust: a capability-based microkernel, with drivers, file systems, the window system and every application running as isolated user-space processes.";
-        y += ui.paragraph(Rect::new(r.x, y, r.w, 80), blurb, t.font_size, t.text_dim) + 22;
-        // The licences; About Veda shows their texts.
-        Self::section_heading(ui, r.x, y, r.w, "Licences");
-        let texts = Rect::new(r.right() - 160, y - 5, 160, 34);
-        if ui.button_full(texts, Some(Icon::Document), "Licence texts", ButtonKind::Secondary) {
-            self.launch_app("about", &["licences"]);
-        }
-        y += 42;
-        y += ui.paragraph(Rect::new(r.x, y, r.w, 90), NOTICE, t.font_size - 1.0, t.text_dim) + 14;
-        if self.parts.is_empty() {
-            self.parts = self.read_parts();
-        }
-        // A part a row: its name and version, and beside them its licence,
-        // in as many lines as it needs.
-        let (x, w, line_h) = (r.x + 22, r.w - 44, 20);
-        let name_w = (w / 3).clamp(140, 200);
-        let font = ui.ctx.font(Font::Regular);
-        let size = t.font_size - 1.0;
-        let lines: Vec<Vec<_>> =
-            self.parts.iter().map(|p| ui.ctx.text.wrap(font, size, &p.licence, (w - name_w) as f32)).collect();
-        let rows_h: i32 = lines.iter().map(|l| l.len().max(1) as i32 * line_h + 8).sum();
-        let card = Rect::new(r.x, y, r.w, rows_h + 20);
-        ui.card(card);
-        let mut ry = card.y + 14;
-        for (part, lines) in self.parts.iter().zip(&lines) {
-            let name = Rect::new(x, ry, name_w - 12, line_h);
-            ui.label(name, &part.title(), Font::Bold, t.font_size, t.text, Align::Left);
-            for (n, range) in lines.iter().enumerate() {
-                let line = Rect::new(x + name_w, ry + n as i32 * line_h, w - name_w, line_h);
-                ui.label(line, part.licence[range.clone()].trim_end(), Font::Regular, size, t.text_dim, Align::Left);
-            }
-            ry += lines.len().max(1) as i32 * line_h + 8;
-        }
-        card.bottom() + 10 - r.y
-    }
-
     fn handle_keys(&mut self, ui: &mut Ui) {
         let now = ui.now();
         let n = self.choice_count();
         for k in ui.input.keys.clone() {
             let idx = SECTIONS.iter().position(|s| s.0 == self.section).unwrap_or(0);
             let ctrl = k.modifiers & modifiers::CTRL != 0;
+            // The arrow keys and Page Up and Down choose the page, but on the
+            // About page a part's files and a licence text have them.
+            let paging = !(self.section == Section::About && self.about.uses_arrows());
             match k.code {
-                keys::UP | keys::PAGEUP if idx > 0 => self.section = SECTIONS[idx - 1].0,
-                keys::DOWN | keys::PAGEDOWN if idx + 1 < SECTIONS.len() => self.section = SECTIONS[idx + 1].0,
+                keys::UP | keys::PAGEUP if paging && idx > 0 => self.section = SECTIONS[idx - 1].0,
+                keys::DOWN | keys::PAGEDOWN if paging && idx + 1 < SECTIONS.len() => self.section = SECTIONS[idx + 1].0,
                 keys::TAB if ctrl => self.section = SECTIONS[(idx + 1) % SECTIONS.len()].0,
                 keys::LEFT if self.section == Section::Personalization && n > 0 => {
                     self.cursor = Some(self.cursor.map_or(0, |c| c.saturating_sub(1)));
@@ -972,6 +914,7 @@ impl Settings {
                         s.request_wallpapers();
                     }
                 }
+                code if self.section == Section::About => self.about.key(&self.fs, code, k.modifiers),
                 _ => {}
             }
         }
@@ -1030,11 +973,11 @@ impl App for Settings {
             Section::Network => "content-n",
             Section::Display => "content-d",
             Section::System => "content-s",
-            Section::About => "content-a",
+            Section::About => self.about.scroll_id(),
         };
         let h = self.content_h;
         let used = ui.scroll_area(content, id, h, |ui, off| {
-            let r = Rect::new(content.x + 36, content.y + 30 - off, content.w - 72, content.h);
+            let r = Rect::new(content.x + 36, content.y + PAGE_MARGIN - off, content.w - 72, content.h);
             let used = match section {
                 Section::Personalization => self.personalization(ui, r, content),
                 Section::Lock => self.lock.as_mut().map_or(0, |p| p.draw(ui, r)),
@@ -1042,9 +985,9 @@ impl App for Settings {
                 Section::Network => self.net.draw(ui, r),
                 Section::Display => self.display(ui, r),
                 Section::System => self.system(ui, r),
-                Section::About => self.about(ui, r),
+                Section::About => self.about.draw(ui, r, content, &self.fs, &cstr(&self.info.version)),
             };
-            used + 60
+            used + 2 * PAGE_MARGIN
         });
         if used != self.content_h {
             self.content_h = used;

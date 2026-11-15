@@ -74,7 +74,7 @@
 //! may say (each once, but for the ones that add up):
 //!
 //! ```text
-//! boot-cmdline "run=about"         # extra kernel command line (adds up)
+//! boot-cmdline "run=settings"      # extra kernel command line (adds up)
 //! net none                         # network: ethernet or none
 //! nic e1000e                       # QEMU's model of the wired card
 //! memory 2048                      # the machine's memory (MiB)

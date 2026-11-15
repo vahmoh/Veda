@@ -1,0 +1,66 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# Settings → About (1280x800 with the taskbar), which About Veda, the last
+# item of the desktop's menu, opens: Veda's version and the licences of the
+# system's parts, as /system/licences/README has them, and their texts.
+# With the mouse, a click opens a part and the button at the top goes back;
+# with the keyboard, Tab, Shift+Tab and Enter open a part, the arrow keys
+# and Enter one of its texts, which Page Down scrolls, and Esc goes back.
+# A text opens at its start, wherever the one before it was scrolled to.
+fail-on "PANIC"
+fail-on "settings: no /system/licences/README"
+wait-serial "desktop ready" 90
+wait 3
+# The desktop's menu, opened on bare desktop at (640, 360): About Veda is
+# its last item, 182 to 214 pixels below.
+click 0.5 0.45 right
+wait 1
+click 0.55 0.6975
+wait-serial "started settings" 30
+wait-serial "settings: licences: " 30
+wait 4
+# Maximise the window (Super+Up): the positions below assume it.
+key meta_l-up
+wait 4
+shot target/veda/settings-about-1.png
+# A click on the first part, Veda (y = 316), shows its one text, its
+# licence; the button at the top (x = 302, y = 77) goes back to the parts.
+click 0.3125 0.395
+wait-serial "settings: showing /system/LICENSE.txt" 20
+wait 2
+shot target/veda/settings-about-2-licence.png
+click 0.236 0.096
+wait 2
+# Tab moves on from Veda and Shift+Tab back, to the third part (musl, the C
+# library); Enter shows its texts' files, of which Down and Enter show the
+# first, COPYRIGHT.
+key tab
+key tab
+key tab
+key shift-tab
+wait 1
+key ret
+wait-serial "settings: licences of musl " 20
+wait 2
+shot target/veda/settings-about-3-part.png
+key down
+wait 1
+key ret
+wait-serial "settings: showing /system/licences/musl/COPYRIGHT" 20
+wait 2
+key pgdn
+wait 2
+shot target/veda/settings-about-4-text.png
+# Esc goes back to the files, then to the parts.
+key esc
+wait 1
+key esc
+wait 2
+shot target/veda/settings-about-5-parts.png
+# Veda's licence again, from its start (its first lines as before).
+click 0.3125 0.395
+wait-serial "settings: showing /system/LICENSE.txt" 20
+wait 2
+shot target/veda/settings-about-6-licence.png
+expect-same target/veda/settings-about-2-licence.png target/veda/settings-about-6-licence.png 0.21 0.24 0.93 0.37

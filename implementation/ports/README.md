@@ -636,7 +636,7 @@ carries the texts of each one it has, as its release has them, in
 `/system/licences/<port>` (the web engine's in `/system/licences/web`,
 Python's and curl's in `/system/licences/python` and `curl`), with
 `SOURCE`, which says where its source is: the archive `port.toml`
-names, and the patches here. About Veda lists them
+names, and the patches here. Settings lists them on its About page
 ([Licensing](../../documentation/LICENSING.md#the-texts-in-the-image)).
 
 Each build gathers its ports' texts in a stage of its own, `licences`: the

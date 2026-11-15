@@ -70,7 +70,7 @@ pub fn info() -> AppAgentInfo {
                 .param(
                     "name",
                     "string",
-                    "The application's process name or title exactly as listed, such as about or Text Editor \
+                    "The application's process name or title exactly as listed, such as calculator or Text Editor \
                      (system processes cannot be ended)",
                     false,
                 )

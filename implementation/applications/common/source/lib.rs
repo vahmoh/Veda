@@ -12,7 +12,7 @@
 //! * [`store`]: an application's own small files, for programs on the
 //!   standard library.
 //! * [`licences`]: the licences of the system's parts, as
-//!   `/system/licences/README` lists them (About Veda, Settings).
+//!   `/system/licences/README` lists them (Settings' About page).
 //!
 //! These belong with the libraries they extend: the process lists with
 //! `proto`'s launcher protocol, the formats with `runtime` and `files`,

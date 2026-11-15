@@ -41,7 +41,6 @@ pub fn tile_colors(id: &str) -> (Color, Color) {
         "task-manager" => (Color::hex(0x35D9AE), Color::hex(0x10897A)),
         "calculator" => (Color::hex(0x7A8CA8), Color::hex(0x3A4660)),
         "paint" => (Color::hex(0xFFA34D), Color::hex(0xE0457B)),
-        "about" => (Color::hex(0x8C7CFF), Color::hex(0x4B3FD1)),
         "interceptor" => (Color::hex(0x4D7CFF), Color::hex(0x172566)),
         // The Trash: brushed metal, with a dark glyph (see `glyph_color`).
         "trash" => (Color::hex(0xEEF1F6), Color::hex(0xAAB3C3)),

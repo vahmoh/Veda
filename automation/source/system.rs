@@ -216,7 +216,7 @@ pub fn build(o: &Options) -> Result<System> {
         ),
     }
     // The texts of the crates of every program above (Veda's own aside),
-    // then the list of what /system/licences has, which About Veda shows,
+    // then the list of what /system/licences has, which Settings shows,
     // with Veda's licence and the fonts'.
     let crates = notices::crates(&groups)?;
     add_all(&mut initrd, &mut licensed, notices::crate_files(&crates)?);
@@ -235,7 +235,7 @@ pub fn build(o: &Options) -> Result<System> {
     }
     initrd.add("licences/README", notices::readme(&licensed, &crates, crate::web::built())?.into_bytes());
     initrd.add("etc/version", format!("Veda {}\n", env!("CARGO_PKG_VERSION")).into_bytes());
-    // The licence, which About Veda refers to.
+    // The licence, which Settings' About page refers to.
     initrd.add("LICENSE.txt", util::read(&util::workspace_root().join("LICENSE"))?);
     // The fonts, with their licence (implementation/ports/fonts/X ->
     // /system/fonts/X); README files are documentation.
@@ -466,9 +466,9 @@ mod tests {
 
     #[test]
     fn the_command_line_fits_the_loader() {
-        assert_eq!(cmdline("run=about", false, Some("+02:00")).unwrap(), "run=about tz=+02:00");
-        assert_eq!(cmdline("run=about  tz=-05:00", false, Some("+02:00")).unwrap(), "run=about tz=-05:00");
-        assert_eq!(cmdline("run=about", true, Some("+02:00")).unwrap(), "live run=about");
+        assert_eq!(cmdline("run=settings", false, Some("+02:00")).unwrap(), "run=settings tz=+02:00");
+        assert_eq!(cmdline("run=settings  tz=-05:00", false, Some("+02:00")).unwrap(), "run=settings tz=-05:00");
+        assert_eq!(cmdline("run=settings", true, Some("+02:00")).unwrap(), "live run=settings");
         assert_eq!(cmdline("", false, None).unwrap(), "");
         // The loader takes 256 bytes: up to that, and no more.
         let at_most = format!("a={}", "x".repeat(bootinfo::CMDLINE_MAX - 2));

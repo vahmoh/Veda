@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! The licences of the parts of the system image that are not Veda's own,
-//! whose texts the image carries in `/system/licences` (About Veda shows
-//! them).
+//! whose texts the image carries in `/system/licences` (Settings shows
+//! them on its About page).
 //!
 //! Each part's texts are as its release has them, in a directory of its
 //! own (`/system/licences/<part>`; a port's, with `SOURCE`, which says
@@ -32,18 +32,18 @@ use crate::util::{self, Result};
 /// What `/system/licences/README` says first.
 const README_HEADER: &str = "\
 # The licences of the parts of this system, and where their texts are,
-# which About Veda shows. Veda itself is free software under the GNU
-# General Public License, version 3; its other parts keep their own
-# licences. Those under the GNU GPL or LGPL ask whoever passes them on to
-# offer their source too: SOURCE, beside such a part's texts, says what it
-# is.
+# which Settings shows on its About page. Veda itself is free software
+# under the GNU General Public License, version 3; its other parts keep
+# their own licences. Those under the GNU GPL or LGPL ask whoever passes
+# them on to offer their source too: SOURCE, beside such a part's texts,
+# says what it is.
 #
 # A part a paragraph: its name, then its version, its licence (as SPDX
 # writes it), what it is in the system, and where its texts are.
 ";
 
 /// The parts whose texts are in `/system/licences/<part>`, in the order
-/// [`readme`] lists them: the directory, the name About Veda gives the
+/// [`readme`] lists them: the directory, the name Settings gives the
 /// part, and what it is. A port's directory is named after it, and its
 /// version and licence are its `port.toml`'s.
 const PARTS: &[(&str, &str, &str)] = &[
@@ -466,7 +466,7 @@ pub fn readme(parts: &BTreeSet<String>, crates: &[Crate], noto: bool) -> Result<
     if let Some(unknown) = parts.iter().find(|p| !PARTS.iter().any(|(dir, ..)| *dir == p.as_str())) {
         return Err(format!(
             "/system/licences/{unknown} has no description: add one to automation/source/notices.rs (PARTS), which \
-             About Veda shows"
+             Settings shows"
         ));
     }
     for (dir, name, what) in PARTS.iter().filter(|(dir, ..)| parts.contains(*dir)) {
