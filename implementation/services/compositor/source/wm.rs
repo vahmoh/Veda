@@ -70,7 +70,7 @@ pub const UNRESPONSIVE_NS: u64 = 5_000_000_000;
 pub const LIST_MAX: usize = 100;
 
 /// How long windows take to open, close, go to the taskbar and come back.
-const OPEN_NS: u64 = 180_000_000;
+pub(crate) const OPEN_NS: u64 = 180_000_000;
 const CLOSE_NS: u64 = 130_000_000;
 const MINIMIZE_NS: u64 = 170_000_000;
 const RESTORE_NS: u64 = 160_000_000;
@@ -187,7 +187,7 @@ pub struct Wm<M> {
     /// frame and each wake-up look at, rather than every window.
     animated: BTreeSet<u32>,
     asked: BTreeSet<u32>,
-    owed: BTreeSet<u32>,
+    pub(crate) owed: BTreeSet<u32>,
     /// Windows gone, and connections the compositor closes, since the
     /// compositor last took them.
     destroyed: Vec<u32>,
@@ -224,6 +224,11 @@ pub struct Wm<M> {
     pub(crate) idle_since: u64,
     pub(crate) idle_held: bool,
     pub(crate) awake: BTreeSet<u32>,
+    /// Headless processes (see [`crate::headless`]): the agent's tokens
+    /// waiting to be presented (their kernel objects' ids, and when each
+    /// lapses), and the processes that run headless.
+    pub(crate) headless_tokens: BTreeMap<u64, u64>,
+    pub(crate) headless: BTreeSet<u64>,
     /// When the last frame is seen, and how often frames follow.
     pub(crate) frame: (u64, u64),
     /// The time of what is being done (ns): animations start then.
@@ -282,6 +287,8 @@ impl<M> Wm<M> {
             idle_since: 0,
             idle_held: false,
             awake: BTreeSet::new(),
+            headless_tokens: BTreeMap::new(),
+            headless: BTreeSet::new(),
             frame: (0, 0),
             now: 0,
         }
@@ -412,8 +419,10 @@ impl<M> Wm<M> {
     /// The client on `key` went away: its windows go at once, and the
     /// subsurfaces it presented.
     pub fn disconnect(&mut self, key: u64) {
-        if self.clients.remove(&key).is_none() {
-            return;
+        let Some(gone) = self.clients.remove(&key) else { return };
+        let koid = gone.identity.koid;
+        if !self.clients.values().any(|c| c.identity.koid == koid) {
+            self.headless.remove(&koid);
         }
         let ids: Vec<u32> = self.windows.values().filter(|w| w.client == key).map(|w| w.id).collect();
         for id in ids {
@@ -507,6 +516,8 @@ impl<M> Wm<M> {
         let id = self.allocate_id();
         let (rect, auto_placed) = self.place(kind, w, h, position);
         let mut win = Window::new(id, client, kind, rect);
+        // A headless process's windows are not shown (`crate::headless`).
+        win.headless = matches!(kind, WindowKind::Normal | WindowKind::Borderless) && self.headless.contains(&koid);
         win.title = limits::truncated(spec.title, limits::TEXT_MAX);
         win.app_id = limits::truncated(spec.app_id, limits::TEXT_MAX);
         let least = |v: u32, floor: i32, max: i32| (v.min(i32::MAX as u32) as i32).max(floor).min(max);
@@ -516,8 +527,16 @@ impl<M> Wm<M> {
         win.resizable = spec.resizable && kind == WindowKind::Normal;
         win.parent = parent;
         win.auto_placed = auto_placed;
+        let headless = win.headless;
         self.windows.insert(id, win);
         self.order.push(id);
+        if headless {
+            // Told its size, as any window; neither drawn nor focused.
+            self.tell(id);
+            self.restack();
+            self.notify_shell();
+            return Ok(id);
+        }
         if matches!(kind, WindowKind::Normal | WindowKind::Popup) {
             self.animate(id, AnimKind::Open, OPEN_NS);
         }
@@ -633,17 +652,22 @@ impl<M> Wm<M> {
         let p = w.surface.present(index, &rects)?;
         let moved = w.placements.differences(&placements);
         w.placements = placements;
+        let (c, bounds, animating) = (w.client_rect, w.paint_bounds(), w.anim.is_some());
         self.owed.insert(id);
-        // A window that cannot be seen (minimised, or behind the lock) is
-        // not composed again; its frame is acknowledged once it can be.
+        // What its mirrors show is made again where it changed (all of it,
+        // with new buffers).
+        let whole = p.first || p.new_buffers || rects.is_empty();
+        let changed = rects.iter().chain(&moved).fold(Rect::default(), |a, b| a.union(b));
+        self.mirrored_changed(id, if whole { None } else { Some(changed) });
+        // A window that cannot be seen (minimised, headless, or behind the
+        // lock) is not composed again; its frame is acknowledged once it
+        // can be, or as a mirror of it is drawn.
         if !shown {
             return Ok(());
         }
-        let c = w.client_rect;
-        if p.first || w.anim.is_some() {
+        if p.first || animating {
             // It appears, or is animating: drawn again with its frame.
-            let r = w.paint_bounds();
-            self.damage.add(r);
+            self.damage.add(bounds);
         } else if p.new_buffers || rects.is_empty() {
             self.damage.add(c);
         } else {
@@ -848,6 +872,10 @@ impl<M> Wm<M> {
                 state: w.state,
                 focused: root == Some(w.id),
                 kind: w.kind,
+                headless: w.headless,
+                process: self.clients.get(&w.client).map_or(0, |c| c.identity.koid),
+                width: w.client_rect.w.max(0) as u32,
+                height: w.client_rect.h.max(0) as u32,
             })
             .collect()
     }
@@ -866,7 +894,10 @@ impl<M> Wm<M> {
         if w.closing {
             return Ok(());
         }
-        if w.state == WindowState::Minimized {
+        if w.headless {
+            self.come_out(id, false);
+        }
+        if self.windows.get(&id).is_some_and(|w| w.state == WindowState::Minimized) {
             self.unminimize(id);
         }
         self.raise(id);
@@ -891,6 +922,11 @@ impl<M> Wm<M> {
     pub fn minimize(&mut self, client: u64, id: u32, now: u64) -> Result<(), DisplayError> {
         self.now = now;
         self.managed(client, id)?;
+        if self.windows.get(&id).is_some_and(|w| w.headless) {
+            // Handed to the user, on the taskbar.
+            self.come_out(id, true);
+            return Ok(());
+        }
         self.set_state(id, WindowState::Minimized);
         Ok(())
     }
@@ -909,6 +945,9 @@ impl<M> Wm<M> {
             a::SNAP_RIGHT => keys::RIGHT,
             _ => return Err(DisplayError::Invalid),
         };
+        if self.windows.get(&id).is_some_and(|w| w.headless) {
+            self.come_out(id, false);
+        }
         if state == WindowState::Minimized {
             self.unminimize(id);
         }
@@ -1012,6 +1051,7 @@ impl<M> Wm<M> {
         }
         self.windows.remove(&id);
         self.order.retain(|&x| x != id);
+        self.mirrored_changed(id, None);
         let subsurfaces: Vec<u32> = self.subsurfaces.values().filter(|s| s.window == id).map(|s| s.id).collect();
         for s in subsurfaces {
             self.remove_subsurface(s);
@@ -1565,7 +1605,7 @@ impl<M> Wm<M> {
     }
 
     /// Starts window `id`'s animation of `kind`, `duration` long, now.
-    fn animate(&mut self, id: u32, kind: AnimKind, duration: u64) {
+    pub(crate) fn animate(&mut self, id: u32, kind: AnimKind, duration: u64) {
         if let Some(w) = self.windows.get_mut(&id) {
             w.anim = Some(Anim { kind, start: self.now, duration });
             self.animated.insert(id);

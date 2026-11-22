@@ -120,10 +120,11 @@ impl<M> Wm<M> {
         w.visible() && (!self.locked || w.kind == WindowKind::Lock)
     }
 
-    /// Whether window `w` may have the keyboard and the pointer: while the
-    /// screen is locked, only a lock screen may.
+    /// Whether window `w` may have the keyboard and the pointer: never a
+    /// headless one (see `crate::headless`), and while the screen is
+    /// locked, only a lock screen.
     pub(crate) fn reachable(&self, w: &Window<M>) -> bool {
-        !self.locked || w.kind == WindowKind::Lock
+        !w.headless && (!self.locked || w.kind == WindowKind::Lock)
     }
 
     /// Where in the paint order drawing `r` starts: at the topmost window

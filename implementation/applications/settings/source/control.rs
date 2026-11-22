@@ -37,12 +37,16 @@ pub fn info() -> AppAgentInfo {
          voice, name and language model, network, display, system details, and the version and the licences of \
          the system's parts.",
         vec![
-            Action::new("show_page", "Shows a page of Settings").choice("page", "The page", true, &PAGES).build(),
+            Action::new("show_page", "Shows a page of Settings")
+                .choice("page", "The page", true, &PAGES)
+                .foreground()
+                .build(),
             Action::new(
                 "show_licences",
                 "Shows the licences of the system's parts on the About page, or one part's licence texts",
             )
             .param("part", "string", "A part whose texts to show, by its name in the list of licences", false)
+            .foreground()
             .build(),
             Action::new("set_agent_voice", "Changes how the agent (you) sounds: its voice, its speaking rate, or both")
                 .param("voice", "string", "A voice name from list_voices, such as Helena or Orion", false)

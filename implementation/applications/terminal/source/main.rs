@@ -165,6 +165,11 @@ struct Terminal {
     hsearch: Option<HistorySearch>,
     /// The terminal the programs it runs see.
     console: Arc<Console>,
+    /// The window was asked to close while a command ran: whether to stop
+    /// it is asked ([`Terminal::confirm_close`]), unless the close is
+    /// confirmed already (`closing`).
+    asking_to_close: bool,
+    closing: bool,
 }
 
 /// Number of visual rows a line of `len` cells takes.
@@ -296,6 +301,8 @@ impl Terminal {
             tabs: 0,
             notice: None,
             hsearch: None,
+            asking_to_close: false,
+            closing: false,
         })
     }
 
@@ -1371,6 +1378,18 @@ impl App for Terminal {
         self.collect();
     }
 
+    /// Closing the window stops the command running, which is asked first:
+    /// as the user closes it, as Restart and Shut down do, and as the agent
+    /// does once it is done with a terminal it worked in in the
+    /// background.
+    fn close_requested(&mut self) -> bool {
+        if self.closing || !self.job.as_ref().is_some_and(|j| !j.finished()) {
+            return true;
+        }
+        self.asking_to_close = true;
+        false
+    }
+
     fn update(&mut self, ui: &mut Ui) {
         // The running command's output, and the shell back once it is done;
         // then what was typed meanwhile.
@@ -1428,9 +1447,34 @@ impl Terminal {
         self.draw(ui, layout, live, cursor_col);
         self.draw_notice(ui);
         self.context_menu(ui);
+        self.confirm_close(ui);
         // Keep the window title in sync with the working directory.
         let cwd = self.shell.as_ref().map_or(self.cwd.as_str(), |s| s.cwd.as_str());
         ui.set_title(&format!("Terminal — {}", display_path(cwd)));
+    }
+
+    /// Asks whether to stop the command running, the window having been
+    /// asked to close: closed if so, or once the command has finished.
+    fn confirm_close(&mut self, ui: &mut Ui) {
+        if !self.asking_to_close {
+            return;
+        }
+        let Some(command) = self.job.as_ref().filter(|j| !j.finished()).map(|j| j.shown.clone()) else {
+            // Nothing left to lose.
+            self.asking_to_close = false;
+            self.closing = true;
+            return ui.close_window();
+        };
+        let message = format!("\u{201c}{command}\u{201d} is still running. Closing the Terminal stops it.");
+        match ui.destructive_box("Stop the command?", &message, &["Close", "Cancel"]) {
+            Some(0) => {
+                self.asking_to_close = false;
+                self.closing = true;
+                ui.close_window();
+            }
+            Some(_) => self.asking_to_close = false,
+            None => {}
+        }
     }
 
     /// The notice at the top right, while it lasts.

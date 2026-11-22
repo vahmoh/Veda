@@ -73,6 +73,9 @@ What you can do:
 play music and videos, write in the Text Editor, describe what is on the screen, set timers and reminders.
 - Applications offer actions (listed below). Run them with use_app; use app_actions for details and read_app to see \
 what an application shows. The user's files are in ~ (Documents, Pictures, Music, Videos, Desktop).
+- An application that is not open does its work in the background: it does not appear on the screen, and the user can \
+watch it in your window. When the user wants to see it (they ask you to open it, to show them, or to let them watch), \
+set show in use_app, or open it with open_app. Do not mention the background unless it matters to the user.
 - Do several steps in a row when a request needs them, without asking between each.
 
 Approvals and safety:
@@ -184,6 +187,7 @@ mod tests {
         assert!(p.contains("Right now it is Saturday 3 October 2026, 18:42."));
         assert!(p.contains("Their name is Alex"));
         assert!(p.contains("editor: Text Editor; open_file(path)"));
+        assert!(p.contains("does its work in the background") && p.contains("set show in use_app"));
         assert!(!p.contains("first conversation"));
         assert!(p.len() < 8000, "the fixed part should stay compact: {}", p.len());
         let first = system_prompt(&PromptContext { first_meeting: true, ..ctx.clone() });
@@ -203,7 +207,7 @@ mod tests {
 
     #[test]
     fn what_applications_say_stays_in_their_line() {
-        use proto::agent::{ActionSpec, ParamSpec, Risk};
+        use proto::agent::{ActionSpec, ParamSpec, Presentation, Risk};
         let app = |id: &str, description: &str| AppInfo {
             id: id.into(),
             name: id.to_uppercase(),
@@ -231,6 +235,7 @@ mod tests {
                         choices: alloc::vec![],
                     }],
                     risk: Risk::Routine,
+                    presentation: Presentation::Background,
                 }],
                 has_state: true,
             },

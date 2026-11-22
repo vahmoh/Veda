@@ -3,8 +3,9 @@
 
 //! What programs of the system's are started with, as the program that
 //! starts each and the program itself agree: the roles of the handles it
-//! gets (`abi::startup::role::USER` and above), and what its exit code
-//! says. One definition for both sides.
+//! gets (`abi::startup::role::USER` and above, which the POSIX layer hands
+//! to a program on the standard library), and what its exit code says. One
+//! definition for both sides.
 
 use abi::startup::role::USER;
 
@@ -25,6 +26,18 @@ pub mod device_manager {
     pub const HYPERVISOR_RESOURCE: u32 = USER + 5;
     /// PCI functions: their MSIs, and giving them to virtual machines.
     pub const PCI_RESOURCE: u32 = USER + 6;
+}
+
+/// What the launcher hands an application the agent starts in the
+/// background (`launcher::launch_headless`), which `ui` takes as the
+/// application starts.
+pub mod application {
+    /// The window system's token (`display::headless_token`), an event,
+    /// that the application presents to it before it makes a window
+    /// (`display::run_headless`): its windows are then headless. Far above
+    /// the roles programs give their own helpers (`USER` and the few after
+    /// it), which no application is started with.
+    pub const HEADLESS: u32 = super::USER + 0x100;
 }
 
 /// What the device manager hands a driver it starts.

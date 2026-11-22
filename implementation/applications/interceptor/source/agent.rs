@@ -68,6 +68,7 @@ pub fn info() -> AppAgentInfo {
                  Does not abandon a chase in progress (restart or quit_to_menu do)",
             )
             .choice("mission", "The mission", true, &missions)
+            .foreground()
             .build(),
             Action::new("quick_chase", "Starts a single pursuit with the choices given (the last ones otherwise)")
                 .choice("suspect", "The suspect's car", false, &suspects)
@@ -75,14 +76,20 @@ pub fn info() -> AppAgentInfo {
                 .choice("weather", "The weather", false, &weathers)
                 .param("traffic", "boolean", "Traffic on the road", false)
                 .param("backup", "integer", "Police cars joining the chase, 0 to 2", false)
+                .foreground()
                 .build(),
             Action::new("start_patrol", "Drives about Veda Bay answering dispatch's calls, chase after chase")
                 .choice("time_of_day", "When", false, &times)
                 .choice("weather", "The weather", false, &weathers)
+                .foreground()
                 .build(),
             Action::new("pause", "Pauses the chase or patrol in progress").build(),
-            Action::new("resume", "Resumes the paused chase or patrol; Interceptor's window must be in front").build(),
-            Action::new("restart", "Starts the chase or patrol in progress (or the last one played) again").build(),
+            Action::new("resume", "Resumes the paused chase or patrol; Interceptor's window must be in front")
+                .foreground()
+                .build(),
+            Action::new("restart", "Starts the chase or patrol in progress (or the last one played) again")
+                .foreground()
+                .build(),
             Action::new("quit_to_menu", "Goes back to the main menu, abandoning any chase or patrol in progress")
                 .build(),
             Action::new("change_settings", "Changes the settings (kept for next time)")

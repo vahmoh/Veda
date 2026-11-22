@@ -1500,3 +1500,274 @@ fn a_process_has_only_so_many_subsurfaces() {
     }
     assert_eq!(wm.create_subsurface(APP, id), Err(DisplayError::NoMemory));
 }
+
+// ---- headless processes ----------------------------------------------------------------------
+
+/// The token the agent is given for `OTHER` (Music's process), and
+/// another.
+const TOKEN: u64 = 900;
+const TOKEN_TOO: u64 = 901;
+
+/// A desktop with the application's window in front, and Music's process
+/// headless with a window of its own: its id.
+fn background(wm: &mut Wm<()>) -> (u32, u32) {
+    let front = desktop(wm);
+    draw(wm, APP, front, 600, 400);
+    wm.issue_headless_token(AGENT, TOKEN, 0).unwrap();
+    wm.run_headless(OTHER, TOKEN, 1).unwrap();
+    let id = wm.create_window(OTHER, spec(WindowKind::Normal, 500, 300), 2).unwrap();
+    (front, id)
+}
+
+#[test]
+fn only_the_agent_has_headless_tokens() {
+    let mut wm = wm();
+    for client in [SHELL, APP, IMPOSTOR, LOCK] {
+        assert_eq!(wm.issue_headless_token(client, TOKEN, 0), Err(DisplayError::Denied));
+    }
+    for i in 0..crate::headless::TOKENS_MAX as u64 {
+        wm.issue_headless_token(AGENT, TOKEN + i, 0).unwrap();
+    }
+    assert_eq!(wm.issue_headless_token(AGENT, 999, 0), Err(DisplayError::NoMemory));
+    // Those that lapse make room.
+    assert_eq!(wm.issue_headless_token(AGENT, 999, crate::headless::TOKEN_LAPSE_NS), Ok(()));
+}
+
+#[test]
+fn a_token_runs_one_process_headless_once() {
+    let mut wm = wm();
+    // One that was never given, or that a service presents.
+    assert_eq!(wm.run_headless(APP, TOKEN, 0), Err(DisplayError::Denied));
+    wm.issue_headless_token(AGENT, TOKEN, 0).unwrap();
+    assert_eq!(wm.run_headless(SHELL, TOKEN, 0), Err(DisplayError::Denied));
+    // Used up by the service's attempt: given again, it is good once.
+    wm.issue_headless_token(AGENT, TOKEN, 0).unwrap();
+    assert_eq!(wm.run_headless(APP, TOKEN, 1), Ok(()));
+    assert!(wm.runs_headless(12));
+    assert_eq!(wm.run_headless(OTHER, TOKEN, 1), Err(DisplayError::Denied));
+    assert!(!wm.runs_headless(13));
+    // One that lapsed.
+    wm.issue_headless_token(AGENT, TOKEN_TOO, 0).unwrap();
+    assert_eq!(wm.run_headless(OTHER, TOKEN_TOO, crate::headless::TOKEN_LAPSE_NS), Err(DisplayError::Denied));
+    // A process that has a window already runs on the screen.
+    wm.create_window(OTHER, spec(WindowKind::Normal, 100, 100), 2).unwrap();
+    wm.issue_headless_token(AGENT, TOKEN_TOO, 2).unwrap();
+    assert_eq!(wm.run_headless(OTHER, TOKEN_TOO, 3), Err(DisplayError::Invalid));
+    assert!(!wm.runs_headless(13));
+}
+
+#[test]
+fn a_headless_window_is_not_on_the_screen() {
+    let mut wm = wm();
+    let (front, id) = background(&mut wm);
+    // It is told its size, takes no focus and is not drawn.
+    assert!(sent_to(&mut wm, id).contains(&configure(500, 300, WindowState::Normal)));
+    assert_eq!(wm.focused(), Some(front));
+    wm.advance(1_000_000_000);
+    wm.take_damage();
+    draw(&mut wm, OTHER, id, 500, 300);
+    assert!(wm.undamaged());
+    assert!(!shown(&wm).contains(&id));
+    // The shell and the agent see it, for what it is.
+    for client in [SHELL, AGENT] {
+        let w = wm.list_windows(client).into_iter().find(|w| w.id == id).unwrap();
+        assert!(w.headless && !w.focused);
+        assert_eq!((w.process, w.width, w.height), (13, 500, 300));
+    }
+    let w = wm.list_windows(SHELL).into_iter().find(|w| w.id == front).unwrap();
+    assert!(!w.headless && w.process == 12);
+    // Nothing reaches it: the pointer where it would be, Alt+Tab, the focus.
+    let r = wm.window(id).unwrap().client_rect;
+    wm.minimize(SHELL, front, 3).unwrap();
+    wm.advance(2_000_000_000);
+    assert_ne!(wm.window_at(r.x + 10, r.y + 10).map(|(w, _)| w), Some(id));
+    wm.activate(SHELL, front, 3).unwrap();
+    chord(&mut wm, keys::LEFTALT, keys::TAB, 4);
+    assert_eq!(wm.focused(), Some(front));
+    // Nor does it open popups, take the clipboard or keep the screen awake.
+    assert_eq!(wm.create_window(OTHER, spec(WindowKind::Popup, 100, 100), 5), Err(DisplayError::Denied));
+    assert_eq!(wm.clipboard(OTHER), Err(DisplayError::Denied));
+    wm.keep_awake(OTHER, id, true).unwrap();
+    assert!(!wm.kept_awake());
+}
+
+#[test]
+fn a_headless_window_draws_only_what_is_asked_of_it() {
+    use crate::headless::HEARTBEAT_NS;
+    let mut wm = wm();
+    let (_, id) = background(&mut wm);
+    draw(&mut wm, OTHER, id, 500, 300);
+    wm.frames_done(10, 16);
+    assert!(!sent_to(&mut wm, id).iter().any(|e| matches!(e, WindowEvent::FrameDone { .. })));
+    // Nobody watches: its frames are taken once a second, no more.
+    assert_eq!(wm.heartbeat_deadline(), Some(HEARTBEAT_NS));
+    wm.heartbeat(HEARTBEAT_NS - 1);
+    assert!(sent_to(&mut wm, id).is_empty());
+    wm.heartbeat(HEARTBEAT_NS);
+    let beat = WindowEvent::FrameDone { shown: 0, seen_ns: HEARTBEAT_NS, period_ns: HEARTBEAT_NS };
+    assert_eq!(sent_to(&mut wm, id), [beat]);
+    assert_eq!(wm.heartbeat_deadline(), None);
+    wm.present(OTHER, id, 1, Vec::new(), Vec::new(), Vec::new()).unwrap();
+    assert_eq!(wm.heartbeat_deadline(), Some(2 * HEARTBEAT_NS));
+    // Asked to close (the agent is done with it), it may draw its answer.
+    wm.close(SHELL, id, 20).unwrap();
+    let told = sent_to(&mut wm, id);
+    assert!(told.contains(&WindowEvent::CloseRequested {}));
+    assert!(told.iter().any(|e| matches!(e, WindowEvent::FrameDone { shown: 1, .. })));
+    // A headless window goes at once: nothing to see fade.
+    wm.destroy(OTHER, id, 30).unwrap();
+    assert!(wm.window(id).is_none());
+}
+
+#[test]
+fn activating_a_headless_window_brings_its_process_out_of_the_background() {
+    let mut wm = wm();
+    let (front, id) = background(&mut wm);
+    let other = wm.create_window(OTHER, spec(WindowKind::Normal, 200, 200), 3).unwrap();
+    draw(&mut wm, OTHER, id, 500, 300);
+    sent(&mut wm);
+    // The application itself (a file handed to it), as the user would.
+    wm.activate(OTHER, id, 4).unwrap();
+    assert_eq!(wm.focused(), Some(id));
+    for w in [id, other] {
+        let w = wm.window(w).unwrap();
+        assert!(!w.headless && w.anim.is_some());
+    }
+    assert!(!wm.runs_headless(13));
+    assert!(sent_to(&mut wm, front).contains(&WindowEvent::Focus { focused: false }));
+    // Its frame is acknowledged as the window's are, and the windows it
+    // makes now are the user's.
+    wm.frames_done(40, 16);
+    assert!(sent_to(&mut wm, id).contains(&WindowEvent::FrameDone { shown: 0, seen_ns: 40, period_ns: 16 }));
+    let later = wm.create_window(OTHER, spec(WindowKind::Normal, 200, 200), 5).unwrap();
+    assert!(!wm.window(later).unwrap().headless);
+    assert_eq!(wm.focused(), Some(later));
+}
+
+#[test]
+fn the_shell_hands_a_headless_window_to_the_taskbar() {
+    let mut wm = wm();
+    let (front, id) = background(&mut wm);
+    sent(&mut wm);
+    wm.minimize(SHELL, id, 3).unwrap();
+    let w = wm.window(id).unwrap();
+    assert!(!w.headless && w.state == WindowState::Minimized);
+    assert!(!wm.runs_headless(13));
+    // On the taskbar, without the focus; restored, it is as it was.
+    assert_eq!(wm.focused(), Some(front));
+    wm.flush_configures();
+    assert!(sent_to(&mut wm, id).contains(&configure(500, 300, WindowState::Minimized)));
+    wm.activate(SHELL, id, 4).unwrap();
+    assert_eq!(wm.window(id).map(|w| w.state), Some(WindowState::Normal));
+    assert_eq!(wm.focused(), Some(id));
+}
+
+#[test]
+fn a_process_runs_headless_until_its_connections_go() {
+    let mut wm = wm();
+    wm.issue_headless_token(AGENT, TOKEN, 0).unwrap();
+    wm.run_headless(APP, TOKEN, 0).unwrap();
+    wm.disconnect(APP);
+    // Its other connection keeps it so.
+    assert!(wm.runs_headless(12));
+    wm.disconnect(APP_TOO);
+    assert!(!wm.runs_headless(12));
+}
+
+// ---- mirrors ------------------------------------------------------------------------------------
+
+/// Where the shell's agent window places its mirror.
+const PREVIEW: Rect = Rect::new(10, 20, 300, 180);
+
+/// The shell's agent window (a panel), drawn: its id.
+fn agent_window(wm: &mut Wm<()>) -> u32 {
+    let id = wm.create_window(SHELL, spec_at(WindowKind::Panel, Rect::new(900, 300, 340, 420)), 0).unwrap();
+    draw(wm, SHELL, id, 340, 420);
+    id
+}
+
+/// A frame of the shell's window `host` placing `mirrors` at `PREVIEW`.
+fn place_mirror(wm: &mut Wm<()>, host: u32, mirrors: &[u32]) {
+    let placements = mirrors
+        .iter()
+        .map(|&m| dp::Placement {
+            subsurface: m,
+            rect: dp::Rect::new(PREVIEW.x, PREVIEW.y, PREVIEW.w as u32, PREVIEW.h as u32),
+            background: 0x202020,
+        })
+        .collect();
+    wm.present(SHELL, host, 1, vec![dp::Rect::new(0, 0, 1, 1)], placements, Vec::new()).unwrap();
+}
+
+#[test]
+fn only_the_shell_mirrors_windows() {
+    let mut wm = wm();
+    let (front, id) = background(&mut wm);
+    let host = agent_window(&mut wm);
+    for client in [APP, AGENT, IMPOSTOR] {
+        assert_eq!(wm.create_mirror(client, front, id), Err(DisplayError::Denied));
+    }
+    // For a window of its own, of an application's window.
+    assert_eq!(wm.create_mirror(SHELL, front, id), Err(DisplayError::NoSuchWindow));
+    assert_eq!(wm.create_mirror(SHELL, host, host), Err(DisplayError::Invalid));
+    assert_eq!(wm.create_mirror(SHELL, host, 999), Err(DisplayError::NoSuchWindow));
+    let m = wm.create_mirror(SHELL, host, id).unwrap();
+    assert_eq!(wm.subsurface(m).and_then(|s| s.mirror.as_ref()).map(|m| m.source), Some(id));
+    // Its pictures are the window system's: it takes no buffers.
+    assert_eq!(wm.subsurface_layout(SHELL, m, (10, 10), 10, usize::MAX), Err(DisplayError::Invalid));
+    assert_eq!(wm.present_subsurface(SHELL, m, 1, Vec::new()), Err(DisplayError::Invalid));
+}
+
+#[test]
+fn a_mirror_is_drawn_again_as_its_source_changes() {
+    use crate::mirrors::{Due, PERIOD_NS};
+    let mut wm = wm();
+    let (_, id) = background(&mut wm);
+    draw(&mut wm, OTHER, id, 500, 300);
+    let host = agent_window(&mut wm);
+    let m = wm.create_mirror(SHELL, host, id).unwrap();
+    // Not placed: no one sees it.
+    assert!(wm.mirrors_due(10).is_empty() && wm.mirror_deadline().is_none());
+    place_mirror(&mut wm, host, &[m]);
+    let all = Due { id: m, source: Some(id), size: (300, 180), changed: None, background: 0xFF20_2020 };
+    assert_eq!(wm.mirrors_due(10), [all]);
+    wm.take_damage();
+    wm.mirror_made(m, 10, (300, 180));
+    // Its place is composed again, on the screen.
+    let place = PREVIEW.translate(900, 300);
+    assert!(wm.take_damage().iter().any(|r| r.contains_rect(&place)));
+    assert!(wm.mirrors_due(10 + PERIOD_NS).is_empty());
+    // A line the source draws: that, once the period is over.
+    wm.present(OTHER, id, 1, vec![dp::Rect::new(0, 280, 500, 20)], Vec::new(), Vec::new()).unwrap();
+    assert_eq!(wm.mirror_deadline(), Some(10 + PERIOD_NS));
+    assert!(wm.mirrors_due(10 + PERIOD_NS - 1).is_empty());
+    let line = Due { changed: Some(Rect::new(0, 280, 500, 20)), ..all };
+    assert_eq!(wm.mirrors_due(10 + PERIOD_NS), [line]);
+    // Gone, it shows its background.
+    wm.mirror_made(m, 10 + PERIOD_NS, (300, 180));
+    wm.destroy(OTHER, id, 0).unwrap();
+    assert_eq!(wm.mirrors_due(10 + 2 * PERIOD_NS), [Due { source: None, ..all }]);
+}
+
+#[test]
+fn a_headless_window_draws_as_its_mirror_is_seen() {
+    use crate::mirrors::PERIOD_NS;
+    let mut wm = wm();
+    let (_, id) = background(&mut wm);
+    draw(&mut wm, OTHER, id, 500, 300);
+    let host = agent_window(&mut wm);
+    let m = wm.create_mirror(SHELL, host, id).unwrap();
+    place_mirror(&mut wm, host, &[m]);
+    sent(&mut wm);
+    // The screen's frames do not acknowledge it; its picture does.
+    wm.frames_done(5, 16);
+    assert!(!sent_to(&mut wm, id).iter().any(|e| matches!(e, WindowEvent::FrameDone { .. })));
+    wm.mirror_made(m, 10, (300, 180));
+    assert!(sent_to(&mut wm, id).contains(&WindowEvent::FrameDone { shown: 0, seen_ns: 10, period_ns: PERIOD_NS }));
+    // Once its mirror is not seen (the agent's window goes), it waits.
+    wm.present(OTHER, id, 1, Vec::new(), Vec::new(), Vec::new()).unwrap();
+    wm.destroy(SHELL, host, 20).unwrap();
+    assert!(wm.mirrors_due(20 + PERIOD_NS).is_empty());
+    wm.frames_done(30, 16);
+    assert!(!sent_to(&mut wm, id).iter().any(|e| matches!(e, WindowEvent::FrameDone { .. })));
+}

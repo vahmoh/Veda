@@ -4,7 +4,9 @@
 //! Running UIs: [`Host`] drives one window (events, frame pacing, drawing);
 //! [`run`] is the event loop for the common one-window [`App`], which also
 //! serves the voice agent for apps that offer it something (see
-//! [`crate::agent`]).
+//! [`crate::agent`]), and runs in the background when the agent started the
+//! application so ([`crate::window::start_headless`]): the app's code is the
+//! same either way, and only what the screen shows of it differs.
 //!
 //! A frame is drawn whole, and only what it changed of the frame on screen
 //! is presented: a caret's blink, a fading hover or a clock's tick makes the
@@ -29,7 +31,7 @@ use crate::fonts::SharedText;
 use crate::subsurface::Shown;
 use crate::theme::Theme;
 use crate::ui::{Context, Input, Ui, UiState};
-use crate::window::{Display, Window, WindowError, connect};
+use crate::window::{Display, Window, WindowError, connect, start_headless};
 
 /// An application with one main window.
 pub trait App {
@@ -311,6 +313,10 @@ pub fn run<A: App>(spec: WindowSpec, mut app: A) -> i32 {
             return 1;
         }
     };
+    // Started by the agent in the background: the window is headless.
+    if start_headless(&display) {
+        runtime::println!("running in the background for the agent");
+    }
     let mut host = match Host::new(&display, spec) {
         Ok(h) => h,
         Err(e) => {

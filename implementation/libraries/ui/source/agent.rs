@@ -11,6 +11,15 @@
 //! own event loop (games) keep a [`Registration`] and call
 //! [`Registration::serve`] with their [`AgentServer`] between frames.
 //!
+//! **In the background.** An application that is not open when the agent
+//! needs it starts in the background: its window is headless (see
+//! `proto::display`), and the user watches it in the agent's window, a
+//! click away from bringing it on the screen. Nothing in the application
+//! changes for it: it draws, configures and answers as ever. An action that
+//! exists to put something in front of the user (showing a picture,
+//! playing a song) says so ([`Action::foreground`]): the application then
+//! comes to the front for it.
+//!
 //! ```ignore
 //! impl ui::App for Editor {
 //!     fn agent_info(&self) -> Option<AppAgentInfo> {
@@ -41,7 +50,7 @@ use alloc::vec::Vec;
 
 use abi::{RawHandle, signals};
 use proto::agent::{ActionResult, agent, agentapp};
-pub use proto::agent::{ActionSpec, AppAgentInfo, ParamSpec, Risk};
+pub use proto::agent::{ActionSpec, AppAgentInfo, ParamSpec, Presentation, Risk};
 use runtime::object::{Channel, Event};
 use runtime::sync::{Condvar, Mutex};
 use runtime::time::Duration;
@@ -60,13 +69,15 @@ const REGISTER_RETRY: Duration = Duration::from_secs(2);
 pub struct Action(ActionSpec);
 
 impl Action {
-    /// A routine action (see [`Action::risk`]).
+    /// A routine action (see [`Action::risk`]), which may run with the
+    /// application in the background (see [`Action::foreground`]).
     pub fn new(name: &str, description: &str) -> Action {
         Action(ActionSpec {
             name: name.into(),
             description: description.into(),
             params: Vec::new(),
             risk: Risk::Routine,
+            presentation: Presentation::Background,
         })
     }
 
@@ -100,6 +111,18 @@ impl Action {
     /// before [`Risk::Sensitive`] and [`Risk::Destructive`] actions).
     pub fn risk(mut self, risk: Risk) -> Action {
         self.0.risk = risk;
+        self
+    }
+
+    /// The action exists to put something in front of the user: it shows a
+    /// picture, a page or a document to read, plays a song or a video, goes
+    /// full screen, starts a game ([`Presentation::Foreground`]). The
+    /// application comes to the front for it, out of the background if the
+    /// agent started it there. Other actions do their work whether or not
+    /// anyone watches, and may run in the background, as by default (the
+    /// agent shows the application anyway when the user asks to see it).
+    pub fn foreground(mut self) -> Action {
+        self.0.presentation = Presentation::Foreground;
         self
     }
 
@@ -388,5 +411,18 @@ fn register_in_background(shared: &RegistrationSlot, ready: &Event) {
             }
             None => runtime::time::sleep(REGISTER_RETRY),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn actions_run_in_the_background_unless_they_are_for_the_user_to_see() {
+        let edit = Action::new("write", "Writes text").param("text", "string", "The text", true).build();
+        assert_eq!((edit.presentation, edit.risk), (Presentation::Background, Risk::Routine));
+        let show = Action::new("show_picture", "Shows a picture").foreground().risk(Risk::Sensitive).build();
+        assert_eq!((show.presentation, show.risk), (Presentation::Foreground, Risk::Sensitive));
     }
 }

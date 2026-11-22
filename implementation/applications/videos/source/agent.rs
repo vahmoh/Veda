@@ -39,6 +39,7 @@ pub fn info() -> AppAgentInfo {
                 false,
                 &["resume", "start"],
             )
+            .foreground()
             .build(),
             Action::new("pause", "Pauses the video (play resumes it at the same place)").build(),
             Action::new("seek", "Jumps to a position in the video open")
@@ -57,11 +58,12 @@ pub fn info() -> AppAgentInfo {
                 .build(),
             Action::new("full_screen", "Shows the video open on the whole screen, or in its window again")
                 .param("on", "boolean", "true for full screen, false for the window", true)
+                .foreground()
                 .build(),
             Action::new("list_videos", "Lists the videos in the library, or those whose title matches")
                 .param("query", "string", "What to look for (every video if not given)", false)
                 .build(),
-            Action::new("show_library", "Closes the video open and shows the library").build(),
+            Action::new("show_library", "Closes the video open and shows the library").foreground().build(),
         ],
     )
 }

@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! Client-side windows: connection to the compositor, double- or
-//! triple-buffered shared surfaces, frame pacing and event delivery.
+//! triple-buffered shared surfaces, frame pacing and event delivery; and
+//! running headless ([`start_headless`]), when the agent starts the
+//! application in the background.
 
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -10,7 +12,7 @@ use alloc::vec::Vec;
 
 use gfx::{Canvas, Damage, DrawCache, Rect};
 use proto::display::{self as dp, Cursor, WindowEvent, WindowSpec, WindowState, display};
-use runtime::object::{Channel, Vmo};
+use runtime::object::{Channel, Event, Vmo};
 use runtime::vm::Mapping;
 
 /// Errors creating or driving a window.
@@ -30,6 +32,30 @@ pub type Display = Rc<display::Client>;
 pub fn connect() -> Result<Display, WindowError> {
     let ch = proto::connect(display::NAME).map_err(|_| WindowError::NoDisplay)?;
     Ok(Rc::new(display::Client::new(ch)))
+}
+
+/// Runs the process headless if it was started so: the agent started it in
+/// the background, and the launcher handed it the window system's token
+/// (`proto::startup::application::HEADLESS`), which it presents to the
+/// window system (`display::run_headless`). Its windows are then headless:
+/// the screen does not show them, and they draw only while the agent's
+/// window shows what they do, until the user (or the application itself,
+/// activating a window) brings them on the screen. Whether it does; called
+/// once, before the process makes a window. [`crate::run`] calls it;
+/// programs with their own event loop call it before their first window,
+/// or run on the screen as usual.
+pub fn start_headless(display: &Display) -> bool {
+    let Some(token) = runtime::env::take_handle(proto::startup::application::HEADLESS) else { return false };
+    match display.run_headless(Event::from_handle(token)) {
+        Ok(Ok(())) => true,
+        // Shown, rather than lost: the token lapsed, or the window system
+        // started again meanwhile.
+        Ok(Err(e)) => {
+            runtime::println!("the window system did not take the token to run in the background ({e:?}): shown");
+            false
+        }
+        Err(_) => false,
+    }
 }
 
 struct Surface {

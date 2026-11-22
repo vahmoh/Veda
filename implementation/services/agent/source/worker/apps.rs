@@ -11,17 +11,27 @@
 //! as dropping a link makes that instance register again and take over,
 //! and two instances would take turns for ever. The agent works with the
 //! newest.
+//!
+//! **In the background.** An application that is not open when the agent
+//! needs it starts in the background (`launcher::launch_headless`, with the
+//! window system's token), its windows headless, unless the action is for
+//! the user to see or the call asks to show it (`agent::background`):
+//! then it starts on the screen, or comes to the front from where it is.
+//! Looking at what an application offers (`app_actions`) starts it in the
+//! background too. `open_app` brings one in the background to the front.
 
 use abi::RawHandle;
+use agent::background;
 use agent::policy;
 use agent::tools::{self, names};
 use ipc::IpcError;
-use proto::agent::{AppAgentInfo, agentapp};
+use proto::agent::{AppAgentInfo, Presentation, agentapp};
 use proto::init::AppInfo;
 use runtime::time::{DateTime, Duration};
 use serde_json::{Value, json};
 
-use super::{Ctx, Outcome, Pending, launcher, show};
+use super::windows::app_windows;
+use super::{Ctx, Outcome, Pending, launcher, show, window_system};
 
 /// How long an application may take to answer.
 pub const APP_TIMEOUT_NS: u64 = 3_000_000_000;
@@ -99,10 +109,13 @@ impl Ctx {
             .cloned()
     }
 
-    /// The live link to an application, starting it if needed.
-    fn ensure_running(&mut self, app: &AppInfo) -> Result<(), String> {
+    /// The live link to an application, starting it if needed: on the
+    /// screen for an action that is for the user to see (`presentation`),
+    /// in the background otherwise.
+    fn ensure_running(&mut self, app: &AppInfo, presentation: Presentation) -> Result<(), String> {
         self.take_links();
-        if self.link(&app.id).is_some() {
+        if let Some(koid) = self.link(&app.id).map(|l| l.koid) {
+            self.background.used(koid, runtime::time::now_ns());
             return Ok(());
         }
         self.apps.remove(&app.id);
@@ -110,10 +123,9 @@ impl Ctx {
         // restarted) registers again on its own: wait for it rather than
         // starting a second copy.
         if self.find_window(&app.id).is_none() {
-            let launcher = launcher().ok_or("the launcher is not available")?;
-            match launcher.launch_app(app.id.clone(), Vec::new()) {
-                Ok(Ok(_)) => {}
-                _ => return Err(format!("{} could not be started", app.name)),
+            match presentation {
+                Presentation::Background => self.start_in_background(app)?,
+                Presentation::Foreground => self.start_on_screen(app)?,
             }
             self.note_use(&app.id);
         }
@@ -128,6 +140,57 @@ impl Ctx {
         Err(format!("{} started but does not take requests from the agent", app.name))
     }
 
+    /// Starts application `app` on the screen, as the user would.
+    fn start_on_screen(&mut self, app: &AppInfo) -> Result<(), String> {
+        let launcher = launcher().ok_or("the launcher is not available")?;
+        match launcher.launch_app(app.id.clone(), Vec::new()) {
+            Ok(Ok(_)) => Ok(()),
+            _ => Err(format!("{} could not be started", app.name)),
+        }
+    }
+
+    /// Starts application `app` in the background: with the window system's
+    /// token, which makes its windows headless once it presents it. Without
+    /// one (the window system does not answer, or gives no more for now),
+    /// it starts on the screen, as it would have before.
+    fn start_in_background(&mut self, app: &AppInfo) -> Result<(), String> {
+        let token = window_system().and_then(|d| d.headless_token().ok()).and_then(|t| t.ok());
+        let Some(token) = token else {
+            println!("no token to start {} in the background: it starts on the screen", app.id);
+            return self.start_on_screen(app);
+        };
+        let launcher = launcher().ok_or("the launcher is not available")?;
+        match launcher.launch_headless(app.id.clone(), Vec::new(), token) {
+            Ok(Ok(koid)) => {
+                println!("{} starts in the background (process {koid})", app.id);
+                self.background.started(koid, &app.id, runtime::time::now_ns());
+                Ok(())
+            }
+            Ok(Err(e)) => Err(format!("{} could not be started: {e}", app.name)),
+            // A launcher that starts nothing in the background: on the
+            // screen, then.
+            Err(_) => self.start_on_screen(app),
+        }
+    }
+
+    /// Brings application `app` to the front, out of the background if it
+    /// is there: its window (the newest link's, if it has one) is raised and
+    /// focused, as the user would. It is the user's from then on.
+    fn bring_to_front(&mut self, app: &AppInfo) -> Result<(), String> {
+        let koid = self.link(&app.id).map(|l| l.koid);
+        let windows = app_windows().ok_or("the window system did not answer")?;
+        let w = match koid {
+            Some(koid) => windows.iter().rev().find(|w| w.process == koid),
+            None => windows.iter().rev().find(|w| w.app_id == app.id),
+        };
+        let Some(w) = w else { return Ok(()) };
+        self.background.forget(w.process);
+        if w.focused && !w.headless {
+            return Ok(());
+        }
+        self.window_action(w.id, "focus")
+    }
+
     /// Counts application `app` being opened now (for the agent's memory of
     /// the user's habits).
     pub(super) fn note_use(&self, app: &str) {
@@ -137,20 +200,24 @@ impl Ctx {
         s.save_memory();
     }
 
-    /// `list_apps`: the installed applications, whether they run, and their
-    /// actions.
+    /// `list_apps`: the installed applications, whether they run (and
+    /// where), and their actions.
     pub(super) fn list_apps(&mut self) -> Value {
         let infos = self.shared.lock().apps.clone();
         let apps: Vec<Value> = self
             .installed()
             .iter()
             .map(|a| {
+                let link = self.link(&a.id);
                 let mut v = json!({
                     "id": a.id.as_str(),
                     "name": a.name.as_str(),
                     "about": a.description.as_str(),
-                    "running": self.link(&a.id).is_some(),
+                    "running": link.is_some(),
                 });
+                if link.is_some_and(|l| self.background.holds(l.koid)) {
+                    v["in_background"] = json!(true);
+                }
                 if let Some(info) = infos.get(&a.id) {
                     v["actions"] = json!(info.actions.iter().map(|x| Value::from(x.name.as_str())).collect::<Vec<_>>());
                 }
@@ -166,15 +233,16 @@ impl Ctx {
     }
 
     /// `open_app`: starts an application (with a file), or brings it to the
-    /// front.
+    /// front, out of the background if it is there.
     pub(super) fn open_app(&mut self, args: &Value) -> Result<Value, String> {
         let app = self.app_arg(args)?;
         let file = args["file"].as_str().filter(|f| !f.trim().is_empty()).map(agent::files::resolve).transpose()?;
         // An open application without a file to open comes to the front.
         if file.is_none()
-            && let Some(id) = self.find_window(&app.id)
+            && let Some(w) = self.find_window(&app.id)
         {
-            self.window_action(id, "focus")?;
+            self.window_action(w.id, "focus")?;
+            self.background.forget(w.process);
             return Ok(json!({ "brought_to_front": app.name.as_str() }));
         }
         let launcher = launcher().ok_or("the launcher is not available")?;
@@ -188,10 +256,11 @@ impl Ctx {
         }
     }
 
-    /// `app_actions`: what an application offers, asked of it again.
+    /// `app_actions`: what an application offers, asked of it again
+    /// (started in the background if it is not open).
     pub(super) fn app_actions(&mut self, args: &Value) -> Result<Value, String> {
         let app = self.app_arg(args)?;
-        self.ensure_running(&app)?;
+        self.ensure_running(&app, Presentation::Background)?;
         let link = self.link(&app.id).ok_or("the application went away")?;
         let info = describe(&link.client).map_err(|_| format!("{} is not answering", app.name))?;
         let described = tools::describe_actions(&info);
@@ -200,7 +269,9 @@ impl Ctx {
     }
 
     /// `use_app`: runs an action of an application, or asks the user first
-    /// if its risk says so.
+    /// if its risk says so; in front if it is for the user to see or the
+    /// call asks to show the application, wherever the application is
+    /// otherwise (the background, if it was not open).
     pub(super) fn use_app(&mut self, args: &Value, approved: bool) -> Outcome {
         let r = (|| -> Result<Outcome, String> {
             let app = self.app_arg(args)?;
@@ -213,7 +284,10 @@ impl Ctx {
                     .unwrap_or_else(|| json!({})),
                 _ => json!({}),
             };
-            self.ensure_running(&app)?;
+            let show = flag(&args["show"]);
+            let known =
+                self.shared.lock().apps.get(&app.id).and_then(|i| i.actions.iter().find(|a| a.name == action).cloned());
+            self.ensure_running(&app, background::presentation(known.as_ref(), show))?;
             let info = self.shared.lock().apps.get(&app.id).cloned();
             let spec = info.as_ref().and_then(|i| i.actions.iter().find(|a| a.name == action)).cloned();
             let Some(spec) = spec else {
@@ -232,10 +306,18 @@ impl Ctx {
                     key,
                 }));
             }
+            // For the user to see: in front, as the user would have it.
+            if background::presentation(Some(&spec), show) == Presentation::Foreground
+                && let Err(e) = self.bring_to_front(&app)
+            {
+                println!("{} could not be brought to the front: {e}", app.id);
+            }
             let link = self.link(&app.id).ok_or("the application went away")?;
+            let koid = link.koid;
             link.client.set_timeout(INVOKE_TIMEOUT_NS);
             let result = link.client.invoke(action.clone(), call_args.to_string());
             link.client.set_timeout(APP_TIMEOUT_NS);
+            self.background.used(koid, runtime::time::now_ns());
             let result = result.map_err(|_| format!("{} did not answer", app.name))?;
             Ok(Outcome::Result(if result.ok {
                 tools::ok(serde_json::from_str::<Value>(&result.result).unwrap_or(Value::String(result.result)))
@@ -246,11 +328,22 @@ impl Ctx {
         r.unwrap_or_else(|e| Outcome::Result(tools::error(&e)))
     }
 
-    /// `read_app`: what an open application shows.
+    /// `read_app`: what an open application shows (in the background too).
     pub(super) fn read_app(&mut self, args: &Value) -> Result<Value, String> {
         let app = self.app_arg(args)?;
         let link = self.link(&app.id).ok_or_else(|| format!("{} is not open", app.name))?;
+        let koid = link.koid;
         let state = link.client.state().map_err(|_| format!("{} did not answer", app.name))?;
+        self.background.used(koid, runtime::time::now_ns());
         Ok(serde_json::from_str::<Value>(&state).unwrap_or(Value::String(state)))
+    }
+}
+
+/// A boolean argument as language models send it (`true`, or `"true"`).
+fn flag(v: &Value) -> bool {
+    match v {
+        Value::Bool(b) => *b,
+        Value::String(s) => matches!(s.trim(), "true" | "yes"),
+        _ => false,
     }
 }

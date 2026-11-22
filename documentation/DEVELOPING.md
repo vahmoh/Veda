@@ -422,9 +422,11 @@ libraries ([Rust on Veda](RUST.md)).
    ```
 
 5. Make it agent-compatible with `App::agent_info` (a summary, and the
-   actions with their risk), `App::agent_state` (what the window shows, as
-   JSON) and `App::agent_invoke` (runs an action through the keyboard's and
-   mouse's code); `ui::run` registers it with the agent. See
+   actions with their risk, `.foreground()` on those that are for the user
+   to see), `App::agent_state` (what the window shows, as JSON) and
+   `App::agent_invoke` (runs an action through the keyboard's and mouse's
+   code); `ui::run` registers it with the agent, and runs it in the
+   background when the agent starts it so. See
    [The agent](AGENT.md#making-an-application-agent-compatible).
 
 ### The `ui` toolkit
@@ -456,6 +458,15 @@ libraries ([Rust on Veda](RUST.md)).
 * **The window.** `ui.set_title`, `ui.window_state()`,
   `ui.set_window_state` (maximise, minimise, full screen), `ui.activate()`
   (to the front), `ui.close_window()`.
+* **In the background.** When the agent starts an application for work
+  the user need not watch, `ui::run` runs it headless
+  (`ui::window::start_headless`): the same code, configured and drawing as
+  ever, but its window is not on the screen, and its frames are
+  acknowledged a few times a second while the agent's window previews it,
+  once a second at most otherwise. Nothing in the
+  application needs to know; `App::close_requested` decides, as for the
+  user, whether it may close when the agent is done with it, so one that
+  would lose work asks there, where the user finds it on the taskbar.
 * **Long-running work** must not block `update`: give it to a
   `std::thread` (which sets its priority with
   `runtime::thread::set_priority`) through a `std::sync::mpsc` channel, and

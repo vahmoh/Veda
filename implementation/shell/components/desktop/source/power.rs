@@ -56,6 +56,11 @@ impl PowerOff {
         if self.card.is_some() { abi::DEADLINE_INFINITE } else { self.card_at }
     }
 
+    /// Whether the applications have had their time to close by `now`.
+    pub fn waited(&self, now: u64) -> bool {
+        now >= self.card_at
+    }
+
     /// The card's window, once it shows.
     pub fn host(&self) -> Option<&Host> {
         self.card.as_ref().map(|(h, _)| h)

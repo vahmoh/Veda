@@ -57,9 +57,11 @@ pub fn info() -> AppAgentInfo {
                     "Show only processes whose name contains this (an empty text shows all)",
                     false,
                 )
+                .foreground()
                 .build(),
             Action::new("show_performance", "Shows the Performance page with the CPU or memory graph")
                 .choice("graph", "Which graph: cpu (the default) or memory", false, &["cpu", "memory"])
+                .foreground()
                 .build(),
             Action::new(
                 "read_performance",

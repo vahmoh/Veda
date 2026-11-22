@@ -42,10 +42,44 @@
 //! presented last is on the screen, and not while it cannot be seen (not
 //! placed, or its window minimised).
 //!
+//! **Headless windows.** An application the voice agent works in for the
+//! user, which the user need not see (a command it runs, a document it
+//! edits), runs in the background: its process runs *headless*, and its
+//! windows are headless. A headless window is a window like any other to
+//! its client (it is configured, it presents its frames, its subsurfaces
+//! go with it), but the screen does not show it: it is not drawn, takes
+//! neither the focus nor the pointer nor the keyboard, opens no popups,
+//! keeps nothing awake, has no part in the clipboard, and is neither on the
+//! taskbar nor among the windows Alt+Tab goes through. Its frames are
+//! acknowledged while a mirror of it is seen (below), a few times a second,
+//! and otherwise once a second at most: an application in the background
+//! draws little for nobody, but what it does as it draws (coming to the
+//! front as another instance hands it a file) still happens. Only the
+//! agent starts a process headless: it asks the window
+//! system for a token (`headless_token`), which the launcher hands the
+//! application as it starts (`launcher::launch_headless`), and which the
+//! application presents before it makes a window (`run_headless`). Every
+//! headless window is therefore the agent's work, which the shell shows in
+//! the agent's window. A headless window comes on the screen, with the
+//! others of its process, when it is activated (`activate_window`: the
+//! user, the shell, the agent through the shell, or the application itself
+//! as another instance hands it a file), or goes to the taskbar without
+//! the focus (`minimize_window`, the shell's): its process is an ordinary
+//! one from then on, the user's.
+//!
+//! **Mirrors.** The shell may show a live picture of a window in one of its
+//! own (`create_mirror`): the agent's window shows what the applications
+//! in the background do. A mirror is placed by its window's frames as a
+//! subsurface is, and shows its source's client area as its frames show it
+//! (its subsurfaces too), scaled to fit and centred, a few times a second
+//! at most. The shell never reads the pixels: the window system draws
+//! them.
+//!
 //! Who a client is decides what it may do: the desktop, panels and
-//! notifications, managing other windows and hearing the shell's keys are
-//! the shell's (the system service `shell`), listing the windows the
-//! shell's and the agent's, the clipboard the focused window's process's.
+//! notifications, managing other windows, mirrors and hearing the shell's
+//! keys are the shell's (the system service `shell`), listing the windows
+//! the shell's and the agent's, headless tokens the agent's, the clipboard
+//! the focused window's process's.
 //!
 //! **The lock.** While the screen is locked, the window system draws only
 //! the lock screen's windows (the system service `lock`'s), and only they
@@ -71,7 +105,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 use ipc::{enumeration, message, protocol, union};
-use runtime::object::{Channel, Vmo};
+use runtime::object::{Channel, Event, Vmo};
 
 message! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -176,7 +210,8 @@ pub const OVERLAYS_MAX: usize = 32;
 pub const DAMAGE_MAX: usize = 64;
 
 message! {
-    /// Where a frame of a window shows one of its subsurfaces.
+    /// Where a frame of a window shows one of its subsurfaces (or one of
+    /// its mirrors, see `display::create_mirror`).
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct Placement {
         pub subsurface: u32,
@@ -249,6 +284,16 @@ message! {
         pub state: WindowState,
         pub focused: bool,
         pub kind: WindowKind,
+        /// The window is headless (see the module's documentation): its
+        /// application works in the background for the agent, and the
+        /// screen does not show it.
+        pub headless: bool,
+        /// Its client's process.
+        pub process: u64,
+        /// Its client area's size (pixels): the shape of what a mirror of
+        /// it shows.
+        pub width: u32,
+        pub height: u32,
     }
 }
 
@@ -355,7 +400,9 @@ protocol! {
         /// Creates a window; returns its id and its event channel. `Denied`
         /// for the shell's kinds asked by another client, and for an
         /// application's popup while none of its windows has the focus;
-        /// `NoMemory` past a process's 64 windows.
+        /// `NoMemory` past a process's 64 windows. A process that runs
+        /// headless (`run_headless`) makes headless windows, which take no
+        /// focus as they come.
         1 => fn create_window(spec: WindowSpec) -> Result<(u32, Channel), DisplayError>;
         /// Attaches `count` (at most 3) buffers of `width` x `height`
         /// pixels (at most the screen's), laid out back to back in
@@ -392,12 +439,17 @@ protocol! {
         /// origin.
         12 => fn set_position(id: u32, x: i32, y: i32) -> Result<(), DisplayError>;
         /// (Shell and agent) the top-level windows, bottom to top: the
-        /// topmost 100 at most. Other clients get none.
+        /// topmost 100 at most, headless ones among them (said so). Other
+        /// clients get none.
         20 => fn list_windows() -> Vec<WindowInfo>;
-        /// Raises, restores and focuses a window. The shell may activate
-        /// any window, other clients only their own.
+        /// Raises, restores and focuses a window; a headless one comes on
+        /// the screen, with the other windows of its process, which runs
+        /// headless no more. The shell may activate any window, other
+        /// clients only their own.
         21 => fn activate_window(id: u32) -> Result<(), DisplayError>;
-        /// (Shell) minimises a window.
+        /// (Shell) minimises a window; a headless one goes to the taskbar
+        /// so, with the other windows of its process, which runs headless
+        /// no more, without taking the focus.
         22 => fn minimize_window(id: u32) -> Result<(), DisplayError>;
         /// (Shell) closes a window as if its close button was pressed (its
         /// client's connection, if it did not answer the last request).
@@ -440,6 +492,21 @@ protocol! {
         /// input for the idle lock. It does nothing while the screen is
         /// locked.
         31 => fn user_active() -> Result<(), DisplayError>;
+        /// The agent only (`Denied` for others): a token for an application
+        /// it starts in the background, which the launcher hands the
+        /// application (`launcher::launch_headless`); the process that
+        /// presents it (`run_headless`) runs headless (see the module's
+        /// documentation). A token is good for one process, and lapses
+        /// after a minute unused; `NoMemory` past a few unused at once.
+        32 => fn headless_token() -> Result<Event, DisplayError>;
+        /// The caller's process runs headless from now on: its windows are
+        /// headless until one of them is activated or minimised (see the
+        /// module's documentation). `token` is one of the agent's
+        /// (`headless_token`), as the launcher handed it; the process
+        /// presents it before it makes any window (`Invalid` once it has
+        /// one). `Denied` for a token that is not one, was used or has
+        /// lapsed: the process's windows are then ordinary ones.
+        33 => fn run_headless(token: Event) -> Result<(), DisplayError>;
         /// Makes a subsurface for window `window` (see the module's
         /// documentation), a window of the caller's process, whichever of
         /// its connections made it (`NoSuchWindow` for another's): this
@@ -471,8 +538,21 @@ protocol! {
         /// (within a frame). A [`SubsurfaceEvent::FrameDone`] says when the
         /// buffer presented is on the screen.
         43 => fn present_subsurface(subsurface: u32, buffer: u32, damage: Vec<Rect>) -> Result<Option<u32>, DisplayError>;
-        /// Destroys `subsurface`: the window shows its frames' backgrounds
-        /// where it was placed, until they place it no more.
+        /// Destroys `subsurface` (or a mirror): the window shows its frames'
+        /// backgrounds where it was placed, until they place it no more.
         44 => fn destroy_subsurface(subsurface: u32) -> Result<(), DisplayError>;
+        /// The shell only (`Denied` for others): a mirror of window `source`
+        /// (a normal or borderless window, headless or not) for the shell's
+        /// window `window`, which places it in its frames as a subsurface
+        /// (`present`; it is destroyed as one is, `destroy_subsurface`).
+        /// Where it is placed, it shows `source`'s client area as its frames
+        /// show it, its subsurfaces too, scaled to fit within the placement
+        /// and centred, the placement's background around it; the
+        /// background alone once `source` is gone. It is drawn again as
+        /// `source` changes, a few times a second at most, and `source`'s
+        /// frames are acknowledged as it is, if `source` is headless: what
+        /// the application draws costs no more than what is seen of it. It
+        /// counts towards the shell's subsurfaces (`NoMemory` past them).
+        45 => fn create_mirror(window: u32, source: u32) -> Result<u32, DisplayError>;
     }
 }

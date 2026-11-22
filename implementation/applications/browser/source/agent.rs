@@ -51,9 +51,11 @@ pub fn info() -> AppAgentInfo {
                 .build(),
             Action::new("scroll", "Scrolls the page")
                 .choice("direction", "Which way", true, &["up", "down", "top", "bottom"])
+                .foreground()
                 .build(),
             Action::new("zoom", "Zooms the page")
                 .param("percent", "integer", "From 30 to 300 (100 is its size)", true)
+                .foreground()
                 .build(),
             Action::new("bookmark", "Bookmarks the shown page, or removes its bookmark").build(),
             Action::new("clear_history", "Forgets every page visited").risk(Risk::Destructive).build(),

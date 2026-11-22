@@ -34,6 +34,14 @@ use crate::startup::Startup;
 /// that do: the lock service, the agent).
 const LOCK_WATCHERS_MAX: usize = 8;
 
+/// A mirror's picture, as the compositor made it (see
+/// `compositor::mirrors`): its place's pixels, opaque, and which picture it
+/// is (each has a serial of its own, for the GPU's copy of it).
+pub(crate) struct Picture {
+    pub(crate) bitmap: Bitmap,
+    pub(crate) serial: u64,
+}
+
 /// The window system (see the module's comment).
 pub(crate) struct Compositor {
     pub(crate) wm: Wm<Mapping>,
@@ -52,6 +60,9 @@ pub(crate) struct Compositor {
     /// Thumbnails of the switcher's windows, for the switcher they were
     /// taken for (its serial).
     pub(crate) thumbs: Option<(u64, Vec<Option<Bitmap>>)>,
+    /// Mirrors' pictures, by mirror, and the serial of the last made.
+    pub(crate) mirrors: BTreeMap<u32, Picture>,
+    pub(crate) next_picture: u64,
     pub(crate) last_frame: u64,
     /// The startup sequence, while it runs (see [`Startup`]).
     pub(crate) startup: Option<Startup>,
@@ -125,8 +136,10 @@ impl Compositor {
         }
         for id in self.wm.take_destroyed_subsurfaces() {
             self.subsurface_events.remove(&id);
+            self.mirrors.remove(&id);
             if let Some(g) = &mut self.gpu {
                 g.forget(Slot::Subsurface(id));
+                g.forget(Slot::Mirror(id));
             }
         }
         let gone = self.wm.take_gone_buffers();
@@ -216,7 +229,7 @@ impl Compositor {
             .map(|id| {
                 let w = wm.window(*id)?;
                 let p = Pixels::shown(&w.surface)?;
-                let layers = crate::render::layers(wm, w);
+                let layers = crate::render::layers(wm, w, None);
                 let overlays = &w.placements.overlays;
                 pixels::thumbnail(p.width(), p.height(), |x, y| decor::composite_pixel(&p, &layers, overlays, x, y))
             })

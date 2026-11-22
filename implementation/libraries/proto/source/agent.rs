@@ -21,12 +21,17 @@
 //! Approvals are enforced by the agent service, not by the language model:
 //! an action with a risk above [`Risk::Routine`] does not run until the
 //! user allows it in the shell's interface.
+//!
+//! An action also says whether it is for the user to see
+//! ([`Presentation`]): the agent starts an application that is not open
+//! in the background for one that is not, and brings it to the front for
+//! one that is.
 
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use ipc::{enumeration, message, protocol, union};
+use ipc::{Decode, DecodeError, Decoder, Encode, Encoder, enumeration, message, protocol, union};
 use runtime::object::{Channel, Vmo};
 
 enumeration! {
@@ -62,28 +67,111 @@ message! {
     }
 }
 
-message! {
-    /// Something an application can do for the agent.
-    #[derive(Debug, Clone, PartialEq)]
-    pub struct ActionSpec {
-        /// A short identifier (`"open_file"`).
-        pub name: String,
-        /// What it does, for the language model.
-        pub description: String,
-        pub params: Vec<ParamSpec>,
-        pub risk: Risk,
+enumeration! {
+    /// Whether an action is for the user to see, which decides whether the
+    /// application comes to the front for it or may work in the
+    /// background.
+    ///
+    /// An application that is not open when the agent needs it starts in
+    /// the background: its windows are headless (see `proto::display`),
+    /// and the user can watch it in the agent's window. An application
+    /// open on the screen does its work there, as it always does.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Presentation {
+        /// The action does its work whether or not anyone watches (it
+        /// writes, edits, converts, computes, searches, runs a command,
+        /// changes a setting, finds its way to what the application then
+        /// describes): it may run in the background. The agent still shows
+        /// the application when the user asks to see it.
+        Background = 1,
+        /// The action exists to put something in front of the user (it
+        /// shows a picture or a page, plays a song or a video, goes full
+        /// screen, starts a game): the application comes to the front for
+        /// it, out of the background if it was there.
+        Foreground = 2,
     }
 }
 
-message! {
-    /// What an application offers the agent.
-    #[derive(Debug, Clone, PartialEq)]
-    pub struct AppAgentInfo {
-        /// What the app is for, in a sentence.
-        pub summary: String,
-        pub actions: Vec<ActionSpec>,
-        /// The app can describe what it shows ([`agentapp::Client::state`]).
-        pub has_state: bool,
+/// Something an application can do for the agent.
+///
+/// It travels as it did before actions said where they run: its
+/// [`Presentation`] follows the actions of the [`AppAgentInfo`] it is part of
+/// (see there), so that applications and agents of either age understand
+/// each other.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActionSpec {
+    /// A short identifier (`"open_file"`).
+    pub name: String,
+    /// What it does, for the language model.
+    pub description: String,
+    pub params: Vec<ParamSpec>,
+    pub risk: Risk,
+    /// Whether it is for the user to see.
+    pub presentation: Presentation,
+}
+
+impl Encode for ActionSpec {
+    fn encode(self, e: &mut Encoder) {
+        self.name.encode(e);
+        self.description.encode(e);
+        self.params.encode(e);
+        self.risk.encode(e);
+    }
+}
+
+impl Decode for ActionSpec {
+    /// Its presentation is [`AppAgentInfo`]'s to give: until then, the
+    /// background.
+    fn decode(d: &mut Decoder) -> Result<ActionSpec, DecodeError> {
+        Ok(ActionSpec {
+            name: String::decode(d)?,
+            description: String::decode(d)?,
+            params: Vec::<ParamSpec>::decode(d)?,
+            risk: Risk::decode(d)?,
+            presentation: Presentation::Background,
+        })
+    }
+}
+
+/// What an application offers the agent.
+///
+/// It is the whole of `agentapp::describe`'s answer, so it can grow at its
+/// end: after the fields it had first come its actions' presentations, one
+/// each, in order. An application that does not send them (built before
+/// actions said where they run) has its actions run in the background, and
+/// an agent that does not read them reads the rest as before.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AppAgentInfo {
+    /// What the app is for, in a sentence.
+    pub summary: String,
+    pub actions: Vec<ActionSpec>,
+    /// The app can describe what it shows ([`agentapp::Client::state`]).
+    pub has_state: bool,
+}
+
+impl Encode for AppAgentInfo {
+    fn encode(self, e: &mut Encoder) {
+        let presentations: Vec<Presentation> = self.actions.iter().map(|a| a.presentation).collect();
+        self.summary.encode(e);
+        self.actions.encode(e);
+        self.has_state.encode(e);
+        presentations.encode(e);
+    }
+}
+
+impl Decode for AppAgentInfo {
+    fn decode(d: &mut Decoder) -> Result<AppAgentInfo, DecodeError> {
+        let summary = String::decode(d)?;
+        let mut actions = Vec::<ActionSpec>::decode(d)?;
+        let has_state = bool::decode(d)?;
+        // An older application's answer ends here.
+        if d.remaining() > 0 {
+            let presentations = Vec::<Presentation>::decode(d)?;
+            for (a, p) in actions.iter_mut().zip(presentations) {
+                a.presentation = p;
+            }
+        }
+        Ok(AppAgentInfo { summary, actions, has_state })
     }
 }
 
@@ -366,5 +454,94 @@ protocol! {
         /// Actions the user always allows.
         29 => fn permissions() -> Result<Vec<Permission>, AgentError>;
         30 => fn revoke(key: String) -> Result<(), AgentError>;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    use ipc::{Decode, Decoder, Encode, Encoder};
+
+    use super::*;
+
+    fn roundtrip<T: Encode + Decode>(v: T) -> T {
+        let mut e = Encoder::new();
+        v.encode(&mut e);
+        let mut d = Decoder::new(&e.bytes, Vec::new());
+        let out = T::decode(&mut d).unwrap();
+        d.finish().unwrap();
+        out
+    }
+
+    #[test]
+    fn an_action_says_whether_it_is_for_the_user_to_see() {
+        let action = |name: &str, presentation| ActionSpec {
+            name: name.into(),
+            description: "Shows a picture".into(),
+            params: vec![ParamSpec {
+                name: "path".into(),
+                kind: "string".into(),
+                description: "The picture".into(),
+                required: true,
+                choices: vec![],
+            }],
+            risk: Risk::Routine,
+            presentation,
+        };
+        let info = AppAgentInfo {
+            summary: "Photos.".into(),
+            actions: vec![action("show_picture", Presentation::Foreground), action("rotate", Presentation::Background)],
+            has_state: true,
+        };
+        assert_eq!(roundtrip(info.clone()), info);
+        // Values that are neither are refused, as any unknown tag.
+        let mut e = Encoder::new();
+        3u32.encode(&mut e);
+        assert!(Presentation::decode(&mut Decoder::new(&e.bytes, Vec::new())).is_err());
+    }
+
+    ipc::message! {
+        /// An action as applications and agents knew it before actions
+        /// said where they run.
+        #[derive(Debug, Clone, PartialEq)]
+        struct OldAction { name: String, description: String, params: Vec<ParamSpec>, risk: Risk }
+    }
+
+    ipc::message! {
+        #[derive(Debug, Clone, PartialEq)]
+        struct OldInfo { summary: String, actions: Vec<OldAction>, has_state: bool }
+    }
+
+    #[test]
+    fn applications_and_agents_of_either_age_understand_each_other() {
+        let old = OldInfo {
+            summary: "Notes.".into(),
+            actions: vec![OldAction {
+                name: "add_line".into(),
+                description: "Adds a line".into(),
+                params: vec![],
+                risk: Risk::Sensitive,
+            }],
+            has_state: true,
+        };
+        // An older application's description: its actions run in the
+        // background.
+        let mut e = Encoder::new();
+        old.clone().encode(&mut e);
+        let mut d = Decoder::new(&e.bytes, Vec::new());
+        let info = AppAgentInfo::decode(&mut d).unwrap();
+        d.finish().unwrap();
+        assert_eq!(info.actions[0].name, "add_line");
+        assert_eq!((info.actions[0].risk, info.actions[0].presentation), (Risk::Sensitive, Presentation::Background));
+        // A newer one, read by an older agent: as it was, what follows left.
+        let mut new = info.clone();
+        new.actions[0].presentation = Presentation::Foreground;
+        let mut e = Encoder::new();
+        new.encode(&mut e);
+        let mut d = Decoder::new(&e.bytes, Vec::new());
+        assert_eq!(OldInfo::decode(&mut d).unwrap(), old);
+        assert!(d.remaining() > 0);
     }
 }

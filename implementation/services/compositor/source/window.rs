@@ -118,6 +118,10 @@ pub struct Window<M> {
     pub parent: Option<u32>,
     /// A popup that lost the focus: hidden until its client destroys it.
     pub dismissed: bool,
+    /// A window of a process that runs headless (see `crate::headless`):
+    /// the screen does not show it, and it takes neither the focus nor
+    /// input, until it comes on the screen.
+    pub headless: bool,
     /// Its client's buffers.
     pub surface: Surface<M>,
     /// Where its frame shown places its subsurfaces, and what of its buffer
@@ -131,6 +135,9 @@ pub struct Window<M> {
     pub(crate) told: Option<(i32, i32, WindowState)>,
     /// When the user last asked its client to close it.
     pub(crate) close_asked: Option<u64>,
+    /// When a frame of it was last acknowledged as it is headless (by a
+    /// mirror, or the heartbeat: see `crate::headless`).
+    pub(crate) heard: u64,
 }
 
 impl<M> Window<M> {
@@ -155,12 +162,14 @@ impl<M> Window<M> {
             auto_placed: false,
             parent: None,
             dismissed: false,
+            headless: false,
             surface: Surface::default(),
             placements: Placements::default(),
             outbox: Outbox::default(),
             unminimized: WindowState::Normal,
             told: None,
             close_asked: None,
+            heard: 0,
         }
     }
 
@@ -209,10 +218,10 @@ impl<M> Window<M> {
         Rect::new(t.right() - BUTTON_WIDTH * i, t.y, BUTTON_WIDTH, TITLE_HEIGHT)
     }
 
-    /// Whether it is drawn: not minimised (or still animating there), and
-    /// not a popup the compositor dismissed.
+    /// Whether it is drawn: not headless, not minimised (or still animating
+    /// there), and not a popup the compositor dismissed.
     pub fn visible(&self) -> bool {
-        !self.dismissed && (self.state != WindowState::Minimized || self.anim.is_some())
+        !self.headless && !self.dismissed && (self.state != WindowState::Minimized || self.anim.is_some())
     }
 
     /// Whether the pointer and the keyboard reach it: drawn, and neither
@@ -315,6 +324,9 @@ mod tests {
         assert!(w.visible() && w.interactive());
         w.dismissed = true;
         assert!(!w.visible() && !w.interactive());
+        let mut w = window(WindowKind::Normal);
+        w.headless = true;
+        assert!(!w.visible() && !w.interactive() && w.opaque_rect().is_empty());
         let mut w = window(WindowKind::Normal);
         w.state = WindowState::Minimized;
         w.anim = Some(Anim { kind: AnimKind::Minimize, start: 0, duration: 10 });

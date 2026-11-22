@@ -237,11 +237,14 @@ impl Agent {
         self.seen_config = gc;
         self.seen_apps = ga;
         self.session = Some(s);
+        // The applications in the background are kept while it goes on.
+        self.worker.conversation(true);
     }
 
     /// Ends the conversation (or the attempt to start one); `error` is
     /// shown for a moment before the agent rests.
     pub(crate) fn end_conversation(&mut self, error: Option<&str>) {
+        self.worker.conversation(false);
         if let Some(mut s) = self.session.take() {
             s.close();
             println!("conversation ended after {} s", (runtime::time::now_ns() - s.started_ns) / 1_000_000_000);

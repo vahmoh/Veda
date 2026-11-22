@@ -16,17 +16,22 @@
 //!   A line of small text says what is going on only when that helps. When
 //!   the agent needs consent for an action, the request appears at the
 //!   bottom of the window (or, when the window is closed, as a
-//!   notification): [`crate::approval`].
+//!   notification): [`crate::approval`]. While it works in applications in
+//!   the background, the ring makes room for them below it, live previews
+//!   the user can bring to the front: [`crate::background`].
 //! * [`draw_orb`]: the agent's tray item, a small ring that does the same.
 
 use gfx::{Align, Canvas, Color, Rect};
 use proto::agent::{AGENT_EVENT, AgentEvent, AgentState, AgentStatus, ApprovalRequest, Live, agent};
+use proto::display::WindowInfo;
 use runtime::object::Channel;
 use runtime::vm::Mapping;
 use shell_common::presence::{self, RING_WIDTH};
+use ui::window::Display;
 use ui::{Font, Icon, Ui, status};
 
 use crate::approval::{self, Choice, Look};
+use crate::background::{self, Section};
 use crate::{Action, Model, chrome, connect_running, taskbar};
 
 /// The window's size.
@@ -42,6 +47,9 @@ const DISSOLVE_NS: u64 = 700_000_000;
 /// as it becomes the ring.
 const SPIN: f32 = 2.1;
 const SPIN_EXTRA: f32 = 9.0;
+/// Where the section of the applications in the background starts, under
+/// the ring once it has made room.
+const SECTION_TOP: i32 = 178;
 
 /// Where the window appears: above the tray, at the right.
 pub fn placement(screen: Rect) -> Rect {
@@ -257,15 +265,52 @@ pub fn draw_orb(ui: &mut Ui, r: Rect, a: &AgentModel, now: u64) {
     layer.draw(&mut ui.canvas);
 }
 
+/// Fills `area` with `color` but for `holes`, which lie side by side, none
+/// above another: where the agent's window shows previews, which its buffer
+/// leaves to the window system (drawn over, they would be blended over
+/// them).
+fn fill_around(c: &mut Canvas, area: Rect, holes: &[Rect], color: Color) {
+    let Some(band) = holes.iter().copied().reduce(|a, b| a.union(&b)) else {
+        c.fill_rect(area, color);
+        return;
+    };
+    c.fill_rect(Rect::new(area.x, area.y, area.w, band.y - area.y), color);
+    c.fill_rect(Rect::new(area.x, band.bottom(), area.w, area.bottom() - band.bottom()), color);
+    let mut sorted = holes.to_vec();
+    sorted.sort_by_key(|r| r.x);
+    let mut x = area.x;
+    for hole in sorted {
+        c.fill_rect(Rect::new(x, band.y, hole.x - x, band.h), color);
+        // Above and below a hole not as high as the row.
+        c.fill_rect(Rect::new(hole.x, band.y, hole.w, hole.y - band.y), color);
+        c.fill_rect(Rect::new(hole.x, hole.bottom(), hole.w, band.bottom() - hole.bottom()), color);
+        x = hole.right();
+    }
+    c.fill_rect(Rect::new(x, band.y, area.right() - x, band.h), color);
+}
+
+/// `a` to `b`, `t` of the way.
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
 /// The agent's window.
 pub struct AgentWindow {
     /// "Always allow" as ticked on the approval being shown.
     choice: Choice,
+    /// The applications in the background, and their previews.
+    background: Section,
 }
 
 impl AgentWindow {
     pub fn new() -> AgentWindow {
-        AgentWindow { choice: Choice::default() }
+        AgentWindow { choice: Choice::default(), background: Section::default() }
+    }
+
+    /// Keeps the previews of the applications in the background (see
+    /// [`Section::sync`]) for the window `window`.
+    pub fn sync(&mut self, display: &Display, window: u32, background: &[WindowInfo], previews: bool) {
+        self.background.sync(display, window, background, previews);
     }
 
     pub fn update(&mut self, ui: &mut Ui, m: &mut Model) {
@@ -275,14 +320,30 @@ impl AgentWindow {
         // not the wallpaper behind the window.
         let bar = Rect::new(0, m.screen.h - taskbar::HEIGHT, m.screen.w, taskbar::HEIGHT);
         let bg = chrome::mica_color(&m.wallpaper.blurred, bar, TINT);
-        ui.canvas.fill_rect(ui.rect(), bg);
+        let now = ui.now();
+        let approval = m.agent.approvals.first().cloned();
+        // What works in the background shows below the ring, which makes
+        // room for it, unless the user is asked something.
+        let background = m.settled_background(now);
+        if let Some(at) = m.background_settles(now) {
+            ui.repaint_at(at);
+        }
+        let working = approval.is_none() && !background.is_empty();
+        let room = ui.animate(ui.id("working"), if working { 1.0 } else { 0.0 }, 6.0);
+        let settled = working && room >= 1.0;
+        // As high as what it shows, in the middle of the room it has.
+        let height = background::height(w - 32, &background, m.previews);
+        let section = Rect::new(16, SECTION_TOP + (background::MAX_HEIGHT - height) / 2, w - 32, height);
+        let holes = if settled { self.background.holes(m, &background, section) } else { Vec::new() };
+        let all = ui.rect();
+        fill_around(&mut ui.canvas, all, &holes, bg);
         if ui.input.key(proto::input::keys::ESC) {
             ui.close_window();
         }
-        let now = ui.now();
-        let approval = m.agent.approvals.first().cloned();
-        let cy = if approval.is_some() { 118 } else { 168 };
-        let base = if approval.is_some() { 50.0 } else { 64.0 };
+        let (cy, base) = match approval {
+            Some(_) => (118, 50.0),
+            None => (lerp(168.0, 92.0, room) as i32, lerp(64.0, 40.0, room)),
+        };
 
         // The ring: tap to talk, tap again to stop.
         let ring =
@@ -299,13 +360,15 @@ impl AgentWindow {
         // One quiet line under it.
         let caption = m.agent.caption();
         if !caption.is_empty() {
-            let y = cy + base as i32 + 26;
-            if ui.measure(&caption, Font::Regular, 13.0) <= (w - 56) as f32 {
-                ui.label(Rect::new(28, y, w - 56, 20), &caption, Font::Regular, 13.0, th.text_dim, Align::Center);
+            let y = cy + base as i32 + if working { 18 } else { 26 };
+            if working || ui.measure(&caption, Font::Regular, 13.0) <= (w - 56) as f32 {
+                let font = ui.ctx.font(Font::Regular);
+                let line = ui.ctx.text.ellipsize(font, 13.0, &caption, (w - 56) as f32);
+                ui.label(Rect::new(28, y, w - 56, 20), &line, Font::Regular, 13.0, th.text_dim, Align::Center);
             } else {
                 ui.paragraph(Rect::new(28, y, w - 56, 60), &caption, 13.0, th.text_dim);
             }
-            if matches!(m.agent.state(), Some(AgentState::Off | AgentState::Error)) {
+            if !working && matches!(m.agent.state(), Some(AgentState::Off | AgentState::Error)) {
                 let link = Rect::new(w / 2 - 70, y + 44, 140, 30);
                 if ui.button(link, "Open Settings") {
                     m.push(Action::Launch("settings".into(), vec!["agent".into()]));
@@ -322,6 +385,9 @@ impl AgentWindow {
             m.push(Action::AgentMute(!muted));
         }
 
+        if settled {
+            self.background.draw(ui, m, &background, section, bg);
+        }
         if let Some(req) = approval {
             approval::card(ui, m, &req, Rect::new(14, h - 196, w - 28, 146), &mut self.choice, Look::Window);
         }

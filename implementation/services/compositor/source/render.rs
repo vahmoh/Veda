@@ -4,14 +4,17 @@
 //! Composition: damaged regions are redrawn bottom to top, by the GPU
 //! straight into the picture the display shows next (`gpu`) where it can,
 //! or by the processor into the back buffer, which is then copied to the
-//! screen (`screen`).
+//! screen (`screen`). The pictures of the mirrors due are made first
+//! ([`Compositor::make_mirrors`]), by the processor either way.
 
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use compositor::Wm;
+use compositor::mirrors::{self, Due};
 use compositor::window::AnimKind;
 use gfx::{Canvas, Damage, Rect};
 use proto::display::WindowEvent;
@@ -20,9 +23,9 @@ use runtime::vm::Mapping;
 
 use crate::decor::{self, Layer, LayerTexture, Look, Window};
 use crate::gpu::{Gpu, Slot};
-use crate::pixels::Pixels;
+use crate::pixels::{self, Content, Pixels};
 use crate::startup::{Moved, Progress};
-use crate::state::Compositor;
+use crate::state::{Compositor, Picture};
 
 /// How long the GPU may take to draw a frame before it counts as stopped.
 const GPU_TIMEOUT_NS: u64 = 2_000_000_000;
@@ -58,15 +61,26 @@ fn look(wm: &Wm<Mapping>, w: &Window, now: u64) -> Look {
 }
 
 /// Window `w`'s subsurfaces, where its frame places them, for the
-/// processor.
-pub(crate) fn layers<'a>(wm: &'a Wm<Mapping>, w: &Window) -> Vec<Layer<'a>> {
+/// processor: their buffers, or their pictures for its mirrors (`pictures`;
+/// none: the mirrors show their backgrounds).
+pub(crate) fn layers<'a>(
+    wm: &'a Wm<Mapping>,
+    w: &Window,
+    pictures: Option<&'a BTreeMap<u32, Picture>>,
+) -> Vec<Layer<'a>> {
     w.placements
         .placed
         .iter()
-        .map(|p| Layer {
-            rect: p.rect,
-            background: p.background,
-            pixels: wm.placed_subsurface(w.id, p.subsurface).and_then(|s| s.shown()).and_then(|b| Pixels::of(b, 0)),
+        .map(|p| {
+            let s = wm.placed_subsurface(w.id, p.subsurface);
+            let pixels = match s {
+                Some(s) if s.mirror.is_some() => {
+                    pictures.and_then(|all| all.get(&s.id)).map(|pic| Content::Picture(&pic.bitmap))
+                }
+                Some(s) => s.shown().and_then(|b| Pixels::of(b, 0)).map(Content::Client),
+                None => None,
+            };
+            Layer { rect: p.rect, background: p.background, pixels }
         })
         .collect()
 }
@@ -87,6 +101,7 @@ impl Compositor {
             || self.screen.needs_frame()
             || self.gpu_ready.is_some()
             || self.wm.configures_due()
+            || self.wm.mirror_deadline().is_some_and(|t| t <= runtime::time::now_ns())
     }
 
     /// Whether a frame is to be composed at `now`.
@@ -110,6 +125,9 @@ impl Compositor {
         if self.gpu.is_some() && !self.screen.flipping() {
             self.drop_gpu("the display no longer flips");
         }
+        // Mirrors' pictures are made as the frame is: what they show is
+        // their sources' frames now.
+        self.make_mirrors(real);
         if self.gpu.is_some() {
             self.composite_gpu(now, real);
         } else {
@@ -151,6 +169,49 @@ impl Compositor {
         }
     }
 
+    // ---- mirrors -------------------------------------------------------------
+
+    /// Makes the pictures of the mirrors due at `now` (see
+    /// `compositor::mirrors`): what changed of each, the frame drawing them.
+    pub(crate) fn make_mirrors(&mut self, now: u64) {
+        for due in self.wm.mirrors_due(now) {
+            self.make_mirror(&due);
+            self.wm.mirror_made(due.id, now, due.size);
+        }
+    }
+
+    /// Makes `due`'s picture: of its place's size (all of it again if the one
+    /// kept has another, or there was none), from its source as its frame
+    /// shows it. Without the memory for it, the mirror shows its background.
+    fn make_mirror(&mut self, due: &Due) {
+        let Compositor { wm, mirrors: pictures, next_picture, .. } = self;
+        let (pw, ph) = due.size;
+        let kept = pictures.get(&due.id).is_some_and(|p| (p.bitmap.width, p.bitmap.height) == (pw, ph));
+        if !kept {
+            pictures.remove(&due.id);
+            let Some(bitmap) = pixels::try_bitmap(pw, ph) else { return };
+            pictures.insert(due.id, Picture { bitmap, serial: 0 });
+        }
+        let Some(picture) = pictures.get_mut(&due.id) else { return };
+        *next_picture += 1;
+        picture.serial = *next_picture;
+        let changed = if kept { due.changed } else { None };
+        let source = due.source.and_then(|id| wm.window(id));
+        let Some((source, src)) = source.and_then(|w| Some((w, Pixels::shown(&w.surface)?))) else {
+            picture.bitmap.pixels.fill(due.background | 0xFF00_0000);
+            return;
+        };
+        let size = (src.width(), src.height());
+        let at = mirrors::fit(size, due.size);
+        // A source's own mirrors (a mirror of a mirror) show their
+        // backgrounds.
+        let layers = layers(wm, source, None);
+        let (opaque, background, out) = (source.opaque(), due.background, &mut picture.bitmap.pixels);
+        decor::with_client_rows(source, &src, &layers, |row| {
+            mirrors::scale(out, due.size, at, size, changed, background, opaque, row)
+        });
+    }
+
     // ---- by the processor ----------------------------------------------------
 
     fn composite_cpu(&mut self, now: u64, real: u64) {
@@ -159,7 +220,7 @@ impl Compositor {
         self.screen.begin_frame(self.startup.as_ref().map(|s| s.layer()));
         // During the startup sequence the screen shows it instead.
         let shown = self.startup.is_none();
-        let Compositor { wm, screen: out, decor, thumbs, cursor, cursor_rect, .. } = self;
+        let Compositor { wm, screen: out, decor, thumbs, cursor, cursor_rect, mirrors: pictures, .. } = self;
         let order = wm.paint_order();
         let preview = wm.snap_preview();
         for r in rects {
@@ -190,7 +251,7 @@ impl Compositor {
                 if !wm.shown(win) || !win.paint_bounds().intersects(&r) {
                     continue;
                 }
-                decor.draw_window(&mut c, win, look(wm, win, now), &layers(wm, win));
+                decor.draw_window(&mut c, win, look(wm, win, now), &layers(wm, win, Some(pictures)));
             }
             if let Some(s) = wm.switcher()
                 && s.bounds().intersects(&r)
@@ -317,7 +378,7 @@ impl Compositor {
     fn draw_scene(&mut self, g: &mut Gpu, clip: Rect, now: u64) -> Vec<u32> {
         let mut sampled = Vec::new();
         let screen = self.screen_rect();
-        let Compositor { wm, decor, thumbs, cursor, cursor_rect, .. } = self;
+        let Compositor { wm, decor, thumbs, cursor, cursor_rect, mirrors: pictures, .. } = self;
         let order: Vec<u32> = wm.paint_order().to_vec();
         let covering = wm.covering(clip);
         if covering.is_none() {
@@ -347,6 +408,17 @@ impl Compositor {
             // (where the GPU cannot) as a texture of theirs has them.
             let mut layers = Vec::with_capacity(placed.len());
             for p in placed {
+                // A mirror's picture, as a texture of its own, made again
+                // with each picture.
+                if wm.placed_subsurface(id, p.subsurface).is_some_and(|s| s.mirror.is_some()) {
+                    let slot = Slot::Mirror(p.subsurface);
+                    let content = pictures.get(&p.subsurface).map(|pic| match g.cached(slot, pic.serial) {
+                        Some(t) => t,
+                        None => g.upload(slot, pic.serial, &pic.bitmap),
+                    });
+                    layers.push(LayerTexture { rect: p.rect, background: p.background, content });
+                    continue;
+                }
                 let content = wm.subsurface_mut(p.subsurface).filter(|s| s.window == id).and_then(|s| {
                     let changed = s.upload.take();
                     let all = core::mem::replace(&mut s.upload_all, false);

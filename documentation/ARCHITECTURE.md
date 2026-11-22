@@ -388,7 +388,11 @@ each is:
 - **The launcher** in `init` starts programs of the system image and
   installed applications, whose threads run at `NORMAL` at most
   ([The kernel](#the-kernel)), lists the running ones and ends them with
-  their jobs. Applications may end applications; only system services, Task
+  their jobs. For the agent alone it starts an application in the
+  background (`launch_headless`), handing it the window system's token
+  among its startup handles (`proto::startup::application::HEADLESS`),
+  which makes its windows headless once it presents it
+  ([The window system](#the-window-system)). Applications may end applications; only system services, Task
   Manager, the Terminal's `kill -f` and programs the kernel command line
   asked for may end the system's processes. Only system services shut the
   machine down or restart it, and hear of crashes and of the applications
@@ -686,6 +690,36 @@ tested on the host.
   passed (`SubsurfaceEvent::Released`). A page's frames thus reach the
   screen without the browser copying them or drawing its window, and on a
   PC without anything copying them ([The web browser](BROWSER.md#in-place)).
+- **Headless windows** (`compositor::headless`). The applications the
+  agent works in for the user without the user watching run headless: the
+  agent asks the window system for a token (an event, known by its kernel
+  object's id, which no process can forge; one use, lapsing after a
+  minute), the launcher hands it the application it starts, and the
+  application presents it before it makes a window (`ui::run` does). Its
+  process's windows are then headless: configured and presenting frames as
+  any, but not drawn, and reached by neither the focus, the pointer, the
+  keyboard nor the clipboard; they open no popups, keep nothing awake and
+  are on neither the taskbar nor the switcher, and their frames are
+  acknowledged as a mirror of them is drawn (below), and otherwise once a
+  second at most, so that what an application does as it draws still
+  happens. Activating one
+  (the user, the agent through the shell, or the application itself)
+  brings the process's windows on the screen, and minimising one (the
+  shell's) puts them on the taskbar: it is the user's from then on. Since
+  only the agent has tokens, every headless window is the agent's work,
+  which its window shows.
+- **Mirrors** (`compositor::mirrors`). The shell may show a live picture of
+  a window in one of its own: a mirror, a subsurface whose pictures the
+  window system makes from its source's frames as they are shown (its
+  subsurfaces too), scaled down to fit where the shell's frames place it,
+  by a box filter that keeps text legible, centred over the placement's
+  background. A picture is made again where its source changed, at most
+  twenty times a second, and only while it is seen; a headless source's
+  frames are acknowledged as its pictures are made, so an application in
+  the background draws a few frames a second while its preview is seen,
+  and one a second at most otherwise. The shell never reads the pixels it shows so, as the
+  processor makes the pictures, which both the processor and the GPU
+  compose.
 - **Composition** is damage driven, at most once per display frame. Where
   a display flips and the GPU can draw into its pictures, the GPU composes
   every frame with OpenGL ES straight into the next picture (`gpu.rs`):
@@ -715,8 +749,9 @@ tested on the host.
   to close unanswered for 5 s is shown as not responding, and asking again
   closes its connection.
 - **Who may do what**, by identity: the desktop, panels, notifications,
-  managing other windows and the start menu's and agent's keys are the
-  shell's; listing the windows is the shell's and the agent's; the
+  managing other windows, mirrors and the start menu's and agent's keys
+  are the shell's; listing the windows is the shell's and the agent's,
+  headless tokens the agent's; the
   clipboard is the focused window's process's (the shell may set it too);
   lock screens, unlocking and the idle timeout are the lock service's,
   locking is the shell's, the agent's and the lock service's, and saying
@@ -813,6 +848,13 @@ or remove some).
 - **Notifications** also report crashes (`launcher::watch`) and carry the
   firewall's questions, whose buttons take clicks only a second after they
   appear.
+- **Applications in the background** (headless windows) are left off the
+  taskbar, whose agent ring has a running mark under it meanwhile; the
+  agent's window previews them (`background`), as mirrors, and a click on
+  one brings it to the front. Opening such an application (the start menu,
+  the taskbar) brings it to the front rather than starting it again.
+  Restart and Shut down ask them to close too, and bring those still there
+  to the front with the card, where what they ask shows.
 - **Restart and Shut down** ask every application window to close, as its
   close button would, and power off once none is left. **Lock**, in the
   start menu beside Settings and the power button, asks the compositor to
@@ -1139,6 +1181,13 @@ the actions every `ui` application offers over the `agentapp` protocol
 - **Consent, by identity.** Actions that need consent wait for an approval
   that only the shell may give; only Settings may change the agent's
   settings.
+- **In the background.** An application the agent needs that is not open
+  starts headless, unless the action is for the user to see
+  (`proto::agent::Presentation`) or the call asks to show it; one that is
+  comes to the front for it. Once no conversation has needed it for three
+  minutes, the agent asks it to close, or hands it to the user on the
+  taskbar if it would lose work (`agent::background`). Every headless
+  window being the agent's, it finds them again when it starts again.
 - **The lock.** While the screen is locked, the agent neither listens for
   its name nor holds a conversation ([The lock screen](#the-lock-screen)).
   While it is unlocked, the agent tells the window system that the user is

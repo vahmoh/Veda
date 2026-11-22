@@ -113,6 +113,63 @@ impl<'a> Pixels<'a> {
     }
 }
 
+/// What a layer of a window shows: one of its client's buffers, or a
+/// picture the compositor made (a mirror's, see `compositor::mirrors`).
+pub(crate) enum Content<'a> {
+    Client(Pixels<'a>),
+    Picture(&'a Bitmap),
+}
+
+impl Content<'_> {
+    /// Its width (pixels).
+    pub(crate) fn width(&self) -> i32 {
+        match self {
+            Content::Client(p) => p.width(),
+            Content::Picture(b) => b.width,
+        }
+    }
+
+    /// Its height (pixels).
+    pub(crate) fn height(&self) -> i32 {
+        match self {
+            Content::Client(p) => p.height(),
+            Content::Picture(b) => b.height,
+        }
+    }
+
+    /// Copies the `out.len()` pixels of row `y` from `x` on into `out`;
+    /// `false`, copying nothing, unless all of them are its own.
+    pub(crate) fn copy_row(&self, x: i32, y: i32, out: &mut [u32]) -> bool {
+        match self {
+            Content::Client(p) => p.copy_row(x, y, out),
+            Content::Picture(b) => {
+                let n = out.len() as i64;
+                let (x, y) = (x as i64, y as i64);
+                if x < 0 || y < 0 || x + n > b.width as i64 || y >= b.height as i64 {
+                    return false;
+                }
+                let at = (y * b.width as i64 + x) as usize;
+                match b.pixels.get(at..at + out.len()) {
+                    Some(row) => {
+                        out.copy_from_slice(row);
+                        true
+                    }
+                    None => false,
+                }
+            }
+        }
+    }
+
+    /// Pixel (`x`, `y`), or nothing (0) outside it.
+    pub(crate) fn get(&self, x: i32, y: i32) -> u32 {
+        if let Content::Client(p) = self {
+            return p.get(x, y);
+        }
+        let mut px = [0];
+        if self.copy_row(x, y, &mut px) { px[0] } else { 0 }
+    }
+}
+
 /// A small copy of a window's picture, `sw` x `sh`, whose pixel (`x`, `y`)
 /// is `get(x, y)` (each pixel the mean of 3 x 3 samples), for the switcher;
 /// `None` if there is not the memory for it.

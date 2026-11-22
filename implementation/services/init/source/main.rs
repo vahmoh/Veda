@@ -497,8 +497,8 @@ impl Init {
         let who = who.clone();
         // Starting an application is answered apart: an installed
         // package's once its program is read.
-        if ipc::Header::parse(&msg.bytes).is_ok_and(|h| h.ordinal == apps::LAUNCH_APP) {
-            return self.launch_app_call(key, msg);
+        if ipc::Header::parse(&msg.bytes).is_ok_and(|h| matches!(h.ordinal, apps::LAUNCH_APP | apps::LAUNCH_HEADLESS)) {
+            return self.launch_app_call(key, &who, msg);
         }
         struct Launch<'a> {
             init: &'a mut Init,
@@ -512,6 +512,16 @@ impl Init {
 
             /// Not reached: `Init::launch_app_call` answers these.
             fn launch_app(&mut self, _id: String, _args: Vec<String>) -> Result<u64, LaunchError> {
+                Err(LaunchError::Failed)
+            }
+
+            /// Not reached: `Init::launch_app_call` answers these too.
+            fn launch_headless(
+                &mut self,
+                _id: String,
+                _args: Vec<String>,
+                _token: runtime::object::Event,
+            ) -> Result<u64, LaunchError> {
                 Err(LaunchError::Failed)
             }
 

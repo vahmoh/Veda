@@ -14,7 +14,7 @@ use agent::config::Config;
 use agent::memory::Memory;
 use agent::policy::{self, Permissions};
 use agent::{notice, tools};
-use proto::agent::{ActionSpec, AppAgentInfo, ParamSpec, Risk};
+use proto::agent::{ActionSpec, AppAgentInfo, ParamSpec, Presentation, Risk};
 use serde_json::{Value, json};
 
 use runtime::object::Event;
@@ -88,7 +88,16 @@ fn info_to_json(info: &AppAgentInfo) -> Value {
                     })
                 })
                 .collect();
-            json!({ "name": a.name.as_str(), "description": a.description.as_str(), "risk": risk_name(a.risk), "params": params })
+            let mut v = json!({
+                "name": a.name.as_str(),
+                "description": a.description.as_str(),
+                "risk": risk_name(a.risk),
+                "params": params,
+            });
+            if a.presentation == Presentation::Foreground {
+                v["foreground"] = json!(true);
+            }
+            v
         })
         .collect();
     json!({ "summary": info.summary.as_str(), "has_state": info.has_state, "actions": actions })
@@ -103,6 +112,13 @@ fn info_from_json(v: &Value) -> Option<AppAgentInfo> {
                 name: a["name"].as_str()?.to_string(),
                 description: a["description"].as_str().unwrap_or("").to_string(),
                 risk: risk_from(a["risk"].as_str().unwrap_or("")),
+                // Kept before actions said where they run: in the background,
+                // until the application describes itself again.
+                presentation: if a["foreground"].as_bool() == Some(true) {
+                    Presentation::Foreground
+                } else {
+                    Presentation::Background
+                },
                 params: a["params"]
                     .as_array()
                     .map(|ps| {

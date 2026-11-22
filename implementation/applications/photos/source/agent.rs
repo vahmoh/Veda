@@ -38,13 +38,18 @@ pub fn info() -> AppAgentInfo {
                      of a picture anywhere",
                     true,
                 )
+                .foreground()
                 .build(),
             Action::new("go", "Moves to another picture of the folder: the viewer shows it, the library selects it")
                 .choice("to", "Which picture", true, &["next", "previous", "first", "last"])
+                .foreground()
                 .build(),
-            Action::new("show_library", "Goes back to the library of the folder's pictures, listed again").build(),
+            Action::new("show_library", "Goes back to the library of the folder's pictures, listed again")
+                .foreground()
+                .build(),
             Action::new("open_folder", "Shows the pictures of a folder in the library")
                 .param("path", "string", "The folder, such as ~/Pictures or ~/Documents", true)
+                .foreground()
                 .build(),
             Action::new("zoom", "Zooms the picture in the viewer")
                 .choice(
@@ -54,15 +59,18 @@ pub fn info() -> AppAgentInfo {
                     &["fit", "actual_size", "in", "out"],
                 )
                 .param("percent", "number", "An exact zoom instead, in percent (from the fitted size to 1600)", false)
+                .foreground()
                 .build(),
             Action::new(
                 "rotate",
                 "Turns the picture in the viewer a quarter turn (only on the screen: the file is not changed)",
             )
             .choice("direction", "Which way (clockwise by default)", false, &["clockwise", "anticlockwise"])
+            .foreground()
             .build(),
             Action::new("full_screen", "Shows the viewer on the whole screen, or back in its window")
                 .param("on", "boolean", "true for full screen, false for the window", true)
+                .foreground()
                 .build(),
             Action::new(
                 "slideshow",
@@ -71,12 +79,14 @@ pub fn info() -> AppAgentInfo {
             )
             .param("on", "boolean", "true to start, false to stop", true)
             .param("seconds", "number", "How long each picture stays, 2 to 60 (5 by default)", false)
+            .foreground()
             .build(),
             Action::new(
                 "details",
                 "Shows or hides the details panel beside the picture (its size in pixels, type, file size and folder)",
             )
             .param("show", "boolean", "true to show it, false to hide it", true)
+            .foreground()
             .build(),
             Action::new("set_as_wallpaper", "Makes a picture the desktop wallpaper")
                 .param("picture", "string", "Its name or path (the picture shown if not given)", false)

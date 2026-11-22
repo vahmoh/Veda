@@ -21,6 +21,13 @@
 //! starts once its program is read whole (its `launcher::launch_app` is
 //! answered then), as one of the system image does: with its id for its
 //! identity, the same priority and the same memory class.
+//!
+//! **In the background, for the agent.** `launcher::launch_headless` starts
+//! an application as `launch_app` does, with the window system's token
+//! among its startup handles (`proto::startup::application::HEADLESS`),
+//! which makes its windows headless once it presents it. The agent alone
+//! asks: the token is the window system's to give, and only to the agent,
+//! but the launcher holds to who asks too.
 
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -35,14 +42,19 @@ use init::manifests::{
 use ipc::{Decode, Decoder, Encode};
 use proto::fs::{DirPage, FsError, Place, vfs};
 use proto::init::{AppInfo, ClientIdentity, LaunchError, TaskEvent};
-use runtime::object::{Channel, Vmo};
+use runtime::object::{Channel, Event, Handle, Vmo};
 use runtime::println;
 
 use crate::{Image, Init, Origin};
 
 /// `launcher::launch_app`'s method number: `init` answers it itself, as an
-/// installed package's application starts once its program is read.
+/// installed package's application starts once its program is read; and
+/// `launcher::launch_headless`'s, likewise.
 pub const LAUNCH_APP: u32 = 2;
+pub const LAUNCH_HEADLESS: u32 = 9;
+
+/// The system service that starts applications in the background.
+const AGENT: &str = "agent";
 
 /// The VFS's method numbers (`proto::fs::vfs`) of the requests `init` sends
 /// it, whose answers it takes as they come.
@@ -73,12 +85,14 @@ enum Want {
 /// An installed package's application to start once its program is read,
 /// for a launcher's call.
 struct Start {
-    /// The launcher connection, and the call's transaction.
+    /// The launcher connection, and the call: its method and transaction.
     conn: u64,
-    txid: u32,
+    call: (u32, u32),
     id: String,
     path: String,
     args: Vec<String>,
+    /// Handles it starts with beyond its registry (the headless token).
+    extra: Vec<(u32, Handle)>,
 }
 
 /// A reading of the installed packages' applications, under way.
@@ -187,7 +201,7 @@ impl Init {
         self.installed.reading = None;
         for want in core::mem::take(&mut self.installed.waiting).into_values() {
             if let Want::Program(start) = want {
-                self.answer_launch(start.conn, start.txid, Err(LaunchError::Failed));
+                self.answer_launch(start.conn, start.call, Err(LaunchError::Failed));
             }
         }
     }
@@ -344,36 +358,54 @@ impl Init {
         Ok(())
     }
 
-    /// Answers a launcher's call on connection `conn` to start an
-    /// application (`launcher::launch_app`): at once, or once the program
-    /// of an installed package's application is read.
-    pub fn launch_app_call(&mut self, conn: u64, mut msg: runtime::Message) {
+    /// Answers a launcher's call on connection `conn` from `who` to start
+    /// an application (`launcher::launch_app`, or `launch_headless` with
+    /// the window system's token): at once, or once the program of an
+    /// installed package's application is read.
+    pub fn launch_app_call(&mut self, conn: u64, who: &ClientIdentity, mut msg: runtime::Message) {
         let Ok((header, mut d)) = ipc::open(&mut msg) else { return };
-        let call = (|| -> Result<(String, Vec<String>), ipc::DecodeError> {
+        let headless = header.ordinal == LAUNCH_HEADLESS;
+        let call = (|| -> Result<(String, Vec<String>, Option<Event>), ipc::DecodeError> {
             let id = String::decode(&mut d)?;
             let args = Vec::<String>::decode(&mut d)?;
+            let token = if headless { Some(Event::decode(&mut d)?) } else { None };
             d.finish()?;
-            Ok((id, args))
+            Ok((id, args, token))
         })();
-        let Ok((id, args)) = call else {
+        let Ok((id, args, token)) = call else {
             if let Some(c) = self.conns.get(&conn) {
                 let _ = ipc::refuse(&c.channel, header, ipc::Refusal::Malformed);
             }
             return;
         };
-        if let Some(result) = self.launch_app(conn, header.txid, id, args) {
-            self.answer_launch(conn, header.txid, result);
+        let call = (header.ordinal, header.txid);
+        if headless && !(who.service && who.name == AGENT) {
+            println!("{} may not start applications in the background", who.name);
+            return self.answer_launch(conn, call, Err(LaunchError::Denied));
+        }
+        let extra: Vec<(u32, Handle)> =
+            token.into_iter().map(|t| (proto::startup::application::HEADLESS, t.0)).collect();
+        if let Some(result) = self.launch_app(conn, call, id, args, extra) {
+            self.answer_launch(conn, call, result);
         }
     }
 
-    /// Starts application `id` for the launcher's call `txid` on connection
-    /// `conn`: at once, or once its program is read (`None`: the call is
-    /// answered then).
-    fn launch_app(&mut self, conn: u64, txid: u32, id: String, args: Vec<String>) -> Option<Result<u64, LaunchError>> {
+    /// Starts application `id` with `extra` handles, for the launcher's
+    /// call `call` (its method and transaction) on connection `conn`: at
+    /// once, or once its program is read (`None`: the call is answered
+    /// then).
+    fn launch_app(
+        &mut self,
+        conn: u64,
+        call: (u32, u32),
+        id: String,
+        args: Vec<String>,
+        extra: Vec<(u32, Handle)>,
+    ) -> Option<Result<u64, LaunchError>> {
         let Some(app) = self.apps.iter().find(|a| a.id == id) else { return Some(Err(LaunchError::NotFound)) };
         let exe = app.exe.clone();
         let Some(Program::Packages(path)) = program(&exe) else {
-            return Some(self.spawn(&id, &exe, &args, Vec::new(), Origin::Launched));
+            return Some(self.spawn(&id, &exe, &args, extra, Origin::Launched));
         };
         let starting = self.installed.waiting.values().filter(|w| matches!(w, Want::Program(_))).count();
         if starting >= MAX_STARTING {
@@ -383,7 +415,7 @@ impl Init {
         if !self.connect_vfs() {
             return Some(Err(LaunchError::Failed));
         }
-        let start = Start { conn, txid, id, path: path.to_string(), args };
+        let start = Start { conn, call, id, path: path.to_string(), args, extra };
         match self.send(READ_FILE, path.to_string(), Want::Program(start)) {
             Ok(()) => None,
             Err(_) => Some(Err(LaunchError::Failed)),
@@ -396,7 +428,7 @@ impl Init {
         let result = match file {
             Ok((vmo, len)) => {
                 let image = Image::Read(&vmo, len as usize);
-                self.spawn_image(&start.id, &start.path, &start.args, Vec::new(), Origin::Launched, image)
+                self.spawn_image(&start.id, &start.path, &start.args, start.extra, Origin::Launched, image)
             }
             Err(FsError::NotFound) => Err(LaunchError::NotFound),
             Err(e) => {
@@ -404,14 +436,14 @@ impl Init {
                 Err(LaunchError::Failed)
             }
         };
-        self.answer_launch(start.conn, start.txid, result);
+        self.answer_launch(start.conn, start.call, result);
     }
 
-    /// Answers the launcher's call `txid` on connection `conn`, if it is
-    /// still open, to start an application.
-    fn answer_launch(&self, conn: u64, txid: u32, result: Result<u64, LaunchError>) {
+    /// Answers the launcher's call `call` (its method and transaction) on
+    /// connection `conn`, if it is still open, to start an application.
+    fn answer_launch(&self, conn: u64, (ordinal, txid): (u32, u32), result: Result<u64, LaunchError>) {
         let Some(c) = self.conns.get(&conn) else { return };
-        let mut e = ipc::Encoder::with_header(LAUNCH_APP, txid, ipc::FLAG_RESPONSE);
+        let mut e = ipc::Encoder::with_header(ordinal, txid, ipc::FLAG_RESPONSE);
         result.encode(&mut e);
         let _ = e.send(&c.channel);
     }

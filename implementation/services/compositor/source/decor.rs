@@ -7,10 +7,11 @@
 //! (title bars, cursors, the switcher) from bitmaps drawn here.
 //!
 //! A window's client area shows its buffer, and its subsurfaces where its
-//! frame places them ([`Layer`]): their buffers, opaque, or their
-//! backgrounds where they do not reach, and the window's buffer again over
-//! them within its overlays, blended. Elsewhere over a subsurface the
-//! window's buffer is not read.
+//! frame places them ([`Layer`]): their buffers (or a mirror's picture),
+//! opaque, or their backgrounds where they do not reach, and the window's
+//! buffer again over them within its overlays, blended. Elsewhere over a
+//! subsurface the window's buffer is not read. A mirror's picture is made
+//! from its source's rows as they are shown ([`with_client_rows`]).
 
 use alloc::format;
 use alloc::string::String;
@@ -26,7 +27,7 @@ use proto::display::{self as dp, Cursor, WindowKind, WindowState};
 use runtime::vm::Mapping;
 
 use crate::gpu::{Gpu, Slot, Texture, rgba};
-use crate::pixels::{self, Pixels};
+use crate::pixels::{self, Content, Pixels};
 
 /// A window, its client's buffers mapped here.
 pub type Window = compositor::window::Window<Mapping>;
@@ -79,12 +80,12 @@ pub struct Look {
 
 /// A subsurface as a window's frame places it, for the processor: where
 /// in the window's client area, what shows where its buffer does not reach
-/// (`0xFF_RRGGBB`), and the buffer it shows, if any (none presented yet, or
-/// the subsurface gone).
-pub struct Layer<'a> {
+/// (`0xFF_RRGGBB`), and the buffer it shows (a mirror's picture), if any
+/// (none presented yet, or the subsurface gone).
+pub(crate) struct Layer<'a> {
     pub rect: Rect,
     pub background: u32,
-    pub pixels: Option<Pixels<'a>>,
+    pub pixels: Option<Content<'a>>,
 }
 
 /// A subsurface as a window's frame places it, for the GPU: as [`Layer`],
@@ -101,7 +102,7 @@ struct OnScreen<'l, 'a> {
     place: Rect,
     origin: (i32, i32),
     background: u32,
-    pixels: Option<&'l Pixels<'a>>,
+    pixels: Option<&'l Content<'a>>,
 }
 
 /// What windows are drawn with: shadows, the title font, cursors.
@@ -145,7 +146,7 @@ impl Decor {
 
     /// Draws a complete window (shadow, decorations, client content, its
     /// subsurfaces `layers`).
-    pub fn draw_window(&mut self, c: &mut Canvas, w: &Window, look: Look, layers: &[Layer]) {
+    pub(crate) fn draw_window(&mut self, c: &mut Canvas, w: &Window, look: Look, layers: &[Layer]) {
         let opacity = look.opacity;
         let op = (opacity.clamp(0.0, 1.0) * 255.0) as u32;
         if op == 0 {
@@ -523,9 +524,54 @@ impl Client<'_, '_, '_> {
     }
 }
 
+/// Calls `f` with the rows of window `w`'s client area as its frame shows
+/// them, from its buffer `src` and its subsurfaces `layers` (see
+/// [`Client::row`]): `row(y, x, pixels)` gives row `y` from column `x` on,
+/// `pixels.len()` of them, or `false` where the buffer does not reach (a
+/// window being made larger). What a mirror's picture is made from
+/// (`compositor::mirrors::scale`).
+pub(crate) fn with_client_rows<R>(
+    w: &Window,
+    src: &Pixels,
+    layers: &[Layer],
+    f: impl FnOnce(&mut dyn FnMut(i32, i32, &mut [u32]) -> bool) -> R,
+) -> R {
+    let all = Rect::new(0, 0, src.width(), src.height());
+    let placed: Vec<OnScreen> = layers
+        .iter()
+        .map(|l| OnScreen {
+            place: l.rect.intersect(&all),
+            origin: (l.rect.x, l.rect.y),
+            background: l.background,
+            pixels: l.pixels.as_ref(),
+        })
+        .filter(|l| !l.place.is_empty())
+        .collect();
+    let overlays: Vec<Rect> = if placed.is_empty() {
+        Vec::new()
+    } else {
+        w.placements.overlays.iter().map(|o| o.intersect(&all)).filter(|o| !o.is_empty()).collect()
+    };
+    let client = Client { src, dst: all, opaque: w.opaque(), layers: &placed, overlays: &overlays };
+    let mut scratch = Vec::new();
+    let mut row = |y: i32, x: i32, out: &mut [u32]| {
+        let n = out.len() as i32;
+        if y < 0 || y >= all.h || x < 0 || x + n > all.w {
+            return false;
+        }
+        if placed.iter().any(|l| l.place.y <= y && y < l.place.bottom()) {
+            client.row(out, (x, y), &mut scratch);
+            true
+        } else {
+            src.copy_row(x, y, out)
+        }
+    };
+    f(&mut row)
+}
+
 /// Pixel (`x`, `y`) of a window's client area as its frame shows it, from
 /// its buffer `src` and its subsurfaces `layers` (see [`Client::row`]).
-pub fn composite_pixel(src: &Pixels, layers: &[Layer], overlays: &[Rect], x: i32, y: i32) -> u32 {
+pub(crate) fn composite_pixel(src: &Pixels, layers: &[Layer], overlays: &[Rect], x: i32, y: i32) -> u32 {
     let own = src.get(x, y);
     let Some(l) = layers.iter().find(|l| l.rect.contains(x, y)) else { return own };
     let (bx, by) = (x - l.rect.x, y - l.rect.y);

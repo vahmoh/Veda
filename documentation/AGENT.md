@@ -9,7 +9,7 @@ applications through the same code as the keyboard and mouse, asking before
 anything that is hard to undo. This document covers how it works, consent,
 memory, settings, agent-compatible applications and testing.
 
-**Contents:** [How a conversation works](#how-a-conversation-works) · [The voice pipeline](#the-voice-pipeline) · [What it can do](#what-it-can-do) · [Consent and safety](#consent-and-safety) · [Memory](#memory) · [Settings](#settings) · [Making an application agent-compatible](#making-an-application-agent-compatible) · [Testing](#testing) · [Limitations](#limitations)
+**Contents:** [How a conversation works](#how-a-conversation-works) · [The voice pipeline](#the-voice-pipeline) · [What it can do](#what-it-can-do) · [Applications in the background](#applications-in-the-background) · [Consent and safety](#consent-and-safety) · [Memory](#memory) · [Settings](#settings) · [Making an application agent-compatible](#making-an-application-agent-compatible) · [Testing](#testing) · [Limitations](#limitations)
 
 ## How a conversation works
 
@@ -92,7 +92,7 @@ The agent's own functions (`agent::tools`):
 |----------|--------------|
 | `get_status` | Time, open windows, volume, network |
 | `list_apps`, `open_app` | Installed applications; open one (with a file) |
-| `app_actions`, `use_app`, `read_app` | An application's actions; run one; what it shows |
+| `app_actions`, `use_app`, `read_app` | An application's actions; run one (in the background, unless it is for the user to see or `show` asks to show it); what it shows |
 | `window` | List, focus, minimise, maximise, restore, snap or close windows; show the desktop |
 | `files` | List, find, read, write, copy, move, rename and delete (to the Trash) your home's files and folders; list, restore from and empty the Trash |
 | `volume`, `wifi`, `wallpaper` | Sound, Wi-Fi networks, the wallpaper |
@@ -104,6 +104,51 @@ The agent's own functions (`agent::tools`):
 Applications' own actions run through `use_app`: "open the shopping list
 and add milk" becomes `use_app(editor, open_file …)` then
 `use_app(editor, write …)`.
+
+## Applications in the background
+
+Most of what the agent does in an application needs nobody to watch it:
+a command it runs, a document it writes, a sum it works out. So an
+application that is not open when the agent needs it starts in the
+background: it runs as it always does, but nothing of it is on the
+screen, the taskbar or Alt+Tab, and it takes neither the focus nor the
+keyboard. An application already open on the screen does its work there,
+as before. The user is never left guessing:
+
+* **The agent's window shows it.** While the agent works in the
+  background, its ring makes room for a live preview of each application
+  (the two it used last), which the window system draws: a click on one
+  brings the application to the front, and its close button closes it.
+  The button at the section's head turns the previews into a list, which
+  the shell remembers (`~/.config/agent-window`). Meanwhile the ring on the
+  taskbar has a running mark under it, and its tooltip names the
+  application.
+* **Coming to the front.** An action that is for the user to see (showing
+  a picture, playing a song) brings its application to the front, or
+  starts it on the screen; so does asking to see it ("show me what you
+  wrote": `use_app` with `show`, `open_app`, `window` with `focus`),
+  opening it from the start menu or the taskbar, or the application itself,
+  as when another instance hands it a file. It is an ordinary application
+  then, the user's.
+* **Tidying up.** Once no conversation has needed an application in the
+  background for three minutes, the agent asks it to close, as its close
+  button would. One that would lose something by closing (unsaved text, a
+  command still running) goes to the taskbar instead, and a notification
+  says so. Nothing the agent did is lost, and nothing lingers unseen.
+* **Nothing for nobody.** An application in the background draws a few
+  frames a second while its preview is seen, and a frame a second at most
+  otherwise. Restart and Shut down ask it to close as they do every
+  application, and bring it to the front if it asks something first.
+
+How it works: the window system runs the application's process
+*headless* (`proto::display`), on a token that only the agent gets and the
+launcher hands the application (`launcher::launch_headless`); `ui::run`
+presents it before it makes its window. The agent decides where an action
+runs and when it is done with an application
+(`implementation/services/agent/source/background.rs`), and the shell
+shows the previews (`implementation/shell/components/desktop/source/background.rs`)
+as mirrors, live pictures of the applications' windows that the window
+system scales and draws ([The window system](ARCHITECTURE.md#the-window-system)).
 
 ## Consent and safety
 
@@ -134,6 +179,13 @@ needs it is held, and runs only after you click Allow.
   actions only, and Settings can take it back. Stored permissions are
   checked when read back: only a sensitive action of the agent's own
   functions, or of an application's description, stays allowed.
+* **What works in the background is the agent's, and seen.** Only the
+  agent gets the tokens that start an application headless, so every
+  application in the background is one the agent started, which its
+  window shows. A headless window takes no input, focus or clipboard,
+  keeps nothing awake and opens no popups; its pixels reach the user's
+  eyes through the window system alone, which draws the previews: the
+  shell never reads them.
 * **The agent cannot touch the firewall** at all: Settings offers it no
   action for it, the network service takes its settings from Settings
   alone, and only the desktop shell, whose buttons the agent cannot press,
@@ -277,11 +329,22 @@ The built-in applications follow these conventions
   ~/Pictures").
 * **Paths**: accept `~/…`, absolute and home-relative paths (`arg_path`);
   show them with `show_path`.
+* **Where it runs**: an action that exists to put something in front of
+  the user (showing a picture, a page or a folder, playing a song or a
+  video, going full screen, starting a game) says so with
+  `.foreground()`, and its application comes to the front for it. Every
+  other action, by default, may run with the application in the
+  background, and needs nothing of it for that: the application draws,
+  is configured and answers as ever, unseen. The agent shows it anyway
+  when the user asks to see it.
 
 Programs with their own loop (a game such as Interceptor) keep a
 `ui::agent::Registration`, call `serve` with their `AgentServer` once per
 frame (it never waits), and add `wait_items` to their wait set if they
-sleep between events.
+sleep between events. One that can work in the background calls
+`ui::window::start_headless` before it makes its first window; one that
+does not runs on the screen whenever the agent starts it, as Interceptor
+does.
 
 Any program may register, so the agent bounds what one says about itself
 (`agent::tools::sanitize`):
@@ -291,6 +354,7 @@ Any program may register, so the agent bounds what one says about itself
 | Actions | 64 at most, of 16 parameters at most; names of letters, digits, `_` and `-`, each used once |
 | Descriptions | One line of at most 600 characters |
 | Running an action | On the application's main thread, 30 seconds at most |
+| In the background | Kept three minutes after the agent last used it, once no conversation goes on; then closed, or handed to the user on the taskbar |
 | Registrations | One per process (a new one replaces it); more than four a minute are refused for the rest of it |
 
 ## Testing
@@ -300,6 +364,10 @@ Any program may register, so the agent bounds what one says about itself
 | Host unit tests | The agent's library, and the `audio` library's echo canceller and voice detector | `cargo automation test` |
 | `verification/agent/` | The agent in Veda, with a stand-in for Deepgram: offline, free, deterministic | `cargo automation test --ui` |
 | `verification/real/agent-*.vts` | The agent with the real Deepgram, which bills them | By hand |
+
+Scripts shorten how long applications in the background are kept with
+`agent.keep-background=SECONDS` on the kernel command line
+(`verification/agent/background.vts`).
 
 The stand-in, `automation/source/agentsim.rs`, speaks the Voice Agent and
 streaming recognition protocols: it answers `Settings`, records what the

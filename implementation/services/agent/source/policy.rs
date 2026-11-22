@@ -188,6 +188,7 @@ mod tests {
             description: String::new(),
             params: alloc::vec![],
             risk,
+            presentation: proto::agent::Presentation::Background,
         };
         let mut apps = BTreeMap::new();
         apps.insert(

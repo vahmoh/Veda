@@ -6,7 +6,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 use ipc::{enumeration, message, protocol, union};
-use runtime::object::Channel;
+use runtime::object::{Channel, Event};
 
 enumeration! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,5 +179,14 @@ protocol! {
         /// applications again, and tells the watchers if they changed
         /// ([`TaskEvent::AppsChanged`]).
         8 => fn refresh_apps() -> Result<(), LaunchError>;
+        /// For the agent alone: starts an installed application by id, as
+        /// `launch_app` does, in the background. `token` is the window
+        /// system's (`display::headless_token`, which only the agent gets),
+        /// handed to the application as it starts
+        /// (`crate::startup::application::HEADLESS`): presented to the
+        /// window system, it makes the application's windows headless
+        /// (`display::run_headless`). An application that does not present
+        /// it (one with its own event loop) runs on the screen as usual.
+        9 => fn launch_headless(id: String, args: Vec<String>, token: Event) -> Result<u64, LaunchError>;
     }
 }

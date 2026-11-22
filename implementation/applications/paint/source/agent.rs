@@ -191,6 +191,7 @@ pub fn info() -> AppAgentInfo {
             Action::new("zoom", "Changes how large the picture shows")
                 .param("percent", "number", "The zoom in percent (100 is actual size)", false)
                 .choice("to", "Or: fit the window, or actual size", false, &["fit", "actual"])
+                .foreground()
                 .build(),
             Action::new("color_at", "Says the colour of the picture at a point")
                 .param("x", "number", "x", true)

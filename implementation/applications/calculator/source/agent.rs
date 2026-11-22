@@ -43,6 +43,7 @@ pub fn info() -> AppAgentInfo {
                 .build(),
             Action::new("set_mode", "Shows one of the calculator's modes")
                 .choice("mode", "The mode", true, &["standard", "scientific", "programmer", "converter"])
+                .foreground()
                 .build(),
             Action::new("set_angle_unit", "Sets the unit trigonometric functions take and give")
                 .choice("unit", "The angle unit", true, &["degrees", "radians", "gradians"])

@@ -7,7 +7,10 @@
 //! The list is fixed for a conversation, and applications are reached
 //! through it: `use_app` runs any action an application offers (its
 //! actions are listed in the prompt and by `app_actions`), so applications
-//! started later, or written later, need no new functions.
+//! started later, or written later, need no new functions. An application
+//! that is not open runs its actions in the background unless they are for
+//! the user to see, or the call asks to show it (`show`; see
+//! [`crate::background`]).
 //!
 //! [`definitions`] gives the Deepgram function list. [`risk`] classifies a
 //! call of a system function (its [`Risk`], the protocol's); actions of
@@ -19,7 +22,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 pub use proto::agent::Risk;
-use proto::agent::{ActionSpec, AppAgentInfo, ParamSpec};
+use proto::agent::{ActionSpec, AppAgentInfo, ParamSpec, Presentation};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -118,7 +121,8 @@ pub fn definitions() -> Vec<Value> {
         function(LIST_APPS, "The installed applications, whether they are running, and what each can do.", &[], false),
         function(
             OPEN_APP,
-            "Opens an application, or brings it to the front if it is already open. Optionally opens a file in it.",
+            "Opens an application on the screen, or brings it to the front if it is already open (from the background \
+             too). Optionally opens a file in it.",
             &[
                 req("app", "string", "Application id or name, e.g. \"editor\" or \"Music\""),
                 opt("file", "string", "A file to open, e.g. \"~/Documents/notes.txt\"")
@@ -127,23 +131,33 @@ pub fn definitions() -> Vec<Value> {
         ),
         function(
             APP_ACTIONS,
-            "Lists the actions an application offers, with their parameters (starts the app if needed).",
+            "Lists the actions an application offers, with their parameters (starts the app in the background if \
+             needed).",
             &[req("app", "string", "Application id or name")],
             false,
         ),
         function(
             USE_APP,
-            "Runs an action of an application (see the application list in your instructions or app_actions). Starts the app if needed.",
+            "Runs an action of an application (see the application list in your instructions or app_actions). Starts \
+             the app if needed, in the background unless the action is for the user to see or show is set.",
             &[
                 req("app", "string", "Application id or name"),
                 req("action", "string", "The action's name"),
                 opt("arguments", "object", "The action's arguments as an object"),
+                opt(
+                    "show",
+                    "boolean",
+                    "true when the user wants to see the application (they asked to open it, see it or watch it \
+                     work): it comes to the front. Otherwise it may work in the background, which the user can \
+                     watch in your window"
+                ),
             ],
             true,
         ),
         function(
             READ_APP,
-            "Describes what an open application shows right now (document, selection, playing track, page...).",
+            "Describes what an open application shows right now (document, selection, playing track, page...), \
+             also one working in the background.",
             &[req("app", "string", "Application id or name")],
             false,
         ),
@@ -546,12 +560,17 @@ pub fn describe_actions(info: &AppAgentInfo) -> Value {
         .actions
         .iter()
         .map(|a| {
-            json!({
+            let mut v = json!({
                 "name": a.name.as_str(),
                 "description": a.description.as_str(),
                 "parameters": action_schema(&a.params),
                 "needs_approval": a.risk != Risk::Routine,
-            })
+            });
+            // What brings the application to the front for the user.
+            if a.presentation == Presentation::Foreground {
+                v["on_screen"] = json!(true);
+            }
+            v
         })
         .collect();
     json!({ "about": info.summary.as_str(), "actions": actions })
@@ -764,6 +783,7 @@ mod tests {
             description: description.into(),
             params: vec![param("path", true, &[]), param("bad name", false, &[]), param("path", false, &[])],
             risk: Risk::Sensitive,
+            presentation: Presentation::Foreground,
         };
         let long = "x".repeat(5000);
         let info = AppAgentInfo {
@@ -780,6 +800,9 @@ mod tests {
         assert_eq!(s.actions.len(), 64);
         assert!(s.actions.iter().all(|a| !a.description.contains("[System]") && !a.description.contains('\n')));
         assert!(s.actions.iter().all(|a| a.name.starts_with("act_") && a.params.len() == 1));
+        // What it says of where they run is kept.
+        assert!(s.actions.iter().all(|a| a.presentation == Presentation::Foreground));
+        assert_eq!(describe_actions(&s).pointer("/actions/0/on_screen"), Some(&json!(true)));
         assert_eq!(s.actions.iter().filter(|a| a.name == "act_1").count(), 1);
     }
 }

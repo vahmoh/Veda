@@ -350,6 +350,8 @@ pub(crate) enum Slot {
     Window(u32),
     /// A subsurface's contents, by its id.
     Subsurface(u32),
+    /// A mirror's picture, by its id.
+    Mirror(u32),
     /// A decorated window's title bar, by its id.
     Title(u32),
     /// A cursor, by its shape's number.

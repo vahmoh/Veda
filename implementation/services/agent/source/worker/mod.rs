@@ -24,6 +24,11 @@
 //! The user's files are reached through a connection to the file system of
 //! the worker's own ([`user_files`]), never through the one of the agent's
 //! private store.
+//!
+//! The worker also tidies up after the agent: the applications it started
+//! in the background are asked to close once it is done with them, or
+//! handed to the user if they would not (`agent::background`), between
+//! calls.
 
 mod apps;
 mod files;
@@ -40,6 +45,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use abi::RawHandle;
+use agent::background::{Background, Conversation, Step};
 use agent::policy;
 use agent::tools::{self, Risk, names};
 use proto::display::display;
@@ -62,6 +68,14 @@ const SERVICE_TIMEOUT_NS: u64 = 2_000_000_000;
 /// ... and the desktop shell, which may load a picture first (a new
 /// wallpaper).
 const DESKTOP_TIMEOUT_NS: u64 = 10_000_000_000;
+
+/// What wakes the worker: a call, or the background's turn (see
+/// [`Ctx::tidy`] and [`Ctx::adopt`]).
+enum Wake {
+    Call(Job),
+    Tidy,
+    Adopt,
+}
 
 /// A function call from the language model (`approved` once the user
 /// allowed it).
@@ -116,6 +130,9 @@ struct Queue {
     /// Applications that registered and described themselves, for the
     /// worker to take.
     links: Mutex<Vec<NewLink>>,
+    /// Whether a conversation goes on, as the main loop says: the
+    /// applications in the background are kept while one does.
+    conversation: Mutex<Conversation>,
 }
 
 /// The main loop's handle on the worker.
@@ -125,8 +142,9 @@ pub struct Worker {
 }
 
 impl Worker {
-    /// Starts the worker thread.
-    pub fn start(shared: Arc<Mutex<Shared>>) -> Option<Worker> {
+    /// Starts the worker thread, which keeps the applications it started in
+    /// the background `keep_ns` once it is done with them.
+    pub fn start(shared: Arc<Mutex<Shared>>, keep_ns: u64) -> Option<Worker> {
         let event = Event::create().ok()?;
         let signal = Event::from_handle(event.0.duplicate(None).ok()?);
         let q = Arc::new(Queue {
@@ -134,12 +152,21 @@ impl Worker {
             wake: Condvar::new(),
             done: Mutex::new(VecDeque::new()),
             links: Mutex::new(Vec::new()),
+            conversation: Mutex::new(Conversation::default()),
         });
         let wq = q.clone();
         runtime::thread::Builder::new()
             .name("actions")
             .spawn(move || {
-                let mut ctx = Ctx { shared, q: wq, signal, apps: BTreeMap::new(), fs: user_files() };
+                let mut ctx = Ctx {
+                    shared,
+                    q: wq,
+                    signal,
+                    apps: BTreeMap::new(),
+                    fs: user_files(),
+                    background: Background::keeping(keep_ns),
+                    seen_end: 0,
+                };
                 ctx.run();
             })
             .ok()?;
@@ -182,6 +209,22 @@ impl Worker {
     pub fn links(&self) -> Links {
         Links(self.q.clone())
     }
+
+    /// A conversation starts (`active`) or ends, now: the applications the
+    /// agent started in the background are kept while one goes on, and
+    /// tidied up a while after the last (`agent::background`).
+    pub fn conversation(&self, active: bool) {
+        let mut c = self.q.conversation.lock();
+        if c.active == active {
+            return;
+        }
+        c.active = active;
+        if !active {
+            c.ended = runtime::time::now_ns();
+        }
+        drop(c);
+        self.q.wake.notify_one();
+    }
 }
 
 /// Hands applications that registered and described themselves to the
@@ -205,6 +248,11 @@ struct Ctx {
     apps: BTreeMap<String, Vec<apps::AppLink>>,
     /// The user's files (see [`user_files`]).
     fs: ::files::Fs,
+    /// The applications the agent started in the background, which it
+    /// tidies up after (see [`Ctx::tidy`]).
+    background: Background,
+    /// When the last conversation the worker looked at ended.
+    seen_end: u64,
 }
 
 /// The worker's connection to the file system, for the user's files. It is
@@ -268,19 +316,109 @@ pub fn installed_apps() -> Vec<proto::init::AppInfo> {
 
 impl Ctx {
     fn run(&mut self) {
+        self.adopt();
         loop {
-            let job = {
+            // A call; or, once a conversation ends, a look at what works in
+            // the background; or its tidying up once it is due. Nothing
+            // slow happens while the queue is held.
+            let wake = {
                 let mut jobs = self.q.jobs.lock();
                 loop {
                     if let Some(j) = jobs.pop_front() {
-                        break j;
+                        break Wake::Call(j);
                     }
-                    jobs = self.q.wake.wait(jobs);
+                    let conversation = *self.q.conversation.lock();
+                    if !conversation.active && conversation.ended != self.seen_end {
+                        self.seen_end = conversation.ended;
+                        break Wake::Adopt;
+                    }
+                    match self.background.deadline(conversation) {
+                        None => jobs = self.q.wake.wait(jobs),
+                        Some(at) if at <= runtime::time::now_ns() => break Wake::Tidy,
+                        Some(at) => jobs = self.q.wake.wait_until(jobs, at).0,
+                    }
+                }
+            };
+            let job = match wake {
+                Wake::Call(job) => job,
+                Wake::Tidy => {
+                    self.tidy();
+                    continue;
+                }
+                Wake::Adopt => {
+                    self.adopt();
+                    continue;
                 }
             };
             let outcome = self.call(&job.name, &job.args, job.approved);
             self.q.done.lock().push_back(Done { id: job.id, name: job.name, args: job.args, outcome });
             let _ = self.signal.signal();
+        }
+    }
+
+    /// Takes the applications working in the background as the agent's: as
+    /// it starts (again), and as each conversation ends, whatever it lost
+    /// track of meanwhile (a call to the desktop that failed). It started
+    /// them, as only it can.
+    fn adopt(&mut self) {
+        let now = runtime::time::now_ns();
+        for w in windows::app_windows().unwrap_or_default().iter().filter(|w| w.headless) {
+            self.background.started(w.process, &w.app_id, now);
+        }
+    }
+
+    /// Tidies up the applications in the background (see
+    /// `agent::background`): asks those the agent is done with to close, as
+    /// their close buttons would, and hands those that would not to the
+    /// user, on the taskbar. Only windows still headless are touched: one
+    /// the user brought to the front is the user's.
+    fn tidy(&mut self) {
+        let now = runtime::time::now_ns();
+        let conversation = *self.q.conversation.lock();
+        let steps = self.background.steps(now, conversation);
+        if steps.is_empty() {
+            return;
+        }
+        let windows = windows::app_windows().unwrap_or_default();
+        let headless = |koid: u64| -> Vec<u32> {
+            windows.iter().filter(|w| w.headless && w.process == koid).map(|w| w.id).collect()
+        };
+        for step in steps {
+            match step {
+                Step::Close(koid) => {
+                    let ids = headless(koid);
+                    if ids.is_empty() {
+                        // Gone, or brought to the front: no longer the agent's.
+                        self.background.forget(koid);
+                        continue;
+                    }
+                    println!("done with process {koid} in the background: asked to close");
+                    for id in ids {
+                        let _ = self.window_action(id, "close");
+                    }
+                }
+                Step::HandOver(koid) => {
+                    let ids = headless(koid);
+                    let Some(&first) = ids.first() else { continue };
+                    println!("process {koid} did not close: handed to the user on the taskbar");
+                    for id in ids {
+                        let _ = self.window_action(id, "minimize");
+                    }
+                    let app = windows.iter().find(|w| w.id == first).map(|w| w.app_id.clone()).unwrap_or_default();
+                    self.tell_handed_over(&app);
+                }
+            }
+        }
+    }
+
+    /// Tells the user that application `app`, which the agent used in the
+    /// background and which would not close, is on the taskbar.
+    fn tell_handed_over(&self, app: &str) {
+        let name = self.find_app(app).map_or_else(|| String::from("An application"), |a| a.name);
+        let agent = self.shared.lock().config.name.clone();
+        let body = format!("{agent} used it in the background, and it has work that is not saved or not finished.");
+        if let Some(s) = desktop() {
+            let _ = s.notify(format!("{name} is on the taskbar"), body, app.into());
         }
     }
 

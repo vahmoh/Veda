@@ -23,6 +23,9 @@
 //! * [`config`]: the agent's settings.
 //! * [`policy`]: which actions need the user's approval, and the actions
 //!   the user always allows.
+//! * [`background`]: where an application's action runs (in the
+//!   background, or in front for the user to see), and when the agent is
+//!   done with the applications it started in the background.
 //! * [`wake`]: recognising the agent's name in what it hears, and the
 //!   budget of recognition.
 //! * [`gate`]: keeping the agent from hearing its own voice.
@@ -33,6 +36,7 @@
 
 extern crate alloc;
 
+pub mod background;
 pub mod config;
 pub mod deepgram;
 pub mod files;

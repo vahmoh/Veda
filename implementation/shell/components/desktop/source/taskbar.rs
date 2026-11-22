@@ -240,16 +240,35 @@ impl Taskbar {
         Self::button_bg(ui, orb, resp.hovered, resp.held, m.agent.window_open);
         let now = ui.now();
         agent::draw_orb(ui, orb, &m.agent, now);
+        // Applications working in the background for it: the mark of
+        // something running, as under an application's button.
+        let background = m.settled_background(now);
+        if let Some(at) = m.background_settles(now) {
+            ui.repaint_at(at);
+        }
+        if !background.is_empty() {
+            let ir = Rect::new(orb.x + (orb.w - 6) / 2, orb.bottom() - 4, 6, 3);
+            ui.canvas.fill_rounded_rect(ir, 1.5, Color::rgba(200, 200, 215, 255));
+        }
         if resp.clicked {
             m.push(Action::ToggleAgent);
         }
         if resp.hovered {
             let caption = m.agent.caption();
-            let label = if caption.is_empty() {
+            let mut label = if caption.is_empty() {
                 m.agent.name().into()
             } else {
                 format!("{} \u{00b7} {}", m.agent.name(), caption)
             };
+            if let Some(w) = background.last() {
+                let name = m.app(&w.app_id).map_or(w.title.as_str(), |a| a.name.as_str());
+                let more = background.len() - 1;
+                label.push_str(&if more == 0 {
+                    format!(" \u{00b7} working in {name}")
+                } else {
+                    format!(" \u{00b7} working in {name} and {more} more")
+                });
+            }
             tip = Some((label, orb.center().0));
         }
 

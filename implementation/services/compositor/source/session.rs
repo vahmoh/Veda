@@ -13,7 +13,7 @@ use compositor::buffers::Buffers;
 use proto::display::{
     self as dp, Cursor, DisplayError, Placement, ScreenInfo, WindowInfo, WindowSpec, WindowState, display,
 };
-use runtime::object::{Channel, Vmo};
+use runtime::object::{Channel, Event, Vmo};
 use runtime::vm::Mapping;
 
 use crate::state::Compositor;
@@ -143,6 +143,23 @@ impl display::Server for Session<'_> {
 
     fn user_active(&mut self) -> Result<(), DisplayError> {
         self.comp.wm.user_active(self.client, self.now)
+    }
+
+    /// The token is an event of the compositor's making, known by its kernel
+    /// object's id, which no process can forge: whoever presents it holds
+    /// it, as the agent handed it on.
+    fn headless_token(&mut self) -> Result<Event, DisplayError> {
+        let token = Event::create().map_err(|_| DisplayError::NoMemory)?;
+        self.comp.wm.issue_headless_token(self.client, token.0.koid(), self.now)?;
+        Ok(token)
+    }
+
+    fn run_headless(&mut self, token: Event) -> Result<(), DisplayError> {
+        self.comp.wm.run_headless(self.client, token.0.koid(), self.now)
+    }
+
+    fn create_mirror(&mut self, window: u32, source: u32) -> Result<u32, DisplayError> {
+        self.comp.wm.create_mirror(self.client, window, source)
     }
 
     fn create_subsurface(&mut self, window: u32, events: Channel) -> Result<u32, DisplayError> {

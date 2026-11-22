@@ -10,6 +10,10 @@
 //! * [`lock`]: the locked screen, which shows and hears the lock screen
 //!   alone; [`idle`]: locking it once no input has come for a while,
 //!   unless a window keeps the screen awake.
+//! * [`headless`]: the applications the agent works in in the background,
+//!   whose windows the screen does not show until they come out of it;
+//!   [`mirrors`]: live pictures of windows in the shell's (what those
+//!   applications do, in the agent's window), scaled by the window system.
 //! * [`pointer`] and [`keys`]: the pointer and the keyboard, and the window
 //!   system's shortcuts; [`input`]: input drivers' events, and what each
 //!   holds down; [`keymap`]: the keyboard's layout, modifiers and repeat;
@@ -29,12 +33,14 @@ extern crate std;
 
 pub mod buffers;
 pub mod clients;
+pub mod headless;
 pub mod idle;
 pub mod input;
 pub mod keymap;
 pub mod keys;
 pub mod limits;
 pub mod lock;
+pub mod mirrors;
 pub mod outbox;
 pub mod pointer;
 pub mod subsurfaces;

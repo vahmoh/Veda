@@ -1,0 +1,107 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# Applications in the background, with a simulated Voice Agent service. An
+# application the agent needs that is not open starts in the background:
+# nothing of it shows on the screen, it does what it is asked as ever, and
+# the agent's window previews it, from where a click brings it to the
+# front. An action that is for the user to see starts its application on
+# the screen, and open_app brings one in the background to the front. Once
+# the conversation is over, the agent closes what it left in the
+# background, and hands to the user, on the taskbar, what would lose work
+# by closing (the Text Editor's unsaved text).
+fail-on "PANIC"
+boot-cmdline "agent.keep-background=6"
+wait-serial "desktop ready" 120
+mic-silence 1
+agent-connected 120
+wait-serial "state: Listening" 30
+wait 2
+shot target/veda/agent-background-1-desktop.png
+# The Calculator works out a sum in the background: nothing shows.
+agent-call use_app '{"app":"calculator","action":"calculate","arguments":{"expression":"6*7"}}' 60
+agent-result '"result":"42"'
+wait-serial "calculator starts in the background" 10
+wait-serial "running in the background for the agent" 10
+wait 2
+shot target/veda/agent-background-2-unseen.png
+expect-same target/veda/agent-background-1-desktop.png target/veda/agent-background-2-unseen.png 0 0 1 0.93
+agent-call window '{"operation":"list"}' 30
+agent-result '"app":"calculator","in_background":true'
+agent-call read_app '{"app":"calculator"}' 30
+agent-result "42"
+# The agent's window previews it; a click on the preview brings it to the
+# front, the user's from then on.
+click 0.825 0.97
+wait-serial "the agent's window previews calculator in the background" 10
+wait 2
+shot target/veda/agent-background-3-preview.png
+expect-different target/veda/agent-background-1-desktop.png target/veda/agent-background-3-preview.png 0.74 0.66 0.98 0.84
+click 0.858 0.751
+wait 2
+agent-call window '{"operation":"list"}' 30
+agent-result '"app":"calculator","in_front":true,"state":"normal"'
+shot target/veda/agent-background-4-shown.png
+# An action for the user to see brings its application to the front:
+# Photos, which the agent knows nothing of yet, starts in the background,
+# says that showing a picture is for the user to see, and comes to the
+# front before it does, too soon to show in the agent's window.
+agent-call use_app '{"app":"photos","action":"show_picture","arguments":{"picture":"lighthouse"}}' 60
+agent-result '"showing":"Lighthouse.jpg"'
+wait-serial "started photos" 30
+agent-call window '{"operation":"list"}' 30
+agent-result '"app":"photos","in_front":true,"state":"normal"'
+wait 2
+reject-serial "previews photos"
+shot target/veda/agent-background-5-photos.png
+# Known now, it starts on the screen at once.
+agent-call window '{"operation":"close","window":"photos"}' 30
+wait-serial "photos exited" 30
+checkpoint
+agent-call use_app '{"app":"photos","action":"show_picture","arguments":{"picture":"Glass Orb"}}' 60
+agent-result '"showing":"Glass Orb.png"'
+wait-serial "started photos" 30
+reject-serial "photos starts in the background"
+# Asked what it offers, the Terminal starts in the background; open_app
+# brings it to the front.
+agent-call app_actions '{"app":"terminal"}' 60
+agent-result run_command
+wait-serial "terminal starts in the background" 10
+agent-call open_app '{"app":"terminal"}' 30
+agent-result brought_to_front
+agent-call window '{"operation":"list"}' 30
+agent-result '"app":"terminal","in_front":true'
+# The Text Editor writes in the background, and keeps its text unsaved;
+# Task Manager lists the processes in the background.
+agent-call use_app '{"app":"editor","action":"write","arguments":{"text":"Written in the background"}}' 60
+agent-result written
+wait-serial "editor starts in the background" 10
+agent-call use_app '{"app":"task-manager","action":"list_processes","arguments":{"limit":3}}' 60
+agent-result processes
+wait-serial "task-manager starts in the background" 10
+wait 2
+shot target/veda/agent-background-6-two.png
+# The conversation ends; once the agent has been done with them for a
+# while, Task Manager closes, and the editor, which would lose its text,
+# goes to the taskbar, said so in a notification.
+checkpoint
+agent-call end_conversation '{}' 30
+agent-speak 2
+wait-serial "conversation ended" 30
+wait-serial "asked to close" 20
+wait-serial "task-manager exited" 10
+wait-serial "did not close: handed to the user on the taskbar" 20
+wait 2
+shot target/veda/agent-background-7-handed-over.png
+reject-serial "calculator exited"
+reject-serial "terminal exited"
+reject-serial "photos exited"
+reject-serial "editor exited"
+# On the taskbar, the editor asks what to do with its text: woken again
+# (its ring, in its window), the agent brings it to the front.
+click 0.8578 0.61
+agent-connected 60
+agent-call window '{"operation":"focus","window":"editor"}' 30
+agent-result '"ok":true'
+wait 2
+shot target/veda/agent-background-8-asks.png

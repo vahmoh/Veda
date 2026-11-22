@@ -26,6 +26,7 @@ use proto::display::{self as dp, DisplayError, SubsurfaceEvent};
 
 use crate::buffers::{Buffers, Layout};
 use crate::limits;
+use crate::mirrors::Mirror;
 use crate::outbox::Write;
 use crate::wm::Wm;
 
@@ -87,6 +88,9 @@ pub struct Subsurface<M> {
     /// The serials of the buffers gone since the compositor last took them
     /// (what it made of them, such as the GPU's view, goes too).
     gone: Vec<u64>,
+    /// A mirror's (see [`crate::mirrors`]): the window it shows, whose
+    /// pictures the compositor makes. It has no buffers of its own.
+    pub mirror: Option<Mirror>,
 }
 
 impl<M> Subsurface<M> {
@@ -105,6 +109,7 @@ impl<M> Subsurface<M> {
             released: Vec::new(),
             frame_unsent: false,
             gone: Vec::new(),
+            mirror: None,
         }
     }
 
@@ -321,6 +326,24 @@ impl<M> Wm<M> {
         self.subsurfaces.get(&id).filter(|s| s.client == client).ok_or(DisplayError::NoSuchSubsurface)
     }
 
+    /// Subsurface `id`, if `client` presents it and gives it buffers: a
+    /// mirror has none (`Invalid`), the compositor making its pictures.
+    fn own_buffered(&self, client: u64, id: u32) -> Result<&Subsurface<M>, DisplayError> {
+        let s = self.own_subsurface(client, id)?;
+        if s.mirror.is_some() { Err(DisplayError::Invalid) } else { Ok(s) }
+    }
+
+    /// A subsurface id that is neither 0 nor in use (nor just given up).
+    pub(crate) fn allocate_subsurface(&mut self) -> u32 {
+        loop {
+            self.next_subsurface = self.next_subsurface.wrapping_add(1);
+            let id = self.next_subsurface;
+            if id != 0 && !self.subsurfaces.contains_key(&id) && !self.destroyed_subsurfaces.contains(&id) {
+                return id;
+            }
+        }
+    }
+
     /// The subsurfaces presented by connections of `koid`'s process.
     fn process_subsurfaces(&self, koid: u64) -> impl Iterator<Item = &Subsurface<M>> {
         self.subsurfaces.values().filter(move |s| self.clients.get(&s.client).is_some_and(|c| c.identity.koid == koid))
@@ -338,13 +361,7 @@ impl<M> Wm<M> {
         if self.process_subsurfaces(caller.identity.koid).count() >= limits::SUBSURFACES_PER_PROCESS {
             return Err(DisplayError::NoMemory);
         }
-        let id = loop {
-            self.next_subsurface = self.next_subsurface.wrapping_add(1);
-            let id = self.next_subsurface;
-            if id != 0 && !self.subsurfaces.contains_key(&id) && !self.destroyed_subsurfaces.contains(&id) {
-                break id;
-            }
-        };
+        let id = self.allocate_subsurface();
         self.subsurfaces.insert(id, Subsurface::new(id, window, client));
         Ok(id)
     }
@@ -360,7 +377,7 @@ impl<M> Wm<M> {
         stride: u32,
         memory: usize,
     ) -> Result<Layout, DisplayError> {
-        self.own_subsurface(client, id)?;
+        self.own_buffered(client, id)?;
         let layout = layout(size.0, size.1, stride, self.limits.window(), memory)?;
         let koid = self.clients.get(&client).map_or(0, |c| c.identity.koid);
         let used: usize = self.process_subsurfaces(koid).map(|s| s.bytes()).sum();
@@ -379,7 +396,7 @@ impl<M> Wm<M> {
         name: u32,
         buffers: Buffers<M>,
     ) -> Result<(), DisplayError> {
-        self.own_subsurface(client, id)?;
+        self.own_buffered(client, id)?;
         let serial = self.next_buffer_serial + 1;
         self.subsurfaces.get_mut(&id).ok_or(DisplayError::NoSuchSubsurface)?.attach(name, serial, buffers)?;
         self.next_buffer_serial = serial;
@@ -388,7 +405,7 @@ impl<M> Wm<M> {
 
     /// `client` has done with buffer `name` of subsurface `id`.
     pub fn detach_subsurface(&mut self, client: u64, id: u32, name: u32) -> Result<(), DisplayError> {
-        self.own_subsurface(client, id)?;
+        self.own_buffered(client, id)?;
         self.subsurfaces.get_mut(&id).ok_or(DisplayError::NoSuchSubsurface)?.detach(name)
     }
 
@@ -404,7 +421,7 @@ impl<M> Wm<M> {
         name: u32,
         damage: Vec<dp::Rect>,
     ) -> Result<Option<u32>, DisplayError> {
-        self.own_subsurface(client, id)?;
+        self.own_buffered(client, id)?;
         if damage.len() > dp::DAMAGE_MAX {
             return Err(DisplayError::Invalid);
         }
@@ -414,6 +431,14 @@ impl<M> Wm<M> {
         self.subsurfaces_owed.insert(id);
         let changed = if p.resized || rects.is_empty() { None } else { Some(rects.as_slice()) };
         self.damage_subsurface(id, changed);
+        // What a mirror of its window shows changed where it is placed.
+        let window = self.subsurfaces.get(&id).map(|s| s.window);
+        if let Some(w) = window.and_then(|w| self.windows.get(&w)) {
+            let (window, place) = (w.id, w.placements.of(id).map(|p| p.rect));
+            if let Some(place) = place {
+                self.mirrored_changed(window, Some(place));
+            }
+        }
         Ok(p.released)
     }
 
@@ -501,7 +526,7 @@ impl<M> Wm<M> {
 
     /// Marks what subsurface `id` shows to be composed again: `rects` of its
     /// buffer, or (`None`) all of its place.
-    fn damage_subsurface(&mut self, id: u32, rects: Option<&[Rect]>) {
+    pub(crate) fn damage_subsurface(&mut self, id: u32, rects: Option<&[Rect]>) {
         let Some(s) = self.subsurfaces.get(&id) else { return };
         let Some((at, place)) = self.subsurface_place(s) else { return };
         // A window that animates is drawn again whole.

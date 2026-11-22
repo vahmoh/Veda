@@ -53,6 +53,7 @@ pub fn info() -> AppAgentInfo {
                     "The folder, such as ~/Pictures, ~ for the home folder, /tmp, or Trash for what was deleted",
                     true,
                 )
+                .foreground()
                 .build(),
             Action::new(
                 "go",
@@ -67,6 +68,7 @@ pub fn info() -> AppAgentInfo {
             )
             .param("item", "string", "A name in the folder shown, or a path", true)
             .param("in_text_editor", "boolean", "Open the file in the Text Editor, whatever its type", false)
+            .foreground()
             .build(),
             Action::new("select", "Selects items of the folder shown by name, or all of them, or none")
                 .param("names", "string", "Names of items in the folder shown, one per line (none if not given)", false)
@@ -89,6 +91,7 @@ pub fn info() -> AppAgentInfo {
                 )
                 .choice("order", "The sort order", false, &["ascending", "descending"])
                 .param("show_hidden", "boolean", "Also show hidden items (names starting with a dot)", false)
+                .foreground()
                 .build(),
             Action::new("new_folder", "Makes a new folder and selects it")
                 .param("name", "string", "The folder's name", true)

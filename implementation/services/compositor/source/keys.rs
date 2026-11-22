@@ -172,13 +172,16 @@ impl<M> Wm<M> {
             self.damage.add(b);
             return;
         }
-        // Most recently used first (the stacking order keeps them so).
+        // Most recently used first (the stacking order keeps them so); the
+        // windows working in the background are not the user's to go to.
         let windows: Vec<u32> = self
             .order
             .iter()
             .rev()
             .copied()
-            .filter(|id| self.windows.get(id).is_some_and(|w| w.kind == WindowKind::Normal && !w.closing))
+            .filter(|id| {
+                self.windows.get(id).is_some_and(|w| w.kind == WindowKind::Normal && !w.closing && !w.headless)
+            })
             .collect();
         self.switchers += 1;
         if let Some(s) = Switcher::new(windows, backwards, self.screen(), self.switchers) {

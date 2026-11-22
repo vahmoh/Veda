@@ -47,6 +47,7 @@ pub fn info() -> AppAgentInfo {
                 false,
             )
             .choice("kind", "What the query names (any of them if not given)", false, &["song", "album", "artist"])
+            .foreground()
             .build(),
             Action::new("pause", "Pauses playback (play resumes it at the same place)").build(),
             Action::new("stop", "Stops playback and goes back to the start of the song").build(),

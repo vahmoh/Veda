@@ -14,7 +14,9 @@
 //!   time ([`Popup`]);
 //! * **notifications** ([`notify`]);
 //! * the voice **agent**'s tray item, window and approval requests
-//!   ([`agent`], [`approval`]);
+//!   ([`agent`], [`approval`]), and the applications it works in in the
+//!   background, which the taskbar leaves out and its window previews
+//!   ([`background`]): opening one of them brings that one to the front;
 //! * the **firewall**'s questions: whether an application may accept
 //!   connections from other machines ([`firewall`]);
 //! * **locking the screen** (the start menu's lock), which the window
@@ -35,6 +37,7 @@
 mod agent;
 mod approval;
 mod apps;
+mod background;
 mod calendar;
 mod chrome;
 mod desktop;
@@ -76,6 +79,14 @@ const SERVICE_TIMEOUT_NS: u64 = 10_000_000_000;
 const AUDIO_TIMEOUT_NS: u64 = 2_000_000_000;
 /// How long writing the home folder to disk before the power goes may take.
 const SYNC_TIMEOUT_NS: u64 = 120_000_000_000;
+/// How long an application in the background that the user closed has to
+/// close before it is brought to the front, where what it asks shows.
+const CLOSE_WAIT_NS: u64 = 1_500_000_000;
+/// How long a window is in the background before the shell shows it there
+/// (the agent's window, the taskbar's mark): one that comes to the front at
+/// once (the agent started it for an action the user is to see, without
+/// knowing that yet) never flashes in the agent's window.
+const BACKGROUND_SETTLE_NS: u64 = 600_000_000;
 
 /// Connections to the shell's service: in all, and from one process.
 const MAX_CLIENTS: usize = 32;
@@ -102,9 +113,14 @@ pub enum PopupKind {
 pub enum Action {
     /// Starts an installed application with arguments.
     Launch(String, Vec<String>),
-    /// Raises, restores and focuses a window.
+    /// Raises, restores and focuses a window (out of the background, if it
+    /// is there).
     Activate(u32),
     Minimize(u32),
+    /// Asks a window of an application in the background to close.
+    CloseWindow(u32),
+    /// Shows the applications in the background as previews, or as a list.
+    SetPreviews(bool),
     /// Opens a popup (closing the one open), or closes it if it is open.
     TogglePopup(PopupKind),
     ClosePopup(PopupKind),
@@ -166,8 +182,16 @@ pub enum Action {
 pub struct Model {
     pub screen: Rect,
     pub apps: Vec<AppInfo>,
-    /// Application windows (normal and borderless), bottom to top.
+    /// Application windows (normal and borderless) on the screen, bottom
+    /// to top.
     pub windows: Vec<WindowInfo>,
+    /// The windows of the applications the agent works in in the
+    /// background (headless), the most recent last, and since when each has
+    /// been there.
+    pub background: Vec<WindowInfo>,
+    pub background_since: Vec<(u32, u64)>,
+    /// Whether the agent's window shows them as previews (or as a list).
+    pub previews: bool,
     pub wallpaper: Wallpaper,
     /// Incremented whenever the wallpaper changes.
     pub wallpaper_generation: u64,
@@ -200,6 +224,20 @@ pub struct Model {
 impl Model {
     pub fn app(&self, id: &str) -> Option<&AppInfo> {
         self.apps.iter().find(|a| a.id == id)
+    }
+
+    /// The windows that have been in the background long enough at `now` to
+    /// show there (see [`BACKGROUND_SETTLE_NS`]), the most recent last.
+    pub fn settled_background(&self, now: u64) -> Vec<WindowInfo> {
+        let since = |id: u32| self.background_since.iter().find(|&&(w, _)| w == id).map_or(0, |&(_, t)| t);
+        self.background.iter().filter(|w| now >= since(w.id).saturating_add(BACKGROUND_SETTLE_NS)).cloned().collect()
+    }
+
+    /// When the next window in the background will have been there long
+    /// enough to show, if one has not yet: what shows it is drawn again
+    /// then.
+    pub fn background_settles(&self, now: u64) -> Option<u64> {
+        self.background_since.iter().map(|&(_, t)| t.saturating_add(BACKGROUND_SETTLE_NS)).filter(|&at| at > now).min()
     }
 
     pub fn push(&mut self, a: Action) {
@@ -302,6 +340,9 @@ struct Shell {
     task_events: Option<Channel>,
     /// Windows minimised by "show desktop", restored by the next click.
     hidden_by_show_desktop: Vec<u32>,
+    /// Windows in the background the user asked to close, and when each is
+    /// brought to the front if it is still there (see [`Shell::check_closing`]).
+    closing: Vec<(u32, u64)>,
     /// The agent's interface link (`None` while the agent is not running).
     agent: Option<agent::AgentLink>,
     agent_win: Option<AgentWin>,
@@ -316,6 +357,16 @@ struct Shell {
 pub fn connect_running(name: &str) -> Option<Channel> {
     let names = proto::with_registry(|r| r.list()).ok()?.ok()?;
     if names.iter().any(|n| n == name) { proto::connect(name).ok() } else { None }
+}
+
+/// A small text file's contents (a setting of the shell's): at most a few
+/// hundred bytes of it, if it is there.
+fn read_small(vfs: &vfs::Client, path: &str) -> Option<String> {
+    const MAX: u64 = 512;
+    let (vmo, len) = vfs.read_file(path.into()).ok()?.ok()?;
+    let mut bytes = vec![0; len.min(MAX) as usize];
+    vmo.read(0, &mut bytes).ok()?;
+    String::from_utf8(bytes).ok()
 }
 
 /// Replaces a file's contents, creating parent directories as needed.
@@ -439,16 +490,35 @@ impl Shell {
 
     fn refresh_windows(&mut self) {
         if let Ok(list) = self.display.list_windows() {
-            self.model.windows =
-                list.into_iter().filter(|w| matches!(w.kind, WindowKind::Normal | WindowKind::Borderless)).collect();
+            let apps = list.into_iter().filter(|w| matches!(w.kind, WindowKind::Normal | WindowKind::Borderless));
+            (self.model.background, self.model.windows) = apps.partition(|w| w.headless);
+            let now = runtime::time::now_ns();
+            let background = &self.model.background;
+            self.model.background_since.retain(|&(id, _)| background.iter().any(|w| w.id == id));
+            for w in background {
+                if !self.model.background_since.iter().any(|&(id, _)| id == w.id) {
+                    self.model.background_since.push((w.id, now));
+                }
+            }
         }
         self.taskbar_host.invalidate();
         if let Some(p) = &mut self.power {
             p.invalidate();
         }
+        if let Some(p) = &mut self.agent_win {
+            p.host.invalidate();
+        }
     }
 
     fn launch(&mut self, app: &str, args: Vec<String>) {
+        // One the agent works in in the background comes to the front, as
+        // it is, rather than starting again.
+        if args.is_empty()
+            && let Some(w) = self.model.background.iter().rev().find(|w| w.app_id == app)
+        {
+            let _ = self.display.activate_window(w.id);
+            return;
+        }
         let Some(launcher) = &self.launcher else { return };
         let name = self.model.app(app).map(|a| a.name.clone()).unwrap_or_else(|| app.into());
         match launcher.launch_app(app.into(), args) {
@@ -868,6 +938,8 @@ impl Shell {
             }
         }
         if let Some(p) = &mut self.agent_win {
+            let shown = model.settled_background(now);
+            p.ui.sync(&p.host.window.display, p.host.window.id, &shown, model.previews);
             let events = p.host.pump(|ui| p.ui.update(ui, model));
             if p.host.window.closed
                 || p.host.close_requested
@@ -907,6 +979,20 @@ impl Shell {
                 }
                 Action::Minimize(id) => {
                     let _ = self.display.minimize_window(id);
+                }
+                Action::CloseWindow(id) => {
+                    let _ = self.display.close_window(id);
+                    self.closing.retain(|&(w, _)| w != id);
+                    self.closing.push((id, runtime::time::now_ns() + CLOSE_WAIT_NS));
+                }
+                Action::SetPreviews(on) => {
+                    self.model.previews = on;
+                    if let Some(vfs) = &self.vfs {
+                        write_file(vfs, background::CONFIG, background::config_for(on).as_bytes());
+                    }
+                    if let Some(p) = &mut self.agent_win {
+                        p.host.invalidate();
+                    }
                 }
                 Action::TogglePopup(kind) => {
                     if self.model.popup == Some(kind) {
@@ -1114,13 +1200,13 @@ impl Shell {
     }
 
     /// Restart or Shut down: every application window is asked to close
-    /// first (see [`power`]).
+    /// first (see [`power`]), those in the background too.
     fn begin_power_off(&mut self, what: u32) {
         self.refresh_windows();
-        if self.model.windows.is_empty() {
+        if self.model.windows.is_empty() && self.model.background.is_empty() {
             return self.power_off(what);
         }
-        for w in &self.model.windows {
+        for w in self.model.windows.iter().chain(&self.model.background) {
             let _ = self.display.close_window(w.id);
         }
         self.power = Some(power::PowerOff::new(what, runtime::time::now_ns()));
@@ -1128,11 +1214,18 @@ impl Shell {
 
     /// Follows a restart or shutdown that waits for the applications: on
     /// once none is left (or the user says so), off if the user cancels.
+    /// One in the background that is still there when the card shows is
+    /// brought to the front, where what it asks (unsaved work) shows.
     fn check_power(&mut self) {
         let Some(p) = &mut self.power else { return };
         let what = p.what;
-        if self.model.windows.is_empty() {
+        if self.model.windows.is_empty() && self.model.background.is_empty() {
             return self.power_off(what);
+        }
+        if p.waited(runtime::time::now_ns()) {
+            for w in &self.model.background {
+                let _ = self.display.activate_window(w.id);
+            }
         }
         match p.pump(&self.display, &self.model, runtime::time::now_ns()) {
             Some(power::Choice::Force) => self.power_off(what),
@@ -1197,6 +1290,27 @@ impl Shell {
         }
     }
 
+    /// Brings the windows in the background that the user asked to close,
+    /// and that are still there a moment later, to the front: the
+    /// application asks something before it closes (unsaved work), which
+    /// the user can only answer on the screen.
+    fn check_closing(&mut self) {
+        let now = runtime::time::now_ns();
+        let mut due = Vec::new();
+        self.closing.retain(|&(id, at)| {
+            if now >= at {
+                due.push(id);
+            }
+            now < at
+        });
+        for id in due {
+            if self.model.background.iter().any(|w| w.id == id) {
+                println!("window {id} in the background did not close: brought to the front");
+                let _ = self.display.activate_window(id);
+            }
+        }
+    }
+
     /// Takes the installed applications from the launcher again (packages
     /// added or removed some), for the start menu and the taskbar.
     fn refresh_apps(&mut self) {
@@ -1241,6 +1355,9 @@ impl Shell {
         }
         if let (Some(tip), None) = (&self.model.tip, &self.tooltip) {
             deadline = deadline.min(tip.since + tooltip::DELAY_NS);
+        }
+        if let Some(&(_, at)) = self.closing.iter().min_by_key(|&&(_, at)| at) {
+            deadline = deadline.min(at);
         }
         let readable = signals::READABLE | signals::PEER_CLOSED;
         if let Some(l) = &self.listener {
@@ -1303,6 +1420,7 @@ impl Shell {
             self.serve();
             self.take_wallpapers();
             self.check_power();
+            self.check_closing();
             self.check_tasks();
             self.poll_network();
             self.poll_desktop();
@@ -1487,10 +1605,17 @@ fn run() -> i32 {
     if listener.is_none() {
         println!("cannot register the shell service");
     }
+    // Whether the agent's window previews what works in the background, as
+    // the user last chose.
+    let previews =
+        vfs.as_ref().and_then(|v| read_small(v, background::CONFIG)).is_none_or(|t| background::previews_from(&t));
     let model = Model {
         screen,
         apps,
         windows: Vec::new(),
+        background: Vec::new(),
+        background_since: Vec::new(),
+        previews,
         wallpaper,
         wallpaper_generation: 0,
         audio: None,
@@ -1550,6 +1675,7 @@ fn run() -> i32 {
             .then(|| startup::StartupSound::new(runtime::time::now_ns())),
         task_events,
         hidden_by_show_desktop: Vec::new(),
+        closing: Vec::new(),
     };
     shell.refresh_windows();
     shell.refresh_audio();

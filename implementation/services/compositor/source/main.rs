@@ -265,6 +265,8 @@ fn main() -> i32 {
         cursor: (Cursor::Arrow, (i32::MIN, i32::MIN)),
         cursor_rect: Rect::default(),
         thumbs: None,
+        mirrors: BTreeMap::new(),
+        next_picture: 0,
         last_frame: 0,
         startup: None,
         gpu: None,
@@ -343,6 +345,8 @@ fn main() -> i32 {
         until(comp.wm.repeat_deadline());
         until(comp.wm.liveness_deadline());
         until(comp.wm.idle_deadline());
+        until(comp.wm.mirror_deadline());
+        until(comp.wm.heartbeat_deadline());
         ws.clear();
         for (&k, c) in &inputs {
             ws.add(c.raw(), signals::READABLE | signals::PEER_CLOSED, INPUT_BASE | k);
@@ -496,6 +500,7 @@ fn main() -> i32 {
         }
         let now = runtime::time::now_ns();
         comp.wm.repeat(now);
+        comp.wm.heartbeat(now);
         if comp.wm.liveness_deadline().is_some_and(|t| now >= t) {
             comp.wm.check_liveness(now);
         }

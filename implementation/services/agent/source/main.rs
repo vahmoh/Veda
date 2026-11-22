@@ -350,8 +350,15 @@ fn run() -> i32 {
     let mut endpoint = String::from(deepgram::AGENT_URL);
     let mut wake_at_start = false;
     let mut listen_endpoint = None;
+    let mut keep_background = ::agent::background::KEEP_NS;
     for a in runtime::env::args().iter().skip(1) {
         wake_at_start |= a == "agent.wake";
+        // How long the applications in the background are kept once the
+        // agent is done with them (tests keep them for less).
+        if let Some(s) = a.strip_prefix("agent.keep-background=").and_then(|s| s.parse::<u64>().ok()) {
+            println!("keeping applications in the background {s} s once done with them");
+            keep_background = s.saturating_mul(1_000_000_000);
+        }
         if let Some(e) = a.strip_prefix("agent.listen=")
             && (e.starts_with("ws://") || e.starts_with("wss://"))
         {
@@ -383,7 +390,7 @@ fn run() -> i32 {
             return 1;
         }
     };
-    let Some(worker) = Worker::start(shared.clone()) else {
+    let Some(worker) = Worker::start(shared.clone(), keep_background) else {
         println!("cannot start the worker");
         return 1;
     };

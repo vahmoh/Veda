@@ -100,6 +100,7 @@ pub fn info() -> AppAgentInfo {
                 .param("word_wrap", "boolean", "Wrap long lines", false)
                 .param("line_numbers", "boolean", "Show line numbers", false)
                 .param("font_size", "number", "Text size in points, 9 to 32 (14 is normal)", false)
+                .foreground()
                 .build(),
         ],
     )
