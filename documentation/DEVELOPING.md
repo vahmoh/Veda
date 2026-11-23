@@ -494,11 +494,14 @@ libraries ([Rust on Veda](RUST.md)).
 Services and drivers that the standard library stands on, that drive
 hardware or that must answer in time are `no_std` programs on `runtime`
 (`Program::native`). Their `Cargo.toml` has `build` as a build
-dependency and a `[[bin]]` whose `path` is `source/main.rs`, `build.rs`
-is `fn main() { build::user_program(); }`, and `source/main.rs` starts with
-`#![no_std]`, `#![no_main]`, `extern crate alloc;` and
-`runtime::entry!(main);` (a `main` returning `()`, an `i32` or a `Result`).
-They log with `runtime::println!`.
+dependency, the build script they share, which gives the linker their
+options, in `[package]`
+(`build = "../../libraries/build/source/program.rs"` from
+`implementation/services/<name>`), and a `[[bin]]` whose `path` is
+`source/main.rs`. `source/main.rs` starts with `#![no_std]`,
+`#![no_main]`, `extern crate alloc;` and `runtime::entry!(main);` (a
+`main` returning `()`, an `i32` or a `Result`). They log with
+`runtime::println!`.
 
 ### Programs in C and on Rust's standard library
 

@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! How the ARM64 kernel is linked (for `build.rs`): an ELF64 executable for
-//! the freestanding target, at a fixed address in the top 2 GiB, as on
-//! AMD64.
+//! How the ARM64 kernel is linked (for its build script, `source/link.rs`):
+//! an ELF64 executable for the freestanding target, at a fixed address in
+//! the top 2 GiB, as on AMD64.
 
 /// The target the kernel is built for.
 pub const TARGET: &str = "aarch64-unknown-none-softfloat";

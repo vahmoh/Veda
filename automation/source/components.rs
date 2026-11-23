@@ -7,13 +7,15 @@
 //!   (`architecture::UEFI_TARGET`), whose programs are PE/COFF images, as
 //!   the firmware starts them.
 //! * The kernel is built for its freestanding target
-//!   (`architecture::KERNEL_TARGET`): an ELF64 executable, which its
-//!   `build.rs` links at the kernel's address.
+//!   (`architecture::KERNEL_TARGET`): an ELF64 executable, which its build
+//!   script (`implementation/kernel/source/link.rs`) links at the kernel's
+//!   address.
 //! * User-space programs are `no_std` position-independent ELF64
 //!   executables built for its user target (`architecture::USER_TARGET`),
 //!   linked by LLVM's linker, which Rust ships (`rust-lld`; Cargo's
-//!   configuration names it). Each program's `build.rs` (via the `build`
-//!   helper crate) supplies the Veda-specific linker options.
+//!   configuration names it). The build script they share, the `build`
+//!   helper crate's (`implementation/libraries/build/source/program.rs`),
+//!   supplies the Veda-specific linker options.
 //! * Programs on Rust's standard library are built for Veda's own target
 //!   (`architecture::STD_TARGET`) by the toolchain's Rust, and linked by
 //!   its C toolchain's driver with the C library, whose POSIX layer is

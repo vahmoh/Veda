@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Helpers for the `build.rs` scripts of Veda user-space crates:
+//! Helpers for the build script of Veda's user-space programs
+//! (`program.rs`, beside this file, which each program's `Cargo.toml`
+//! names as its `build`):
 //! [`user_program`] gives the linker (LLVM's, in its ELF flavour) what
 //! makes a `no_std` binary a Veda program: a position-independent ELF64
 //! executable without a C runtime ([`LINK_ARGS`]), which its loader places
@@ -47,10 +49,15 @@ fn link_args(target: &str) -> Vec<&'static str> {
 }
 
 /// Emits the linker's arguments for a Veda user-space executable, those of
-/// the target it is built for. Call this from the `build.rs` of every
-/// program crate.
+/// the target it is built for. Every program's build script (`program.rs`)
+/// calls it.
 pub fn user_program() {
-    println!("cargo:rerun-if-changed=build.rs");
+    // Run again when the program's `Cargo.toml` changes, not, as Cargo
+    // would otherwise, when any of its files does: the arguments depend on
+    // the target alone. Cargo builds and runs the script again when it or
+    // this crate changes. (A file that is not there, as the program's own
+    // `build.rs`, Cargo would take for changed at every build.)
+    println!("cargo:rerun-if-changed=Cargo.toml");
     for arg in link_args(&std::env::var("TARGET").unwrap_or_default()) {
         println!("cargo:rustc-link-arg-bins={arg}");
     }

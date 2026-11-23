@@ -1,13 +1,17 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Builds the web engine's bridge (`engine/`, C) with the C toolchain's
-//! compiler for Veda, and links it with WPE WebKit and every library it
-//! stands on, statically, as `cargo automation web` built them
+//! The browser's build script (`build` in its `Cargo.toml`). Builds the web
+//! engine's bridge (`engine/`, C, beside this script) with the C
+//! toolchain's compiler for Veda, and links it with WPE WebKit and every
+//! library it stands on, statically, as `cargo automation web` built them
 //! (`$VEDA_WEB/system`, `target/web/system` by default): their flags and
 //! libraries are what `wpe-webkit-static-2.0.pc` and `gstreamer-full-1.0.pc`
 //! (GStreamer, whose plugins and audio sink the bridge registers) say,
 //! through the web build's own pkg-config.
+//!
+//! Its paths are the crate's (`engine/engine.c`): Cargo runs a build script
+//! in its crate's directory, wherever the script is.
 
 use std::env;
 use std::path::{Path, PathBuf};

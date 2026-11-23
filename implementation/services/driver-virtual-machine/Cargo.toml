@@ -7,6 +7,7 @@ description = "The driver VM: Linux in a virtual machine, for the drivers Veda t
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+build = "../../libraries/build/source/program.rs"
 
 # What the monitor decides that reaches no object of Veda's, tested on the
 # host: the bridge's waits and window, the guest's budget, where its PCI

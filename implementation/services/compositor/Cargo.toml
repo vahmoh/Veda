@@ -7,6 +7,7 @@ description = "The Veda window system: compositor, window manager and input rout
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+build = "../../libraries/build/source/program.rs"
 
 # What the window system decides, tested on the host: windows, focus and
 # input, who may do what, and the limits clients are held to.

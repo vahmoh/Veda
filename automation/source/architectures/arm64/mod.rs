@@ -17,7 +17,7 @@ pub const ARCHITECTURE: Architecture = Architecture {
     uefi_target: "aarch64-unknown-uefi",
     // Freestanding and soft-float, as the kernel keeps no user's floating
     // point and SIMD registers while it runs; ELF64 output (the kernel's
-    // `build.rs` links it at its address).
+    // build script, `source/link.rs`, links it at its address).
     kernel_target: "aarch64-unknown-none-softfloat",
     // `no_std` position-independent ELF64 executables for the AAPCS64,
     // built for Linux's musl target, which gives them hard-float code on

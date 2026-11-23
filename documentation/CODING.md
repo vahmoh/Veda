@@ -56,7 +56,12 @@ dependencies to its errors, tests and licence headers.
   [Rust on Veda](RUST.md)).
 * **`source/`.** Every crate keeps its code in `source/`, where Cargo would
   look in `src/`, so its `Cargo.toml` names it: `path = "source/lib.rs"` in
-  `[lib]`, or `path = "source/main.rs"` in its `[[bin]]`.
+  `[lib]`, or `path = "source/main.rs"` in its `[[bin]]`. Nor is a build
+  script `build.rs` beside `Cargo.toml`, where Cargo would look for one:
+  `build` in `[package]` names it. The programs on `runtime` alone share
+  the `build` crate's (`implementation/libraries/build/source/program.rs`);
+  the kernel's is `source/link.rs`, the browser's `engine/build.rs`, beside
+  the C it compiles.
 
 ## Architectures
 
@@ -92,10 +97,10 @@ added without touching code that is not its own.
     (`elf::amd64`, `iommu::amd64`, `hv::amd64`), compiled on every host
     for host tests and build tools too; `NATIVE` names the one of the
     architecture compiled for, where a crate needs it.
-  * Build scripts and tools (`build.rs`, `build`, `automation`) run on
-    the build machine, but their architecture is the one Veda is built for
-    (a build script's `TARGET`, `automation`'s `architecture`), never the
-    one they run on.
+  * Build scripts (what `build` names in a crate's `[package]`) and tools
+    (`build`, `automation`) run on the build machine, but their
+    architecture is the one Veda is built for (a build script's `TARGET`,
+    `automation`'s `architecture`), never the one they run on.
   * Code that differs by what a crate is built as, not by the target,
     takes a Cargo feature. The POSIX layer and the media decoder's Rust
     half are static libraries of C programs by the feature `layer`.

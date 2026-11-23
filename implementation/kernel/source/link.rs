@@ -1,17 +1,20 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Link the kernel as an ELF64 executable at a fixed address in the higher
-//! half, as its architecture says
-//! (`source/architectures/<architecture>/link.rs`).
+//! The kernel's build script (`build` in its `Cargo.toml`), which runs on
+//! the build machine and is no part of the kernel: link the kernel as an
+//! ELF64 executable at a fixed address in the higher half, as its
+//! architecture says (`architectures/<architecture>/link.rs`).
 
-#[path = "source/architectures/amd64/link.rs"]
+#[path = "architectures/amd64/link.rs"]
 mod amd64;
-#[path = "source/architectures/arm64/link.rs"]
+#[path = "architectures/arm64/link.rs"]
 mod arm64;
 
 fn main() {
-    println!("cargo:rerun-if-changed=build.rs");
+    // The crate's paths (`#[path]`'s are this file's): Cargo runs a build
+    // script in its crate's directory.
+    println!("cargo:rerun-if-changed=source/link.rs");
     println!("cargo:rerun-if-changed=source/architectures/amd64/link.rs");
     println!("cargo:rerun-if-changed=source/architectures/arm64/link.rs");
     let target = std::env::var("TARGET").unwrap_or_default();

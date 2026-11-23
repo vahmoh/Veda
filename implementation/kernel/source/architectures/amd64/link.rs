@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! How the AMD64 kernel is linked (for `build.rs`): an ELF64 executable for
-//! the freestanding target, at a fixed address in the top 2 GiB (where the
-//! target's kernel code model has it).
+//! How the AMD64 kernel is linked (for its build script, `source/link.rs`):
+//! an ELF64 executable for the freestanding target, at a fixed address in
+//! the top 2 GiB (where the target's kernel code model has it).
 
 /// The target the kernel is built for.
 pub const TARGET: &str = "x86_64-unknown-none";

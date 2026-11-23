@@ -7,7 +7,7 @@ description = "Browser: the web with WPE WebKit, in tabs: search from the addres
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-build = "build.rs"
+build = "engine/build.rs"
 
 [[bin]]
 name = "browser"
@@ -26,7 +26,7 @@ ui = { workspace = true }
 serde_json = { workspace = true }
 apps-common = { path = "../common" }
 browser-core = { path = "core" }
-# OpenGL ES and EGL for the engine's C (see build.rs).
+# OpenGL ES and EGL for the engine's C (see engine/build.rs).
 egl = { workspace = true }
 
 [lints]

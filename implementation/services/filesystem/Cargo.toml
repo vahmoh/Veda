@@ -7,6 +7,7 @@ description = "The Veda virtual file system service"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+build = "../../libraries/build/source/program.rs"
 
 # The VFS's file systems apart from the service, tested on the host: the
 # in-memory tree, the home directory's snapshots, who may reach what, and

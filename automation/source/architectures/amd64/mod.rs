@@ -19,8 +19,8 @@ pub const ARCHITECTURE: Architecture = Architecture {
     // UEFI's target, freestanding and soft-float, whose programs are PE/COFF
     // images, the one format UEFI's firmware starts.
     uefi_target: "x86_64-unknown-uefi",
-    // Freestanding and soft-float, ELF64 output (the kernel's `build.rs`
-    // links it at its address).
+    // Freestanding and soft-float, ELF64 output (the kernel's build
+    // script, `source/link.rs`, links it at its address).
     kernel_target: "x86_64-unknown-none",
     // `no_std` position-independent ELF64 executables for the System V ABI,
     // built for Linux's musl target, which gives them hard-float SSE code on
