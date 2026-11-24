@@ -47,7 +47,7 @@ use std::time::Duration;
 
 use abi::signals;
 use guest_sys::retry::{self, Ended};
-use proto::audio::{DeviceFormat, Ring, Role, audiodev};
+use proto::audio::{DeviceFormat, OutputKind, Ring, Role, audiodev};
 use runtime::guest::Watch;
 use runtime::object::{Channel, Event};
 use rustix::event::{PollFd, PollFlags, poll};
@@ -86,6 +86,7 @@ fn attach(name: &str, period: u32, capture: Option<u32>) -> Result<(Channel, Out
         channels: CHANNELS,
         period_frames,
         max_periods: MAX_DEPTH,
+        kind: OutputKind::Card,
     };
     let link = client
         .attach(format(period))

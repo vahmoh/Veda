@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! `get_status`: the time, the open windows, the volume and the network.
+//! `get_status`: the time, the open windows, the volume, the network and
+//! Bluetooth.
 
 use serde_json::{Value, json};
 
@@ -25,6 +26,12 @@ impl Ctx {
         }
         if let Ok(w) = net::wifi::status() {
             v["wifi"] = json!({ "state": format!("{:?}", w.state).to_lowercase(), "network": w.name.as_str() });
+        }
+        if let Ok(b) = bluetooth::client::status() {
+            v["bluetooth"] = json!({
+                "state": format!("{:?}", b.state).to_lowercase(),
+                "sound_plays_on": b.audio_device.as_str(),
+            });
         }
         v
     }

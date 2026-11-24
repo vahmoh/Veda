@@ -33,6 +33,7 @@ members = [
     "implementation/libraries/net",
     "implementation/libraries/tls",
     "implementation/libraries/wlan",
+    "implementation/libraries/bluetooth",
     "implementation/libraries/web",
     "implementation/libraries/acpi",
     "implementation/libraries/gpio",
@@ -49,6 +50,7 @@ members = [
     "implementation/services/compositor",
     "implementation/services/network",
     "implementation/services/wlan",
+    "implementation/services/bluetooth",
     "implementation/services/agent",
     "implementation/services/package-manager",
     "implementation/services/driver-virtual-machine",
@@ -104,6 +106,7 @@ members = [
     "implementation/guests/linux/net",
     "implementation/guests/linux/netlink",
     "implementation/guests/linux/wifi",
+    "implementation/guests/linux/bluetooth",
     "implementation/guests/linux/kms",
     "implementation/guests/linux/input",
     "implementation/guests/linux/renderer",
@@ -152,6 +155,7 @@ netstack = { path = "implementation/libraries/netstack" }
 net = { path = "implementation/libraries/net" }
 tls = { path = "implementation/libraries/tls" }
 wlan = { path = "implementation/libraries/wlan" }
+bluetooth = { path = "implementation/libraries/bluetooth" }
 web = { path = "implementation/libraries/web" }
 acpi = { path = "implementation/libraries/acpi" }
 gpio = { path = "implementation/libraries/gpio" }

@@ -10,6 +10,10 @@
 //!   attaches its output device and receives the ring the mixer fills;
 //!   the device manager says whether one is coming, which the status tells
 //!   (the startup sound waits for it).
+//! * Plays on one output device at a time: of those attached, the latest
+//!   of the highest kind ([`OutputKind`]), so that headphones the user
+//!   connects take over from the sound card, which plays again when they go
+//!   ([`route`]). The others stay attached, silent.
 //! * Mixes every playing stream into the device format (see [`mixer`]).
 //!   Without a device, audio is consumed silently in real time so that
 //!   applications behave the same on machines without sound hardware.
@@ -22,9 +26,11 @@
 //! microphone (what the agent hears), so only the drivers the device
 //! manager starts (they speak as the device manager) attach devices and say
 //! one is coming; any other program's connection to `audiodev` is closed.
-//! The one exception is the test microphone (`testmic`, when the kernel
+//! The exceptions: the Bluetooth service, a system service, attaches the
+//! wireless output devices the user connects (headphones, speakers), and
+//! nothing else; and the test microphone (`testmic`, when the kernel
 //! command line runs it for automated tests, as only the machine's owner
-//! can: `requested`): it may attach an input device, which a sound card's
+//! can: `requested`) may attach an input device, which a sound card's
 //! microphone then replaces. Only the voice agent ducks the other sound.
 //!
 //! The service runs on one high-priority thread: IPC requests are short,
@@ -46,15 +52,15 @@ use alloc::vec::Vec;
 
 use abi::{WaitItem, signals};
 use proto::audio::{
-    AudioError, AudioStatus, DeviceFormat, DeviceLink, InputHandle, InputLink, InputSpec, StreamHandle, StreamSpec,
-    audio, audiodev,
+    AudioError, AudioStatus, DeviceFormat, DeviceLink, InputHandle, InputLink, InputSpec, OutputKind, StreamHandle,
+    StreamSpec, audio, audiodev,
 };
 use proto::init::ClientIdentity;
 use runtime::object::Channel;
 use runtime::println;
 
 use capture::Capture;
-use mixer::Mixer;
+use mixer::{Device, Mixer};
 
 runtime::entry!(main);
 
@@ -68,12 +74,16 @@ const FIRST_CONN: u64 = 16;
 const MAX_CLIENTS: usize = 48;
 /// Connections to `audiodev` beyond this many are refused.
 const MAX_DRIVERS: usize = 8;
+/// Output devices attached at once (each driver connection has one).
+const MAX_OUTPUTS: usize = 4;
 
 /// Who a driver connection is (see the module documentation).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Driver {
     /// The device manager, or a driver it started.
     DeviceManager,
+    /// The Bluetooth service: wireless outputs only.
+    Bluetooth,
     /// The test microphone.
     TestMicrophone,
     /// Anything else: it may attach nothing.
@@ -84,6 +94,8 @@ impl Driver {
     fn of(who: &ClientIdentity) -> Driver {
         if who.service && who.name == "device-manager" {
             Driver::DeviceManager
+        } else if who.service && who.name == "bluetooth" {
+            Driver::Bluetooth
         } else if who.requested && who.name == "testmic" {
             Driver::TestMicrophone
         } else {
@@ -101,12 +113,27 @@ enum Kind {
     Driver(Driver),
 }
 
+/// An output device attached: its driver connection, its kind, and the
+/// device while it is not the one played on (the mixer has that one).
+struct Attached {
+    key: u64,
+    kind: OutputKind,
+    device: Option<Device>,
+}
+
+/// Of `outputs` (in the order they came), the one to play on: the latest
+/// of the highest kind.
+fn route(outputs: &[(u64, OutputKind)]) -> Option<u64> {
+    let best = outputs.iter().map(|(_, k)| *k).max()?;
+    outputs.iter().rev().find(|(_, k)| *k == best).map(|(key, _)| *key)
+}
+
 struct Service {
     mixer: Mixer,
     capture: Capture,
     conns: BTreeMap<u64, (Kind, Channel)>,
-    /// The driver connection whose output device is attached.
-    attached: Option<u64>,
+    /// The output devices attached, in the order they came.
+    outputs: Vec<Attached>,
     /// The driver connection whose input device is attached, and whether it
     /// is the test microphone.
     input_attached: Option<(u64, Driver)>,
@@ -200,9 +227,11 @@ impl audio::Server for ClientSession<'_> {
 }
 
 struct DriverSession<'a> {
-    mixer: &'a mut Mixer,
     capture: &'a mut Capture,
-    attached: bool,
+    /// The output device this connection attached, and its kind.
+    attached: Option<(Device, OutputKind)>,
+    /// The connection has one already, or there are as many as may be.
+    output_busy: bool,
     input_attached: bool,
     /// The connection, and who it is.
     key: u64,
@@ -214,21 +243,25 @@ struct DriverSession<'a> {
 
 impl audiodev::Server for DriverSession<'_> {
     fn attach(&mut self, format: DeviceFormat) -> Result<DeviceLink, AudioError> {
-        if self.driver != Driver::DeviceManager {
-            return Err(AudioError::Denied);
+        match (self.driver, format.kind) {
+            (Driver::DeviceManager, _) | (Driver::Bluetooth, OutputKind::Wireless) => {}
+            _ => return Err(AudioError::Denied),
         }
-        let link = self.mixer.attach(&format)?;
+        if self.output_busy {
+            return Err(AudioError::Busy);
+        }
+        let (link, device) = Mixer::device(&format)?;
         println!(
             "output device \"{}\" attached ({} Hz, {} ch, {} frames per period)",
             format.name, format.rate, format.channels, format.period_frames
         );
-        self.attached = true;
+        self.attached = Some((device, format.kind));
         Ok(link)
     }
 
     fn attach_input(&mut self, format: DeviceFormat) -> Result<InputLink, AudioError> {
         match self.driver {
-            Driver::Other => return Err(AudioError::Denied),
+            Driver::Other | Driver::Bluetooth => return Err(AudioError::Denied),
             // A sound card's microphone takes the test microphone's place.
             Driver::DeviceManager if self.test_input => {
                 println!("the test microphone gives way to \"{}\"", format.name);
@@ -296,15 +329,16 @@ impl Service {
                         capture: &mut self.capture,
                         owner: key,
                         agent,
-                        coming: self.coming.is_some() && self.attached.is_none(),
+                        coming: self.coming.is_some() && self.outputs.is_empty(),
                     },
                     msg,
                 ),
                 Kind::Driver(driver) => {
+                    let output_busy = self.outputs.len() >= MAX_OUTPUTS || self.outputs.iter().any(|o| o.key == key);
                     let mut s = DriverSession {
-                        mixer: &mut self.mixer,
                         capture: &mut self.capture,
-                        attached: false,
+                        attached: None,
+                        output_busy,
                         input_attached: false,
                         key,
                         driver,
@@ -312,10 +346,14 @@ impl Service {
                         coming: &mut self.coming,
                     };
                     let r = audiodev::dispatch(&mut s, msg);
-                    if s.attached {
-                        self.attached = Some(key);
+                    let (attached, input_attached) = (s.attached.take(), s.input_attached);
+                    if let Some((device, kind)) = attached {
+                        self.outputs.push(Attached { key, kind, device: Some(device) });
+                        // The first device's attach says enough.
+                        let announce = self.outputs.len() > 1;
+                        self.route(announce);
                     }
-                    if s.input_attached {
+                    if input_attached {
                         self.input_attached = Some((key, driver));
                     }
                     r
@@ -344,10 +382,18 @@ impl Service {
                 if self.coming.as_ref().is_some_and(|(k, _)| *k == key) {
                     self.coming = None;
                 }
-                if self.attached == Some(key) {
-                    self.attached = None;
-                    self.mixer.detach();
-                    println!("output device detached; continuing without sound");
+                if let Some(i) = self.outputs.iter().position(|o| o.key == key) {
+                    let gone = self.outputs.remove(i);
+                    // The one played on is the mixer's: another plays, if
+                    // there is one.
+                    let playing = gone.device.is_none();
+                    if playing {
+                        drop(self.mixer.play_on_null());
+                        if self.outputs.is_empty() {
+                            println!("output device detached; continuing without sound");
+                        }
+                    }
+                    self.route(playing);
                 }
                 if self.input_attached.is_some_and(|(k, _)| k == key) {
                     self.input_attached = None;
@@ -355,6 +401,27 @@ impl Service {
                     println!("input device detached");
                 }
             }
+        }
+    }
+
+    /// Plays on the output [`route`] picks, if the mixer does not already:
+    /// the one it played on goes back among those attached. A change is
+    /// logged if `announce`.
+    fn route(&mut self, announce: bool) {
+        let kinds: Vec<(u64, OutputKind)> = self.outputs.iter().map(|o| (o.key, o.kind)).collect();
+        let Some(key) = route(&kinds) else { return };
+        let Some(next) = self.outputs.iter_mut().find(|o| o.key == key).and_then(|o| o.device.take()) else {
+            // It plays already.
+            return;
+        };
+        let previous = self.mixer.play_on(next);
+        if let Some(previous) = previous
+            && let Some(slot) = self.outputs.iter_mut().find(|o| o.device.is_none() && o.key != key)
+        {
+            slot.device = Some(previous);
+        }
+        if announce {
+            println!("playing on \"{}\"", self.mixer.device_name());
         }
     }
 
@@ -446,7 +513,7 @@ fn main() -> i32 {
             mixer: Mixer::new(),
             capture: Capture::new(),
             conns: BTreeMap::new(),
-            attached: None,
+            outputs: Vec::new(),
             input_attached: None,
             coming: None,
             next_key: FIRST_CONN,

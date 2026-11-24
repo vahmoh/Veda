@@ -68,6 +68,7 @@ version = "0.1.0"
 dependencies = [
  "abi",
  "audio",
+ "bluetooth",
  "files",
  "ipc",
  "net",
@@ -313,6 +314,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa"
 dependencies = [
  "hybrid-array",
+ "zeroize",
+]
+
+[[package]]
+name = "bluetooth"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "ipc",
+ "libm",
+ "proto",
+ "runtime",
+ "zeroize",
+]
+
+[[package]]
+name = "bluetoothd"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "bluetooth",
+ "build",
+ "files",
+ "ipc",
+ "proto",
+ "runtime",
  "zeroize",
 ]
 
@@ -1098,6 +1125,19 @@ version = "0.1.0"
 dependencies = [
  "abi",
  "guest-sys",
+ "proto",
+ "runtime",
+ "rustix",
+]
+
+[[package]]
+name = "guest-bluetooth"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "guest-sys",
+ "ipc",
+ "libc",
  "proto",
  "runtime",
  "rustix",
@@ -2407,6 +2447,7 @@ version = "0.1.0"
 dependencies = [
  "abi",
  "apps-common",
+ "bluetooth",
  "files",
  "gfx",
  "ipc",
@@ -2632,6 +2673,7 @@ version = "0.1.0"
 dependencies = [
  "abi",
  "apps-common",
+ "bluetooth",
  "files",
  "ipc",
  "net",

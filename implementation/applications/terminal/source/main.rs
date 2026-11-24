@@ -17,6 +17,7 @@
 //! Usage: `terminal [DIR]` starts in DIR.
 
 mod agent;
+mod btcmds;
 mod commands;
 mod job;
 mod netcmds;

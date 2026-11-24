@@ -61,6 +61,8 @@ const HOST_TESTED: &[(&str, &[&str])] = &[
     ("web", &[]),
     ("agent", &[]),
     ("wlan", &[]),
+    ("bluetooth", &[]),
+    ("bluetoothd", &[]),
     ("acpi", &[]),
     ("gpio", &[]),
     ("splash", &[]),
@@ -100,8 +102,16 @@ pub const HOST_TESTED_ALONE: &[&str] = &["runtime"];
 
 /// The driver VM's programs with tests, which run on Linux, as the
 /// programs do (`implementation/guests/linux/`, on musl).
-const GUEST_TESTED: &[&str] =
-    &["guest-input", "guest-alsa", "guest-kms", "guest-logkeeper", "guest-net", "guest-sys", "guest-wifi"];
+const GUEST_TESTED: &[&str] = &[
+    "guest-input",
+    "guest-alsa",
+    "guest-kms",
+    "guest-logkeeper",
+    "guest-net",
+    "guest-sys",
+    "guest-wifi",
+    "guest-bluetooth",
+];
 
 /// Crates with tests that `test` does not run, each with the reason: one
 /// that builds for none of the host's targets (only for a Veda target)
@@ -406,10 +416,12 @@ fn run_scripts(o: &Options, scripts: Vec<(PathBuf, Script)>) -> Result {
     let name_of = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let install = QemuInstall::locate()?;
     let mut runnable = Vec::new();
+    // A device of this computer's (`--usb-host`) is one QEMU's at a time.
+    let shares_a_device = !o.vm.usb_host.is_empty();
     for (path, script) in scripts {
         match unrunnable(&script, || install.has_gl_gpu()) {
             Some(why) => util::status("Skipping", format!("GUI script {} ({why})", name_of(&path))),
-            None => runnable.push((path, script.alone())),
+            None => runnable.push((path, script.alone() || shares_a_device)),
         }
     }
     // The longest first, so that the last to finish are short.

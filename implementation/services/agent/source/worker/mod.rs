@@ -17,7 +17,7 @@
 //! system, the launcher, the shell and the network service. Each system
 //! function has a module of its own: [`status`] (`get_status`), [`apps`]
 //! (`list_apps`, `open_app`, `app_actions`, `use_app`, `read_app`),
-//! [`windows`] (`window`), [`files`], [`volume`], [`wifi`],
+//! [`windows`] (`window`), [`files`], [`volume`], [`wifi`], [`bluetooth`],
 //! [`wallpaper`], [`reminders`] (`notify`, `timer`), [`memory`] and
 //! [`system`] (`system`, `tasks`).
 //!
@@ -31,6 +31,7 @@
 //! calls.
 
 mod apps;
+mod bluetooth;
 mod files;
 mod memory;
 mod reminders;
@@ -445,6 +446,7 @@ impl Ctx {
             let app = match name {
                 names::FILES => "Files",
                 names::WIFI => "Wi-Fi",
+                names::BLUETOOTH => "Bluetooth",
                 names::MEMORY => "Memory",
                 _ => "System",
             };
@@ -468,6 +470,7 @@ impl Ctx {
             names::FILES => self.files(args),
             names::VOLUME => self.volume(args),
             names::WIFI => self.wifi(args),
+            names::BLUETOOTH => self.bluetooth(args),
             names::WALLPAPER => self.wallpaper(args),
             names::NOTIFY => self.notify(args),
             names::TIMER => self.timer(args),

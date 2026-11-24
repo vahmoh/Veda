@@ -6,7 +6,8 @@
 //!
 //! Linux in the driver VM runs a great deal of code Veda did not write,
 //! so it gets no more than its drivers need: it may connect to the
-//! services drivers attach to (and provide the one it serves, `gpu`); it
+//! services drivers attach to (sound, displays, network cards, Wi-Fi radios,
+//! Bluetooth controllers, input; and provide the one it serves, `gpu`); it
 //! cannot reach the files, the agent, or anything else. It has at most
 //! [`MAX_CHANNELS`] channels to the registry at a time (each of its
 //! programs takes one), which a thread of their own serves.
@@ -42,6 +43,7 @@ const CONNECT: &[&str] = &[
     proto::displaydev::displaydev::NAME,
     proto::net::netdev::NAME,
     proto::wlan::wlanphy::NAME,
+    proto::bluetooth::bluetoothdev::NAME,
     proto::input::NAME,
 ];
 /// The services it may provide.

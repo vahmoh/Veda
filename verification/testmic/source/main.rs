@@ -23,7 +23,7 @@ use alloc::string::String;
 use alloc::vec;
 
 use net::{IpAddr, SocketAddr, TcpStream};
-use proto::audio::{DeviceFormat, Ring, Role, audiodev, ring::flags};
+use proto::audio::{DeviceFormat, OutputKind, Ring, Role, audiodev, ring::flags};
 use runtime::println;
 use runtime::time::Duration;
 
@@ -61,8 +61,14 @@ fn main() -> i32 {
         }
     };
     let dev = audiodev::Client::new(ch);
-    let format =
-        DeviceFormat { name: "testmic".into(), rate, channels: 1, period_frames: period(rate), max_periods: 0 };
+    let format = DeviceFormat {
+        name: "testmic".into(),
+        rate,
+        channels: 1,
+        period_frames: period(rate),
+        max_periods: 0,
+        kind: OutputKind::Card,
+    };
     let link = match dev.attach_input(format) {
         Ok(Ok(link)) => link,
         Ok(Err(e)) => {

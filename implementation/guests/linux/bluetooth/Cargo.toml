@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+[package]
+name = "guest-bluetooth"
+description = "Veda's Bluetooth driver for Linux: Linux's Bluetooth controllers, their links and L2CAP channels, for Veda's Bluetooth service"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "bluetooth"
+path = "source/main.rs"
+bench = false
+
+[dependencies]
+runtime = { workspace = true, default-features = false }
+abi = { workspace = true }
+ipc = { workspace = true }
+proto = { workspace = true }
+guest-sys = { workspace = true }
+rustix = { workspace = true }
+# C's interfaces for what rustix does not make: accepting an L2CAP channel
+# with its peer's address, reading a socket option of Bluetooth's.
+libc = { workspace = true }
+
+[lints]
+workspace = true

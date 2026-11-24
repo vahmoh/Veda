@@ -869,7 +869,7 @@ fn main() -> i32 {
         _ => {}
     }
     println!("starting");
-    let tests: [Test; 58] = [
+    let tests: [Test; 59] = [
         ("starved threads run", test_starved_threads_run),
         ("ipc primitives", test_ipc_primitives),
         ("short sleeps", test_short_sleeps),
@@ -882,6 +882,7 @@ fn main() -> i32 {
         ("handles on channels", policy::test_channel_handles),
         ("shared channels", policy::test_shared_channels),
         ("network configuration", policy::test_network_configuration),
+        ("bluetooth rights", policy::test_bluetooth_rights),
         ("ipc refusals", policy::test_ipc_refusals),
         ("write-combining memory", test_write_combining_memory),
         ("software interrupts", test_software_interrupts),

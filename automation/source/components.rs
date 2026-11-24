@@ -116,6 +116,7 @@ pub const PROGRAMS: &[Program] = &[
     Program::soft_float("linux-compatibility"),
     Program::native("network"),
     Program::native("wland").named("wlan"),
+    Program::native("bluetoothd").named("bluetooth"),
     Program::native("compositor"),
     Program::std("interceptor"),
     Program::native("audiod").named("audio"),

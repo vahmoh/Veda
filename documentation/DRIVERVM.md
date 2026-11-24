@@ -84,7 +84,7 @@ memory and their devices.
 | The monitor's library | `implementation/services/driver-virtual-machine/source/lib.rs` | The monitor's decisions that touch no object: the bridge's books, the guest's budget and window, where functions and BARs go, the keyboard controller's commands |
 | Guest kernel | `implementation/ports/linux` | Linux with `veda.patch` (`hvc_veda.c`, `drivers/virt/veda/bridge.c` and `efi.c`, `gpio-veda.c`, an i915 change) and the architecture's: `architectures/amd64/veda.patch` (`arch/x86/kernel/cpu/veda.c`, `arch/x86/pci/veda.c`) or `architectures/arm64/veda.patch` (`arch/arm64/kernel/veda.c`, `drivers/pci/controller/pci-veda.c`) |
 | Guest runtime | `implementation/libraries/runtime/source/guest.rs` | `runtime`'s system calls through `/dev/veda`; watches |
-| Guest programs | `implementation/guests/linux` | `init`; the drivers `input`, `alsa`, `net`, `wifi`, `kms` and `renderer`; `logkeeper`; the tests `bridgetest`, `pcitest`, `gpiotest`, `efivartest`, `timertest`, `kmspause`; shared code (`sys`, `netlink`) |
+| Guest programs | `implementation/guests/linux` | `init`; the drivers `input`, `alsa`, `net`, `wifi`, `bluetooth`, `kms` and `renderer`; `logkeeper`; the tests `bridgetest`, `pcitest`, `gpiotest`, `efivartest`, `timertest`, `kmspause`; shared code (`sys`, `netlink`) |
 | Build | `automation/source/linux.rs`, `implementation/ports/linux/build.sh` | [`cargo automation linux`](#building) |
 
 ## The platform
@@ -399,6 +399,20 @@ to join, does SAE and the key handshakes, and gives Linux only the session
 keys. There is no supplicant in the guest. The driver's netlink socket
 owns the connection, so if the driver ends, Linux leaves the network.
 
+**Bluetooth** (`implementation/guests/linux/bluetooth`). Each controller
+Linux drives (`btusb`, with its vendor's part, which loads the
+controller's firmware) is offered to Veda's Bluetooth service
+(`bluetoothdev`, [Bluetooth](BLUETOOTH.md)). Linux is the host's lower
+layers: HCI, the links, L2CAP and the controller's pairing. The driver
+commands them through the kernel's management interface (`mgmt`, a raw
+socket on HCI's control channel) and L2CAP sockets, and makes each L2CAP
+channel a channel of Veda's, one SDU a message. The service decides the
+rest and speaks the profiles, and keeps the keys: Linux keeps none (the
+service loads them at every attach), and there is no `bluetoothd` in the
+guest. Each controller has a thread, which waits on its sockets and on
+Veda's handles at once (the bridge's watches); one that goes ends its
+thread, and is served anew if it comes back.
+
 **Display** (`implementation/guests/linux/kms`). The display whose
 memory holds the firmware's framebuffer (named by a BAR's host address,
 `veda.device=`) is the screen the compositor flips (`displaydev`). At
@@ -443,8 +457,8 @@ which WebGL 2 needs ([WebGL](BROWSER.md#webgl)).
 
 **USB.** Linux drives the controllers, their hubs and every device on
 them: keyboards, mice and tablets for `input`, network adapters for `net`
-(CDC Ethernet and NCM, Realtek's and ASIX's), and Bluetooth adapters,
-which no service of Veda's uses yet. USB disks it reads only to find the
+(CDC Ethernet and NCM, Realtek's and ASIX's), and Bluetooth adapters for
+`bluetooth`. USB disks it reads only to find the
 live system's stick; disks are Veda's, which has no USB disk driver yet.
 
 **The system's log** (`implementation/guests/linux/logkeeper`). Started
@@ -469,9 +483,9 @@ eight latest starts.
 The guest's kernel lets a file use only the handles it made or received,
 and closes them when the file closes. The guest's registry
 (`implementation/services/driver-virtual-machine/source/registry.rs`) lets
-it connect only to `audiodev`, `displaydev`, `netdev`, `wlanphy` and
-`input`, and register only `gpu`, through 32 channels at most (one per
-program).
+it connect only to `audiodev`, `displaydev`, `netdev`, `wlanphy`,
+`bluetoothdev` and `input`, and register only `gpu`, through 32 channels
+at most (one per program).
 
 Whatever Linux does, what it makes Veda keep is bounded; an operation
 beyond a bound is refused (`LimitReached`):
@@ -535,6 +549,7 @@ The scripts are in `verification/ui`.
 | Devices: IOMMU (DMA and interrupt remapping), PCI functions given to the guest | Done (`architectures/amd64/iommu.vts`, `drivervm-pci.vts`) |
 | Audio: ALSA → `audiodev`, playback and recording; virtio's sound devices | Done (`drivervm-audio.vts`, `drivervm-mic.vts`, `music.vts`, `volume.vts`) |
 | Network and Wi-Fi: Linux's cards → `netdev`, nl80211 → `wlanphy` (managed radios) | Done (`drivervm-net.vts`, `e1000e.vts`, `network-cable.vts`); Wi-Fi tested on PCs |
+| Bluetooth: Linux's controllers → `bluetoothdev`, through `mgmt` and L2CAP sockets | Done under QEMU, which has no adapter (`settings-bluetooth.vts`); adapters not yet tried (`verification/real/bluetooth-headphones.vts`, on this computer's with `--usb-host`) |
 | Display: KMS → `displaydev`, the compositor's pictures shown as they are | Done (`drivervm-display.vts`, `drivervm-display-restart.vts`, `drivervm-display-crash.vts`) |
 | GPU: the renderer on Mesa's Gallium drivers (virgl under QEMU, iris, softpipe) | Done (`architectures/amd64/drivervm-gpu.vts`, `drivervm-renderer.vts`, `drivervm-compose.vts`); Intel's integrated GPUs below |
 | Input and USB: event devices → `input`; USB controllers whole (keyboards, mice, network and Bluetooth adapters) | Done (`usb-input.vts`, `drivervm-usb.vts`, `live-usb.vts`); touchpads too (`architectures/amd64/drivervm-described.vts`) |

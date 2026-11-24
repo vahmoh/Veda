@@ -1,0 +1,43 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+[package]
+name = "bluetoothd"
+description = "The Bluetooth service: the adapter, finding and pairing devices, paired devices' keys, and A2DP audio on headphones and speakers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "../../libraries/build/source/program.rs"
+
+# What the service decides that reaches no object of Veda's, tested on the
+# host: who may do what, the devices it knows, the media's clock.
+[lib]
+path = "source/lib.rs"
+
+[[bin]]
+name = "bluetooth"
+path = "source/main.rs"
+test = false
+bench = false
+
+[dependencies]
+abi = { workspace = true }
+ipc = { workspace = true }
+proto = { workspace = true }
+bluetooth = { workspace = true }
+files = { workspace = true }
+# The saved keys' text is zeroed once written.
+zeroize = { workspace = true }
+
+# `runtime` on Veda's targets alone: its `runtime` feature (the program's
+# entry point, allocator and panic handler) would clash with std's in the
+# library's tests on the host ("Library crates" in
+# documentation/CODING.md).
+[target.'cfg(any(target_os = "veda", target_env = "musl"))'.dependencies]
+runtime = { workspace = true }
+
+[build-dependencies]
+build = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,40 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# Settings → Bluetooth on a machine without a Bluetooth adapter (QEMU
+# emulates none; 1280x800 with the taskbar): the Bluetooth service starts
+# with the system, Linux's Bluetooth driver for Veda looks for controllers
+# on the USB controller (the keyboard and mouse's) and finds none, and the
+# page says there is no adapter. Then the Terminal ends the service, as a
+# crash would: init starts it again, and the page, which reconnects, shows
+# the same. (A controller, pairing and headphones' audio are tested with
+# real hardware: verification/real/bluetooth-headphones.vts.)
+input usb
+fail-on "PANIC"
+fail-on "cannot register the Bluetooth services"
+boot-cmdline "run=settings:bluetooth"
+wait-serial "Bluetooth service started (0 paired devices; Bluetooth on)" 60
+wait-serial "desktop ready" 120
+wait-serial "started settings" 60
+wait 4
+key meta_l-up
+wait 4
+shot target/veda/settings-bluetooth-1-no-adapter.png
+reject-serial "Bluetooth adapter "
+# The Terminal ends the service; init starts it again.
+checkpoint
+key meta_l
+wait 2
+type "terminal"
+key ret
+wait-serial "started terminal" 30
+wait 4
+type "kill -f bluetooth"
+key ret
+wait-serial "restarting bluetooth" 30
+wait-serial "Bluetooth service started (0 paired devices; Bluetooth on)" 30
+# The Terminal's command reaches the new service.
+type "bluetooth"
+key ret
+wait 3
+shot target/veda/settings-bluetooth-2-terminal.png

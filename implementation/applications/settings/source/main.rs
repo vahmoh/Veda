@@ -20,6 +20,10 @@
 //!   saved networks), interfaces and addresses, the firewall (what other
 //!   machines may reach, which applications may use the network, what was
 //!   turned away), Wi-Fi diagnostics.
+//! * **Bluetooth**: the switch, the computer's name and visibility, paired
+//!   devices and devices nearby (pairing, connecting headphones, which then
+//!   play the computer's sound, forgetting), pairing's questions, and
+//!   Bluetooth diagnostics ([`bluetooth`]).
 //! * **Display**: the screen resolution and the work area left by panels.
 //! * **System**: version, processor, memory and uptime, refreshed live.
 //! * **About**: the version, and the licences of the system's parts as
@@ -30,10 +34,11 @@
 //! its own voice, name and language model; nothing lets it change the
 //! firewall.
 //!
-//! Usage: `settings [personalization|lock|agent|network|display|system|about]`.
+//! Usage: `settings [personalization|lock|agent|network|bluetooth|display|system|about]`.
 
 mod about;
 mod agent;
+mod bluetooth;
 mod control;
 mod firewall;
 mod lock;
@@ -70,16 +75,18 @@ enum Section {
     Lock,
     Agent,
     Network,
+    Bluetooth,
     Display,
     System,
     About,
 }
 
-const SECTIONS: [(Section, &str, Icon, &str); 7] = [
+const SECTIONS: [(Section, &str, Icon, &str); 8] = [
     (Section::Personalization, "Personalization", Icon::Palette, "Wallpaper"),
     (Section::Lock, "Lock screen", Icon::Lock, "Password, locking"),
     (Section::Agent, "Agent", Icon::Agent, "Voice, model, memory"),
     (Section::Network, "Network & Internet", Icon::Wifi, "Wi-Fi, Ethernet, status"),
+    (Section::Bluetooth, "Bluetooth", Icon::Bluetooth, "Headphones, devices"),
     (Section::Display, "Display", Icon::Monitor, "Resolution, work area"),
     (Section::System, "System", Icon::Cpu, "Processor, memory"),
     (Section::About, "About", Icon::Info, "Version, licences"),
@@ -118,6 +125,7 @@ struct Settings {
     /// Height of the content drawn last frame (for scrolling).
     content_h: i32,
     net: network::NetworkPage,
+    bt: bluetooth::BluetoothPage,
     /// Started the first time the Agent page is shown.
     agent: Option<agent::AgentPage>,
     /// Started the first time the Lock screen page is shown.
@@ -283,6 +291,7 @@ impl Settings {
             cursor: None,
             content_h: 600,
             net: network::NetworkPage::new(),
+            bt: bluetooth::BluetoothPage::new(),
             agent: None,
             lock: None,
             link: control::AgentLink::default(),
@@ -326,6 +335,8 @@ impl Settings {
             }
             // A licence text shown goes.
             Section::About => self.about.leave(),
+            // The search for devices and the computer's visibility end.
+            Section::Bluetooth => self.bt.leave(),
             _ => {}
         }
         if self.section == Section::Personalization {
@@ -950,6 +961,10 @@ impl App for Settings {
             let next = self.net.poll(now);
             ui.repaint_at(next);
         }
+        if self.section == Section::Bluetooth {
+            let next = self.bt.poll(now);
+            ui.repaint_at(next);
+        }
         if self.section == Section::Agent {
             let next = self.agent.get_or_insert_with(agent::AgentPage::new).poll(now);
             ui.repaint_at(next);
@@ -971,6 +986,7 @@ impl App for Settings {
             Section::Lock => "content-l",
             Section::Agent => "content-g",
             Section::Network => "content-n",
+            Section::Bluetooth => "content-b",
             Section::Display => "content-d",
             Section::System => "content-s",
             Section::About => self.about.scroll_id(),
@@ -983,6 +999,7 @@ impl App for Settings {
                 Section::Lock => self.lock.as_mut().map_or(0, |p| p.draw(ui, r)),
                 Section::Agent => self.agent.as_mut().map_or(0, |p| p.draw(ui, r)),
                 Section::Network => self.net.draw(ui, r),
+                Section::Bluetooth => self.bt.draw(ui, r),
                 Section::Display => self.display(ui, r),
                 Section::System => self.system(ui, r),
                 Section::About => self.about.draw(ui, r, content, &self.fs, &cstr(&self.info.version)),
@@ -1050,6 +1067,9 @@ impl App for Settings {
         if let Some(h) = self.net.wait_handle() {
             v.push((h, abi::signals::READABLE | abi::signals::PEER_CLOSED));
         }
+        if let Some(h) = self.bt.wait_handle() {
+            v.push((h, abi::signals::READABLE | abi::signals::PEER_CLOSED));
+        }
         if let Some(h) = self.agent.as_ref().and_then(|p| p.wait_handle()) {
             v.push((h, abi::signals::SIGNALED));
         }
@@ -1066,6 +1086,7 @@ fn main() {
         Some(s) if s.starts_with("lock") || s.starts_with("pass") => Section::Lock,
         Some(s) if s.starts_with("disp") => Section::Display,
         Some(s) if s.starts_with("net") || s.starts_with("wi") => Section::Network,
+        Some(s) if s.starts_with("blue") || s.starts_with("bt") => Section::Bluetooth,
         Some(s) if s.starts_with("sys") => Section::System,
         Some(s) if s.starts_with("about") => Section::About,
         _ => Section::Personalization,

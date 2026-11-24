@@ -99,6 +99,7 @@ pub mod names {
     pub const FILES: &str = "files";
     pub const VOLUME: &str = "volume";
     pub const WIFI: &str = "wifi";
+    pub const BLUETOOTH: &str = "bluetooth";
     pub const WALLPAPER: &str = "wallpaper";
     pub const NOTIFY: &str = "notify";
     pub const TIMER: &str = "timer";
@@ -114,7 +115,8 @@ pub fn definitions() -> Vec<Value> {
     alloc::vec![
         function(
             GET_STATUS,
-            "The current date and time, the open windows and which one is in front, volume, and network/Wi-Fi status.",
+            "The current date and time, the open windows and which one is in front, volume, network/Wi-Fi status, and \
+             Bluetooth (the device the sound plays on).",
             &[],
             false,
         ),
@@ -248,6 +250,23 @@ pub fn definitions() -> Vec<Value> {
             true,
         ),
         function(
+            BLUETOOTH,
+            "Bluetooth: status, the paired devices and those nearby (scan), connecting or disconnecting a paired \
+             device (connected headphones and speakers play the computer's sound), pairing with a device the user \
+             has put in pairing mode, turning Bluetooth on or off. A pairing that shows a code is confirmed by the \
+             user in Settings.",
+            &[
+                choice(
+                    "operation",
+                    "What to do",
+                    true,
+                    &["status", "scan", "connect", "disconnect", "pair", "on", "off"]
+                ),
+                opt("device", "string", "The device's name, for connect, disconnect and pair"),
+            ],
+            true,
+        ),
+        function(
             WALLPAPER,
             "Changes the desktop wallpaper: lists the pictures, sets one, or switches to the next.",
             &[
@@ -334,6 +353,8 @@ pub fn risk(name: &str, args: &Value, exists: &dyn Fn(&str) -> bool) -> Risk {
             _ => Risk::Routine,
         },
         names::WIFI if matches!(op, "disconnect" | "off") => Risk::Sensitive,
+        // A device paired may connect to the computer from then on.
+        names::BLUETOOTH if matches!(op, "off" | "pair") => Risk::Sensitive,
         names::MEMORY if op == "forget_all" => Risk::Destructive,
         names::MEMORY if op == "forget" && forget_ids(args).len() > 1 => Risk::Destructive,
         names::SYSTEM if matches!(op, "restart" | "shutdown") => Risk::Destructive,
@@ -378,6 +399,7 @@ pub fn changes_something(name: &str, args: &Value) -> bool {
         names::WINDOW => op != "list",
         names::VOLUME => ["level", "change", "mute"].iter().any(|k| !args[k].is_null()),
         names::WIFI => !matches!(op, "status" | "scan"),
+        names::BLUETOOTH => !matches!(op, "status" | "scan"),
         names::WALLPAPER => op != "list",
         names::TIMER => op != "list",
         names::MEMORY => op != "search",
@@ -422,6 +444,14 @@ pub fn describe(name: &str, args: &Value) -> (String, String) {
         (names::WIFI, "disconnect") => (
             "Disconnect from Wi-Fi".into(),
             "The computer may lose its Internet connection, and the agent with it.".into(),
+        ),
+        (names::BLUETOOTH, "off") => (
+            "Turn Bluetooth off".into(),
+            "Headphones and other Bluetooth devices disconnect; the sound moves to the speakers.".into(),
+        ),
+        (names::BLUETOOTH, "pair") => (
+            alloc::format!("Pair with {}", quoted(args["device"].as_str().unwrap_or("a device"))),
+            "Once paired, it may connect to this computer whenever it is nearby.".into(),
         ),
         (names::MEMORY, "forget_all") => {
             ("Forget everything".into(), "Everything the agent remembers about you will be erased.".into())
@@ -642,11 +672,11 @@ mod tests {
     #[test]
     fn definitions_are_valid_function_schemas() {
         let defs = definitions();
-        assert_eq!(defs.len(), 17);
+        assert_eq!(defs.len(), 18);
         let mut names: Vec<&str> = defs.iter().filter_map(|d| d["name"].as_str()).collect();
         names.sort();
         names.dedup();
-        assert_eq!(names.len(), 17, "names must be unique");
+        assert_eq!(names.len(), 18, "names must be unique");
         for d in &defs {
             assert!(d["description"].as_str().is_some_and(|s| s.len() > 20));
             assert_eq!(d.pointer("/parameters/type").and_then(Value::as_str), Some("object"));
@@ -678,6 +708,14 @@ mod tests {
         // Locking keeps everything as it is, and the user unlocks it.
         assert_eq!(r("system", json!({ "operation": "lock" })), Risk::Routine);
         assert_eq!(r("wifi", json!({ "operation": "off" })), Risk::Sensitive);
+        // Pairing lets a device in for good; connecting a paired one does not.
+        assert_eq!(r("bluetooth", json!({ "operation": "pair", "device": "WH-1000XM4" })), Risk::Sensitive);
+        assert_eq!(r("bluetooth", json!({ "operation": "connect", "device": "WH-1000XM4" })), Risk::Routine);
+        assert_eq!(r("bluetooth", json!({ "operation": "off" })), Risk::Sensitive);
+        assert_eq!(
+            describe("bluetooth", &json!({ "operation": "pair", "device": "WH-1000XM4" })).0,
+            "Pair with \u{201c}WH-1000XM4\u{201d}"
+        );
         assert_eq!(r("memory", json!({ "operation": "forget_all" })), Risk::Destructive);
         assert_eq!(r("open_app", json!({ "app": "editor" })), Risk::Routine);
         let (action, detail) = describe("files", &json!({ "operation": "delete", "path": "~/Documents/report.txt" }));

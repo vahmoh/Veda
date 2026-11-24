@@ -4,9 +4,9 @@
 //! The rules that keep one process from harming others: what the kernel
 //! does with handles that travel on channels, how a server answers a request
 //! it cannot serve, what the launcher, the registry and the scheduler let an
-//! application do, who may change how the network is set up, who may lock
-//! and unlock the screen, and who reaches the system services' private
-//! directories.
+//! application do, who may change how the network is set up, who may change
+//! Bluetooth, who may lock and unlock the screen, and who reaches the
+//! system services' private directories.
 
 use alloc::string::{String, ToString};
 use alloc::vec;
@@ -285,6 +285,42 @@ pub fn test_network_configuration() -> TestResult {
     check(refused(c.configure("lo".into(), IpConfig::Dhcp {})), "a service may not configure an interface")
 }
 
+/// Bluetooth is the user's: a program that is not one of their tools
+/// (Settings, the Terminal), the desktop shell or the agent sees its status
+/// and the devices, without the addresses that identify the computer and
+/// them, and changes nothing. It may not switch Bluetooth, look for
+/// devices, pair, connect, disconnect or forget one, answer pairing's
+/// questions, make the computer visible, rename it, or read the
+/// diagnostics: each is refused before the service looks for an adapter or
+/// a device, so the answers are the same with and without them.
+pub fn test_bluetooth_rights() -> TestResult {
+    use proto::bluetooth::{BluetoothError, PairingAnswer, bluetooth};
+    let c = bluetooth::Client::new(proto::connect(bluetooth::NAME).map_err(|e| alloc::format!("{e:?}"))?);
+    // A service that is not there fails the test rather than hanging it.
+    c.set_timeout(10_000_000_000);
+    let e = |e: IpcError| alloc::format!("the Bluetooth service: {e}");
+    let status = c.status().map_err(e)?;
+    check(status.address == [0; 6], "the adapter's address is hidden from a program")?;
+    let devices = c.devices().map_err(e)?;
+    check(devices.iter().all(|d| d.address == [0; 6]), "the devices' addresses are hidden from a program")?;
+    let refused = |r: Result<Result<(), BluetoothError>, IpcError>| matches!(r, Ok(Err(BluetoothError::Denied)));
+    check(refused(c.set_powered(false)), "a program may not switch Bluetooth off")?;
+    check(refused(c.discover(true)), "a program may not look for devices")?;
+    // Whether there is a device 1 or not.
+    check(refused(c.pair(1)), "a program may not pair with a device")?;
+    check(refused(c.connect(1)), "a program may not connect a device")?;
+    check(refused(c.disconnect(1)), "a program may not disconnect a device")?;
+    check(refused(c.forget(1)), "a program may not forget a device")?;
+    check(refused(c.set_auto_connect(1, false)), "a program may not choose which devices connect by themselves")?;
+    check(refused(c.answer(1, PairingAnswer::Accept {})), "a program may not answer pairing's questions")?;
+    check(refused(c.set_visible(true)), "a program may not make the computer visible")?;
+    check(refused(c.set_name("systest".into())), "a program may not rename the computer")?;
+    check(
+        matches!(c.diagnostics(), Ok(Err(BluetoothError::Denied))),
+        "Bluetooth's diagnostics are refused to a program",
+    )
+}
+
 /// `systest limits KOID`: the application side of
 /// [`test_application_limits`].
 pub fn limits(target: Option<&String>) -> i32 {
@@ -396,10 +432,12 @@ pub fn test_the_lock() -> TestResult {
 const PRIVATE: &str = "/home/.private";
 
 /// Files in them: the Wi-Fi service's saved networks (passphrases among
+/// them), the Bluetooth service's paired devices (their link keys among
 /// them), the firewall's settings, the lock screen's password and the
 /// agent's Deepgram key.
-const PRIVATE_FILES: [&str; 4] = [
+const PRIVATE_FILES: [&str; 5] = [
     "/home/.private/wlan/networks",
+    "/home/.private/bluetooth/devices",
     "/home/.private/network/firewall",
     "/home/.private/lock/password",
     "/home/.private/agent/deepgram-key",

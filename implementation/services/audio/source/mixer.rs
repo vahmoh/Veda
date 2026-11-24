@@ -187,10 +187,20 @@ impl Reference {
     }
 }
 
+/// A sound driver's output device: the ring the mixer fills, its events,
+/// its name and its period.
+pub struct Device {
+    ring: Ring,
+    data_event: Event,
+    space_event: Event,
+    pub name: String,
+    period: u32,
+}
+
 /// Where mixed audio goes.
 pub enum Output {
     /// A sound driver's ring.
-    Device { ring: Ring, data_event: Event, space_event: Event, name: String, period: u32 },
+    Device(Device),
     /// No sound hardware: consume in real time.
     Null { started_ns: u64, consumed: u64 },
 }
@@ -266,11 +276,9 @@ impl Mixer {
         }
     }
 
-    /// Attaches a driver's output device.
-    pub fn attach(&mut self, f: &DeviceFormat) -> Result<DeviceLink, AudioError> {
-        if matches!(self.output, Output::Device { .. }) {
-            return Err(AudioError::Busy);
-        }
+    /// A driver's output device, and the link its driver takes: not played
+    /// on until [`Mixer::play_on`] has it.
+    pub fn device(f: &DeviceFormat) -> Result<(DeviceLink, Device), AudioError> {
         if !(8_000..=192_000).contains(&f.rate)
             || !(1..=2).contains(&f.channels)
             || !(32..=8192).contains(&f.period_frames)
@@ -283,30 +291,52 @@ impl Mixer {
         let space_event = Event::create().map_err(|_| AudioError::NoMemory)?;
         let dup = |e: &Event| e.0.duplicate(None).map(Event::from_handle).map_err(|_| AudioError::NoMemory);
         let link = DeviceLink { ring: vmo, data_event: dup(&data_event)?, space_event: dup(&space_event)? };
-        if f.rate != self.rate || f.channels as usize != self.channels {
-            self.set_format(f.rate, f.channels as usize);
+        let device = Device { ring, data_event, space_event, name: f.name.clone(), period: f.period_frames };
+        Ok((link, device))
+    }
+
+    /// Plays on `device` from now: the device played on before is handed
+    /// back, its driver told that nothing plays on it any more.
+    pub fn play_on(&mut self, device: Device) -> Option<Device> {
+        let (rate, channels) = (device.ring.rate(), device.ring.channels() as usize);
+        if rate != self.rate || channels != self.channels {
+            self.set_format(rate, channels);
         }
         self.written = 0;
         for s in self.streams.values_mut() {
             s.reset_positions(0);
         }
         if self.reference.is_some() {
-            self.reference = Some(Reference::new(f.rate, 0));
+            self.reference = Some(Reference::new(rate, 0));
         }
-        self.output = Output::Device { ring, data_event, space_event, name: f.name.clone(), period: f.period_frames };
-        Ok(link)
+        self.take_device(Output::Device(device))
     }
 
-    /// The driver went away: continue with the null output.
-    pub fn detach(&mut self) {
+    /// The device played on went away, or plays no more: continue with the
+    /// null output. Returns the device.
+    pub fn play_on_null(&mut self) -> Option<Device> {
         let now = runtime::time::now_ns();
-        self.output = Output::Null { started_ns: now, consumed: 0 };
+        let device = self.take_device(Output::Null { started_ns: now, consumed: 0 });
         if self.rate != NULL_RATE || self.channels != NULL_CHANNELS {
             self.set_format(NULL_RATE, NULL_CHANNELS);
         }
         let w = self.written;
         for s in self.streams.values_mut() {
             s.reset_positions(w);
+        }
+        device
+    }
+
+    /// Puts `output` in place, and hands back the device played on before,
+    /// with nothing playing on it (its driver may stop).
+    fn take_device(&mut self, output: Output) -> Option<Device> {
+        match core::mem::replace(&mut self.output, output) {
+            Output::Device(d) => {
+                d.ring.set_producer_flags(0);
+                let _ = d.data_event.signal();
+                Some(d)
+            }
+            Output::Null { .. } => None,
         }
     }
 
@@ -326,7 +356,7 @@ impl Mixer {
     /// the reference falls silent with it.
     pub fn reference(&self, end_ns: u64, out: &mut [i16]) {
         out.fill(0);
-        let (Some(r), Output::Device { ring, .. }) = (&self.reference, &self.output) else { return };
+        let (Some(r), Output::Device(Device { ring, .. })) = (&self.reference, &self.output) else { return };
         let (played, played_ns) = ring.played();
         if played_ns == 0 {
             return;
@@ -351,7 +381,7 @@ impl Mixer {
     /// The output device's name (`"none"` for the null output).
     pub fn device_name(&self) -> &str {
         match &self.output {
-            Output::Device { name, .. } => name,
+            Output::Device(d) => &d.name,
             Output::Null { .. } => "none",
         }
     }
@@ -359,7 +389,7 @@ impl Mixer {
     /// The space event of the device link (to wait on).
     pub fn space_event(&self) -> Option<&Event> {
         match &self.output {
-            Output::Device { space_event, .. } => Some(space_event),
+            Output::Device(d) => Some(&d.space_event),
             Output::Null { .. } => None,
         }
     }
@@ -374,7 +404,7 @@ impl Mixer {
     /// output's clock.
     fn output_clock(&self) -> (u64, u64) {
         match &self.output {
-            Output::Device { ring, .. } => {
+            Output::Device(Device { ring, .. }) => {
                 let (played, at) = ring.played();
                 (played.min(self.written), at)
             }
@@ -514,7 +544,7 @@ impl Mixer {
     /// The output's part of the audio system's status.
     pub fn status(&self) -> AudioStatus {
         let (period, underruns) = match &self.output {
-            Output::Device { ring, period, .. } => (*period, ring.underruns() as u64),
+            Output::Device(Device { ring, period, .. }) => (*period, ring.underruns() as u64),
             Output::Null { .. } => (0, 0),
         };
         AudioStatus {
@@ -551,7 +581,7 @@ impl Mixer {
         let playing = self.streams.values().any(|s| !s.paused);
         match &self.output {
             Output::Null { .. } if playing => now + 10_000_000,
-            Output::Device { ring, .. } if playing => {
+            Output::Device(Device { ring, .. }) if playing => {
                 if ring.consumer_flags() & ring::flags::RUNNING != 0 {
                     // The driver wakes us; this is only a safety net.
                     now + 50_000_000
@@ -655,7 +685,7 @@ impl Mixer {
     pub fn run(&mut self, now: u64) {
         let active = self.active(now);
         match &self.output {
-            Output::Device { ring, .. } => {
+            Output::Device(Device { ring, .. }) => {
                 ring.set_producer_flags(if active { ring::flags::ACTIVE } else { 0 });
             }
             Output::Null { .. } => {}
@@ -663,7 +693,7 @@ impl Mixer {
         let mut emitted = false;
         for _ in 0..8 {
             let room = match &self.output {
-                Output::Device { ring, period, .. } => {
+                Output::Device(Device { ring, period, .. }) => {
                     let target = (period * TARGET_PERIODS).min(ring.capacity());
                     let fill = ring.filled();
                     if fill >= target { 0 } else { (target - fill).min(ring.free()) as usize }
@@ -678,7 +708,7 @@ impl Mixer {
             }
             let n = self.mix_block(room, now);
             match &mut self.output {
-                Output::Device { ring, .. } => {
+                Output::Device(Device { ring, .. }) => {
                     if n == 0 {
                         break;
                     }
@@ -701,7 +731,7 @@ impl Mixer {
                 }
             }
         }
-        if emitted && let Output::Device { data_event, .. } = &self.output {
+        if emitted && let Output::Device(Device { data_event, .. }) = &self.output {
             let _ = data_event.signal();
         }
         self.publish();

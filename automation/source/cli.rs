@@ -108,6 +108,9 @@ RUN OPTIONS:
     --input DEVICES     Keyboard and pointer: standard (default: the machine's keyboard, a
                         PC's PS/2 one, and the virtio tablet) or usb (on the xHCI controller: a
                         keyboard and a tablet behind a hub, and a mouse)
+    --usb-host VID:PID  Give the guest this computer's USB device of these numbers (as lsusb
+                        shows them, such as a Bluetooth adapter's: QEMU emulates none),
+                        which this user must be able to open (repeatable)
     --live              Boot the live system from a USB stick, as a PC would (the stick's
                         image is target/veda/stick.iso, not iso's)
 
@@ -238,6 +241,12 @@ pub fn parse_options(args: &[String]) -> Result<Options> {
                 o.vm.input =
                     qemu::InputDevices::parse(&v).ok_or(format!("unknown input devices '{v}' (standard, usb)"))?;
             }
+            "--usb-host" => {
+                let v = value(arg)?;
+                o.vm.usb_host.push(qemu::UsbId::parse(&v).ok_or(format!(
+                    "--usb-host expects a device's VID:PID in hexadecimal, as lsusb shows it, not '{v}'"
+                ))?);
+            }
             other => return Err(format!("unknown option '{other}' (see `cargo automation help`)")),
         }
     }
@@ -280,11 +289,14 @@ mod tests {
 
     #[test]
     fn options_are_checked() {
-        let o = parse_options(&args("--resolution 1920x1080 --jobs 3 --net none --sound hda")).unwrap();
+        let o = parse_options(&args("--resolution 1920x1080 --jobs 3 --net none --sound hda --usb-host 8087:0033"))
+            .unwrap();
         assert_eq!(
             (o.resolution, o.jobs, o.vm.net, o.vm.sound.as_str()),
             (Some((1920, 1080)), 3, qemu::NetMode::None, "hda")
         );
+        assert_eq!(o.vm.usb_host, [qemu::UsbId { vendor: 0x8087, product: 0x0033 }]);
+        assert_eq!(o.vm.usb_host[0].to_string(), "8087:0033");
         for bad in [
             "--jobs 0",
             "--jobs",
@@ -293,6 +305,10 @@ mod tests {
             "--wait nan",
             "--resolution 320x200",
             "--sound sb16",
+            "--usb-host 8087",
+            "--usb-host 8087:+33",
+            "--usb-host 8087:00033",
+            "--usb-host :0033",
             "--frob",
         ] {
             assert!(parse_options(&args(bad)).is_err(), "{bad}");

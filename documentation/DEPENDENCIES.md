@@ -135,6 +135,14 @@ libpsl and libidn2 ([curl on Veda](CURL.md)).
 | The 802.11 stack (`wlan`) | ieee80211 0.5: no SAE, CCMP or handshakes; the older RustCrypto generation |
 | The driver VM's DRM and netlink (`guests/linux/kms`, `guests/linux/netlink`) | drm 0.15: page flips carry their CRTC where Veda's carry a sequence number, and `drm-sys` pins `linux-raw-sys` 0.9; wl-nl80211, netlink-sys: wl-nl80211 is asynchronous (tokio); Veda's make their system calls through `rustix` |
 
+### Bluetooth
+
+| Code | Weighed, and why not |
+|------|----------------------|
+| The profiles above L2CAP (`bluetooth`: SDP, AVDTP, A2DP) | BlueZ: its daemon needs D-Bus and GLib, and would decide in the driver VM what Veda's service decides (pairing's answers, the keys); bluer, btleplug: bindings to BlueZ, or Bluetooth Low Energy only, on `std` and tokio; trouble (with bt-hci): `no_std`, but Low Energy only. No crate has SDP, AVDTP or A2DP |
+| The SBC encoder (`bluetooth::sbc`) | libsbc, BlueZ's: C, and the encoder runs in a Veda service; Veda's, from A2DP's Appendix B, is checked against libsbc's frames (`testdata/sbc`) and as good as its encoder |
+| The driver VM's Bluetooth (`guests/linux/bluetooth`) | bluer: its L2CAP sockets are asynchronous (tokio) and the rest is BlueZ's D-Bus API; nothing names Linux's management interface, whose messages the driver needs are a few dozen |
+
 ### Graphics and text
 
 | Code | Weighed, and why not |

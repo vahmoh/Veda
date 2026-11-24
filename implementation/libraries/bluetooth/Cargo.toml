@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+[package]
+name = "bluetooth"
+description = "Bluetooth for Veda: addresses, classes and inquiry responses, SDP, AVDTP, A2DP and its SBC codec, paired devices and the connection policy, and the client of the Bluetooth service"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "source/lib.rs"
+
+[dependencies]
+libm = { workspace = true }
+# The Bluetooth protocols' types, one definition for the service, the
+# library and the applications.
+proto = { workspace = true }
+ipc = { workspace = true }
+runtime = { workspace = true, default-features = false }
+abi = { workspace = true }
+# Link keys in paired devices' records are zeroed when they go.
+zeroize = { workspace = true }
+
+[lints]
+workspace = true

@@ -261,6 +261,14 @@ pub static BUILTINS: &[Builtin] = &[
         run: crate::netcmds::cmd_wifi,
     },
     Builtin {
+        name: "bluetooth",
+        aliases: &["bt"],
+        group: Group::Network,
+        usage: "bluetooth [status|on|off|scan|list|pair NAME|confirm NAME|connect NAME|disconnect NAME|forget NAME|visible on|off|log]",
+        help: "Bluetooth: find, pair and connect devices such as headphones",
+        run: crate::btcmds::cmd_bluetooth,
+    },
+    Builtin {
         name: "ifconfig",
         aliases: &["ip", "ipconfig"],
         group: Group::Network,

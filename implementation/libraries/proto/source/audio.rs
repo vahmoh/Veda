@@ -14,7 +14,9 @@
 //!   its input device. The driver connects to the audio service, never the
 //!   other way round, so the service keeps working (with a silent "null"
 //!   device that consumes audio in real time) on machines without sound
-//!   hardware.
+//!   hardware. Several output devices may be attached (a sound card, and
+//!   Bluetooth headphones the Bluetooth service attaches): the service plays
+//!   on one, the latest of the highest [`OutputKind`].
 //!
 //! # Shared rings
 //!
@@ -74,7 +76,8 @@ enumeration! {
         NoMemory = 3,
         /// The per-client or global stream limit was reached.
         TooManyStreams = 4,
-        /// A device is already attached.
+        /// The connection has a device attached already, or the service
+        /// has as many as it takes.
         Busy = 5,
         /// The caller may not do that: only the device manager's drivers
         /// attach devices and say what is coming, and only the voice agent
@@ -90,7 +93,7 @@ impl core::fmt::Display for AudioError {
             AudioError::BadFormat => "unsupported audio format",
             AudioError::NoMemory => "out of memory",
             AudioError::TooManyStreams => "too many streams",
-            AudioError::Busy => "device already attached",
+            AudioError::Busy => "a device is attached already",
             AudioError::Denied => "not allowed",
         })
     }
@@ -266,6 +269,21 @@ protocol! {
     }
 }
 
+enumeration! {
+    /// What an output device is, which decides which of several plays: a
+    /// wireless device the user connected plays over the computer's sound
+    /// card, the one connected last first; when it goes, the one before it
+    /// plays again.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    pub enum OutputKind {
+        /// A sound card: the computer's speakers and jacks.
+        Card = 1,
+        /// Headphones or speakers the user connected without a wire
+        /// (Bluetooth's).
+        Wireless = 2,
+    }
+}
+
 message! {
     /// The output format a sound driver configured.
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -277,6 +295,8 @@ message! {
         pub period_frames: u32,
         /// Most periods the driver keeps queued in the device.
         pub max_periods: u32,
+        /// Unused for an input device.
+        pub kind: OutputKind,
     }
 }
 
@@ -312,8 +332,10 @@ message! {
 protocol! {
     /// Sound drivers attach their devices to the audio service. Only the
     /// drivers the device manager starts may (any other program's
-    /// connection is closed); the test microphone (`testmic`) may attach an
-    /// input device, which a driver's then replaces.
+    /// connection is closed); the Bluetooth service may attach wireless
+    /// output devices; the test microphone (`testmic`) may attach an input
+    /// device, which a driver's then replaces. One output device a
+    /// connection.
     pub mod audiodev = "audiodev" {
         1 => fn attach(format: DeviceFormat) -> Result<DeviceLink, AudioError>;
         /// Attaches an input (capture) device. `format.max_periods` is

@@ -28,6 +28,7 @@ serde_json = { workspace = true }
 percent-encoding = { workspace = true }
 web = { workspace = true }
 net = { workspace = true }
+bluetooth = { workspace = true }
 files = { workspace = true }
 audio = { workspace = true }
 

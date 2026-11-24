@@ -16,10 +16,12 @@ const LICENCES: &[&str] = &["GPL-3.0-only", "MIT"];
 
 /// Whether the file at `path` (from the repository's root) goes without a
 /// header: one in a format without comments (images, fonts, videos, test
-/// vectors, JSON, the website's domain), Cargo's `Cargo.lock`, a licence's
-/// text, or the ports' patches, which change other projects' code.
+/// vectors such as SBC streams, JSON, the website's domain), Cargo's
+/// `Cargo.lock`, a licence's text, or the ports' patches, which change
+/// other projects' code.
 fn exempt(path: &str) -> bool {
-    const BINARY: &[&str] = &["png", "jpg", "ico", "ttf", "otf", "woff2", "mkv", "mp4", "webm", "der", "sig", "bin"];
+    const BINARY: &[&str] =
+        &["png", "jpg", "ico", "ttf", "otf", "woff2", "mkv", "mp4", "webm", "der", "sig", "bin", "sbc"];
     let name = path.rsplit('/').next().unwrap_or(path);
     name.rsplit_once('.').is_some_and(|(_, e)| BINARY.contains(&e) || e == "webmanifest" || e == "patch")
         || ["Cargo.lock", "CNAME", "LICENSE", "OFL.txt"].contains(&name)
@@ -94,7 +96,13 @@ mod tests {
 
     #[test]
     fn what_cannot_carry_a_header_goes_without() {
-        for path in ["documentation/images/a.png", "Cargo.lock", "LICENSE", "implementation/ports/gcc/veda.patch"] {
+        for path in [
+            "documentation/images/a.png",
+            "implementation/libraries/bluetooth/testdata/sbc/a.sbc",
+            "Cargo.lock",
+            "LICENSE",
+            "implementation/ports/gcc/veda.patch",
+        ] {
             assert!(exempt(path), "{path}");
         }
         for path in [

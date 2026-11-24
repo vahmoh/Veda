@@ -95,7 +95,7 @@ The agent's own functions (`agent::tools`):
 | `app_actions`, `use_app`, `read_app` | An application's actions; run one (in the background, unless it is for the user to see or `show` asks to show it); what it shows |
 | `window` | List, focus, minimise, maximise, restore, snap or close windows; show the desktop |
 | `files` | List, find, read, write, copy, move, rename and delete (to the Trash) your home's files and folders; list, restore from and empty the Trash |
-| `volume`, `wifi`, `wallpaper` | Sound, Wi-Fi networks, the wallpaper |
+| `volume`, `wifi`, `bluetooth`, `wallpaper` | Sound, Wi-Fi networks, Bluetooth devices (pair, connect, switch), the wallpaper |
 | `notify`, `timer` | A notification; timers and reminders (they wake the agent) |
 | `memory` | Remember, search and forget what it knows about you |
 | `system`, `tasks` | System details, lock the screen, restart and shut down; running programs |
@@ -158,7 +158,7 @@ needs it is held, and runs only after you click Allow.
 | Risk | For example |
 |------|-------------|
 | **Routine**: runs at once | Looking, navigating, writing a new file, copying, moving and renaming (which never replace what is there), playing music |
-| **Sensitive**, hard to undo or reaching beyond the computer: asked, unless always allowed | Replacing a file, moving files to the Trash, renaming the agent, changing its language model, a terminal command that loses nothing |
+| **Sensitive**, hard to undo or reaching beyond the computer: asked, unless always allowed | Replacing a file, moving files to the Trash, renaming the agent, changing its language model, turning Wi-Fi or Bluetooth off, pairing with a Bluetooth device, a terminal command that loses nothing |
 | **Destructive**: asked every time | Emptying the Trash, discarding unsaved work, ending programs, a terminal command that deletes, replaces or ends something (or a program), shutting down, forgetting more than one memory at once |
 
 * **What you allow is what runs.** A call is made definite before its risk

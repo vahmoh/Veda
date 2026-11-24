@@ -29,13 +29,13 @@ use crate::{SECTIONS, Section, Settings};
 const CALL_TIMEOUT_NS: u64 = 3_000_000_000;
 const CATALOG_TIMEOUT_NS: u64 = 20_000_000_000;
 
-const PAGES: [&str; 7] = ["personalization", "lock", "agent", "network", "display", "system", "about"];
+const PAGES: [&str; 8] = ["personalization", "lock", "agent", "network", "bluetooth", "display", "system", "about"];
 
 pub fn info() -> AppAgentInfo {
     api::info(
         "System settings: the wallpaper, the lock screen's password (which only the user types), the agent's \
-         voice, name and language model, network, display, system details, and the version and the licences of \
-         the system's parts.",
+         voice, name and language model, network, Bluetooth, display, system details, and the version and the \
+         licences of the system's parts.",
         vec![
             Action::new("show_page", "Shows a page of Settings")
                 .choice("page", "The page", true, &PAGES)
@@ -78,6 +78,7 @@ fn section_name(s: Section) -> &'static str {
         Section::Lock => "lock",
         Section::Agent => "agent",
         Section::Network => "network",
+        Section::Bluetooth => "bluetooth",
         Section::Display => "display",
         Section::System => "system",
         Section::About => "about",

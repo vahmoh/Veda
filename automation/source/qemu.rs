@@ -160,6 +160,63 @@ impl InputDevices {
     }
 }
 
+/// A USB device's vendor and product numbers, as `lsusb` shows them
+/// (`8087:0033`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UsbId {
+    pub vendor: u16,
+    pub product: u16,
+}
+
+impl UsbId {
+    /// `VID:PID`, each one to four hexadecimal digits.
+    pub fn parse(s: &str) -> Option<UsbId> {
+        let hex = |v: &str| {
+            (!v.is_empty() && v.len() <= 4 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+                .then(|| u16::from_str_radix(v, 16).ok())
+                .flatten()
+        };
+        let (vendor, product) = s.split_once(':')?;
+        Some(UsbId { vendor: hex(vendor)?, product: hex(product)? })
+    }
+}
+
+impl std::fmt::Display for UsbId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:04x}:{:04x}", self.vendor, self.product)
+    }
+}
+
+/// Checks that this computer has the USB device `id` and that this user
+/// may open its device file (its first one's, if it has several alike) to
+/// read and write, as QEMU must to give it to the guest, and says how to
+/// allow it if not. Linux names the file by the device's bus and its
+/// number on the bus, which it gets anew each time it is plugged in.
+fn check_usb_host(id: UsbId) -> Result {
+    let found = std::fs::read_dir("/sys/bus/usb/devices").into_iter().flatten().flatten().find_map(|entry| {
+        let dir = entry.path();
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).ok();
+        let hex = |name: &str| read(name).and_then(|v| u16::from_str_radix(v.trim(), 16).ok());
+        let number = |name: &str| read(name).and_then(|v| v.trim().parse::<u32>().ok());
+        if hex("idVendor")? != id.vendor || hex("idProduct")? != id.product {
+            return None;
+        }
+        Some(PathBuf::from(format!("/dev/bus/usb/{:03}/{:03}", number("busnum")?, number("devnum")?)))
+    });
+    let path = found.ok_or(format!("--usb-host {id}: this computer has no such USB device (`lsusb` lists its own)"))?;
+    // Opening it claims nothing: QEMU does that, and takes the device from
+    // this computer's driver while it has it.
+    if let Err(e) = std::fs::OpenOptions::new().read(true).write(true).open(&path) {
+        let file = path.display();
+        return Err(format!(
+            "--usb-host {id}: QEMU cannot open {file} ({e}). Let this user open it until the device\n\
+             is unplugged with `sudo setfacl -m u:$USER:rw {file}`, or for good with a udev rule\n\
+             (see documentation/DEVELOPING.md, Running in QEMU)"
+        ));
+    }
+    Ok(())
+}
+
 /// The display's own size, which its EDID gives as its preferred mode, and
 /// its refresh rate: the firmware starts in that mode (OVMF reads the size
 /// from the EDID's first detailed timing) and the driver VM's Linux offers
@@ -258,6 +315,10 @@ pub struct VmConfig {
     /// QEMU's USB network adapter (`usb-net`: CDC Ethernet, which Veda has
     /// no driver for) on the xHCI controller, on a NAT of its own.
     pub usb_net: bool,
+    /// Devices of this computer's given to the guest on the xHCI controller
+    /// (QEMU's `usb-host`), such as a Bluetooth adapter, which QEMU does not
+    /// emulate: this computer's driver lets go of each while QEMU has it.
+    pub usb_host: Vec<UsbId>,
     /// Extra raw QEMU arguments.
     pub extra: Vec<String>,
 }
@@ -293,6 +354,7 @@ impl Default for VmConfig {
             gpu: None,
             iommu: true,
             usb_net: false,
+            usb_host: Vec::new(),
             extra: Vec::new(),
         }
     }
@@ -376,7 +438,7 @@ pub fn command(install: &QemuInstall, disk: &Path, vars: &Path, cfg: &VmConfig) 
     // is then absolute from power-on, not only once the guest's driver has
     // started (see `-display` below).
     let bound = if cfg.display { format!(",display={DISPLAY_ID}") } else { String::new() };
-    if cfg.usb_stick || cfg.input == InputDevices::Usb || cfg.usb_net {
+    if cfg.usb_stick || cfg.input == InputDevices::Usb || cfg.usb_net || !cfg.usb_host.is_empty() {
         cmd.args(["-device", "qemu-xhci,id=xhci"]);
     }
     if cfg.usb_net {
@@ -414,6 +476,16 @@ pub fn command(install: &QemuInstall, disk: &Path, vars: &Path, cfg: &VmConfig) 
             cmd.args(["-device", &format!("usb-tablet,bus=xhci.0,port=2.2{bound}")]);
             cmd.args(["-device", "usb-mouse,bus=xhci.0,port=3"]);
         }
+    }
+    // After the devices on ports of their own, on the ports left. Found by
+    // their numbers, not their place on this computer's buses: QEMU takes
+    // the device again if it comes back with another address.
+    for &id in &cfg.usb_host {
+        check_usb_host(id)?;
+        cmd.args([
+            "-device",
+            &format!("usb-host,bus=xhci.0,vendorid=0x{:04x},productid=0x{:04x}", id.vendor, id.product),
+        ]);
     }
     // Host entropy for the firmware's EFI_RNG_PROTOCOL, which seeds the
     // kernel's random number generator.

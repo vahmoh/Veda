@@ -46,7 +46,8 @@ Their options (of values separated by `|`, the first is the default):
   `--qemu-arg ARG` (repeatable), `--gpu` or `--no-gpu` (default: a 3D GPU
   if QEMU has one), `--no-iommu`, `--sound virtio|hda`, `--no-audio`,
   `--net ethernet|none`, `--nic virtio-net-pci|e1000e|igb`,
-  `--input standard|usb`, `--fresh-home`, `--live`.
+  `--input standard|usb`, `--usb-host VID:PID` (repeatable),
+  `--fresh-home`, `--live`.
 * **Scripts:** `--jobs N`, how many scripts run at once (default: one per
   five processors); for `toolchain`, `linux` and `web`, how many build
   jobs.
@@ -79,6 +80,20 @@ million pixels the rate drops (56 Hz at 3840x2160).
   controller. Scripts say `input usb`, and plug devices in and out with
   `qmp device_add '{"driver":"usb-kbd","bus":"xhci.0","port":"2.3","id":"kbd2"}'`
   and `qmp device_del '{"id":"kbd2"}'`.
+* **This computer's USB devices.** `--usb-host VID:PID` gives the guest
+  one, by its numbers as `lsusb` shows them: a Bluetooth adapter, which
+  QEMU cannot emulate ([Bluetooth](BLUETOOTH.md#adapters)), or anything
+  else Linux in the driver VM has a driver for. This computer's own
+  driver lets go of it while QEMU has it. QEMU must open its device file,
+  `/dev/bus/usb/BUS/DEVICE`, which is root's: `sudo setfacl -m
+  u:$USER:rw /dev/bus/usb/003/006` (the file the error names) lets this
+  user open it until it is unplugged or the computer restarts, and a
+  udev rule for good, such as a file `/etc/udev/rules.d/70-veda-usb.rules`
+  of `SUBSYSTEM=="usb", ATTR{idVendor}=="8087", ATTR{idProduct}=="0033",
+  TAG+="uaccess"`, then `sudo udevadm control --reload` and
+  `sudo udevadm trigger`. `run`, `script` and `scripts` take it (`scripts`
+  then runs one at a time): `verification/real/bluetooth-headphones.vts`
+  runs with it.
 * **Home directory.** It is kept across builds and runs on its own disk,
   `target/veda/home.img`, until `--fresh-home`; `shot`, `script` and
   `test` use a fresh one (`test-home.img` in `$VEDA_OUT`). A new disk is

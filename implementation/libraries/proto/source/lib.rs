@@ -14,6 +14,7 @@ extern crate alloc;
 pub mod agent;
 pub mod audio;
 pub mod block;
+pub mod bluetooth;
 pub mod display;
 pub mod displaydev;
 pub mod fs;

@@ -8,8 +8,9 @@
 //! a USB controller (the stick the live system started from keeps the
 //! system's log), and Veda's drivers for Linux that the guest's devices
 //! need (`input` for whatever input devices come, `alsa` for sound cards,
-//! `net` for Ethernet cards, `wifi` for Wi-Fi radios, `kms` for displays
-//! and `renderer` for their GPUs), again if they end: a second after, and
+//! `net` for Ethernet cards, `wifi` for Wi-Fi radios, `bluetooth` for
+//! Bluetooth controllers, `kms` for displays and `renderer` for their
+//! GPUs), again if they end: a second after, and
 //! after each end in a row that came soon after its start twice as long,
 //! up to a minute (so that a driver that cannot work does not start every
 //! second for ever, and one that crashed once is back at once). With
@@ -37,13 +38,15 @@ use rustix::system::{RebootCommand, reboot};
 
 /// Veda's drivers for Linux, and the PCI classes (their first bytes, as
 /// sysfs gives them) of the functions each serves: multimedia devices,
-/// Ethernet cards, other network cards (Wi-Fi's), displays with their GPUs,
-/// and USB controllers, whose devices may be network or Wi-Fi adapters.
-/// (`input` takes input devices on whatever they are.)
+/// Ethernet cards, other network cards (Wi-Fi's), Bluetooth controllers on
+/// PCI, displays with their GPUs, and USB controllers, whose devices may be
+/// network, Wi-Fi or Bluetooth adapters. (`input` takes input devices on
+/// whatever they are.)
 const DRIVERS: &[(&str, &[&str])] = &[
     ("alsa", &["0x04"]),
     ("net", &["0x0200", "0x0c03"]),
     ("wifi", &["0x0280", "0x0c03"]),
+    ("bluetooth", &["0x0d11", "0x0c03"]),
     ("kms", &["0x03"]),
     ("renderer", &["0x03"]),
 ];

@@ -136,6 +136,12 @@ pub enum Icon {
     FlipHorizontal,
     /// Two triangles mirrored across a level line: mirroring top to bottom.
     FlipVertical,
+    /// Bluetooth's rune.
+    Bluetooth,
+    /// Headphones: a band over two ear cups.
+    Headphones,
+    /// A mobile phone.
+    Phone,
 }
 
 /// Stroke-based icon geometry on a 24x24 grid; `filled` parts are filled.
@@ -717,6 +723,19 @@ fn build(icon: Icon) -> Builder {
             b.stroke.cubic_to(20.5, 16.5, 18.5, 19.0, 14.5, 19.0);
             b.stroke.line_to(10.0, 19.0);
         }
+        Icon::Bluetooth => {
+            // The runes of H and B, as Bluetooth's mark joins them.
+            b.poly(&[(7.0, 7.5), (16.5, 16.5), (12.0, 21.0), (12.0, 3.0), (16.5, 7.5), (7.0, 16.5)], false);
+        }
+        Icon::Headphones => {
+            b.arc(12.0, 13.0, 8.0, 180.0, 180.0);
+            b.rrect(3.0, 13.0, 4.5, 7.5, 1.5);
+            b.rrect(16.5, 13.0, 4.5, 7.5, 1.5);
+        }
+        Icon::Phone => {
+            b.rrect(7.0, 2.5, 10.0, 19.0, 2.0);
+            b.dot(12.0, 18.5, 1.0);
+        }
         Icon::Redo => {
             b.poly(&[(16.0, 5.0), (20.0, 9.0), (16.0, 13.0)], false);
             b.stroke.move_to(20.0, 9.0);
@@ -761,7 +780,7 @@ impl Icon {
     }
 
     /// Every icon (for galleries and tests).
-    pub const ALL: [Icon; 97] = [
+    pub const ALL: [Icon; 100] = [
         Icon::Folder,
         Icon::File,
         Icon::Document,
@@ -859,6 +878,9 @@ impl Icon {
         Icon::History,
         Icon::FlipHorizontal,
         Icon::FlipVertical,
+        Icon::Bluetooth,
+        Icon::Headphones,
+        Icon::Phone,
     ];
 
     /// Looks an icon up by its manifest name (`apps/*.app` `icon=` field).
@@ -866,6 +888,9 @@ impl Icon {
         Some(match name {
             "folder" | "files" => Icon::Folder,
             "wifi" | "wireless" => Icon::Wifi,
+            "bluetooth" => Icon::Bluetooth,
+            "headphones" | "headset" => Icon::Headphones,
+            "phone" => Icon::Phone,
             "network" | "ethernet" => Icon::Network,
             "agent" => Icon::Agent,
             "mic" | "microphone" => Icon::Mic,

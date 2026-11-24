@@ -55,6 +55,7 @@ who may call what, and links to each subsystem's own document.
 |---------|------|-----------------------|
 | `filesystem` | the file systems | no: it holds the user's files |
 | `network`, `wlan` | the network and Wi-Fi services | yes |
+| `bluetooth` | Bluetooth: adapters, pairing, headphones' audio | yes: its paired devices are on disk |
 | `device-manager` | devices, drivers and the driver VM | no: it owns the running drivers |
 | `compositor` | the window system | yes |
 | `lock` | the lock screen | yes |
@@ -455,7 +456,8 @@ gives every other device to Linux in [the driver VM](DRIVERVM.md).
   starts it again, later after each failure in a row, and not after a few.
 - **USB** is Linux's: input devices reach the window system through `input`
   (`implementation/guests/linux/input`), network adapters reach `network`
-  through `net`. Veda has no driver for USB disks yet.
+  through `net`, Bluetooth adapters reach the Bluetooth service through
+  `bluetooth`. Veda has no driver for USB disks yet.
 
 ## Storage and files
 
@@ -626,6 +628,26 @@ the detail.
 - **Failures.** Calls from a service to a driver have timeouts, and drivers
   report their state with one-way events, so a hung driver cannot block a
   service.
+
+## Bluetooth
+
+Linux drives the adapters in the driver VM and is the host's lower layers
+(HCI, the links, L2CAP, the controller's pairing); Veda's `bluetooth`
+service decides and speaks the profiles above them. [Bluetooth](BLUETOOTH.md)
+has the detail.
+
+| Layer | Processes | Does |
+|-------|-----------|------|
+| Driver | `bluetooth` (`implementation/guests/linux/`), in the driver VM | offers each controller (`bluetoothdev`), carries out the service's commands through Linux's management interface and L2CAP sockets, and makes each L2CAP channel a channel of Veda's; keeps no keys |
+| Service | `bluetooth`, on the `bluetooth` library | the switch, finding devices, pairing and its prompts, the keys (on disk, loaded at every attach), connecting and reconnecting, SDP, AVDTP and A2DP; a connected sink is an output of the audio service, in SBC |
+
+- **Who may do what**, by identity: only `device-manager`'s drivers offer
+  controllers; the desktop shell, the agent, Settings and the Terminal
+  change Bluetooth; only Settings and the Terminal answer pairing's
+  prompts, make the computer visible and see addresses.
+- **Failures.** Every call to the driver has a deadline, and a driver that
+  misses one is dropped rather than freezing the service; everything a
+  device sends is parsed with bounds.
 
 ## Packages
 
@@ -1063,11 +1085,15 @@ by `cargo automation linux`.
 
 - **Devices** are Linux's, in [the driver VM](DRIVERVM.md). `alsa`
   attaches a card to the audio service's private `audiodev` protocol, as a
-  native driver would; without one, a null output consumes audio in real
-  time.
+  native driver would, and the Bluetooth service attaches connected
+  headphones and speakers as *wireless* outputs. The latest wireless
+  output plays, else the latest card, so the sound moves to headphones as
+  they connect and back as they go; without a device, a null output
+  consumes audio in real time.
 - **Who may attach.** A device attached hears everything the computer plays
   or becomes every program's microphone, so only drivers that
-  `device-manager` starts may attach one, and the test microphone
+  `device-manager` starts and the Bluetooth service (outputs) may attach
+  one, and the test microphone
   (`testmic`, which the kernel command line starts) an input device. Only
   the voice agent may duck the other sound.
 - **Mixing and recording.** The `audio` service mixes every stream with
@@ -1328,10 +1354,11 @@ Libraries are crates named after their directory
 | `implementation/libraries/tls` | the TLS client for applications: rustls and its pure-Rust cryptography provider |
 | `implementation/libraries/web` | URLs, and HTTP/1.1 and WebSocket clients over TCP or TLS |
 | `implementation/libraries/wlan` | IEEE 802.11 (frames, RSN, handshakes, SAE, station and access point) |
+| `implementation/libraries/bluetooth` | Bluetooth above L2CAP: SDP, AVDTP, the A2DP source, the SBC encoder, the paired devices' file, and the client API ([Bluetooth](BLUETOOTH.md)) |
 | `implementation/libraries/packages` | packages: versions and dependencies, the package and index formats and their signatures, the resolver, and the transactions that install and remove packages and recover ([Packages](PACKAGES.md)) |
 | `implementation/services/`, `implementation/drivers/`, `implementation/applications/` | system services, drivers and applications (the applications with their manifests, `<name>.app`, and what they share in `common`) |
 | `implementation/shell/` | the shell ([The shell](#the-shell)): the splash's picture (`components/welcome`), the desktop shell (`components/desktop`), the lock screen (`components/lock`) and what they share (`libraries`) |
-| `implementation/guests/linux/` | the driver VM's Linux programs: its `init`, Veda's drivers for Linux (`input`, `alsa`, `net`, `wifi`, `kms`), the renderer, `logkeeper` (the system's log on the live system's stick), and its tests (`bridgetest`, `pcitest`, `gpiotest`, `efivartest`, `timertest`, `kmspause`) |
+| `implementation/guests/linux/` | the driver VM's Linux programs: its `init`, Veda's drivers for Linux (`input`, `alsa`, `net`, `wifi`, `bluetooth`, `kms`), the renderer, `logkeeper` (the system's log on the live system's stick), and its tests (`bridgetest`, `pcitest`, `gpiotest`, `efivartest`, `timertest`, `kmspause`) |
 | `implementation/ports/` | third-party software built from source, most of it with a small patch of Veda's (see its `README.md`): the C toolchain (GCC, binutils, GMP, MPFR, MPC, musl), Rust for Veda's target, FFmpeg and dav1d, curl (with OpenSSL, nghttp2, zlib, Brotli, Zstandard, libpsl and libidn2, built by `curl/build.sh`), the driver VM's Linux (with zlib and elfutils for its build), its own toolchain (the same GCC, binutils and musl, unpatched) and Mesa, the crates Veda changes (smoltcp, zune-jpeg, libc, getrandom, rustix, errno, socket2, mio, tokio), the web engine (WPE WebKit, the libraries it stands on, and the tools their builds run, built by `wpewebkit/build.sh`), and the fonts and certificate authorities, unmodified |
 | `implementation/generation/` | host programs that make the system image's media at build time: wallpapers and sample pictures, music and the startup sound, sample videos |
 | `verification/` | in-system tests, C and C++ test programs (`verification/c`), Rust's on its standard library (`verification/rust`, `verification/stdcrates`), Linux's (`verification/linux`), GUI and agent scripts |

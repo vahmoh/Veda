@@ -1,0 +1,49 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# Bluetooth headphones end to end, on this computer's own Bluetooth adapter,
+# which QEMU gives the guest (it emulates none): Linux's driver in the
+# driver VM brings the adapter up and Veda's Bluetooth service takes it;
+# the Terminal looks for the headphones, pairs with them and connects them,
+# and a sample track plays on them for half a minute, with no gap in the
+# stream. Put the headphones in pairing mode before the search starts;
+# $VEDA_HEADPHONES is their name, or a word of it, as they give it. It
+# needs the adapter, the headphones and someone to listen, so it is not
+# part of `cargo automation test`:
+#
+#   VEDA_HEADPHONES=WH-1000XM4 cargo automation script verification/real/bluetooth-headphones.vts --usb-host 8087:0033
+#
+# (`lsusb` shows the adapter's numbers; documentation/DEVELOPING.md says
+# how to let QEMU open it.)
+fail-on "PANIC"
+fail-on "cannot register the Bluetooth services"
+boot-cmdline "run=terminal"
+wait-serial "Bluetooth adapter " 120
+wait-serial "started terminal" 120
+wait 4
+type "bluetooth"
+key ret
+wait 2
+shot target/veda/real-bluetooth-1-adapter.png
+type "bluetooth scan"
+key ret
+wait 12
+type "bluetooth pair '"
+type-env VEDA_HEADPHONES
+type "'"
+key ret
+wait-serial "paired with " 60
+wait-serial "connected to " 30
+wait-serial '(Bluetooth)" attached' 30
+wait 2
+shot target/veda/real-bluetooth-2-connected.png
+# The track plays on the headphones: the latest wireless output.
+checkpoint
+type "open '/home/user/Music/Neon Horizon.qoa'"
+key ret
+wait-serial "music: playing Neon Horizon" 30
+wait 30
+shot target/veda/real-bluetooth-3-playing.png
+reject-serial "the audio stream failed"
+reject-serial "disconnected ("
+reject-serial "output device detached"
