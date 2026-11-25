@@ -601,6 +601,205 @@ fn super_arrows_snap_maximise_and_restore() {
     assert!(!sent(&mut wm).iter().any(|(_, e)| *e == WindowEvent::StartMenuKey {}));
 }
 
+/// The shell's taskbar, of a [`desktop`]: the window the shell hears its
+/// keys on.
+fn taskbar(wm: &Wm<()>) -> u32 {
+    let panel = |id: &u32| wm.window(*id).is_some_and(|w| w.kind == WindowKind::Panel);
+    wm.paint_order().iter().copied().find(panel).unwrap()
+}
+
+/// The volume key `code` as the shell hears it.
+fn volume_key(code: u16, repeat: bool, modifiers: u32) -> WindowEvent {
+    WindowEvent::VolumeKey { code, repeat, modifiers }
+}
+
+#[test]
+fn the_volume_keys_are_the_shells_whatever_has_the_focus() {
+    let mut wm = wm();
+    let app = desktop(&mut wm);
+    let shell = taskbar(&wm);
+    assert_eq!(wm.focused(), Some(app));
+    for code in [keys::MUTE, keys::VOLUMEDOWN, keys::VOLUMEUP] {
+        wm.key(code, true, 1);
+        wm.key(code, false, 1);
+    }
+    // Shift+Volume Down, and Super with Volume Up, Super's release opening
+    // no start menu.
+    chord(&mut wm, keys::LEFTSHIFT, keys::VOLUMEDOWN, 2);
+    chord(&mut wm, keys::LEFTMETA, keys::VOLUMEUP, 3);
+    let events = sent(&mut wm);
+    let heard: Vec<&WindowEvent> = events.iter().filter(|(to, _)| *to == shell).map(|(_, e)| e).collect();
+    let shift = dp::modifiers::SHIFT;
+    let super_ = dp::modifiers::SUPER;
+    assert_eq!(
+        heard,
+        [
+            &volume_key(keys::MUTE, false, 0),
+            &volume_key(keys::VOLUMEDOWN, false, 0),
+            &volume_key(keys::VOLUMEUP, false, 0),
+            &volume_key(keys::VOLUMEDOWN, false, shift),
+            &volume_key(keys::VOLUMEUP, false, super_),
+        ]
+    );
+    // The focused window hears the modifiers alone, neither the volume
+    // keys' presses nor their releases.
+    let codes: Vec<u16> = events
+        .iter()
+        .filter_map(|(to, e)| match e {
+            WindowEvent::Key { code, .. } if *to == app => Some(*code),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(codes, [keys::LEFTSHIFT, keys::LEFTSHIFT, keys::LEFTMETA, keys::LEFTMETA]);
+    assert!(!events.iter().any(|(_, e)| *e == WindowEvent::StartMenuKey {}));
+}
+
+#[test]
+fn volume_down_and_up_repeat_while_held_and_mute_does_not() {
+    let mut wm = wm();
+    let app = desktop(&mut wm);
+    let shell = taskbar(&wm);
+    // What the shell reads as the keys go (a repeat waits for nobody).
+    let mut events = Vec::new();
+    wm.key(keys::VOLUMEUP, true, 0);
+    events.extend(sent(&mut wm));
+    let due = wm.repeat_deadline().unwrap();
+    assert_eq!(due, crate::keymap::REPEAT_DELAY_NS);
+    wm.repeat(due);
+    events.extend(sent(&mut wm));
+    wm.repeat(due + crate::keymap::REPEAT_INTERVAL_NS);
+    events.extend(sent(&mut wm));
+    wm.key(keys::VOLUMEUP, false, due + crate::keymap::REPEAT_INTERVAL_NS + 1);
+    assert_eq!(wm.repeat_deadline(), None);
+    // Mute is pressed once, however long it is held.
+    wm.key(keys::MUTE, true, due * 2);
+    assert_eq!(wm.repeat_deadline(), None);
+    wm.repeat(due * 3);
+    wm.key(keys::MUTE, false, due * 3);
+    events.extend(sent(&mut wm));
+    let up = volume_key(keys::VOLUMEUP, true, 0);
+    let heard: Vec<WindowEvent> = events.iter().filter(|(to, _)| *to == shell).map(|(_, e)| e.clone()).collect();
+    assert_eq!(heard, [volume_key(keys::VOLUMEUP, false, 0), up.clone(), up, volume_key(keys::MUTE, false, 0)]);
+    assert!(!events.iter().any(|(to, _)| *to == app), "{events:?}");
+}
+
+// ---- the media keys ----------------------------------------------------------------------
+
+/// Presses and releases media key `code` at `now`.
+fn media_key(wm: &mut Wm<()>, code: u16, now: u64) {
+    wm.key(code, true, now);
+    wm.key(code, false, now);
+}
+
+/// The keys in `events` (code, pressed).
+fn keys_of(events: &[WindowEvent]) -> Vec<(u16, bool)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            WindowEvent::Key { code, pressed, .. } => Some((*code, *pressed)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_media_keys_are_the_players_whatever_has_the_focus() {
+    let mut wm = wm();
+    let app = desktop(&mut wm);
+    let player = wm.create_window(OTHER, spec(WindowKind::Normal, 300, 200), 0).unwrap();
+    wm.set_media(OTHER, player, Some(dp::MediaState::Playing), 1).unwrap();
+    // Minimised, it hears them all the same.
+    wm.minimize(SHELL, player, 2).unwrap();
+    assert_eq!(wm.focused(), Some(app));
+    sent(&mut wm);
+    let codes = [keys::PLAYPAUSE, keys::PLAYCD, keys::PAUSECD, keys::STOPCD, keys::NEXTSONG, keys::PREVIOUSSONG];
+    for code in codes {
+        media_key(&mut wm, code, 3);
+    }
+    let events = sent(&mut wm);
+    let heard: Vec<WindowEvent> = events.iter().filter(|(to, _)| *to == player).map(|(_, e)| e.clone()).collect();
+    assert_eq!(heard, codes.map(|code| WindowEvent::MediaKey { code }));
+    assert!(!events.iter().any(|(to, _)| *to == app), "{events:?}");
+}
+
+#[test]
+fn what_began_playing_last_has_them_else_the_player_in_front_else_the_last_to_play() {
+    let mut wm = wm();
+    let app = desktop(&mut wm);
+    let music = wm.create_window(OTHER, spec(WindowKind::Normal, 300, 200), 0).unwrap();
+    let videos = wm.create_window(APP_TOO, spec(WindowKind::Normal, 300, 200), 0).unwrap();
+    let (paused, playing) = (Some(dp::MediaState::Paused), Some(dp::MediaState::Playing));
+    // Music played and stopped; Videos has a video it has not played.
+    wm.set_media(OTHER, music, playing, 1).unwrap();
+    wm.set_media(OTHER, music, paused, 2).unwrap();
+    wm.set_media(APP_TOO, videos, paused, 3).unwrap();
+    wm.activate(APP, app, 4).unwrap();
+    assert_eq!(wm.media_window(), Some(music));
+    wm.activate(APP_TOO, videos, 5).unwrap();
+    assert_eq!(wm.media_window(), Some(videos));
+    // What plays has them, whatever is in front: the latest to begin.
+    wm.set_media(OTHER, music, playing, 6).unwrap();
+    assert_eq!(wm.media_window(), Some(music));
+    wm.set_media(APP_TOO, videos, playing, 7).unwrap();
+    assert_eq!(wm.media_window(), Some(videos));
+    // Saying it again begins nothing.
+    wm.set_media(OTHER, music, playing, 8).unwrap();
+    assert_eq!(wm.media_window(), Some(videos));
+    wm.set_media(APP_TOO, videos, paused, 9).unwrap();
+    assert_eq!(wm.media_window(), Some(music));
+    // Nothing plays: the player in front, else the last to stop.
+    wm.set_media(OTHER, music, paused, 10).unwrap();
+    assert_eq!(wm.media_window(), Some(videos));
+    wm.activate(APP, app, 11).unwrap();
+    assert_eq!(wm.media_window(), Some(music));
+}
+
+#[test]
+fn with_no_player_the_media_keys_are_keys_of_the_window_in_front() {
+    let mut wm = wm();
+    let app = desktop(&mut wm);
+    media_key(&mut wm, keys::PLAYPAUSE, 1);
+    assert_eq!(keys_of(&sent_to(&mut wm, app)), [(keys::PLAYPAUSE, true), (keys::PLAYPAUSE, false)]);
+    // A player has them, until it plays nothing.
+    let player = wm.create_window(OTHER, spec(WindowKind::Normal, 300, 200), 2).unwrap();
+    wm.activate(APP, app, 2).unwrap();
+    wm.set_media(OTHER, player, Some(dp::MediaState::Paused), 3).unwrap();
+    sent(&mut wm);
+    media_key(&mut wm, keys::NEXTSONG, 4);
+    assert_eq!(sent(&mut wm), [(player, WindowEvent::MediaKey { code: keys::NEXTSONG })]);
+    wm.set_media(OTHER, player, None, 5).unwrap();
+    media_key(&mut wm, keys::NEXTSONG, 6);
+    assert_eq!(keys_of(&sent_to(&mut wm, app)), [(keys::NEXTSONG, true), (keys::NEXTSONG, false)]);
+    // Or goes.
+    wm.set_media(OTHER, player, Some(dp::MediaState::Playing), 7).unwrap();
+    wm.destroy(OTHER, player, 8).unwrap();
+    sent(&mut wm);
+    media_key(&mut wm, keys::STOPCD, 9);
+    assert_eq!(keys_of(&sent_to(&mut wm, app)), [(keys::STOPCD, true), (keys::STOPCD, false)]);
+}
+
+#[test]
+fn a_press_that_went_to_the_player_is_released_nowhere() {
+    let mut wm = wm();
+    let app = desktop(&mut wm);
+    wm.set_media(APP, app, Some(dp::MediaState::Playing), 1).unwrap();
+    wm.key(keys::PLAYPAUSE, true, 2);
+    // It stops being a player while the key is down.
+    wm.set_media(APP, app, None, 3).unwrap();
+    wm.key(keys::PLAYPAUSE, false, 4);
+    assert_eq!(sent_to(&mut wm, app), [WindowEvent::MediaKey { code: keys::PLAYPAUSE }]);
+}
+
+#[test]
+fn only_a_clients_own_normal_windows_play_media() {
+    let mut wm = wm();
+    let app = desktop(&mut wm);
+    let playing = Some(dp::MediaState::Playing);
+    assert_eq!(wm.set_media(OTHER, app, playing, 1), Err(DisplayError::NoSuchWindow));
+    assert_eq!(wm.set_media(SHELL, taskbar(&wm), playing, 1), Err(DisplayError::Invalid));
+    assert_eq!(wm.media_window(), None);
+}
+
 #[test]
 fn alt_f4_twice_closes_a_client_that_does_not_answer() {
     let mut wm = wm();
@@ -802,6 +1001,65 @@ fn a_locked_screen_hears_the_keyboard_alone() {
         WindowEvent::CloseRequested {} | WindowEvent::StartMenuKey {} | WindowEvent::AgentKey {}
     )));
     assert_eq!(wm.window(app).unwrap().state, WindowState::Normal);
+}
+
+#[test]
+fn a_locked_screen_hears_the_volume_keys_as_keys() {
+    let mut wm = wm();
+    desktop(&mut wm);
+    let shell = taskbar(&wm);
+    wm.lock(SHELL, 1).unwrap();
+    let lock = lock_screen(&mut wm);
+    sent(&mut wm);
+    wm.key(keys::VOLUMEDOWN, true, 2);
+    let mut events = sent(&mut wm);
+    let due = wm.repeat_deadline().unwrap();
+    wm.repeat(due);
+    wm.key(keys::VOLUMEDOWN, false, due);
+    wm.key(keys::MUTE, true, due);
+    wm.key(keys::MUTE, false, due);
+    events.extend(sent(&mut wm));
+    assert!(events.iter().all(|(to, _)| *to == lock), "{events:?}");
+    let heard: Vec<(u16, bool, bool)> = events
+        .iter()
+        .filter_map(|(_, e)| match e {
+            WindowEvent::Key { code, pressed, repeat, .. } => Some((*code, *pressed, *repeat)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        heard,
+        [
+            (keys::VOLUMEDOWN, true, false),
+            (keys::VOLUMEDOWN, true, true),
+            (keys::VOLUMEDOWN, false, false),
+            (keys::MUTE, true, false),
+            (keys::MUTE, false, false),
+        ]
+    );
+    // Unlocked, the shell hears them again.
+    wm.unlock(LOCK, due + 1).unwrap();
+    sent(&mut wm);
+    wm.key(keys::MUTE, true, due + 2);
+    assert_eq!(sent_to(&mut wm, shell), [volume_key(keys::MUTE, false, 0)]);
+}
+
+#[test]
+fn a_locked_screen_leaves_the_media_keys_to_the_player() {
+    let mut wm = wm();
+    let app = desktop(&mut wm);
+    wm.set_media(APP, app, Some(dp::MediaState::Playing), 1).unwrap();
+    wm.lock(SHELL, 2).unwrap();
+    let lock = lock_screen(&mut wm);
+    sent(&mut wm);
+    media_key(&mut wm, keys::PLAYPAUSE, 3);
+    assert_eq!(sent(&mut wm), [(app, WindowEvent::MediaKey { code: keys::PLAYPAUSE })]);
+    // With no player they are nobody's, and the lock screen hears its other
+    // keys.
+    wm.set_media(APP, app, None, 4).unwrap();
+    media_key(&mut wm, keys::PLAYPAUSE, 5);
+    wm.key(keys::A, true, 6);
+    assert_eq!(keys_of(&sent_to(&mut wm, lock)), [(keys::A, true)]);
 }
 
 #[test]

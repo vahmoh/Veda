@@ -17,7 +17,10 @@
 //! * once [`LIMIT`] events wait, a key or button pressed is dropped, and its
 //!   release with it, while a release whose press went out always follows
 //!   it: a client never sees a key or a button held for ever, nor a release
-//!   without its press. Repeats are dropped as soon as anything waits.
+//!   without its press. Repeats are dropped as soon as anything waits;
+//! * a volume key the shell hears is a step of the volume each time, kept
+//!   as a press is (and dropped as one is), its repeats as a key's are; so
+//!   is a media key a player hears.
 
 use alloc::collections::{BTreeSet, VecDeque};
 
@@ -90,6 +93,18 @@ impl Outbox {
             WindowEvent::Key { code, pressed: false, .. } => {
                 if !self.dropped_keys.remove(&code) {
                     self.keys.remove(&code);
+                    self.queue.push_back(ev);
+                }
+            }
+            // They have no release to follow them.
+            WindowEvent::VolumeKey { repeat, .. } => {
+                let room = if repeat { self.queue.is_empty() } else { !full };
+                if room {
+                    self.queue.push_back(ev);
+                }
+            }
+            WindowEvent::MediaKey { .. } => {
+                if !full {
                     self.queue.push_back(ev);
                 }
             }
@@ -247,6 +262,24 @@ mod tests {
         o.push(repeat.clone());
         o.push(repeat.clone());
         assert_eq!(drain(&mut o), [repeat]);
+    }
+
+    #[test]
+    fn each_volume_key_is_a_step_but_its_repeats_wait_for_nobody() {
+        let mut o = Outbox::default();
+        let volume = |repeat| WindowEvent::VolumeKey { code: 115, repeat, modifiers: 0 };
+        o.push(volume(false));
+        o.push(volume(false));
+        o.push(volume(true));
+        assert_eq!(drain(&mut o), [volume(false), volume(false)]);
+        o.push(volume(true));
+        assert_eq!(drain(&mut o), [volume(true)]);
+        // Far behind, a press goes as a key's does.
+        for i in 0..LIMIT as u16 {
+            o.push(key(100 + i % 2, i % 2 == 0));
+        }
+        o.push(volume(false));
+        assert!(!drain(&mut o).contains(&volume(false)));
     }
 
     #[test]

@@ -21,7 +21,9 @@
 //! * [`agent`] lets the voice agent play, find and control music.
 //!
 //! Keyboard: Space play/pause, Left/Right seek 5 s, Up/Down volume, N next,
-//! P previous, S shuffle, R repeat, M mute.
+//! P previous, S shuffle, R repeat, M mute. The media keys (Play/Pause,
+//! Play, Pause, Stop, Next, Previous) work wherever the focus is, once
+//! there is something to play (`ui::App::media`).
 
 mod agent;
 mod art;
@@ -44,7 +46,7 @@ use rand::seq::SliceRandom;
 use rand_pcg::Pcg32;
 use runtime::object::Event;
 use runtime::sync::Mutex;
-use ui::{App, Font, Icon, Ui, WindowSpec, media};
+use ui::{App, Font, Icon, MediaKey, MediaState, Ui, WindowSpec, media};
 
 use engine::{Command, PlayState, Shared, Status};
 use library::Track;
@@ -369,6 +371,17 @@ impl Player {
         } else if let Some(i) = self.neighbour(-1, true) {
             self.play_index(i);
         }
+    }
+
+    /// Stops: paused, back at the start of the track (none: nothing to do).
+    fn stop(&mut self) {
+        if self.current.is_none() {
+            return;
+        }
+        if self.status.state == PlayState::Playing {
+            self.toggle_play();
+        }
+        self.seek_to(0);
     }
 
     fn toggle_play(&mut self) {
@@ -935,6 +948,27 @@ impl App for Player {
             i.wait_handles(&mut v);
         }
         v
+    }
+
+    /// A player once it has something to play.
+    fn media(&self) -> Option<MediaState> {
+        if self.tracks.is_empty() {
+            return None;
+        }
+        Some(if self.status.state == PlayState::Playing { MediaState::Playing } else { MediaState::Paused })
+    }
+
+    fn media_key(&mut self, key: MediaKey) {
+        let playing = self.status.state == PlayState::Playing;
+        match key {
+            MediaKey::PlayPause => self.toggle_play(),
+            MediaKey::Play if !playing => self.toggle_play(),
+            MediaKey::Pause if playing => self.toggle_play(),
+            MediaKey::Play | MediaKey::Pause => {}
+            MediaKey::Stop => self.stop(),
+            MediaKey::Next => self.next(true),
+            MediaKey::Previous => self.previous(),
+        }
     }
 
     fn handle_signaled(&mut self, index: usize, _observed: u32) {

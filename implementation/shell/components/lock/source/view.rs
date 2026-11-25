@@ -21,6 +21,10 @@
 //! typed is wiped from memory as it goes to be checked, and the field
 //! keeps room for the longest password, so that its text is never moved
 //! (and left behind) as it grows.
+//!
+//! The volume keys work here as on the desktop, and wake nothing: the
+//! volume they set shows for a moment where the hint is
+//! (`shell_common::volume`).
 
 use core::f32::consts::FRAC_PI_2;
 
@@ -31,7 +35,7 @@ use proto::display::{Cursor, WindowKind, WindowSpec, modifiers};
 use proto::input::keys;
 use proto::lock::MAX_PASSWORD;
 use runtime::time::DateTime;
-use shell_common::presence;
+use shell_common::{presence, volume};
 use ui::window::{Display, WindowError};
 use ui::{Font, Host, Icon, Ui};
 use zeroize::{Zeroize, Zeroizing};
@@ -61,6 +65,9 @@ pub enum Request {
     Unlock,
     /// The fade is over: the window may close.
     Close,
+    /// A volume key was pressed, or Volume Down or Up is held, its step
+    /// this many percent: the volume is to move.
+    Volume(volume::Key, u32),
 }
 
 /// White, `a` opaque (0 to 1).
@@ -95,6 +102,9 @@ struct Face {
     /// How many characters went to be checked (shown as bullets meanwhile).
     sent: usize,
     caps_lock: bool,
+    /// The volume the volume keys set (`None`: there is no sound to set),
+    /// and until when it shows.
+    volume: Option<(Option<volume::Level>, u64)>,
 }
 
 /// The lock screen's window.
@@ -125,6 +135,7 @@ impl View {
             field: Zeroizing::new(String::with_capacity(MAX_PASSWORD + 4)),
             sent: 0,
             caps_lock: false,
+            volume: None,
         };
         Ok(View { host, face, opened: runtime::time::now_ns(), drawn: false })
     }
@@ -156,6 +167,13 @@ impl View {
     pub fn checked(&mut self, now: u64, right: bool) {
         self.face.screen.checked(now, right);
         self.face.sent = 0;
+        self.host.invalidate();
+    }
+
+    /// The volume keys set the volume to `level` at `now` (`None`: there is
+    /// no sound to set): it shows for a moment.
+    pub fn show_volume(&mut self, level: Option<volume::Level>, now: u64) {
+        self.face.volume = Some((level, now + volume::SHOWN_NS));
         self.host.invalidate();
     }
 
@@ -229,14 +247,21 @@ impl Face {
             None => backdrop.draw(&mut ui.canvas, card),
         }
         self.clock(ui, gone);
+        // The volume the keys set takes the hint's place for a moment.
+        let volume = self.volume.filter(|&(_, until)| now < until);
+        self.volume = volume;
         let hint = (1.0 - card) * (1.0 - gone);
-        if hint > 0.01 {
+        if hint > 0.01 && volume.is_none() {
             self.hint(ui, hint);
         }
         // Drawn from the frame the screen wakes in (unseen as yet), so that
         // the field takes the key that woke it.
         if card > 0.01 || self.screen.phase() != Phase::Resting {
             self.card(ui, now, card, gone, wait_s, out);
+        }
+        if let Some((level, until)) = volume {
+            self.indicator(ui, level, 1.0 - gone);
+            ui.repaint_at(until);
         }
         // Fading in over the window system's backdrop, or out over the
         // desktop.
@@ -267,10 +292,16 @@ impl Face {
         if let Some(k) = ui.input.keys.last() {
             self.caps_lock = k.modifiers & modifiers::CAPS_LOCK != 0;
         }
-        // Any key but Esc, or a click, asks a resting screen for the
+        // The volume keys are the sound's, and wake nothing.
+        for k in &ui.input.keys {
+            if let Some(key) = volume::Key::of(k.code) {
+                out.push(Request::Volume(key, volume::step(k.modifiers)));
+            }
+        }
+        // Any other key but Esc, or a click, asks a resting screen for the
         // password: a key that types a character types its first, as the
         // field is drawn in this frame.
-        let key = ui.input.keys.iter().any(|k| k.code != keys::ESC);
+        let key = ui.input.keys.iter().any(|k| k.code != keys::ESC && volume::Key::of(k.code).is_none());
         let click = ui.input.pressed.iter().any(|p| *p);
         if key || click {
             self.screen.input(now);
@@ -303,6 +334,15 @@ impl Face {
             self.field.zeroize();
             out.push(Request::Check(password));
         }
+    }
+
+    /// The volume the keys set (`None`: there is no sound to set), `a`
+    /// opaque, on a veil of its own.
+    fn indicator(&self, ui: &mut Ui, level: Option<volume::Level>, a: f32) {
+        let l = &self.layout;
+        let r = l.volume;
+        ui.canvas.fill_rounded_rect(r, r.h as f32 / 2.0, faded(Color::rgba(0, 0, 0, 120), a));
+        volume::draw(ui, r, level, l.unit, white(0.95 * a), white(a));
     }
 
     /// The time and the date, lifting away as the screen unlocks.

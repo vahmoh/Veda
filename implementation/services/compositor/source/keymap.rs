@@ -87,7 +87,8 @@ fn us_layout(code: u16) -> Option<(char, char)> {
     })
 }
 
-/// Keys that auto-repeat while held.
+/// Keys that auto-repeat while held: Volume Down and Up too (held, the
+/// volume keeps moving), not Mute.
 fn repeats(code: u16) -> bool {
     us_layout(code).is_some()
         || matches!(
@@ -103,6 +104,8 @@ fn repeats(code: u16) -> bool {
                 | keys::DOWN
                 | keys::PAGEUP
                 | keys::PAGEDOWN
+                | keys::VOLUMEDOWN
+                | keys::VOLUMEUP
         )
 }
 

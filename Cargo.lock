@@ -2509,6 +2509,7 @@ dependencies = [
  "num-traits",
  "proto",
  "runtime",
+ "ui",
 ]
 
 [[package]]

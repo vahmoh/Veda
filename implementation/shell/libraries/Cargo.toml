@@ -3,7 +3,7 @@
 
 [package]
 name = "shell-common"
-description = "What the shell's programs share: the wallpaper and its blurred copy, and OS1's ring and coil"
+description = "What the shell's programs share: the wallpaper and its blurred copy, OS1's ring and coil, and the volume keys"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,6 +16,7 @@ runtime = { workspace = true, default-features = false }
 abi = { workspace = true }
 proto = { workspace = true }
 gfx = { workspace = true }
+ui = { workspace = true }
 image = { workspace = true }
 files = { workspace = true }
 num-traits = { workspace = true }

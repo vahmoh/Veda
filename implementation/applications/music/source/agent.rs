@@ -320,10 +320,7 @@ impl Player {
                 if self.current.is_none() {
                     return Err("nothing is playing".into());
                 }
-                if self.status.state == PlayState::Playing {
-                    self.toggle_play();
-                }
-                self.seek_to(0);
+                self.stop();
                 // The engine is told; the song is at its start.
                 let mut v = self.now_playing();
                 v["position"] = json!(format_time(0));

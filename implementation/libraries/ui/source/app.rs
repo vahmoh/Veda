@@ -22,7 +22,8 @@ use alloc::vec::Vec;
 
 use abi::{RawHandle, WaitItem, signals};
 use gfx::{DrawCache, Rect};
-use proto::display::{self as dp, Cursor, WindowEvent, WindowSpec};
+use proto::display::{self as dp, Cursor, MediaState, WindowEvent, WindowSpec};
+use proto::input::MediaKey;
 
 pub use crate::fonts::load_fonts;
 
@@ -60,6 +61,19 @@ pub trait App {
     fn paints_every_pixel(&self) -> bool {
         false
     }
+
+    /// What the app plays, for the media keys: `None` (the default) for
+    /// nothing, else whether it plays or is paused, from the moment it has
+    /// something to play. Asked after every round of events; the window
+    /// system is told when it changes (`display::set_media`).
+    fn media(&self) -> Option<MediaState> {
+        None
+    }
+
+    /// A media key, for what the app plays ([`App::media`]), whichever
+    /// window has the focus: while the window is minimised or headless and
+    /// the screen locked too, so it comes between frames; a frame follows.
+    fn media_key(&mut self, _key: MediaKey) {}
 
     /// What the app offers the voice agent: a summary and its actions.
     /// `None` (the default) keeps the app to itself.
@@ -282,6 +296,8 @@ impl Host {
                 | WindowEvent::WindowsChanged {}
                 | WindowEvent::StartMenuKey {}
                 | WindowEvent::AgentKey {}
+                | WindowEvent::VolumeKey { .. }
+                | WindowEvent::MediaKey { .. }
                 | WindowEvent::Appearing {} => unhandled.push(ev.clone()),
                 WindowEvent::FrameDone { .. } => {}
                 WindowEvent::Configure { .. } => {}
@@ -327,6 +343,8 @@ pub fn run<A: App>(spec: WindowSpec, mut app: A) -> i32 {
     app.init(&host.window);
     // Registered in the background, and again whenever the agent restarts.
     let mut agent = if app.agent_info().is_some() { Registration::start() } else { None };
+    // What the window system was told the app plays.
+    let mut media = None;
     loop {
         host.clear = !app.paints_every_pixel();
         let events = host.pump(|ui| app.update(ui));
@@ -340,6 +358,19 @@ pub fn run<A: App>(spec: WindowSpec, mut app: A) -> i32 {
                 return 0;
             }
             host.invalidate();
+        }
+        for ev in &events {
+            if let WindowEvent::MediaKey { code } = ev
+                && let Some(key) = MediaKey::of(*code)
+            {
+                app.media_key(key);
+                host.invalidate();
+            }
+        }
+        let plays = app.media();
+        if plays != media {
+            media = plays;
+            host.window.set_media(media);
         }
         let extra = app.wait_handles();
         let mut items = Vec::with_capacity(2 + extra.len());

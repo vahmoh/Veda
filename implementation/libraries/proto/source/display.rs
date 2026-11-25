@@ -75,6 +75,18 @@
 //! at most. The shell never reads the pixels: the window system draws
 //! them.
 //!
+//! **Media.** A window whose client plays media (music, a video) says so
+//! (`set_media`: playing or paused, from the moment it has something to
+//! play), and the media keys (Play/Pause, Play, Pause, Stop, Next,
+//! Previous) are then its own, whichever window has the focus, as Linux's
+//! desktops and Windows give them to the player rather than to the window
+//! in front: they go to the window that began playing last, of those
+//! playing; else to the focused window, if it is a player; else to the
+//! window that played last (`WindowEvent::MediaKey`). A player hears them
+//! while it is minimised, headless, or behind the lock. With no player,
+//! they are keys like any other, the focused window's (but for the lock
+//! screen's, which hears nothing of them).
+//!
 //! Who a client is decides what it may do: the desktop, panels and
 //! notifications, managing other windows, mirrors and hearing the shell's
 //! keys are the shell's (the system service `shell`), listing the windows
@@ -83,7 +95,8 @@
 //!
 //! **The lock.** While the screen is locked, the window system draws only
 //! the lock screen's windows (the system service `lock`'s), and only they
-//! hear the keyboard and the pointer; its own shortcuts do nothing. It
+//! hear the keyboard (but for the media keys, which are the player's, as
+//! above) and the pointer; its own shortcuts do nothing. It
 //! locks at once when asked (by the shell, the agent or the lock service,
 //! or with Super+L), and only the lock service unlocks it. A window
 //! system started with the lock screen installed starts locked, after a
@@ -162,6 +175,16 @@ enumeration! {
         Maximized = 2,
         Minimized = 3,
         Fullscreen = 4,
+    }
+}
+
+enumeration! {
+    /// What a window's client plays (see [`display::Client::set_media`]).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum MediaState {
+        /// Something it can play, paused or stopped.
+        Paused = 1,
+        Playing = 2,
     }
 }
 
@@ -353,6 +376,19 @@ union! {
         /// (Shell, to its desktop) the startup sequence dissolves into the
         /// desktop from the frame about to be shown: it appears.
         13 => Appearing {},
+        /// (Shell) the user pressed a volume key, `code` (evdev's
+        /// `proto::input::keys::MUTE`, `VOLUMEDOWN` or `VOLUMEUP`), or
+        /// holds Volume Down or Up (`repeat`), with `modifiers` down: the
+        /// sound's, whichever window has the focus, which hears nothing of
+        /// it. While the screen is locked, the lock screen hears the
+        /// volume keys as it hears every key.
+        14 => VolumeKey { code: u16, repeat: bool, modifiers: u32 },
+        /// A media key, `code` (evdev's `proto::input::keys::PLAYPAUSE`,
+        /// `PLAYCD`, `PAUSECD`, `STOPCD`, `NEXTSONG` or `PREVIOUSSONG`:
+        /// `proto::input::MediaKey::of`), for the media the window's client
+        /// plays ([`display::Client::set_media`]), whichever window has the
+        /// focus: pressed, which neither a release nor a repeat follows.
+        15 => MediaKey { code: u16 },
     }
 }
 
@@ -507,6 +543,13 @@ protocol! {
         /// one). `Denied` for a token that is not one, was used or has
         /// lapsed: the process's windows are then ordinary ones.
         33 => fn run_headless(token: Event) -> Result<(), DisplayError>;
+        /// Window `id`'s client plays media, playing or paused (`Some`: a
+        /// music or video player once it has something to play), or none:
+        /// the media keys are for the media that plays, or played last (see
+        /// the module's documentation). A client's own normal and borderless
+        /// windows only (`NoSuchWindow` for another's, `Invalid` for other
+        /// kinds); it holds until the window goes.
+        34 => fn set_media(id: u32, state: Option<MediaState>) -> Result<(), DisplayError>;
         /// Makes a subsurface for window `window` (see the module's
         /// documentation), a window of the caller's process, whichever of
         /// its connections made it (`NoSuchWindow` for another's): this

@@ -15,8 +15,11 @@
 //!   figure on the desktop, and the ring around the user on the lock
 //!   screen.
 //!
-//! The pure parts (the figures' shapes, the procedural picture, the blur)
-//! are tested on the host.
+//! They also take the volume keys alike ([`volume`]): what a press makes
+//! of the volume, and the indicator that shows it.
+//!
+//! The pure parts (the figures' shapes, the procedural picture, the blur,
+//! the volume keys' rules) are tested on the host.
 
 #![no_std]
 
@@ -25,6 +28,7 @@ extern crate alloc;
 extern crate std;
 
 pub mod presence;
+pub mod volume;
 pub mod wallpaper;
 
 use alloc::vec;

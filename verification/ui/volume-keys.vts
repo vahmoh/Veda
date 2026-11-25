@@ -1,0 +1,64 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# The volume keys (1280x800), from the keyboard as any other key: with the
+# Text Editor in front, Volume Down lowers the volume a step (5%), an
+# indicator above the taskbar showing it for a moment; Mute mutes the
+# sound, Volume Up unmutes it as it was, Shift+Volume Up raises it a
+# percent, and Volume Up held raises it to the top. On the lock screen
+# they change it too, the indicator where the hint is, and wake nothing.
+fail-on "PANIC"
+boot-cmdline "run=editor"
+wait-serial "desktop ready" 90
+wait-serial "started editor" 60
+wait 4
+shot target/veda/volume-keys-1-before.png
+key volumedown
+wait-serial "shell: volume 95% (the volume keys)" 10
+key volumedown
+wait-serial "shell: volume 90% (the volume keys)" 10
+wait 0.4
+shot target/veda/volume-keys-2-down.png now
+expect-different target/veda/volume-keys-1-before.png target/veda/volume-keys-2-down.png 0.39 0.8 0.61 0.88
+# A moment later the indicator is gone, and has left nothing behind.
+wait 3
+shot target/veda/volume-keys-3-gone.png
+expect-same target/veda/volume-keys-1-before.png target/veda/volume-keys-3-gone.png 0.3 0.75 0.7 0.92
+key audiomute
+wait-serial "shell: volume 90%, muted (the volume keys)" 10
+wait 0.4
+shot target/veda/volume-keys-4-muted.png now
+key volumeup
+wait-serial "shell: volume 90% (the volume keys)" 10
+key shift-volumeup
+wait-serial "shell: volume 91% (the volume keys)" 10
+# Held, Volume Up repeats until the volume is at the top.
+key-down volumeup
+wait 1.5
+key-up volumeup
+wait-serial "shell: volume 100% (the volume keys)" 10
+reject-serial "shell: volume 101%"
+# Locked, the lock screen takes them.
+wait 3
+key meta_l-l
+wait-serial "lock: the screen is locked" 20
+wait 3
+shot target/veda/volume-keys-5-locked.png
+key volumedown
+wait-serial "lock: volume 95% (the volume keys)" 10
+wait 0.4
+shot target/veda/volume-keys-6-locked-down.png now
+expect-different target/veda/volume-keys-5-locked.png target/veda/volume-keys-6-locked-down.png 0.3 0.85 0.7 1
+# The lock screen still rests, as it was (but for its clock).
+wait 3
+shot target/veda/volume-keys-7-locked-after.png
+expect-same target/veda/volume-keys-5-locked.png target/veda/volume-keys-7-locked-after.png 0 0.4 1 1
+key spc
+wait 1
+key ret
+wait-serial "lock: unlocked (no password is set)" 20
+# The desktop knows the volume the lock screen set: one step down from it.
+wait 1
+key volumedown
+wait-serial "shell: volume 90% (the volume keys)" 10
+reject-serial "crashed"

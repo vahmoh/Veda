@@ -43,6 +43,9 @@ pub struct Layout {
     /// The hint at the bottom of a resting screen.
     pub hint: Rect,
     pub hint_size: f32,
+    /// The volume keys' indicator (`shell_common::volume` draws it, 280 by
+    /// 52 units), on the hint's line, whose place it takes while it shows.
+    pub volume: Rect,
     /// How far the card rises as it comes into view, and how far the field
     /// swings when it shakes.
     pub rise: i32,
@@ -78,6 +81,8 @@ impl Layout {
 
         let hint_size = 15.0 * u;
         let hint = centred(h - px(64.0), w, px(26.0));
+        let volume_h = px(52.0);
+        let volume = centred(hint.y + (hint.h - volume_h) / 2, px(280.0).min(w - px(24.0)), volume_h);
         Layout {
             unit: u,
             clock,
@@ -96,6 +101,7 @@ impl Layout {
             message_size,
             hint,
             hint_size,
+            volume,
             rise: px(18.0),
             shake: px(12.0),
         }
@@ -131,7 +137,7 @@ mod tests {
             let l = Layout::new(w, h);
             let screen = Rect::new(0, 0, w, h);
             let ring_top = l.avatar.1 - l.ring as i32;
-            for r in [l.clock, l.date, l.name, l.field, l.submit, l.message, l.hint, l.ring_bounds()] {
+            for r in [l.clock, l.date, l.name, l.field, l.submit, l.message, l.hint, l.volume, l.ring_bounds()] {
                 assert!(screen.contains_rect(&r), "{w}x{h}: {r:?}");
             }
             // Top to bottom, nothing over anything else.
@@ -140,6 +146,8 @@ mod tests {
             assert!(l.avatar.1 + l.ring as i32 <= l.name.y, "{w}x{h}");
             assert!(l.name.bottom() <= l.field.y && l.field.bottom() <= l.message.y, "{w}x{h}");
             assert!(l.message.bottom() < l.hint.y, "{w}x{h}");
+            // The volume's indicator covers none of the card.
+            assert!(l.message.bottom() < l.volume.y, "{w}x{h}");
             // The button is in the field.
             assert!(l.field.contains_rect(&l.submit), "{w}x{h}");
         }

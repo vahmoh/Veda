@@ -1,16 +1,23 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The volume flyout opened from the speaker icon on the taskbar.
+//! The volume flyout opened from the speaker icon on the taskbar, and the
+//! indicator the volume keys show ([`Indicator`]).
 
 use gfx::{Align, Rect};
-use ui::{Font, Ui, status};
+use proto::display::{WindowKind, WindowSpec};
+use runtime::println;
+use shell_common::volume::{self as volume_keys, Level};
+use ui::window::Display;
+use ui::{Font, Host, Ui, status};
 
 use crate::{Action, Model, chrome, taskbar};
 
 const WIDTH: i32 = 340;
 const HEIGHT: i32 = 128;
 const PAD: i32 = 20;
+/// How far above the taskbar the indicator is: clear of the tooltips.
+const INDICATOR_GAP: i32 = 56;
 
 /// Where the flyout appears: above the tray, at the right edge.
 pub fn placement(screen: Rect) -> Rect {
@@ -69,5 +76,74 @@ impl VolumeFlyout {
             m.push(Action::SetVolume(volume, muted));
         }
         chrome::popup_frame(&mut ui.canvas);
+    }
+}
+
+/// Where the volume keys' indicator appears: above the taskbar, in the
+/// middle.
+fn indicator_placement(screen: Rect) -> Rect {
+    let y = screen.h - taskbar::HEIGHT - INDICATOR_GAP - volume_keys::HEIGHT;
+    Rect::new((screen.w - volume_keys::WIDTH) / 2, y, volume_keys::WIDTH, volume_keys::HEIGHT)
+}
+
+/// What the volume keys show: the volume, for a moment after each press
+/// (`shell_common::volume`), in a small window of the notification layer,
+/// which never takes the focus.
+pub struct Indicator {
+    /// Its window, and until when it shows.
+    shown: Option<(Host, u64)>,
+}
+
+impl Indicator {
+    pub fn new() -> Indicator {
+        Indicator { shown: None }
+    }
+
+    /// Shows the volume as it is now from `now` on, for a moment.
+    pub fn show(&mut self, display: &Display, screen: Rect, now: u64) {
+        let until = now + volume_keys::SHOWN_NS;
+        if let Some((host, shown_until)) = &mut self.shown {
+            *shown_until = until;
+            host.invalidate();
+            return;
+        }
+        let r = indicator_placement(screen);
+        let mut spec = WindowSpec::new("Volume", r.w as u32, r.h as u32);
+        spec.kind = WindowKind::Notification;
+        spec.x = r.x;
+        spec.y = r.y;
+        spec.resizable = false;
+        spec.app_id = "shell".into();
+        match Host::new(display, spec) {
+            Ok(host) => self.shown = Some((host, until)),
+            Err(e) => println!("cannot show the volume: {:?}", e),
+        }
+    }
+
+    /// Draws it as `m` has the volume, or takes it away once its moment is
+    /// over at `now`.
+    pub fn pump(&mut self, m: &Model, now: u64) {
+        let Some((host, until)) = &mut self.shown else { return };
+        if now >= *until || host.window.closed {
+            self.shown = None;
+            return;
+        }
+        let r = indicator_placement(m.screen);
+        let level = m.audio.as_ref().map(|a| Level::new(a.master_volume, a.muted));
+        host.pump(|ui| {
+            let t = ui.theme().clone();
+            chrome::popup_background(&mut ui.canvas, &m.wallpaper.blurred, (r.x, r.y));
+            volume_keys::draw(ui, ui.rect(), level, 1.0, t.text, t.accent);
+            chrome::popup_frame(&mut ui.canvas);
+        });
+    }
+
+    pub fn host(&self) -> Option<&Host> {
+        self.shown.as_ref().map(|(host, _)| host)
+    }
+
+    /// When it goes.
+    pub fn deadline(&self) -> u64 {
+        self.shown.as_ref().map_or(abi::DEADLINE_INFINITE, |(_, until)| *until)
     }
 }

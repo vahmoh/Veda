@@ -771,9 +771,9 @@ tested on the host.
   to close unanswered for 5 s is shown as not responding, and asking again
   closes its connection.
 - **Who may do what**, by identity: the desktop, panels, notifications,
-  managing other windows, mirrors and the start menu's and agent's keys
-  are the shell's; listing the windows is the shell's and the agent's,
-  headless tokens the agent's; the
+  managing other windows, mirrors and the start menu's, agent's and
+  volume keys are the shell's; listing the windows is the shell's and
+  the agent's, headless tokens the agent's; the
   clipboard is the focused window's process's (the shell may set it too);
   lock screens, unlocking and the idle timeout are the lock service's,
   locking is the shell's, the agent's and the lock service's, and saying
@@ -786,13 +786,14 @@ tested on the host.
 - **The lock** (`compositor::lock`). While the screen is locked,
   the compositor draws only the lock service's windows (`WindowKind::Lock`,
   above every other layer), over a backdrop of its own until one has drawn
-  itself; only they take the focus and the pointer, and the window keys do
-  nothing. It locks at once when asked (`display::lock`) or on Super+L,
-  ending a move, the switcher and popups; it unlocks only for the lock
-  service (`display::unlock`), the focus going back to the window that had
-  it. With the lock screen installed, `init` starts it locked (`locked`),
-  after a crash too. System services watch the lock (`display::watch_lock`):
-  each hears how it is, then every change.
+  itself; only they take the focus and the pointer (the media keys still
+  reach what plays), and the window keys do nothing. It locks at once
+  when asked (`display::lock`) or on Super+L, ending a move, the switcher
+  and popups; it unlocks only for the lock service (`display::unlock`),
+  the focus going back to the window that had it. With the lock screen
+  installed, `init` starts it locked (`locked`), after a crash too. System
+  services watch the lock (`display::watch_lock`): each hears how it is,
+  then every change.
 - **The idle lock** (`compositor::idle`). The compositor also locks
   once no input has come for the time the lock service sets
   (`display::set_idle_timeout`, 0 for never, as until it is set). The time
@@ -819,8 +820,25 @@ tested on the host.
   layout) to the focused window, pointer events to the window under the
   pointer or to the one a held button was pressed in; the window keys
   (Super+arrows, Super+D, Alt+Tab, Alt+F4, tapping Super for the start
-  menu) are the compositor's. Keys and buttons that an input driver held
-  when it went away are released.
+  menu) are the compositor's. The volume keys (Mute, Volume Down and Up)
+  are the sound's whichever window has the focus, as on Linux's desktops
+  and Windows: the shell hears them (`WindowEvent::VolumeKey`), Volume
+  Down and Up repeating while held, and no window does; while the screen
+  is locked, the lock screen hears them as it hears every key. Keys and
+  buttons that an input driver held when it went away are released.
+- **The media keys** (`compositor::media`): Play/Pause, Play, Pause, Stop,
+  Next and Previous are the player's, whichever window has the focus, as
+  Linux's desktops (MPRIS) and Windows (its media sessions) give them to
+  it. A window's client says what it plays (`display::set_media`: playing
+  or paused, from the moment it has something to play; Music and Videos
+  do, through `ui::App::media`). A key goes to the player that began
+  playing last, of those playing; else to the focused window, if it is a
+  player; else to the one that played last, as it stopped
+  (`WindowEvent::MediaKey`, a press, which `ui::run` gives the application
+  between frames). A player hears them minimised, headless and behind the
+  lock. With no player they are keys like any other, the focused
+  window's (the browser gives them to its pages), and on the lock screen
+  nobody's.
 
 ## Displays and GPUs
 
@@ -851,7 +869,7 @@ they share.
 | `components/welcome` (`splash`) | the startup splash's picture (a dark gradient and the Veda ring), which the compositor draws as the system starts, by the processor and the GPU alike |
 | `components/desktop` (`shell`) | the desktop shell: the system service `shell` |
 | `components/lock` (`lock`), `components/lock/core` (`lock-core`) | the lock screen: the system service `lock`, and what it decides, tested on the host |
-| `libraries` (`shell-common`) | what the desktop and the lock screen share: the wallpaper and its blurred copy, and OS1's ring and coil |
+| `libraries` (`shell-common`) | what the desktop and the lock screen share: the wallpaper and its blurred copy, OS1's ring and coil, and what the volume keys do and show |
 
 ### The desktop shell
 
@@ -881,6 +899,15 @@ or remove some).
   close button would, and power off once none is left. **Lock**, in the
   start menu beside Settings and the power button, asks the compositor to
   lock the screen.
+- **The volume keys** move the master volume through the audio service
+  (`shell_common::volume`), as Linux's desktops and Windows do, GNOME's
+  rules where they differ: Mute mutes or unmutes; Volume Down and Up move
+  the volume 5% (1% with Shift) and unmute it, Volume Up bringing muted
+  sound back as it was before it raises it, Volume Down to the bottom
+  muting it. An indicator above the taskbar, over full-screen windows too,
+  shows the volume for a moment after each press, unless the volume
+  control is open. The taskbar looks at the volume every two seconds, as
+  the agent and the lock screen set it too.
 - **Timeouts.** The shell waits at most ten seconds for a service it calls
   (two minutes for the disk to be written before power-off), so that a
   hung service cannot freeze the desktop.
@@ -931,6 +958,8 @@ its window whenever it is locked.
   compositor that crashes starts again locked; a record that is there but
   cannot be read lets no password unlock the screen. The agent stops
   listening while the screen is locked ([The voice agent](#the-voice-agent)).
+- **The volume keys** work as on the desktop, and raise nothing: the
+  volume they set shows for a moment where the hint is.
 - **What it shows.** Resting, the wallpaper (the desktop's) under a veil,
   the time large and the date; a key or a click raises the card, over the
   wallpaper blurred: the user's picture in the ring of Veda's figure, the

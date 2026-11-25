@@ -17,7 +17,8 @@
 //! * [`pointer`] and [`keys`]: the pointer and the keyboard, and the window
 //!   system's shortcuts; [`input`]: input drivers' events, and what each
 //!   holds down; [`keymap`]: the keyboard's layout, modifiers and repeat;
-//!   [`switcher`]: the Alt+Tab switcher.
+//!   [`switcher`]: the Alt+Tab switcher; [`media`]: the media keys, and the
+//!   players they are for.
 //! * [`window`]: a window and its geometry; [`buffers`]: its client's
 //!   buffers, checked against the memory they are in; [`subsurfaces`]: the
 //!   pictures of their own it shows in parts of it, and where; [`outbox`]:
@@ -40,6 +41,7 @@ pub mod keymap;
 pub mod keys;
 pub mod limits;
 pub mod lock;
+pub mod media;
 pub mod mirrors;
 pub mod outbox;
 pub mod pointer;

@@ -5,8 +5,13 @@
 //! system's own shortcuts: Alt+Tab (the switcher), Alt+F4 (close),
 //! Super+arrows (snap, maximise, restore, minimise), Super+D (the desktop),
 //! Super+L (the lock), Super alone (the start menu) and Super+Space (the
-//! agent), the last two told to the shell. While the screen is locked, the
-//! lock screen hears every key, and no shortcut does anything.
+//! agent), the last two told to the shell; for the volume keys (Mute,
+//! Volume Down and Up), which are the sound's whatever has the focus, as on
+//! other systems: the shell hears them (a press, and the repeats of Volume
+//! Down or Up held), and no window does; and for the media keys, which are
+//! the player's ([`crate::media`]), locked or not. While the screen is
+//! locked, the lock screen hears every other key, the volume keys too, and
+//! no shortcut does anything.
 
 use alloc::vec::Vec;
 
@@ -27,6 +32,9 @@ impl<M> Wm<M> {
         let alt = mods & modifiers::ALT != 0;
         let super_ = mods & modifiers::SUPER != 0;
         let tapped = self.keyboard.take_meta_tap(code, pressed);
+        if self.media_key(code, pressed) {
+            return;
+        }
         if self.locked {
             // The lock screen's alone, as the user typed it (but for Super
             // tapped, which the shell would hear).
@@ -38,6 +46,12 @@ impl<M> Wm<M> {
         // Super tapped on its own: the start menu.
         if tapped {
             self.send_to_shell(WindowEvent::StartMenuKey {});
+            return;
+        }
+        if volume_key(code) {
+            if pressed {
+                self.send_to_shell(WindowEvent::VolumeKey { code, repeat: false, modifiers: mods });
+            }
             return;
         }
         if pressed && super_ && code == keys::L {
@@ -83,7 +97,12 @@ impl<M> Wm<M> {
     pub fn repeat(&mut self, now: u64) {
         self.now = now;
         while let Some(out) = self.keyboard.poll_repeat(now) {
-            self.deliver_key(out);
+            if !self.locked && volume_key(out.code) {
+                let ev = WindowEvent::VolumeKey { code: out.code, repeat: true, modifiers: out.modifiers };
+                self.send_to_shell(ev);
+            } else {
+                self.deliver_key(out);
+            }
         }
     }
 
@@ -202,4 +221,9 @@ impl<M> Wm<M> {
         self.raise(id);
         self.focus(Some(id));
     }
+}
+
+/// Whether `code` is a volume key: Mute, Volume Down or Volume Up.
+fn volume_key(code: u16) -> bool {
+    matches!(code, keys::MUTE | keys::VOLUMEDOWN | keys::VOLUMEUP)
 }

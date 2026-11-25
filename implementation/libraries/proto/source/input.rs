@@ -69,6 +69,37 @@ impl InputSink {
     }
 }
 
+/// What a media key asks of the media an application plays
+/// (`proto::display::WindowEvent::MediaKey`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaKey {
+    /// Plays what is paused, or pauses what plays.
+    PlayPause,
+    Play,
+    Pause,
+    /// Stops: paused, back at the start.
+    Stop,
+    /// The next track.
+    Next,
+    /// The track before, or this one from its start.
+    Previous,
+}
+
+impl MediaKey {
+    /// The media key of evdev's `code`, if it is one.
+    pub fn of(code: u16) -> Option<MediaKey> {
+        Some(match code {
+            keys::PLAYPAUSE => MediaKey::PlayPause,
+            keys::PLAYCD => MediaKey::Play,
+            keys::PAUSECD => MediaKey::Pause,
+            keys::STOPCD => MediaKey::Stop,
+            keys::NEXTSONG => MediaKey::Next,
+            keys::PREVIOUSSONG => MediaKey::Previous,
+            _ => return None,
+        })
+    }
+}
+
 /// Linux evdev key codes used throughout Veda.
 pub mod keys {
     pub const ESC: u16 = 1;
@@ -174,10 +205,24 @@ pub mod keys {
     pub const PAGEDOWN: u16 = 109;
     pub const INSERT: u16 = 110;
     pub const DELETE: u16 = 111;
+    /// The volume keys of keyboards and remote controls (a laptop's Fn
+    /// keys, a USB keyboard's consumer controls).
+    pub const MUTE: u16 = 113;
+    pub const VOLUMEDOWN: u16 = 114;
+    pub const VOLUMEUP: u16 = 115;
     pub const PAUSE: u16 = 119;
     pub const LEFTMETA: u16 = 125;
     pub const RIGHTMETA: u16 = 126;
     pub const COMPOSE: u16 = 127;
+    /// The media keys (see [`MediaKey`](super::MediaKey)): a keyboard's
+    /// Next, Play/Pause, Previous and Stop, and a remote control's or a
+    /// headset's Play and Pause.
+    pub const NEXTSONG: u16 = 163;
+    pub const PLAYPAUSE: u16 = 164;
+    pub const PREVIOUSSONG: u16 = 165;
+    pub const STOPCD: u16 = 166;
+    pub const PLAYCD: u16 = 200;
+    pub const PAUSECD: u16 = 201;
     /// Mouse buttons in evdev numbering.
     pub const BTN_LEFT: u16 = 0x110;
     pub const BTN_RIGHT: u16 = 0x111;

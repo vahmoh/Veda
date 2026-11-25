@@ -11,7 +11,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use gfx::{Canvas, Damage, DrawCache, Rect};
-use proto::display::{self as dp, Cursor, WindowEvent, WindowSpec, WindowState, display};
+use proto::display::{self as dp, Cursor, MediaState, WindowEvent, WindowSpec, WindowState, display};
 use runtime::object::{Channel, Event, Vmo};
 use runtime::vm::Mapping;
 
@@ -369,6 +369,12 @@ impl Window {
     /// long as the window can be seen (`display::keep_awake`).
     pub fn keep_awake(&self, awake: bool) {
         let _ = self.display.keep_awake(self.id, awake);
+    }
+
+    /// Says what the window's client plays (`None`: nothing), for the
+    /// media keys (`display::set_media`).
+    pub fn set_media(&self, state: Option<MediaState>) {
+        let _ = self.display.set_media(self.id, state);
     }
 }
 

@@ -30,7 +30,10 @@
 //! Keyboard in the player: Space or K play/pause, J/L back/forward 10 s,
 //! Left/Right 5 s, Up/Down volume, M mute, F or F11 full screen, Esc leaves
 //! full screen or the player, 0-9 jump to that tenth, comma/period a picture
-//! back/forward, Home/End.
+//! back/forward, Home/End. The media keys work wherever the focus is while a
+//! video is open (`ui::App::media`): Play/Pause, Play and Pause; Stop and
+//! Previous go back to its start, Stop pausing it; Next does nothing, as
+//! there is no next video.
 
 mod agent;
 mod audio;
@@ -47,9 +50,10 @@ use abi::{RawHandle, signals};
 use gfx::ShadowTemplate;
 use proto::fs::vfs;
 use proto::instance::{self, Instance};
+use proto::media::SeekMode;
 use runtime::object::Vmo;
 use runtime::println;
-use ui::{App, FileDialog, FileDialogResult, Ui, WindowSpec, WindowState};
+use ui::{App, FileDialog, FileDialogResult, MediaKey, MediaState, Ui, WindowSpec, WindowState};
 use videos_core::playback::{EnginePhase, Phase};
 use videos_core::store;
 
@@ -470,6 +474,28 @@ impl App for Videos {
 
     fn paints_every_pixel(&self) -> bool {
         self.player.is_some()
+    }
+
+    /// A player while a video is open that has not failed.
+    fn media(&self) -> Option<MediaState> {
+        let p = self.player.as_ref().filter(|p| !matches!(p.phase(), Phase::Failed(_)))?;
+        Some(if p.playing() { MediaState::Playing } else { MediaState::Paused })
+    }
+
+    fn media_key(&mut self, key: MediaKey) {
+        let Some(p) = &mut self.player else { return };
+        let now = runtime::time::now_ns();
+        match key {
+            MediaKey::PlayPause => p.toggle(now),
+            MediaKey::Play => p.play(now),
+            MediaKey::Pause => p.pause(now),
+            MediaKey::Stop => {
+                p.pause(now);
+                p.seek_to(0, SeekMode::Exact, now);
+            }
+            MediaKey::Previous => p.seek_to(0, SeekMode::Exact, now),
+            MediaKey::Next => {}
+        }
     }
 
     fn close_requested(&mut self) -> bool {

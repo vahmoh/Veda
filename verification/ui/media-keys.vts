@@ -1,0 +1,63 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# The media keys (1280x800) are the player's, whichever window is in front,
+# as on other systems. Videos plays the stand-in decoder's test pattern and
+# is paused; Music, opened over it, has the keys while nothing plays (it is
+# in front): Play/Pause, Next and Previous. Music playing keeps them while
+# Videos is brought to the front, until it stops; then Videos, in front,
+# has them. Behind the lock, where Music's window draws nothing, Music
+# still takes them: Play/Pause, and Stop back to the start. The lines
+# checked are the players' ("music: ...", "videos: ...").
+boot-cmdline "startup-sound=off"
+boot-cmdline "run=videos:--decoder,/system/bin/fakedec,/system/tests/videos/fake/pattern.mkv"
+fail-on "PANIC"
+fail-on "videos: panic:"
+wait-serial "videos: playing Test Pattern" 90
+wait-serial "videos: first frame in" 10
+wait 1
+key spc
+wait-serial "videos: paused at 0:0" 10
+key meta_l
+wait 2
+type "music"
+key ret
+wait-serial "started music" 30
+wait-serial "music: library: 7 track(s)" 60
+wait 2
+# Nothing plays: Music, in front, has them.
+key audioplay
+wait-serial "music: playing Neon Horizon" 30
+key audionext
+wait-serial "music: playing Rainy Window" 30
+key audioprev
+wait-serial "music: playing Neon Horizon" 30
+wait 2
+# Videos in front: Music plays, and has them until it stops.
+key alt-tab
+wait 2
+key audioplay
+wait-serial "music: paused at 0:0" 10
+key audioplay
+wait-serial "videos: resumed at 0:0" 10
+key audioplay
+wait-serial "videos: paused at 0:" 10
+# Music in front again, then behind the lock.
+key alt-tab
+wait 2
+key audioplay
+wait-serial "music: resumed at 0:0" 10
+wait 1
+key meta_l-l
+wait-serial "lock: the screen is locked" 20
+wait 2
+key audioplay
+wait-serial "music: paused at 0:0" 10
+key audiostop
+wait-serial "music: seek to 0:00" 10
+key spc
+wait 1
+key ret
+wait-serial "lock: unlocked (no password is set)" 20
+reject-serial "music: playback error"
+reject-serial "crashed"

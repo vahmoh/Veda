@@ -482,6 +482,14 @@ libraries ([Rust on Veda](RUST.md)).
   application needs to know; `App::close_requested` decides, as for the
   user, whether it may close when the agent is done with it, so one that
   would lose work asks there, where the user finds it on the taskbar.
+* **Players** of music or videos take the media keys (Play/Pause, Play,
+  Pause, Stop, Next, Previous) as Linux's desktops and Windows give them,
+  whichever window is in front: `App::media` says what the application
+  plays (`None` while it has nothing to play, else playing or paused),
+  which `ui::run` tells the window system as it changes, and
+  `App::media_key` takes a key, between frames, so that a player minimised,
+  in the background or behind the lock still answers. Music and Videos
+  do.
 * **Long-running work** must not block `update`: give it to a
   `std::thread` (which sets its priority with
   `runtime::thread::set_priority`) through a `std::sync::mpsc` channel, and

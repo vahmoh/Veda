@@ -4,7 +4,8 @@
 //! `ui` — the Veda GUI toolkit.
 //!
 //! * [`window`]: client-side windows on top of the display protocol.
-//! * [`app`]: the event loop ([`run`]) driving an [`App`].
+//! * [`app`]: the event loop ([`run`]) driving an [`App`], which gets the
+//!   media keys for what it plays ([`App::media`], [`App::media_key`]).
 //! * [`fonts`]: the interface's fonts and the text context the windows of
 //!   a process share ([`SharedText`]).
 //! * [`agent`]: offering an application's abilities to the voice agent.
@@ -52,7 +53,8 @@ pub use fonts::{SharedText, load_fonts};
 pub use gfx::{Align, Canvas, Color, Rect};
 pub use icons::{Icon, draw_logo};
 pub use menu::{Menu, MenuItem};
-pub use proto::display::{Cursor, WindowKind, WindowSpec, WindowState};
+pub use proto::display::{Cursor, MediaState, WindowKind, WindowSpec, WindowState};
+pub use proto::input::MediaKey;
 pub use text_input::TextInputResponse;
 pub use theme::{Font, Theme};
 pub use ui::{Context, Id, Input, Response, Ui, UiState};

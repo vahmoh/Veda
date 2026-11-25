@@ -141,6 +141,10 @@ impl display::Server for Session<'_> {
         self.comp.wm.keep_awake(self.client, id, awake)
     }
 
+    fn set_media(&mut self, id: u32, state: Option<dp::MediaState>) -> Result<(), DisplayError> {
+        self.comp.wm.set_media(self.client, id, state, self.now)
+    }
+
     fn user_active(&mut self) -> Result<(), DisplayError> {
         self.comp.wm.user_active(self.client, self.now)
     }

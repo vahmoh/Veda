@@ -55,6 +55,7 @@ use crate::clients::{Client, Identity, Role};
 use crate::input::Source;
 use crate::keymap::Keyboard;
 use crate::limits::{self, Limits};
+use crate::media::Player;
 use crate::outbox::Write;
 use crate::subsurfaces::{Placed, Placements, Subsurface};
 use crate::switcher::Switcher;
@@ -224,6 +225,11 @@ pub struct Wm<M> {
     pub(crate) idle_since: u64,
     pub(crate) idle_held: bool,
     pub(crate) awake: BTreeSet<u32>,
+    /// The media keys (see [`crate::media`]): the windows whose clients
+    /// play media, and the keys whose presses went to one (or, on the lock
+    /// screen, nowhere), whose releases go nowhere either.
+    pub(crate) players: BTreeMap<u32, Player>,
+    pub(crate) media_held: BTreeSet<u16>,
     /// Headless processes (see [`crate::headless`]): the agent's tokens
     /// waiting to be presented (their kernel objects' ids, and when each
     /// lapses), and the processes that run headless.
@@ -287,6 +293,8 @@ impl<M> Wm<M> {
             idle_since: 0,
             idle_held: false,
             awake: BTreeSet::new(),
+            players: BTreeMap::new(),
+            media_held: BTreeSet::new(),
             headless_tokens: BTreeMap::new(),
             headless: BTreeSet::new(),
             frame: (0, 0),
@@ -1064,6 +1072,7 @@ impl<M> Wm<M> {
         self.asked.remove(&id);
         self.owed.remove(&id);
         self.awake.remove(&id);
+        self.players.remove(&id);
         self.desktop_shown.retain(|&x| x != id);
         self.destroyed.push(id);
         if self.hover_window == Some(id) {

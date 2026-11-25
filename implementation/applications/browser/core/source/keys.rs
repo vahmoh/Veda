@@ -90,9 +90,6 @@ fn own(code: u16, shift: bool) -> Option<u32> {
         109 => 0xff56,                               // Next
         110 => 0xff63,                               // Insert
         111 => 0xffff,                               // Delete
-        113 => 0x1008_ff12,                          // XF86AudioMute
-        114 => 0x1008_ff11,                          // XF86AudioLowerVolume
-        115 => 0x1008_ff13,                          // XF86AudioRaiseVolume
         163 => 0x1008_ff17,                          // XF86AudioNext
         164 => 0x1008_ff14,                          // XF86AudioPlay
         165 => 0x1008_ff16,                          // XF86AudioPrev

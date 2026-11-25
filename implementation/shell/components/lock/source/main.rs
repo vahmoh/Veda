@@ -38,6 +38,9 @@
 //! * **The backdrop** is the desktop's wallpaper, made into the lock
 //!   screen's ([`backdrop`]) on a thread of its own: as the service starts,
 //!   and whenever the screen locks with another wallpaper chosen since.
+//! * **The volume keys**, which the lock screen hears as it hears every
+//!   key, set the volume through the audio service as the desktop's do
+//!   (`shell_common::volume`).
 
 mod backdrop;
 mod hasher;
@@ -49,11 +52,13 @@ use ipc::{Decode, Encode};
 use lock_core::password::{SALT_LEN, acceptable};
 use lock_core::screen::{Phase, Screen};
 use lock_core::throttle::Throttle;
+use proto::audio::audio;
 use proto::display::{LOCK_NOTICE, LockNotice};
 use proto::init::ClientIdentity;
 use proto::lock::{LockError, LockStatus, lock};
 use runtime::object::{Channel, Message};
 use runtime::println;
+use shell_common::volume;
 use ui::window::Display;
 use zeroize::Zeroizing;
 
@@ -64,6 +69,8 @@ use view::{Request, View};
 
 /// How long the service waits for the window system's answers.
 const DISPLAY_TIMEOUT_NS: u64 = 5_000_000_000;
+/// ... and the audio service's.
+const AUDIO_TIMEOUT_NS: u64 = 2_000_000_000;
 /// How often it tries to reach the window system while it is away, or to
 /// show the lock screen when the window system did not take it.
 const RETRY_NS: u64 = 250_000_000;
@@ -123,6 +130,9 @@ struct Lock {
     /// The backdrop the last one replaced, and when, while it fades out.
     previous: Option<(Backdrop, u64)>,
     view: Option<View>,
+    /// The audio service, for the volume keys (`None` until one is
+    /// pressed, and while it is away).
+    audio: Option<audio::Client>,
     listener: Option<Channel>,
     clients: Vec<Client>,
     next_client: u64,
@@ -343,7 +353,37 @@ impl Lock {
                     self.unlock(why);
                 }
                 Request::Close => self.view = None,
+                Request::Volume(key, step) => self.volume_key(key, step, now),
             }
+        }
+    }
+
+    /// A volume key on the lock screen at `now`: the volume moves as on the
+    /// desktop, Volume Down and Up by `step` percent, and the lock screen
+    /// shows it.
+    fn volume_key(&mut self, key: volume::Key, step: u32, now: u64) {
+        if self.audio.is_none() && registered(audio::NAME) {
+            self.audio = proto::connect(audio::NAME).ok().map(audio::Client::new);
+            if let Some(a) = &self.audio {
+                a.set_timeout(AUDIO_TIMEOUT_NS);
+            }
+        }
+        let level = self.audio.as_ref().and_then(|a| {
+            let s = a.status().ok()?;
+            let before = volume::Level::new(s.master_volume, s.muted);
+            let level = volume::press(before, key, step);
+            a.set_master(level.volume(), level.muted).ok()?;
+            if level != before {
+                println!("volume {level} (the volume keys)");
+            }
+            Some(level)
+        });
+        if level.is_none() {
+            // Reached again with the next key, once it is back.
+            self.audio = None;
+        }
+        if let Some(v) = &mut self.view {
+            v.show_volume(level, now);
         }
     }
 
@@ -716,6 +756,7 @@ fn main() {
         backdrop: None,
         previous: None,
         view: None,
+        audio: None,
         listener,
         clients: Vec::new(),
         next_client: 0,

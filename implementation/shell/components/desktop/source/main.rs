@@ -12,6 +12,10 @@
 //! * the **start menu** ([`start`]), **calendar** ([`calendar`]),
 //!   **volume** ([`volume`]) and **network** ([`wifi`]) popups, one at a
 //!   time ([`Popup`]);
+//! * the **volume keys** (Mute, Volume Down and Up), which the window
+//!   system gives the shell whichever window has the focus: they change the
+//!   volume (`shell_common::volume`), which an indicator above the taskbar
+//!   shows for a moment ([`volume::Indicator`]);
 //! * **notifications** ([`notify`]);
 //! * the voice **agent**'s tray item, window and approval requests
 //!   ([`agent`], [`approval`]), and the applications it works in in the
@@ -77,6 +81,10 @@ pub const DISMISS_GRACE_NS: u64 = 250_000_000;
 const SERVICE_TIMEOUT_NS: u64 = 10_000_000_000;
 /// ... and from the audio service.
 const AUDIO_TIMEOUT_NS: u64 = 2_000_000_000;
+/// How often the shell looks at the volume, which others set too (the
+/// agent, the volume keys on the lock screen), so that the taskbar shows
+/// it as it is.
+const AUDIO_POLL_NS: u64 = 2_000_000_000;
 /// How long writing the home folder to disk before the power goes may take.
 const SYNC_TIMEOUT_NS: u64 = 120_000_000_000;
 /// How long an application in the background that the user closed has to
@@ -162,6 +170,9 @@ pub enum Action {
     },
     /// Sets the master volume (0..=1) and mute state.
     SetVolume(f32, bool),
+    /// A volume key, whose Volume Down and Up move the volume this many
+    /// percent (`shell_common::volume`).
+    VolumeKey(shell_common::volume::Key, u32),
     /// Minimises every window, or restores them if the desktop is showing.
     ShowDesktop,
     /// Locks the screen.
@@ -307,6 +318,10 @@ struct Shell {
     taskbar_host: Host,
     taskbar: taskbar::Taskbar,
     audio: Option<audio::Client>,
+    /// When to next look at the audio system's state.
+    next_audio_poll: u64,
+    /// What the volume keys show.
+    indicator: volume::Indicator,
     popup: Option<Popup>,
     /// Wi-Fi events (`None` while the Wi-Fi service is not running).
     wifi_watch: Option<net::wifi::Watcher>,
@@ -465,11 +480,53 @@ impl Shell {
                 a.set_timeout(AUDIO_TIMEOUT_NS);
             }
         }
+        let before = self.model.audio.take();
         self.model.audio = self.audio.as_ref().and_then(|a| a.status().ok());
         if self.model.audio.is_none() {
             self.audio = None;
         }
+        if self.model.audio != before {
+            self.invalidate_volume();
+        }
+    }
+
+    /// Looks at the audio system's state every little while.
+    fn poll_audio(&mut self) {
+        let now = runtime::time::now_ns();
+        if now >= self.next_audio_poll {
+            self.next_audio_poll = now + AUDIO_POLL_NS;
+            self.refresh_audio();
+        }
+    }
+
+    /// Draws again what shows the volume: the taskbar, the volume control.
+    fn invalidate_volume(&mut self) {
         self.taskbar_host.invalidate();
+        if let Some(p) = &mut self.popup
+            && p.kind == PopupKind::Volume
+        {
+            p.host.invalidate();
+        }
+    }
+
+    /// A volume key: the volume as it is now (the agent, or the keys on the
+    /// lock screen, may have changed it) moves as `shell_common::volume`
+    /// says, Volume Down and Up by `step` percent, and the indicator shows
+    /// it, unless the volume control is open to show it.
+    fn volume_key(&mut self, key: shell_common::volume::Key, step: u32) {
+        use shell_common::volume::{Level, press};
+        self.refresh_audio();
+        if let Some(a) = &self.model.audio {
+            let before = Level::new(a.master_volume, a.muted);
+            let level = press(before, key, step);
+            if level != before {
+                println!("volume {level} (the volume keys)");
+            }
+            self.set_volume(level.volume(), level.muted);
+        }
+        if self.model.popup != Some(PopupKind::Volume) {
+            self.indicator.show(&self.display, self.model.screen, runtime::time::now_ns());
+        }
     }
 
     fn set_volume(&mut self, volume: f32, muted: bool) {
@@ -480,12 +537,7 @@ impl Shell {
             st.master_volume = volume;
             st.muted = muted;
         }
-        self.taskbar_host.invalidate();
-        if let Some(p) = &mut self.popup
-            && p.kind == PopupKind::Volume
-        {
-            p.host.invalidate();
-        }
+        self.invalidate_volume();
     }
 
     fn refresh_windows(&mut self) {
@@ -934,6 +986,11 @@ impl Shell {
                 WindowEvent::WindowsChanged {} => windows_changed = true,
                 WindowEvent::StartMenuKey {} => model.push(Action::TogglePopup(PopupKind::Start)),
                 WindowEvent::AgentKey {} => model.push(Action::ToggleAgent),
+                WindowEvent::VolumeKey { code, modifiers, .. } => {
+                    if let Some(key) = shell_common::volume::Key::of(code) {
+                        model.push(Action::VolumeKey(key, shell_common::volume::step(modifiers)));
+                    }
+                }
                 _ => {}
             }
         }
@@ -959,6 +1016,7 @@ impl Shell {
             }
         }
         notes.pump(model);
+        self.indicator.pump(&self.model, now);
         if windows_changed {
             self.refresh_windows();
         }
@@ -1063,6 +1121,7 @@ impl Shell {
                     self.launch("settings", vec![String::from("network")]);
                 }
                 Action::SetVolume(v, muted) => self.set_volume(v, muted),
+                Action::VolumeKey(key, step) => self.volume_key(key, step),
                 Action::ShowDesktop => self.show_desktop(),
                 Action::Lock => {
                     self.close_popup_of(PopupKind::Start);
@@ -1346,10 +1405,13 @@ impl Shell {
         if let Some(t) = &self.tooltip {
             add_host(t.host(), &mut items);
         }
+        if let Some(h) = self.indicator.host() {
+            add_host(h, &mut items);
+        }
         for h in self.notes.hosts() {
             add_host(h, &mut items);
         }
-        deadline = deadline.min(self.notes.deadline());
+        deadline = deadline.min(self.notes.deadline()).min(self.indicator.deadline());
         if let Some(p) = &self.power {
             deadline = deadline.min(p.deadline());
         }
@@ -1389,7 +1451,7 @@ impl Shell {
             }
             None => deadline = deadline.min(self.next_agent_try),
         }
-        deadline = deadline.min(self.next_net_poll).min(self.next_desktop_poll);
+        deadline = deadline.min(self.next_net_poll).min(self.next_desktop_poll).min(self.next_audio_poll);
         if let Some(s) = &self.startup {
             deadline = deadline.min(s.deadline());
         }
@@ -1424,6 +1486,7 @@ impl Shell {
             self.check_tasks();
             self.poll_network();
             self.poll_desktop();
+            self.poll_audio();
             self.check_wifi();
             self.check_firewall();
             self.check_agent();
@@ -1649,6 +1712,8 @@ fn run() -> i32 {
         taskbar_host,
         taskbar: taskbar::Taskbar::new(),
         audio,
+        next_audio_poll: 0,
+        indicator: volume::Indicator::new(),
         popup: None,
         wifi_watch: None,
         firewall_watch: None,
