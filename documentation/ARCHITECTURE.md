@@ -20,6 +20,7 @@ who may call what, and links to each subsystem's own document.
 - **Graphics:** [The window system](#the-window-system),
   [Displays and GPUs](#displays-and-gpus),
   [The shell](#the-shell), [The lock screen](#the-lock-screen),
+  [The screensaver](#the-screensaver),
   [Graphics and the toolkit](#graphics-and-the-toolkit),
   [OpenGL ES and the GPU](#opengl-es-and-the-gpu)
 - **Media and applications:** [Audio](#audio), [Video](#video),
@@ -62,6 +63,7 @@ who may call what, and links to each subsystem's own document.
 | `audio` | the sound mixer | yes |
 | `agent` | the voice agent | yes |
 | `shell` | the desktop shell | yes |
+| `screensaver` | the screensaver | yes: it tells the window system again when to start it |
 | `package-manager` | installed software: packages and their repositories | yes: it recovers the change it was making |
 
 **The startup sequence**
@@ -777,8 +779,10 @@ tested on the host.
   clipboard is the focused window's process's (the shell may set it too);
   lock screens, unlocking and the idle timeout are the lock service's,
   locking is the shell's, the agent's and the lock service's, and saying
-  that the user is there the agent's; a client keeps the screen awake only
-  from its own windows. Only drivers
+  that the user is there the agent's; the screensaver's windows, when it
+  starts, starting and ending it and hearing whether it is on are the
+  screensaver service's; a client keeps the screen awake only from its own
+  windows. Only drivers
   (`device-manager`'s, and the driver VM's programs, which speak as
   `device-manager`) report input or attach a display. A process has at most
   64 windows and 16 screens' worth of buffers, and 256 subsurfaces and 64
@@ -813,6 +817,34 @@ tested on the host.
   does while the user talks with it, so that a conversation held
   hands-free does not end as the screen locks, and never for what it
   overhears ([The voice agent](#the-voice-agent)).
+- **The screensaver** (`compositor::saver`). Once no input has come for
+  the time the screensaver service sets (`display::set_saver_timeout`, 0
+  for never, as until it is set), and no window keeps the screen awake,
+  the screensaver comes on: the service's windows (`WindowKind::Saver`,
+  above every other layer, the lock screen's too), whose opaque pictures
+  the compositor fades in over 1.2 s from the first it composes, and out
+  in 280 ms from wherever the fade was. The time counts as the idle
+  lock's, and not before a whole timeout since the screensaver last ended,
+  so that a service that ends it or keeps restarting does not bring it
+  straight back; it comes on only while the service is connected, whose
+  last connection going ends it. It takes neither the focus nor the
+  pointer, and everything under it stays as the user left it (popups
+  open, the keyboard where it was), but for the Alt+Tab switcher, which
+  closes. The compositor takes the first press of a key or a button, a
+  turn of the wheel or the pointer moving more than 8 pixels: the
+  screensaver ends, and the press goes no further, nor its repeats or its
+  release, so that waking the screen types nothing, clicks nothing and
+  opens no start menu. The media keys are the player's and leave it on.
+  The pointer is hidden while it is on. Once it has faded in, the windows
+  behind it are neither composed nor acknowledged, as behind the lock,
+  but for the lock screen, which draws rarely and so is ready as it goes.
+  The service may start it at once (`display::start_saver`, a preview, which
+  the pointer moving does not end in its first second) and end it
+  (`display::stop_saver`), and hears whether it is on
+  (`display::watch_saver`). The agent saying that the user is there ends it
+  (but a preview, which the agent may start at the user's word and then
+  talk over); the idle lock locks beneath it on time, and the screensaver
+  ending then shows the lock screen.
 - **Events and input.** Events to a client that falls behind wait in the
   compositor, merged so that nothing that carries state is lost (a press is
   dropped only with its release). One loop serves the input drivers first,
@@ -869,6 +901,7 @@ they share.
 | `components/welcome` (`splash`) | the startup splash's picture (a dark gradient and the Veda ring), which the compositor draws as the system starts, by the processor and the GPU alike |
 | `components/desktop` (`shell`) | the desktop shell: the system service `shell` |
 | `components/lock` (`lock`), `components/lock/core` (`lock-core`) | the lock screen: the system service `lock`, and what it decides, tested on the host |
+| `components/screensaver` (`screensaver`), `components/screensaver/core` (`screensaver-core`) | the screensaver: the system service `screensaver`, and the screensavers and what is decided of them, tested on the host |
 | `libraries` (`shell-common`) | what the desktop and the lock screen share: the wallpaper and its blurred copy, OS1's ring and coil, and what the volume keys do and show |
 
 ### The desktop shell
@@ -968,7 +1001,71 @@ its window whenever it is locked.
   the screen fades out over the desktop. Its states, timings and layout
   are `lock-core`'s, tested on the host on screens from 640x480 to 4K.
 
-## Graphics and the toolkit
+### The screensaver
+
+The screensaver service (`implementation/shell/components/screensaver`)
+draws the screensaver while the window system shows it
+([The window system](#the-window-system)), and keeps which one shows and
+when.
+
+- **The choice** is Settings' alone to read and change, through the
+  `screensaver` protocol (`proto::screensaver`): which screensaver, or a
+  different one each time (never the one shown last); how long the screen
+  waits without input before it starts, never or 1, 2, 5, 10, 15 or 30
+  minutes; and whether the time shows over it. The service keeps it in its
+  private directory (`/home/.private/screensaver`), written whole and read
+  back, a part that cannot be read counting as not chosen. Until the user
+  chooses, the ribbons, after 10 minutes: after the lock screen's 5 while a
+  password is set, so that a locked screen rests on the lock screen first.
+  The service tells the window system the time as it reaches it, after a
+  restart of either, and whenever it changes.
+- **Drawing.** While the screensaver is on, the service draws it whole in
+  a window that covers the screen, about thirty frames a second, each as
+  the screensaver is at the moment the frame will be seen
+  (`FrameDone`'s time), and presents it whole, uncompared; it draws on
+  while the window system fades it out, then closes the window. With the
+  time chosen, it shows the time large and the date under it, in a place
+  that changes each minute (`screensaver_core::clock`), fading between
+  minutes.
+- **A preview** (`screensaver::preview`, Settings' too) has the window
+  system start the screensaver at once (`display::start_saver`), showing
+  the one asked for. The agent chooses and previews screensavers through
+  Settings' actions (`set_screensaver`, `start_screensaver`).
+- **Failing safe.** Should the service crash, the screensaver ends with its
+  windows and does not start again until `init` has started the service
+  again and it has said when; should it fail to make its window, it ends
+  the screensaver (`display::stop_saver`) rather than leave the screen
+  holding input for nothing.
+
+**The screensavers** (`screensaver-core`) grow out of the system's own
+pictures: the light of its wallpapers set moving, and its figure. Ribbons
+(the desktop's ribbons of light, three twisting bands of silk under stars
+and auroral rays), Halo (OS1's coil turning into the ring and back on the
+splash's night), Ridges (hills at dusk scrolling past at the pace of their
+distance, mist moving in the valleys), Waves (the pastel wallpaper's
+layers of paper, rising and falling), Nebula (the nebula wallpaper's gas,
+turning and changing shape) and Drift (soft lights out of focus, rising at
+three depths). Each is a function of the time alone (`Saver::draw`), so
+that a frame drawn late shows what it should then, and Settings' small
+previews move as the screen would; phases are worked out in `f64`, so that
+one left running for days moves as smoothly as in its first minute.
+
+- **Soft light** (glows, skies, clouds) is worked out in a coarse picture
+  (`field`), one point in 4 to 8 of the screen's across and down, as fine
+  for the screensaver's shapes on any screen (they grow with it), and
+  spread over the screen by linear interpolation with eight bits of
+  fraction carried to the end, dithered by an 8x8 ordered pattern as the
+  splash is: dark gradients show no bands. The nebula's gas, which changes
+  slowly, is worked out at moments half a second apart, a few rows each
+  frame, and shown between them blended (`field::Slow`).
+- **What has edges** (stars, the ribbons' edges, the ring, the hills and
+  the waves) is drawn at the screen's resolution over it: light added to
+  what is under it, column by column for the ribbons, and the hills and
+  waves column by column too, each pixel once (only what the nearer layers
+  leave showing), dithered, the waves' bulk in integers.
+- **Cost.** A frame of 1280x800 takes 2 to 10 ms on a processor of today
+  (1920x1200: 5 to 14 ms), its loops over pixels scalar, as `gfx`'s are.
+
 
 | Library | Role |
 |---------|------|
@@ -1386,7 +1483,7 @@ Libraries are crates named after their directory
 | `implementation/libraries/bluetooth` | Bluetooth above L2CAP: SDP, AVDTP, the A2DP source, the SBC encoder, the paired devices' file, and the client API ([Bluetooth](BLUETOOTH.md)) |
 | `implementation/libraries/packages` | packages: versions and dependencies, the package and index formats and their signatures, the resolver, and the transactions that install and remove packages and recover ([Packages](PACKAGES.md)) |
 | `implementation/services/`, `implementation/drivers/`, `implementation/applications/` | system services, drivers and applications (the applications with their manifests, `<name>.app`, and what they share in `common`) |
-| `implementation/shell/` | the shell ([The shell](#the-shell)): the splash's picture (`components/welcome`), the desktop shell (`components/desktop`), the lock screen (`components/lock`) and what they share (`libraries`) |
+| `implementation/shell/` | the shell ([The shell](#the-shell)): the splash's picture (`components/welcome`), the desktop shell (`components/desktop`), the lock screen (`components/lock`), the screensaver (`components/screensaver`) and what they share (`libraries`) |
 | `implementation/guests/linux/` | the driver VM's Linux programs: its `init`, Veda's drivers for Linux (`input`, `alsa`, `net`, `wifi`, `bluetooth`, `kms`), the renderer, `logkeeper` (the system's log on the live system's stick), and its tests (`bridgetest`, `pcitest`, `gpiotest`, `efivartest`, `timertest`, `kmspause`) |
 | `implementation/ports/` | third-party software built from source, most of it with a small patch of Veda's (see its `README.md`): the C toolchain (GCC, binutils, GMP, MPFR, MPC, musl), Rust for Veda's target, FFmpeg and dav1d, curl (with OpenSSL, nghttp2, zlib, Brotli, Zstandard, libpsl and libidn2, built by `curl/build.sh`), the driver VM's Linux (with zlib and elfutils for its build), its own toolchain (the same GCC, binutils and musl, unpatched) and Mesa, the crates Veda changes (smoltcp, zune-jpeg, libc, getrandom, rustix, errno, socket2, mio, tokio), the web engine (WPE WebKit, the libraries it stands on, and the tools their builds run, built by `wpewebkit/build.sh`), and the fonts and certificate authorities, unmodified |
 | `implementation/generation/` | host programs that make the system image's media at build time: wallpapers and sample pictures, music and the startup sound, sample videos |

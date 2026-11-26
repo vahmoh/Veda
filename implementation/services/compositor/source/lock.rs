@@ -115,25 +115,36 @@ impl<M> Wm<M> {
     }
 
     /// Whether window `w` is on the screen: drawn, and while the screen is
-    /// locked, a lock screen.
+    /// locked, a lock screen. The screensaver's windows are while it shows
+    /// (see [`crate::saver`]), and once it has faded in nothing else is
+    /// but the lock screen, which draws rarely, so that it is ready as the
+    /// screensaver goes.
     pub fn shown(&self, w: &Window<M>) -> bool {
-        w.visible() && (!self.locked || w.kind == WindowKind::Lock)
+        match w.kind {
+            WindowKind::Saver => w.visible() && self.saver_shown(),
+            WindowKind::Lock => w.visible(),
+            _ => w.visible() && !self.locked && !self.saver_covers(),
+        }
     }
 
     /// Whether window `w` may have the keyboard and the pointer: never a
-    /// headless one (see `crate::headless`), and while the screen is
-    /// locked, only a lock screen.
+    /// headless one (see `crate::headless`) nor the screensaver's, and
+    /// while the screen is locked, only a lock screen.
     pub(crate) fn reachable(&self, w: &Window<M>) -> bool {
-        !w.headless && (!self.locked || w.kind == WindowKind::Lock)
+        !w.headless && w.kind != WindowKind::Saver && (!self.locked || w.kind == WindowKind::Lock)
     }
 
     /// Where in the paint order drawing `r` starts: at the topmost window
     /// shown that hides all of it (nothing below it can be seen), or, for
-    /// `None`, at the backdrop.
+    /// `None`, at the backdrop. The screensaver hides nothing as it fades.
     pub fn covering(&self, r: Rect) -> Option<usize> {
-        self.order
-            .iter()
-            .rposition(|id| self.windows.get(id).is_some_and(|w| self.shown(w) && w.opaque_rect().contains_rect(&r)))
+        self.order.iter().rposition(|id| {
+            self.windows.get(id).is_some_and(|w| {
+                self.shown(w)
+                    && (w.kind != WindowKind::Saver || self.saver_covers())
+                    && w.opaque_rect().contains_rect(&r)
+            })
+        })
     }
 
     /// Whether what the screen shows has drawn itself: a lock screen while

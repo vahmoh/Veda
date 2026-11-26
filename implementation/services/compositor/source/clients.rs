@@ -15,6 +15,10 @@
 //! * The lock screen (the system service named `lock`) draws the lock
 //!   screen, and alone unlocks it (see [`crate::lock`]) and sets how long
 //!   the screen waits without input before it locks (see [`crate::idle`]).
+//! * The screensaver (the system service named `screensaver`) draws the
+//!   screensaver, and alone sets how long the screen waits without input
+//!   before it comes on, starts and ends it, and hears whether it is on
+//!   (see [`crate::saver`]).
 //! * Every other client has its own windows and nothing else (which may
 //!   keep the screen awake while they can be seen).
 //!
@@ -30,6 +34,7 @@ pub enum Role {
     Shell,
     Agent,
     Lock,
+    Saver,
     App,
 }
 
@@ -51,6 +56,7 @@ impl Identity {
             (true, "shell") => Role::Shell,
             (true, "agent") => Role::Agent,
             (true, "lock") => Role::Lock,
+            (true, "screensaver") => Role::Saver,
             _ => Role::App,
         }
     }
@@ -90,9 +96,11 @@ mod tests {
         assert_eq!(who("shell", true, 5).role(), Role::Shell);
         assert_eq!(who("agent", true, 6).role(), Role::Agent);
         assert_eq!(who("lock", true, 9).role(), Role::Lock);
+        assert_eq!(who("screensaver", true, 11).role(), Role::Saver);
         // An application of the same name is an application.
         assert_eq!(who("shell", false, 7).role(), Role::App);
         assert_eq!(who("lock", false, 10).role(), Role::App);
+        assert_eq!(who("screensaver", false, 12).role(), Role::App);
         assert_eq!(who("files", false, 8).role(), Role::App);
     }
 

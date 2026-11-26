@@ -12,6 +12,10 @@
 //! pointer is; the window manager's ends when the button that began it is
 //! released, other buttons doing nothing meanwhile. A press while the
 //! pointer is grabbed is never taken for a new one elsewhere.
+//!
+//! While the screensaver is on, a press, a turn of the wheel or the
+//! pointer moving away ends it, and goes no further (see
+//! [`crate::saver`]).
 
 use proto::display::{Cursor, WindowEvent, WindowKind, WindowState};
 
@@ -39,6 +43,9 @@ impl<M> Wm<M> {
             return;
         }
         self.pointer = (x, y);
+        if self.saver_motion(x, y) {
+            return;
+        }
         match self.drag {
             Some(Drag::Move { id, button, origin, restore: true, .. }) => {
                 if (x - origin.0).abs() + (y - origin.1).abs() >= 6 {
@@ -182,6 +189,9 @@ impl<M> Wm<M> {
     pub fn pointer_button(&mut self, button: u8, pressed: bool, now: u64) {
         self.now = now;
         let button = button.min(7);
+        if self.saver_button(button, pressed, now) {
+            return;
+        }
         let bit = 1u8 << button;
         if pressed {
             self.buttons |= bit;
@@ -266,6 +276,8 @@ impl<M> Wm<M> {
             WindowKind::Lock => self.focus(Some(id)),
             // Pressing the desktop, a panel or a notification closes popups.
             WindowKind::Desktop | WindowKind::Panel | WindowKind::Notification => self.close_popups(),
+            // Never under the pointer: the screensaver takes no input.
+            WindowKind::Saver => return,
         }
         let Some(w) = self.windows.get(&id) else { return };
         let (c, state, resizable, snapped) = (w.client_rect, w.state, w.resizable, w.snapped.is_some());
@@ -301,6 +313,9 @@ impl<M> Wm<M> {
 
     /// The wheel turned: the client under the pointer hears of it.
     pub fn scroll(&mut self, dx: i32, dy: i32) {
+        if self.saver_scroll() {
+            return;
+        }
         let (x, y) = self.pointer;
         if let Some((id, Part::Client)) = self.window_at(x, y) {
             self.send(id, WindowEvent::Scroll { dx, dy });

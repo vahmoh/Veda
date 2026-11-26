@@ -149,6 +149,23 @@ impl display::Server for Session<'_> {
         self.comp.wm.user_active(self.client, self.now)
     }
 
+    fn set_saver_timeout(&mut self, seconds: u32) -> Result<(), DisplayError> {
+        self.comp.wm.set_saver_timeout(self.client, seconds)
+    }
+
+    fn start_saver(&mut self) -> Result<(), DisplayError> {
+        self.comp.wm.start_saver(self.client, self.now)
+    }
+
+    fn stop_saver(&mut self) -> Result<(), DisplayError> {
+        self.comp.wm.stop_saver(self.client, self.now)
+    }
+
+    fn watch_saver(&mut self, events: Channel) -> Result<(), DisplayError> {
+        self.comp.wm.may_watch_saver(self.client)?;
+        self.comp.watch_saver(events)
+    }
+
     /// The token is an event of the compositor's making, known by its kernel
     /// object's id, which no process can forge: whoever presents it holds
     /// it, as the agent handed it on.

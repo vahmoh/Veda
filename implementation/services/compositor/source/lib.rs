@@ -9,7 +9,8 @@
 //!   not answer, and what each client hears.
 //! * [`lock`]: the locked screen, which shows and hears the lock screen
 //!   alone; [`idle`]: locking it once no input has come for a while,
-//!   unless a window keeps the screen awake.
+//!   unless a window keeps the screen awake; [`saver`]: the screensaver,
+//!   over everything after a while without input, until input comes.
 //! * [`headless`]: the applications the agent works in in the background,
 //!   whose windows the screen does not show until they come out of it;
 //!   [`mirrors`]: live pictures of windows in the shell's (what those
@@ -45,6 +46,7 @@ pub mod media;
 pub mod mirrors;
 pub mod outbox;
 pub mod pointer;
+pub mod saver;
 pub mod subsurfaces;
 pub mod switcher;
 pub mod window;

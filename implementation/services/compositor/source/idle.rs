@@ -125,7 +125,8 @@ impl<M> Wm<M> {
     }
 
     /// `client` says the user is there at `now`, as input would: only the
-    /// agent may (see the module's comment). While the screen is locked it
+    /// agent may (see the module's comment). It ends the screensaver, as
+    /// input would (see [`crate::saver`]). While the screen is locked it
     /// does nothing: the time starts again when the user unlocks it.
     pub fn user_active(&mut self, client: u64, now: u64) -> Result<(), DisplayError> {
         if self.role(client) != Role::Agent {
@@ -133,6 +134,7 @@ impl<M> Wm<M> {
         }
         if !self.locked {
             self.active(now);
+            self.saver_user_active(now);
         }
         Ok(())
     }

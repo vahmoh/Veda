@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! Settings for the voice agent: which page is shown, what the System and
-//! About pages show (the licences of the system's parts among it), and the
-//! agent's own voice, speaking rate, name and language model — so the user
-//! can say "talk a little slower" and the change is made where it belongs,
-//! in the system settings. The Deepgram key is never offered.
+//! About pages show (the licences of the system's parts among it), the
+//! agent's own voice, speaking rate, name and language model, and the
+//! screensaver — so the user can say "talk a little slower" or "use the
+//! nebula screensaver" and the change is made where it belongs, in the
+//! system settings. The Deepgram key is never offered.
 //!
 //! The agent's settings change through the agent service like the Agent
 //! page's do (only Settings may change them), one field at a time over
@@ -15,11 +16,13 @@
 //! answer at once), so what can wait is kept short: one connection to the
 //! agent service, kept ([`AgentLink`]: each new one would start a thread in
 //! the service), and the catalogue fetched once (it waits on the network)
-//! and kept.
+//! and kept. The screensaver service answers at once; each action calls it
+//! on a connection of its own ([`saver_call`]).
 
 use core::cell::RefCell;
 
 use proto::agent::{AgentConfig, AgentError, ModelCatalog, ModelChoice, agent};
+use proto::screensaver::{AFTER_CHOICES_S, SHUFFLE, SaverChoice, SaverError, screensaver};
 use ui::agent::{self as api, Action, AppAgentInfo, Risk, Value, arg_f64, arg_opt_str, arg_str, json};
 
 use crate::{SECTIONS, Section, Settings};
@@ -29,13 +32,25 @@ use crate::{SECTIONS, Section, Settings};
 const CALL_TIMEOUT_NS: u64 = 3_000_000_000;
 const CATALOG_TIMEOUT_NS: u64 = 20_000_000_000;
 
-const PAGES: [&str; 8] = ["personalization", "lock", "agent", "network", "bluetooth", "display", "system", "about"];
+const PAGES: [&str; 9] =
+    ["personalization", "screensaver", "lock", "agent", "network", "bluetooth", "display", "system", "about"];
+
+/// The screensavers the agent may choose, by name, and shuffle.
+const SAVERS: [&str; screensaver_core::KINDS.len() + 1] = {
+    let mut names = [SHUFFLE; screensaver_core::KINDS.len() + 1];
+    let mut i = 0;
+    while i < screensaver_core::KINDS.len() {
+        names[i] = screensaver_core::KINDS[i].id;
+        i += 1;
+    }
+    names
+};
 
 pub fn info() -> AppAgentInfo {
     api::info(
-        "System settings: the wallpaper, the lock screen's password (which only the user types), the agent's \
-         voice, name and language model, network, Bluetooth, display, system details, and the version and the \
-         licences of the system's parts.",
+        "System settings: the wallpaper, the screensaver, the lock screen's password (which only the user types), \
+         the agent's voice, name and language model, network, Bluetooth, display, system details, and the version \
+         and the licences of the system's parts.",
         vec![
             Action::new("show_page", "Shows a page of Settings")
                 .choice("page", "The page", true, &PAGES)
@@ -64,6 +79,26 @@ pub fn info() -> AppAgentInfo {
             .param("model", "string", "A model's name or id from list_models", true)
             .risk(Risk::Sensitive)
             .build(),
+            Action::new(
+                "set_screensaver",
+                "Changes the screensaver: which one shows (shuffle: a different one each time), after how many \
+                 minutes without input it starts, and whether the time shows over it",
+            )
+            .choice("screensaver", "The screensaver", false, &SAVERS)
+            .param(
+                "minutes",
+                "number",
+                "Minutes without input before it starts: 0 (never), 1, 2, 5, 10, 15 or 30",
+                false,
+            )
+            .param("show_time", "boolean", "Whether the time and the date show over it", false)
+            .build(),
+            Action::new(
+                "start_screensaver",
+                "Starts the screensaver now, until the user presses a key or moves the mouse",
+            )
+            .choice("screensaver", "Which one to show (the one chosen if not said)", false, &SAVERS)
+            .build(),
             Action::new("rename_agent", "Changes the agent's name, which it also answers to")
                 .param("name", "string", "The new name (1 to 24 characters)", true)
                 .risk(Risk::Sensitive)
@@ -75,6 +110,7 @@ pub fn info() -> AppAgentInfo {
 fn section_name(s: Section) -> &'static str {
     match s {
         Section::Personalization => "personalization",
+        Section::Screensaver => "screensaver",
         Section::Lock => "lock",
         Section::Agent => "agent",
         Section::Network => "network",
@@ -162,6 +198,36 @@ impl AgentLink {
     }
 }
 
+/// How long the screensaver service may take to answer (at once).
+const SAVER_TIMEOUT_NS: u64 = 3_000_000_000;
+
+/// Calls the screensaver service, on a connection of its own, waiting at
+/// most [`SAVER_TIMEOUT_NS`].
+fn saver_call<T>(
+    f: impl FnOnce(&screensaver::Client) -> Result<Result<T, SaverError>, ipc::IpcError>,
+) -> Result<T, String> {
+    let running = proto::with_registry(|r| r.list())
+        .ok()
+        .and_then(|r| r.ok())
+        .is_some_and(|names| names.iter().any(|n| n == screensaver::NAME));
+    if !running {
+        return Err("the screensaver is not running".into());
+    }
+    let ch = proto::connect(screensaver::NAME).map_err(|_| "the screensaver is not running")?;
+    let c = screensaver::Client::new(ch);
+    c.set_timeout(SAVER_TIMEOUT_NS);
+    match f(&c) {
+        Ok(r) => r.map_err(|e| e.to_string()),
+        Err(_) => Err("the screensaver did not answer".into()),
+    }
+}
+
+/// A choice of screensaver as the agent hears of it.
+fn saver_value(c: &SaverChoice) -> Value {
+    let name = screensaver_core::kind(&c.saver).map_or(c.saver.as_str(), |k| k.name);
+    json!({ "screensaver": name, "starts_after_minutes": c.after_s / 60, "never_starts": c.after_s == 0, "shows_time": c.clock })
+}
+
 /// The choice called `query` (its name or id, ignoring case).
 fn find<'a>(choices: &'a [ModelChoice], query: &str) -> Option<&'a ModelChoice> {
     let q = query.trim().to_lowercase();
@@ -195,6 +261,11 @@ pub fn state(s: &Settings) -> Value {
         "screen": s.screen.map(|i| format!("{} x {}", i.width, i.height)),
         "agent": agent,
     });
+    if s.section == Section::Screensaver
+        && let Ok(c) = saver_call(|c| c.choice())
+    {
+        v["screensaver"] = saver_value(&c);
+    }
     // What the System and About pages show, while they are shown.
     let i = &s.info;
     match s.section {
@@ -301,6 +372,45 @@ impl Settings {
                 })?;
                 self.reload_agent_page();
                 Ok(json!({ "model": m.name.as_str(), "tier": m.detail.as_str() }))
+            }
+            "set_screensaver" => {
+                let mut c = saver_call(|c| c.choice())?;
+                if let Some(name) = arg_opt_str(args, "screensaver") {
+                    let name = name.trim().to_lowercase();
+                    if !SAVERS.contains(&name.as_str()) {
+                        return Err(format!("there is no screensaver called {name}; there are {}", SAVERS.join(", ")));
+                    }
+                    c.saver = name;
+                }
+                if args.get("minutes").is_some() {
+                    let minutes = arg_f64(args, "minutes")?;
+                    let seconds = (minutes * 60.0).round() as u32;
+                    if !AFTER_CHOICES_S.contains(&seconds) || minutes < 0.0 {
+                        return Err("the screensaver starts after 0 (never), 1, 2, 5, 10, 15 or 30 minutes".into());
+                    }
+                    c.after_s = seconds;
+                }
+                if let Some(on) = args.get("show_time").and_then(Value::as_bool) {
+                    c.clock = on;
+                }
+                let chosen = c.clone();
+                saver_call(|s| s.choose(chosen))?;
+                if let Some(p) = &mut self.saver {
+                    p.shown();
+                }
+                Ok(saver_value(&c))
+            }
+            "start_screensaver" => {
+                let name = match arg_opt_str(args, "screensaver") {
+                    Some(n) => n.trim().to_lowercase(),
+                    None => saver_call(|c| c.choice())?.saver,
+                };
+                if !SAVERS.contains(&name.as_str()) {
+                    return Err(format!("there is no screensaver called {name}; there are {}", SAVERS.join(", ")));
+                }
+                let shown = name.clone();
+                saver_call(|c| c.preview(shown))?;
+                Ok(json!({ "started": name }))
             }
             "rename_agent" => {
                 let name = arg_str(args, "name")?.trim().to_string();

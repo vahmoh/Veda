@@ -26,6 +26,7 @@ net = { workspace = true }
 bluetooth = { workspace = true }
 zeroize = { workspace = true, features = ["alloc"] }
 apps-common = { path = "../common" }
+screensaver-core = { path = "../../shell/components/screensaver/core" }
 
 [lints]
 workspace = true

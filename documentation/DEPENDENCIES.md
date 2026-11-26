@@ -182,4 +182,5 @@ libpsl and libidn2 ([curl on Veda](CURL.md)).
 | `videogen`'s FLAC encoder, Matroska muxer and YUV conversion | flacenc: older RustCrypto and `heapless` generations; webm-iterable: no Rust Matroska writer is mature; yuvutils-rs: Veda's YUV is exact on its test colours |
 | `automation`'s disk images, QMP client and command line | fatfs: cannot set hidden sectors; hadris-iso: young; gpt: random GUIDs by default, where Veda's images are reproducible; qapi: generated types for eight commands; cpio, lexopt: weighed too |
 | The asset generators' noise | fastnoise-lite: the generators' own noise is the look of Veda's wallpapers and photos |
+| The screensavers' noise and coarse pictures (`screensaver-core`) | fastnoise-lite: its noise types and settings are chosen at each call, in loops over every pixel of every frame, where Perlin's noise in a few lines, inlined, does; the coarse picture's enlarging and dithering is `gfx`'s scaling with eight more bits and a dither in its last step |
 | The compositor's keyboard layout | pc-keyboard 0.9: US only today; it can decode other layouts once a layout setting exists |

@@ -114,6 +114,23 @@
 //! input: it does while the user talks with it in a conversation they asked
 //! for, and never for what it overhears while it listens for its name, so
 //! that talk near an unattended computer does not keep it unlocked.
+//!
+//! **The screensaver.** Once no input has come for the time the
+//! screensaver service sets (`set_saver_timeout`; never until it does),
+//! unless a window keeps the screen awake, the window system shows the
+//! screensaver: the service's windows (`WindowKind::Saver`), faded in over
+//! everything, the lock screen too. They take neither the focus nor input:
+//! the window system keeps both where they were, and the first key, click,
+//! turn of the wheel or movement of the pointer ends the screensaver, which
+//! fades out, and goes no further (but for the media keys, which are the
+//! player's and leave it on). The time counts as the idle lock's does, and
+//! not before a whole timeout since the screensaver last ended. The service
+//! may start it at once (`start_saver`, a preview, which the pointer moving
+//! does not end in its first second) and end it (`stop_saver`), and hears
+//! whether it is on (`watch_saver`); the agent saying that the user is
+//! there ends it too. While it is on and has faded in, the windows behind
+//! it are neither drawn nor told that their frames were shown, as behind
+//! the lock.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -139,10 +156,10 @@ impl Rect {
 enumeration! {
     /// What kind of surface a window is (determines layering and decoration).
     ///
-    /// Normal and desktop windows are opaque: the compositor copies their
-    /// pixels and ignores alpha, and does not draw what they cover. The other
-    /// kinds are blended (premultiplied alpha), so they may be translucent or
-    /// have rounded corners.
+    /// Normal, desktop and screensaver windows are opaque: the compositor
+    /// copies their pixels and ignores alpha, and does not draw what they
+    /// cover. The other kinds are blended (premultiplied alpha), so they may
+    /// be translucent or have rounded corners.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum WindowKind {
         /// An ordinary application window with a title bar.
@@ -165,6 +182,11 @@ enumeration! {
         /// everything. While the screen is locked only lock screens are
         /// drawn, and only they hear the keyboard and the pointer.
         Lock = 7,
+        /// The screensaver (the screensaver service only): the whole screen,
+        /// above everything, the lock screen too, while the screensaver is
+        /// on. Its pixels are opaque: the window system fades it in and out.
+        /// It takes neither the focus nor input.
+        Saver = 8,
     }
 }
 
@@ -430,6 +452,21 @@ union! {
 /// Event ordinal of [`LockNotice`]s on a lock watch channel.
 pub const LOCK_NOTICE: u32 = 1;
 
+union! {
+    /// Notices on a channel given to [`display::Client::watch_saver`].
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum SaverNotice {
+        /// The screensaver is on, or not: the first notice says how it is
+        /// as the channel is taken, each one after that a change. It is on
+        /// from the moment it starts (before its windows have faded in)
+        /// until input or the service ends it (as they start to fade out).
+        1 => Changed { on: bool },
+    }
+}
+
+/// Event ordinal of [`SaverNotice`]s on a screensaver watch channel.
+pub const SAVER_NOTICE: u32 = 1;
+
 protocol! {
     /// The window system.
     pub mod display = "display" {
@@ -550,6 +587,29 @@ protocol! {
         /// windows only (`NoSuchWindow` for another's, `Invalid` for other
         /// kinds); it holds until the window goes.
         34 => fn set_media(id: u32, state: Option<MediaState>) -> Result<(), DisplayError>;
+        /// The screensaver service only (`Denied` for others): the
+        /// screensaver comes on once no input has come for `seconds` (0:
+        /// never), unless a window keeps the screen awake (`keep_awake`).
+        /// The time counts as the idle lock's does (from the last input,
+        /// unlock or moment the screen stopped being kept awake), and not
+        /// before `seconds` have passed since the screensaver last ended. It
+        /// holds until it is set again, and goes with the window system and
+        /// with the service's last connection: the service sets it again as
+        /// it reconnects.
+        35 => fn set_saver_timeout(seconds: u32) -> Result<(), DisplayError>;
+        /// The screensaver service only (`Denied` for others): the
+        /// screensaver comes on now (a preview), until input comes; the
+        /// pointer moving does not end it in its first second, so that the
+        /// hand that asked for it may leave the mouse.
+        36 => fn start_saver() -> Result<(), DisplayError>;
+        /// The screensaver service only (`Denied` for others): the
+        /// screensaver ends now, fading out (as when it cannot be shown).
+        37 => fn stop_saver() -> Result<(), DisplayError>;
+        /// The screensaver service only (`Denied` for others): sends
+        /// [`SaverNotice`]s (ordinal [`SAVER_NOTICE`]) on `events`: whether
+        /// the screensaver is on, then every change, until it is closed.
+        /// `NoMemory` past a few watchers.
+        38 => fn watch_saver(events: Channel) -> Result<(), DisplayError>;
         /// Makes a subsurface for window `window` (see the module's
         /// documentation), a window of the caller's process, whichever of
         /// its connections made it (`NoSuchWindow` for another's): this
@@ -597,5 +657,34 @@ protocol! {
         /// the application draws costs no more than what is seen of it. It
         /// counts towards the shell's subsurfaces (`NoMemory` past them).
         45 => fn create_mirror(window: u32, source: u32) -> Result<u32, DisplayError>;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec::Vec;
+
+    use ipc::{Decode, Decoder, Encode, Encoder};
+
+    use super::*;
+
+    fn roundtrip<T: Encode + Decode>(v: T) -> T {
+        let mut e = Encoder::new();
+        v.encode(&mut e);
+        let mut d = Decoder::new(&e.bytes, Vec::new());
+        let out = T::decode(&mut d).unwrap();
+        d.finish().unwrap();
+        out
+    }
+
+    #[test]
+    fn the_screensaver_says_what_it_is_on_the_wire() {
+        for on in [false, true] {
+            assert_eq!(roundtrip(SaverNotice::Changed { on }), SaverNotice::Changed { on });
+        }
+        assert_eq!(roundtrip(WindowKind::Saver), WindowKind::Saver);
+        let mut spec = WindowSpec::new("Screensaver", 1280, 800);
+        spec.kind = WindowKind::Saver;
+        assert_eq!(roundtrip(spec.clone()), spec);
     }
 }

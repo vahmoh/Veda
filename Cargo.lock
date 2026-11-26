@@ -2369,6 +2369,31 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
+name = "screensaver"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "gfx",
+ "ipc",
+ "proto",
+ "runtime",
+ "screensaver-core",
+ "shell-common",
+ "ui",
+]
+
+[[package]]
+name = "screensaver-core"
+version = "0.1.0"
+dependencies = [
+ "gfx",
+ "libm",
+ "proto",
+ "shell-common",
+ "splash",
+]
+
+[[package]]
 name = "sec1"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2454,6 +2479,7 @@ dependencies = [
  "net",
  "proto",
  "runtime",
+ "screensaver-core",
  "ui",
  "zeroize",
 ]

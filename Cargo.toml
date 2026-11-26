@@ -78,6 +78,8 @@ members = [
     "implementation/shell/components/desktop",
     "implementation/shell/components/lock",
     "implementation/shell/components/lock/core",
+    "implementation/shell/components/screensaver",
+    "implementation/shell/components/screensaver/core",
     "implementation/shell/components/welcome",
     "implementation/shell/libraries",
     "implementation/services/audio",

@@ -13,7 +13,7 @@ agent-connected 120
 wait-serial "state: Listening" 30
 agent-call use_app '{"app":"settings","action":"show_page","arguments":{"page":"agent"}}' 60
 agent-result '"showing":"agent"'
-wait-serial "settings offers 7 action(s)" 10
+wait-serial "settings offers 9 action(s)" 10
 agent-call use_app '{"app":"settings","action":"show_page","arguments":{"page":"wallpapers"}}' 30
 agent-result "no page called wallpapers"
 # "Talk a little slower": the voice changes in the same conversation.

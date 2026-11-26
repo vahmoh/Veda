@@ -28,6 +28,7 @@ pub mod net;
 pub mod netring;
 pub mod packages;
 pub mod pci;
+pub mod screensaver;
 pub mod shell;
 pub mod startup;
 pub mod tty;

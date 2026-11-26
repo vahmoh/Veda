@@ -231,9 +231,10 @@ impl<M> Window<M> {
     }
 
     /// Whether the client's pixels are copied as they are (see
-    /// [`WindowKind`]: normal and desktop windows are opaque).
+    /// [`WindowKind`]: normal and desktop windows are opaque, and the
+    /// screensaver's, which the window system fades).
     pub fn opaque(&self) -> bool {
-        matches!(self.kind, WindowKind::Normal | WindowKind::Desktop)
+        matches!(self.kind, WindowKind::Normal | WindowKind::Desktop | WindowKind::Saver)
     }
 
     /// The screen area this window hides completely: the client area of an

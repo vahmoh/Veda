@@ -103,7 +103,8 @@ The agent's own functions (`agent::tools`):
 
 Applications' own actions run through `use_app`: "open the shopping list
 and add milk" becomes `use_app(editor, open_file …)` then
-`use_app(editor, write …)`.
+`use_app(editor, write …)`, and "show me the nebula screensaver"
+`use_app(settings, start_screensaver …)`.
 
 ## Applications in the background
 

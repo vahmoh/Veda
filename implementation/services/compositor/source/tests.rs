@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 
 use gfx::Rect;
 use proto::display::{
-    self as dp, DisplayError, SubsurfaceEvent, WindowEvent, WindowInfo, WindowKind, WindowSpec, WindowState,
+    self as dp, Cursor, DisplayError, SubsurfaceEvent, WindowEvent, WindowInfo, WindowKind, WindowSpec, WindowState,
 };
 use proto::input::{InputEvent, keys};
 
@@ -18,6 +18,7 @@ use crate::buffers::Buffers;
 use crate::clients::Identity;
 use crate::limits;
 use crate::outbox::Write;
+use crate::saver::{FADE_IN_NS, FADE_OUT_NS, PREVIEW_GRACE_NS, WAKE_DISTANCE};
 use crate::subsurfaces::BUFFERS_MAX;
 use crate::window::{Part, TITLE_HEIGHT};
 use crate::wm::{LIST_MAX, UNRESPONSIVE_NS, Wm};
@@ -34,6 +35,9 @@ const IMPOSTOR: u64 = 6;
 /// The lock service, and an application named like it.
 const LOCK: u64 = 7;
 const LOCK_IMPOSTOR: u64 = 8;
+/// The screensaver service, and an application named like it.
+const SAVER: u64 = 10;
+const SAVER_IMPOSTOR: u64 = 11;
 /// The input driver's connection.
 const MOUSE: u64 = 100;
 
@@ -41,8 +45,9 @@ fn identity(name: &str, service: bool, koid: u64) -> Identity {
     Identity { koid, name: name.into(), service }
 }
 
-/// A window manager with the shell, the agent, the lock service and three
-/// applications connected (two connections of the same process).
+/// A window manager with the shell, the agent, the lock and screensaver
+/// services and three applications connected (two connections of the same
+/// process).
 fn wm() -> Wm<()> {
     let mut wm = Wm::new(SCREEN);
     for (key, id) in [
@@ -54,6 +59,8 @@ fn wm() -> Wm<()> {
         (IMPOSTOR, identity("shell", false, 14)),
         (LOCK, identity("lock", true, 15)),
         (LOCK_IMPOSTOR, identity("lock", false, 16)),
+        (SAVER, identity("screensaver", true, 18)),
+        (SAVER_IMPOSTOR, identity("screensaver", false, 19)),
     ] {
         wm.connect(key, id, 0).unwrap();
     }
@@ -1388,6 +1395,433 @@ fn full_screen_alone_does_not_keep_the_screen_awake() {
     // same.
     assert!(!wm.kept_awake());
     assert!(wm.check_idle(60 * S) && wm.locked());
+}
+
+// ---- the screensaver -----------------------------------------------------------------------
+
+/// A screensaver window of its service's, drawn: its id.
+fn saver_screen(wm: &mut Wm<()>, now: u64) -> u32 {
+    let id = wm.create_window(SAVER, spec(WindowKind::Saver, 1280, 800), now).unwrap();
+    draw(wm, SAVER, id, 1280, 800);
+    id
+}
+
+/// The screensaver, set to come on after a minute, on at `now` (the
+/// minute since the last input up) with its window drawn and faded in:
+/// the window, and when it had faded in.
+fn saver_faded_in(wm: &mut Wm<()>, now: u64) -> (u32, u64) {
+    wm.set_saver_timeout(SAVER, 60).unwrap();
+    wm.input(MOUSE, InputEvent::Motion { dx: 1, dy: 0 }, now - 60 * S);
+    assert!(wm.check_saver(now));
+    let saver = saver_screen(wm, now);
+    wm.advance(now);
+    wm.advance(now + FADE_IN_NS);
+    assert!(wm.saver_covers());
+    (saver, now + FADE_IN_NS)
+}
+
+#[test]
+fn only_the_screensaver_service_shows_the_screensaver() {
+    let mut wm = wm();
+    for client in [APP, SHELL, AGENT, LOCK, SAVER_IMPOSTOR] {
+        assert_eq!(wm.create_window(client, spec(WindowKind::Saver, 1280, 800), 0), Err(DisplayError::Denied));
+        assert_eq!(wm.set_saver_timeout(client, 60), Err(DisplayError::Denied));
+        assert_eq!(wm.start_saver(client, 0), Err(DisplayError::Denied));
+        assert_eq!(wm.stop_saver(client, 0), Err(DisplayError::Denied));
+        assert_eq!(wm.may_watch_saver(client), Err(DisplayError::Denied));
+    }
+    assert!(wm.saver().is_none());
+    // Its windows cover the screen, whatever size they ask for, and take
+    // neither the focus nor the pointer.
+    let app = desktop(&mut wm);
+    let id = wm.create_window(SAVER, spec(WindowKind::Saver, 100, 100), 0).unwrap();
+    assert_eq!(wm.window(id).unwrap().client_rect, SCREEN);
+    assert_eq!(wm.focused(), Some(app));
+    assert_eq!(wm.may_watch_saver(SAVER), Ok(()));
+    // Not shown until it comes on.
+    draw(&mut wm, SAVER, id, 1280, 800);
+    assert!(!shown(&wm).contains(&id));
+    assert_eq!(wm.start_saver(SAVER, 1), Ok(()));
+    assert!(wm.saver_on() && shown(&wm).contains(&id));
+    assert_eq!(wm.window_at(640, 400).map(|(w, _)| w), Some(app));
+    assert_eq!(wm.focused(), Some(app));
+    assert_eq!(wm.stop_saver(SAVER, 2), Ok(()));
+    assert!(!wm.saver_on());
+}
+
+#[test]
+fn the_screensaver_comes_on_once_no_input_has_come_for_its_timeout() {
+    let mut wm = wm();
+    desktop(&mut wm);
+    // Until its service sets the time, it never comes on.
+    assert_eq!(wm.saver_deadline(), None);
+    assert!(!wm.check_saver(1000 * S));
+    wm.input(MOUSE, InputEvent::Motion { dx: 1, dy: 0 }, 1000 * S);
+    wm.set_saver_timeout(SAVER, 60).unwrap();
+    assert_eq!(wm.saver_deadline(), Some(1060 * S));
+    // Input starts the time again, and setting it again does not.
+    wm.input(MOUSE, InputEvent::Key { code: keys::A, pressed: true }, 1030 * S);
+    wm.input(MOUSE, InputEvent::Key { code: keys::A, pressed: false }, 1030 * S);
+    wm.set_saver_timeout(SAVER, 60).unwrap();
+    assert_eq!(wm.saver_deadline(), Some(1090 * S));
+    assert!(!wm.check_saver(1090 * S - 1) && !wm.saver_on());
+    assert!(wm.check_saver(1090 * S));
+    assert!(wm.saver_on());
+    // On, there is nothing to wait for.
+    assert_eq!(wm.saver_deadline(), None);
+    assert!(!wm.check_saver(2000 * S));
+    // 0: never.
+    let mut wm = self::wm();
+    wm.set_saver_timeout(SAVER, 0).unwrap();
+    assert_eq!(wm.saver_deadline(), None);
+    assert!(!wm.check_saver(5000 * S) && !wm.saver_on());
+}
+
+#[test]
+fn a_window_kept_awake_keeps_the_screensaver_off() {
+    let mut wm = wm();
+    let app = desktop(&mut wm);
+    draw(&mut wm, APP, app, 600, 400);
+    wm.set_saver_timeout(SAVER, 60).unwrap();
+    wm.keep_awake(APP, app, true).unwrap();
+    assert_eq!(wm.saver_deadline(), None);
+    assert!(!wm.check_saver(600 * S) && !wm.saver_on());
+    // The video ends: the time counts whole from then.
+    wm.keep_awake(APP, app, false).unwrap();
+    assert_eq!(wm.saver_deadline(), Some(0));
+    assert!(!wm.check_saver(601 * S));
+    assert_eq!(wm.saver_deadline(), Some(661 * S));
+    assert!(!wm.check_saver(660 * S));
+    assert!(wm.check_saver(661 * S) && wm.saver_on());
+}
+
+#[test]
+fn the_screensaver_fades_in_from_its_first_frame_and_then_hides_everything() {
+    let mut wm = wm();
+    let app = desktop(&mut wm);
+    draw(&mut wm, APP, app, 600, 400);
+    wm.set_saver_timeout(SAVER, 60).unwrap();
+    assert!(wm.check_saver(60 * S));
+    // Nothing of it until it has drawn itself, however long that takes.
+    wm.advance(61 * S);
+    assert_eq!(wm.saver_opacity(70 * S), 0.0);
+    assert!(!wm.animating());
+    let saver = saver_screen(&mut wm, 70 * S);
+    wm.advance(71 * S);
+    assert_eq!(wm.saver_opacity(71 * S), 0.0);
+    assert!(wm.animating());
+    let half = wm.saver_opacity(71 * S + FADE_IN_NS / 2);
+    assert!(half > 0.3 && half < 0.7, "{half}");
+    // Fading, it hides nothing; the window behind is drawn under it (but
+    // for its rounded corners).
+    let c = wm.window(app).unwrap().client_rect;
+    let inside = Rect::new(c.x, c.y, c.w, c.h / 2);
+    assert_eq!(wm.covering(inside), wm.paint_order().iter().position(|&id| id == app));
+    wm.take_damage();
+    wm.advance(71 * S + FADE_IN_NS / 2);
+    assert!(wm.take_damage().iter().any(|r| r.contains_rect(&SCREEN)));
+    // Faded in, it alone is shown: the windows behind are neither drawn
+    // nor told that their frames were shown.
+    wm.advance(71 * S + FADE_IN_NS);
+    assert!(wm.saver_covers() && !wm.animating());
+    assert_eq!(wm.saver_opacity(80 * S), 1.0);
+    assert_eq!(shown(&wm), [saver]);
+    assert_eq!(wm.covering(SCREEN), wm.paint_order().iter().position(|&id| id == saver));
+    sent(&mut wm);
+    wm.present(APP, app, 1, Vec::new(), Vec::new(), Vec::new()).unwrap();
+    wm.present(SAVER, saver, 1, Vec::new(), Vec::new(), Vec::new()).unwrap();
+    wm.frames_done(80 * S, 16);
+    let acknowledged: Vec<u32> = sent(&mut wm)
+        .into_iter()
+        .filter(|(_, e)| matches!(e, WindowEvent::FrameDone { .. }))
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(acknowledged, [saver]);
+    // It ends: the window is shown again, and hears of its frame.
+    wm.input(MOUSE, InputEvent::Key { code: keys::A, pressed: true }, 81 * S);
+    wm.frames_done(81 * S, 16);
+    assert!(sent_to(&mut wm, app).iter().any(|e| matches!(e, WindowEvent::FrameDone { .. })));
+}
+
+#[test]
+fn the_screensaver_leaves_everything_as_it_was() {
+    let mut wm = wm();
+    let app = desktop(&mut wm);
+    let popup = wm.create_window(APP, spec(WindowKind::Popup, 200, 300), 0).unwrap();
+    assert_eq!(wm.focused(), Some(popup));
+    sent(&mut wm);
+    saver_faded_in(&mut wm, 100 * S);
+    // The keyboard stays where it was, and the popup open.
+    assert_eq!(wm.focused(), Some(popup));
+    assert!(!wm.window(popup).unwrap().dismissed);
+    assert!(!sent(&mut wm).iter().any(|(_, e)| matches!(e, WindowEvent::Focus { .. })));
+    wm.input(MOUSE, InputEvent::Key { code: keys::ESC, pressed: true }, 200 * S);
+    wm.input(MOUSE, InputEvent::Key { code: keys::ESC, pressed: false }, 200 * S);
+    assert_eq!(wm.focused(), Some(popup));
+    assert!(!wm.window(popup).unwrap().dismissed);
+    // The key that ended it was nobody's.
+    assert!(keys_of(&sent_to(&mut wm, popup)).is_empty());
+    assert!(keys_of(&sent_to(&mut wm, app)).is_empty());
+}
+
+#[test]
+fn the_screensaver_closes_the_switcher_without_a_choice() {
+    let mut wm = wm();
+    desktop(&mut wm);
+    let other = wm.create_window(OTHER, spec(WindowKind::Normal, 300, 200), 0).unwrap();
+    wm.key(keys::LEFTALT, true, S);
+    wm.key(keys::TAB, true, S);
+    wm.key(keys::TAB, false, S);
+    assert!(wm.switcher().is_some());
+    wm.start_saver(SAVER, 2 * S).unwrap();
+    assert!(wm.switcher().is_none());
+    // Alt's release chooses nothing, and leaves the screensaver on.
+    wm.key(keys::LEFTALT, false, 3 * S);
+    assert_eq!(wm.focused(), Some(other));
+    assert!(wm.saver_on());
+}
+
+#[test]
+fn a_key_ends_the_screensaver_and_goes_no_further() {
+    let mut wm = wm();
+    let app = desktop(&mut wm);
+    let (_, t) = saver_faded_in(&mut wm, 100 * S);
+    sent(&mut wm);
+    wm.input(MOUSE, InputEvent::Key { code: keys::A, pressed: true }, t + S);
+    assert!(!wm.saver_on());
+    // Held, it repeats for nobody; released, nobody hears it.
+    assert_eq!(wm.repeat_deadline(), None);
+    wm.repeat(t + 3 * S);
+    wm.input(MOUSE, InputEvent::Key { code: keys::A, pressed: false }, t + 3 * S);
+    assert!(keys_of(&sent_to(&mut wm, app)).is_empty());
+    // The next key is the application's.
+    wm.input(MOUSE, InputEvent::Key { code: keys::B, pressed: true }, t + 4 * S);
+    wm.input(MOUSE, InputEvent::Key { code: keys::B, pressed: false }, t + 4 * S);
+    assert_eq!(keys_of(&sent_to(&mut wm, app)), [(keys::B, true), (keys::B, false)]);
+}
+
+#[test]
+fn super_ends_the_screensaver_without_the_start_menu() {
+    let mut wm = wm();
+    let app = desktop(&mut wm);
+    let (_, t) = saver_faded_in(&mut wm, 100 * S);
+    sent(&mut wm);
+    wm.input(MOUSE, InputEvent::Key { code: keys::LEFTMETA, pressed: true }, t);
+    wm.input(MOUSE, InputEvent::Key { code: keys::LEFTMETA, pressed: false }, t);
+    assert!(!wm.saver_on());
+    let events = sent(&mut wm);
+    assert!(!events.iter().any(|(_, e)| matches!(e, WindowEvent::StartMenuKey {})), "{events:?}");
+    assert!(!events.iter().any(|(to, e)| *to == app && matches!(e, WindowEvent::Key { .. })));
+    // Super tapped afterwards is the start menu's again.
+    let shell = taskbar(&wm);
+    wm.input(MOUSE, InputEvent::Key { code: keys::LEFTMETA, pressed: true }, t + S);
+    wm.input(MOUSE, InputEvent::Key { code: keys::LEFTMETA, pressed: false }, t + S);
+    assert_eq!(sent_to(&mut wm, shell), [WindowEvent::StartMenuKey {}]);
+}
+
+#[test]
+fn a_click_or_the_wheel_ends_the_screensaver_and_goes_no_further() {
+    let mut wm = wm();
+    let app = desktop(&mut wm);
+    let c = wm.window(app).unwrap().client_rect;
+    wm.pointer_moved(c.x + 10, c.y + 10);
+    let (_, t) = saver_faded_in(&mut wm, 100 * S);
+    sent(&mut wm);
+    wm.input(MOUSE, InputEvent::Button { button: 0, pressed: true }, t);
+    assert!(!wm.saver_on());
+    wm.input(MOUSE, InputEvent::Button { button: 0, pressed: false }, t);
+    let events = sent_to(&mut wm, app);
+    assert!(!events.iter().any(|e| matches!(e, WindowEvent::PointerButton { .. })), "{events:?}");
+    // The next click is the application's, press and release.
+    wm.input(MOUSE, InputEvent::Button { button: 0, pressed: true }, t + S);
+    wm.input(MOUSE, InputEvent::Button { button: 0, pressed: false }, t + S);
+    let clicks = sent_to(&mut wm, app).iter().filter(|e| matches!(e, WindowEvent::PointerButton { .. })).count();
+    assert_eq!(clicks, 2);
+    // The wheel.
+    let (_, t) = saver_faded_in(&mut wm, 1000 * S);
+    sent(&mut wm);
+    wm.input(MOUSE, InputEvent::Scroll { dx: 0, dy: 1 }, t);
+    assert!(!wm.saver_on());
+    assert!(!sent_to(&mut wm, app).iter().any(|e| matches!(e, WindowEvent::Scroll { .. })));
+}
+
+#[test]
+fn the_pointer_ends_the_screensaver_once_it_has_moved_away() {
+    let mut wm = wm();
+    let app = desktop(&mut wm);
+    let c = wm.window(app).unwrap().client_rect;
+    let (x, y) = (c.x + 100, c.y + 100);
+    wm.pointer_moved(x, y);
+    let (_, t) = saver_faded_in(&mut wm, 100 * S);
+    sent(&mut wm);
+    // A nudge does not, and nobody hears of it.
+    let (nx, ny) = (x + WAKE_DISTANCE / 2, y + WAKE_DISTANCE / 2);
+    wm.input(MOUSE, InputEvent::Absolute { x: nx as u32, y: ny as u32, max_x: 1280, max_y: 800 }, t);
+    assert!(wm.saver_on());
+    assert!(!sent_to(&mut wm, app).iter().any(|e| matches!(e, WindowEvent::PointerMove { .. })));
+    // Further, it does, and the movement goes on as usual.
+    let far = x + 3 * WAKE_DISTANCE;
+    wm.input(MOUSE, InputEvent::Absolute { x: far as u32, y: y as u32, max_x: 1280, max_y: 800 }, t + S);
+    assert!(!wm.saver_on());
+    let moved = WindowEvent::PointerMove { x: far - c.x, y: y - c.y };
+    assert!(sent_to(&mut wm, app).contains(&moved));
+}
+
+#[test]
+fn a_preview_lets_the_pointer_move_at_first() {
+    let mut wm = wm();
+    desktop(&mut wm);
+    wm.pointer_moved(300, 300);
+    wm.start_saver(SAVER, 10 * S).unwrap();
+    assert!(wm.saver().is_some_and(|s| s.preview));
+    // The hand leaves the mouse that asked for it.
+    wm.input(MOUSE, InputEvent::Motion { dx: 60, dy: 20 }, 10 * S + PREVIEW_GRACE_NS / 2);
+    assert!(wm.saver_on());
+    // From where it was left, it moves as for any screensaver.
+    wm.input(MOUSE, InputEvent::Motion { dx: 2, dy: 2 }, 10 * S + 2 * PREVIEW_GRACE_NS);
+    assert!(wm.saver_on());
+    wm.input(MOUSE, InputEvent::Motion { dx: 2 * WAKE_DISTANCE, dy: 0 }, 10 * S + 2 * PREVIEW_GRACE_NS);
+    assert!(!wm.saver_on());
+    // A key ends it at once, grace or not.
+    wm.start_saver(SAVER, 20 * S).unwrap();
+    wm.input(MOUSE, InputEvent::Key { code: keys::A, pressed: true }, 20 * S);
+    assert!(!wm.saver_on());
+}
+
+#[test]
+fn the_media_keys_reach_the_player_and_leave_the_screensaver_on() {
+    let mut wm = wm();
+    let app = desktop(&mut wm);
+    wm.set_media(APP, app, Some(dp::MediaState::Playing), 1).unwrap();
+    let (_, t) = saver_faded_in(&mut wm, 100 * S);
+    sent(&mut wm);
+    media_key(&mut wm, keys::PLAYPAUSE, t);
+    assert!(wm.saver_on());
+    assert_eq!(sent(&mut wm), [(app, WindowEvent::MediaKey { code: keys::PLAYPAUSE })]);
+    // With no player, a media key is a key like any other.
+    wm.set_media(APP, app, None, t).unwrap();
+    media_key(&mut wm, keys::PLAYPAUSE, t + S);
+    assert!(!wm.saver_on());
+    assert!(keys_of(&sent_to(&mut wm, app)).is_empty());
+}
+
+#[test]
+fn the_pointer_is_hidden_while_the_screensaver_is_on() {
+    let mut wm = wm();
+    desktop(&mut wm);
+    assert_eq!(wm.cursor(), Cursor::Arrow);
+    wm.start_saver(SAVER, S).unwrap();
+    assert_eq!(wm.cursor(), Cursor::Hidden);
+    wm.input(MOUSE, InputEvent::Key { code: keys::A, pressed: true }, 2 * S);
+    assert_eq!(wm.cursor(), Cursor::Arrow);
+}
+
+#[test]
+fn the_agent_ends_the_screensaver_but_not_a_preview() {
+    let mut wm = wm();
+    desktop(&mut wm);
+    let (_, t) = saver_faded_in(&mut wm, 100 * S);
+    assert_eq!(wm.user_active(SHELL, t), Err(DisplayError::Denied));
+    assert!(wm.saver_on());
+    wm.user_active(AGENT, t).unwrap();
+    assert!(!wm.saver_on());
+    // A preview, which the agent may have shown at the user's word and
+    // then talk over, lasts until input.
+    wm.start_saver(SAVER, t + S).unwrap();
+    wm.user_active(AGENT, t + 2 * S).unwrap();
+    assert!(wm.saver_on());
+}
+
+#[test]
+fn the_screensaver_fades_out_from_where_it_was() {
+    let mut wm = wm();
+    desktop(&mut wm);
+    wm.set_saver_timeout(SAVER, 60).unwrap();
+    assert!(wm.check_saver(60 * S));
+    let saver = saver_screen(&mut wm, 60 * S);
+    wm.advance(60 * S);
+    let t = 60 * S + FADE_IN_NS / 2;
+    let was = wm.saver_opacity(t);
+    wm.input(MOUSE, InputEvent::Key { code: keys::A, pressed: true }, t);
+    assert!(!wm.saver_on() && wm.saver_shown());
+    assert!((wm.saver_opacity(t) - was).abs() < 1e-3);
+    assert!(wm.saver_opacity(t + FADE_OUT_NS / 2) < was / 2.0);
+    assert!(wm.animating());
+    // Faded out, its window is shown no more, until it comes on again.
+    wm.advance(t + FADE_OUT_NS / 2);
+    assert!(shown(&wm).contains(&saver));
+    wm.advance(t + FADE_OUT_NS);
+    assert!(wm.saver().is_none() && !wm.animating());
+    assert_eq!(wm.saver_opacity(t + FADE_OUT_NS), 0.0);
+    assert!(!shown(&wm).contains(&saver));
+    // Coming back as it fades out, it fades in from there.
+    wm.start_saver(SAVER, 200 * S).unwrap();
+    wm.stop_saver(SAVER, 201 * S).unwrap();
+    let left = wm.saver_opacity(201 * S + FADE_OUT_NS / 2);
+    wm.start_saver(SAVER, 201 * S + FADE_OUT_NS / 2).unwrap();
+    assert!((wm.saver_opacity(201 * S + FADE_OUT_NS / 2) - left).abs() < 1e-3);
+}
+
+#[test]
+fn the_screensaver_goes_with_its_service() {
+    let mut wm = wm();
+    let app = desktop(&mut wm);
+    let (saver, t) = saver_faded_in(&mut wm, 100 * S);
+    // Its last request (its window's) was at 100 s.
+    wm.disconnect(SAVER);
+    // At once, its windows gone, and never again until it is back.
+    assert!(wm.saver().is_none() && wm.window(saver).is_none());
+    assert_eq!(wm.saver_timeout(), 0);
+    assert_eq!(wm.cursor(), Cursor::Arrow);
+    assert!(shown(&wm).contains(&app));
+    assert_eq!(wm.saver_deadline(), None);
+    // Back, it says when; the time counts from when it went.
+    wm.connect(SAVER, identity("screensaver", true, 20), t).unwrap();
+    wm.set_saver_timeout(SAVER, 60).unwrap();
+    assert_eq!(wm.saver_deadline(), Some(160 * S));
+}
+
+#[test]
+fn the_screensaver_comes_on_again_only_a_whole_timeout_after_it_ended() {
+    let mut wm = wm();
+    desktop(&mut wm);
+    wm.set_saver_timeout(SAVER, 60).unwrap();
+    assert!(wm.check_saver(60 * S));
+    // Its service ends it, without input: it waits the whole time again.
+    wm.stop_saver(SAVER, 70 * S).unwrap();
+    assert_eq!(wm.saver_deadline(), Some(130 * S));
+    assert!(!wm.check_saver(129 * S));
+    assert!(wm.check_saver(130 * S));
+}
+
+#[test]
+fn the_idle_lock_locks_beneath_the_screensaver() {
+    let mut wm = wm();
+    let app = desktop(&mut wm);
+    wm.set_idle_timeout(LOCK, 120).unwrap();
+    let (saver, t) = saver_faded_in(&mut wm, 60 * S);
+    assert!(wm.check_idle(120 * S) && wm.locked());
+    assert!(wm.saver_on());
+    // The lock screen appears beneath it, has the keyboard, and draws:
+    // its frames are taken, so that it is ready as the screensaver goes.
+    let lock = lock_screen(&mut wm);
+    assert_eq!(wm.focused(), Some(lock));
+    assert_eq!(shown(&wm), [lock, saver]);
+    sent(&mut wm);
+    wm.present(LOCK, lock, 1, Vec::new(), Vec::new(), Vec::new()).unwrap();
+    wm.frames_done(t + 200 * S, 16);
+    assert!(sent_to(&mut wm, lock).iter().any(|e| matches!(e, WindowEvent::FrameDone { .. })));
+    // A key ends the screensaver, and the lock screen does not hear it ...
+    wm.input(MOUSE, InputEvent::Key { code: keys::A, pressed: true }, t + 300 * S);
+    wm.input(MOUSE, InputEvent::Key { code: keys::A, pressed: false }, t + 300 * S);
+    assert!(!wm.saver_on() && wm.locked());
+    assert!(keys_of(&sent_to(&mut wm, lock)).is_empty());
+    // ... but the next, as the application hears nothing.
+    wm.input(MOUSE, InputEvent::Key { code: keys::B, pressed: true }, t + 301 * S);
+    assert_eq!(keys_of(&sent_to(&mut wm, lock)), [(keys::B, true)]);
+    assert!(keys_of(&sent_to(&mut wm, app)).is_empty());
+    wm.advance(t + 301 * S + FADE_OUT_NS);
+    assert_eq!(shown(&wm), [lock]);
 }
 
 // ---- subsurfaces ------------------------------------------------------------------------------

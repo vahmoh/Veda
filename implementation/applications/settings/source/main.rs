@@ -9,6 +9,13 @@
 //!   Only the pictures scrolled into view are decoded, and `~/Pictures` is
 //!   read again when the page is shown, the window regains the focus, or F5
 //!   is pressed.
+//! * **Screensaver**: which screensaver shows while the computer is left
+//!   alone (or a different one each time), how long the screen waits
+//!   without input before it starts (never, or 1, 2, 5, 10, 15 or 30
+//!   minutes; 10 until one is chosen), whether the time shows over it, and
+//!   a preview, through the screensaver service ([`screensaver`]): the one
+//!   chosen moves in the page's preview, each in the gallery as the
+//!   pointer is over it.
 //! * **Lock screen**: the password the lock screen asks for, set, changed
 //!   and removed through the lock service ([`lock`]), and how long the
 //!   screen waits without input before it locks by itself: never, or 1, 5,
@@ -30,11 +37,11 @@
 //!   `/system/licences/README` lists them, with each part's texts
 //!   ([`about`]).
 //!
-//! [`control`] lets the voice agent show pages and the licences, and change
-//! its own voice, name and language model; nothing lets it change the
-//! firewall.
+//! [`control`] lets the voice agent show pages and the licences, change its
+//! own voice, name and language model, and choose and start the
+//! screensaver; nothing lets it change the firewall.
 //!
-//! Usage: `settings [personalization|lock|agent|network|bluetooth|display|system|about]`.
+//! Usage: `settings [personalization|screensaver|lock|agent|network|bluetooth|display|system|about]`.
 
 mod about;
 mod agent;
@@ -43,6 +50,7 @@ mod control;
 mod firewall;
 mod lock;
 mod network;
+mod screensaver;
 
 use gfx::{Bitmap, FillRule, Filter, LineJoin, Path, StrokeStyle};
 use proto::display::{ScreenInfo, modifiers};
@@ -72,6 +80,7 @@ fn pictures_dir() -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Section {
     Personalization,
+    Screensaver,
     Lock,
     Agent,
     Network,
@@ -81,8 +90,9 @@ enum Section {
     About,
 }
 
-const SECTIONS: [(Section, &str, Icon, &str); 8] = [
+const SECTIONS: [(Section, &str, Icon, &str); 9] = [
     (Section::Personalization, "Personalization", Icon::Palette, "Wallpaper"),
+    (Section::Screensaver, "Screensaver", Icon::Moon, "Idle screen, preview"),
     (Section::Lock, "Lock screen", Icon::Lock, "Password, locking"),
     (Section::Agent, "Agent", Icon::Agent, "Voice, model, memory"),
     (Section::Network, "Network & Internet", Icon::Wifi, "Wi-Fi, Ethernet, status"),
@@ -130,6 +140,8 @@ struct Settings {
     agent: Option<agent::AgentPage>,
     /// Started the first time the Lock screen page is shown.
     lock: Option<lock::LockPage>,
+    /// Started the first time the Screensaver page is shown.
+    saver: Option<screensaver::ScreensaverPage>,
     /// The agent service, for the voice agent's actions.
     link: control::AgentLink,
     /// The page shown last frame (leaving one finishes what it was doing).
@@ -294,6 +306,7 @@ impl Settings {
             bt: bluetooth::BluetoothPage::new(),
             agent: None,
             lock: None,
+            saver: None,
             link: control::AgentLink::default(),
             last_section: section,
             was_focused: true,
@@ -337,7 +350,18 @@ impl Settings {
             Section::About => self.about.leave(),
             // The search for devices and the computer's visibility end.
             Section::Bluetooth => self.bt.leave(),
+            // The screensavers stop moving.
+            Section::Screensaver => {
+                if let Some(p) = &mut self.saver {
+                    p.leave();
+                }
+            }
             _ => {}
+        }
+        if self.section == Section::Screensaver
+            && let Some(p) = &mut self.saver
+        {
+            p.shown();
         }
         if self.section == Section::Personalization {
             self.pictures = images_in(&self.fs, &pictures_dir());
@@ -972,6 +996,9 @@ impl App for Settings {
         if self.section == Section::Lock {
             self.lock.get_or_insert_with(lock::LockPage::new).poll();
         }
+        if self.section == Section::Screensaver {
+            self.saver.get_or_insert_with(screensaver::ScreensaverPage::new).poll();
+        }
         // Keys go to the error message while it is shown.
         let error_at_start = self.error.is_some();
         if !error_at_start {
@@ -983,6 +1010,7 @@ impl App for Settings {
         let section = self.section;
         let id = match section {
             Section::Personalization => "content-p",
+            Section::Screensaver => "content-v",
             Section::Lock => "content-l",
             Section::Agent => "content-g",
             Section::Network => "content-n",
@@ -996,6 +1024,7 @@ impl App for Settings {
             let r = Rect::new(content.x + 36, content.y + PAGE_MARGIN - off, content.w - 72, content.h);
             let used = match section {
                 Section::Personalization => self.personalization(ui, r, content),
+                Section::Screensaver => self.saver.as_mut().map_or(0, |p| p.draw(ui, r, content)),
                 Section::Lock => self.lock.as_mut().map_or(0, |p| p.draw(ui, r)),
                 Section::Agent => self.agent.as_mut().map_or(0, |p| p.draw(ui, r)),
                 Section::Network => self.net.draw(ui, r),
@@ -1076,6 +1105,9 @@ impl App for Settings {
         if let Some(h) = self.lock.as_ref().and_then(|p| p.wait_handle()) {
             v.push((h, abi::signals::SIGNALED));
         }
+        if let Some(h) = self.saver.as_ref().and_then(|p| p.wait_handle()) {
+            v.push((h, abi::signals::SIGNALED));
+        }
         v
     }
 }
@@ -1084,6 +1116,7 @@ fn main() {
     let section = match std::env::args().nth(1).map(|s| s.to_ascii_lowercase()) {
         Some(s) if s.starts_with("agent") || s.starts_with("voice") => Section::Agent,
         Some(s) if s.starts_with("lock") || s.starts_with("pass") => Section::Lock,
+        Some(s) if s.starts_with("screen") || s.contains("saver") => Section::Screensaver,
         Some(s) if s.starts_with("disp") => Section::Display,
         Some(s) if s.starts_with("net") || s.starts_with("wi") => Section::Network,
         Some(s) if s.starts_with("blue") || s.starts_with("bt") => Section::Bluetooth,

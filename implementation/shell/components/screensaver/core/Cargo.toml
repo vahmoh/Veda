@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+[package]
+name = "screensaver-core"
+description = "The screensavers and what the screensaver decides, tested on the host: what each draws as time passes, which one shows, the times it may start after, and the record of the choice"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "source/lib.rs"
+
+[dependencies]
+gfx = { workspace = true }
+libm = { workspace = true }
+proto = { workspace = true }
+shell-common = { path = "../../../libraries" }
+splash = { workspace = true }
+
+[lints]
+workspace = true

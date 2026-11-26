@@ -1,0 +1,67 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# The screensaver (1280x800): Settings' Screensaver page chooses Nebula, to
+# start after one minute. With nothing pressed or moved after that, the
+# screensaver starts by itself once the minute is up, and not before, over
+# everything; a key ends it. The page's preview starts it at once, and the
+# pointer moving ends it.
+fail-on "PANIC"
+boot-cmdline "run=settings:screensaver"
+wait-serial "desktop ready" 90
+wait-serial "started settings" 60
+wait-serial "screensaver: ready" 30
+wait 4
+shot target/veda/screensaver-1-settings.png
+# Down to the gallery and the times.
+click 0.6 0.6 wheel-down
+click 0.6 0.6 wheel-down
+click 0.6 0.6 wheel-down
+click 0.6 0.6 wheel-down
+click 0.6 0.6 wheel-down
+click 0.6 0.6 wheel-down
+click 0.6 0.6 wheel-down
+click 0.6 0.6 wheel-down
+wait 1
+# Nebula, in the gallery's second row.
+click 0.5891 0.3875
+wait-serial "screensaver: chosen: nebula, after 600 s" 20
+# "1 minute", under "Start after".
+click 0.4453 0.8175
+wait-serial "screensaver: chosen: nebula, after 60 s" 20
+wait-serial "screensaver: the screensaver starts after 1 minute without input" 10
+checkpoint
+# No input from the click on: it starts a minute after it.
+wait 45
+reject-serial "compositor: the screensaver starts"
+wait-serial "compositor: no input for 60 s: the screensaver starts" 40
+wait-serial "screensaver: showing nebula" 10
+wait 3
+shot target/veda/screensaver-2-nebula.png now
+expect-different target/veda/screensaver-1-settings.png target/veda/screensaver-2-nebula.png
+# A key ends it, fading out, and its window goes.
+key a
+wait-serial "compositor: the screensaver ends" 10
+wait-serial "screensaver: nebula drew" 10
+checkpoint
+# Back up to the preview's button.
+click 0.6 0.6 wheel-up
+click 0.6 0.6 wheel-up
+click 0.6 0.6 wheel-up
+click 0.6 0.6 wheel-up
+click 0.6 0.6 wheel-up
+click 0.6 0.6 wheel-up
+click 0.6 0.6 wheel-up
+click 0.6 0.6 wheel-up
+wait 1
+click 0.6477 0.4563
+wait-serial "screensaver: previewing nebula" 20
+wait-serial "compositor: the screensaver starts" 10
+wait-serial "screensaver: showing nebula" 10
+# Past the preview's grace, the pointer moving ends it.
+wait 3
+move 0.2 0.2
+wait-serial "compositor: the screensaver ends" 10
+wait 2
+shot target/veda/screensaver-3-ended.png
+reject-serial "PANIC"

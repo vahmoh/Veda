@@ -11,7 +11,9 @@
 //! Down or Up held), and no window does; and for the media keys, which are
 //! the player's ([`crate::media`]), locked or not. While the screen is
 //! locked, the lock screen hears every other key, the volume keys too, and
-//! no shortcut does anything.
+//! no shortcut does anything. While the screensaver is on, a key ends it
+//! and goes no further, nor do its repeats and its release
+//! ([`crate::saver`]).
 
 use alloc::vec::Vec;
 
@@ -33,6 +35,11 @@ impl<M> Wm<M> {
         let super_ = mods & modifiers::SUPER != 0;
         let tapped = self.keyboard.take_meta_tap(code, pressed);
         if self.media_key(code, pressed) {
+            return;
+        }
+        // The screensaver's: a press that ends it, or the release of one
+        // (Super's tap among them, which opens no start menu).
+        if self.saver_key(code, pressed, now) {
             return;
         }
         if self.locked {
@@ -97,6 +104,9 @@ impl<M> Wm<M> {
     pub fn repeat(&mut self, now: u64) {
         self.now = now;
         while let Some(out) = self.keyboard.poll_repeat(now) {
+            if self.woke_with(out.code) {
+                continue;
+            }
             if !self.locked && volume_key(out.code) {
                 let ev = WindowEvent::VolumeKey { code: out.code, repeat: true, modifiers: out.modifiers };
                 self.send_to_shell(ev);

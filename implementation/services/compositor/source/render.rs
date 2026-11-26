@@ -17,7 +17,7 @@ use compositor::Wm;
 use compositor::mirrors::{self, Due};
 use compositor::window::AnimKind;
 use gfx::{Canvas, Damage, Rect};
-use proto::display::WindowEvent;
+use proto::display::{WindowEvent, WindowKind};
 use runtime::println;
 use runtime::vm::Mapping;
 
@@ -54,9 +54,13 @@ fn animation(w: &Window, now: u64) -> (f32, i32) {
     }
 }
 
-/// How window `w` of `wm` is drawn at `now`.
+/// How window `w` of `wm` is drawn at `now`: the screensaver's windows as
+/// opaque as its fade has them.
 fn look(wm: &Wm<Mapping>, w: &Window, now: u64) -> Look {
-    let (opacity, dy) = animation(w, now);
+    let (mut opacity, dy) = animation(w, now);
+    if w.kind == WindowKind::Saver {
+        opacity *= wm.saver_opacity(now);
+    }
     Look { focused: wm.focused() == Some(w.id), decor: wm.decor(), unresponsive: wm.unresponsive(w.id), opacity, dy }
 }
 
@@ -88,8 +92,8 @@ pub(crate) fn layers<'a>(
 impl Compositor {
     // ---- rendering ---------------------------------------------------------
 
-    /// Whether something moves on the screen: the startup sequence, or a
-    /// window's animation.
+    /// Whether something moves on the screen: the startup sequence, a
+    /// window's animation, or the screensaver fading.
     pub(crate) fn animating(&self) -> bool {
         self.startup.as_ref().is_some_and(|s| !s.holding()) || self.wm.animating()
     }

@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# The screensaver at the agent's word, with a simulated Voice Agent
+# service: through Settings it chooses Drift, to start after five minutes,
+# refuses a time Settings does not offer and a screensaver there is none
+# of, and starts it at once, which the agent's own voice does not end; a
+# key does.
+fail-on "PANIC"
+wait-serial "desktop ready" 120
+mic-silence 1
+agent-connected 120
+wait-serial "state: Listening" 30
+agent-call use_app '{"app":"settings","action":"set_screensaver","arguments":{"screensaver":"drift","minutes":5}}' 60
+agent-result '"screensaver":"Drift"'
+agent-result '"starts_after_minutes":5'
+wait-serial "screensaver: chosen: drift, after 300 s" 10
+agent-call use_app '{"app":"settings","action":"set_screensaver","arguments":{"minutes":7}}' 30
+agent-result "0 (never), 1, 2, 5, 10, 15 or 30 minutes"
+agent-call use_app '{"app":"settings","action":"set_screensaver","arguments":{"screensaver":"lava"}}' 30
+agent-result "no screensaver called lava"
+agent-call use_app '{"app":"settings","action":"set_screensaver","arguments":{"show_time":true}}' 30
+agent-result '"shows_time":true'
+agent-call use_app '{"app":"settings","action":"start_screensaver"}' 30
+agent-result '"started":"drift"'
+wait-serial "compositor: the screensaver starts" 10
+wait-serial "screensaver: showing drift" 10
+# The agent answers: a preview lasts through its voice.
+agent-speak 2
+wait 3
+reject-serial "compositor: the screensaver ends"
+shot target/veda/agent-screensaver.png now
+key a
+wait-serial "compositor: the screensaver ends" 10
+reject-serial "PANIC"

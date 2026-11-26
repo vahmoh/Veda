@@ -33,6 +33,10 @@
 //! input has come for a while, unless a window keeps it awake (see
 //! [`crate::idle`]).
 //!
+//! **The screensaver** (see [`crate::saver`]) comes on over everything
+//! once no input has come for a while: its windows fade in, and the first
+//! input ends it and goes no further.
+//!
 //! **Sizes and states** reach a client as `Configure` events: one a frame
 //! at most for each window ([`Wm::flush_configures`]), however often the
 //! user's drag changes its size, and with `Minimized` when it goes to the
@@ -57,6 +61,7 @@ use crate::keymap::Keyboard;
 use crate::limits::{self, Limits};
 use crate::media::Player;
 use crate::outbox::Write;
+use crate::saver::Saver;
 use crate::subsurfaces::{Placed, Placements, Subsurface};
 use crate::switcher::Switcher;
 use crate::window::{Anim, AnimKind, Part, Snap, TITLE_HEIGHT, Window};
@@ -225,6 +230,15 @@ pub struct Wm<M> {
     pub(crate) idle_since: u64,
     pub(crate) idle_held: bool,
     pub(crate) awake: BTreeSet<u32>,
+    /// The screensaver (see [`crate::saver`]): how long the screen waits
+    /// without input before it comes on (ns; 0: never), the screensaver
+    /// while it shows, when it last ended, and the keys and buttons whose
+    /// presses ended it, whose repeats and releases go nowhere either.
+    pub(crate) saver_timeout: u64,
+    pub(crate) saver: Option<Saver>,
+    pub(crate) saver_ended: u64,
+    pub(crate) woken_keys: BTreeSet<u16>,
+    pub(crate) woken_buttons: u8,
     /// The media keys (see [`crate::media`]): the windows whose clients
     /// play media, and the keys whose presses went to one (or, on the lock
     /// screen, nowhere), whose releases go nowhere either.
@@ -293,6 +307,11 @@ impl<M> Wm<M> {
             idle_since: 0,
             idle_held: false,
             awake: BTreeSet::new(),
+            saver_timeout: 0,
+            saver: None,
+            saver_ended: 0,
+            woken_keys: BTreeSet::new(),
+            woken_buttons: 0,
             players: BTreeMap::new(),
             media_held: BTreeSet::new(),
             headless_tokens: BTreeMap::new(),
@@ -349,9 +368,9 @@ impl<M> Wm<M> {
         self.pointer
     }
 
-    /// The cursor the pointer shows.
+    /// The cursor the pointer shows: none while the screensaver is on.
     pub fn cursor(&self) -> Cursor {
-        self.cursor
+        if self.saver_on() { Cursor::Hidden } else { self.cursor }
     }
 
     /// The caption buttons hovered or pressed.
@@ -425,12 +444,16 @@ impl<M> Wm<M> {
     }
 
     /// The client on `key` went away: its windows go at once, and the
-    /// subsurfaces it presented.
+    /// subsurfaces it presented. The screensaver service's last connection
+    /// takes the screensaver with it.
     pub fn disconnect(&mut self, key: u64) {
         let Some(gone) = self.clients.remove(&key) else { return };
         let koid = gone.identity.koid;
         if !self.clients.values().any(|c| c.identity.koid == koid) {
             self.headless.remove(&koid);
+        }
+        if gone.role == Role::Saver && !self.clients.values().any(|c| c.role == Role::Saver) {
+            self.saver_gone();
         }
         let ids: Vec<u32> = self.windows.values().filter(|w| w.client == key).map(|w| w.id).collect();
         for id in ids {
@@ -487,11 +510,15 @@ impl<M> Wm<M> {
         let (role, koid) = (caller.role, caller.identity.koid);
         let kind = spec.kind;
         // The desktop, panels and notifications are the shell's; lock
-        // screens the lock service's.
+        // screens the lock service's, the screensaver's windows its
+        // service's.
         if matches!(kind, WindowKind::Desktop | WindowKind::Panel | WindowKind::Notification) && role != Role::Shell {
             return Err(DisplayError::Denied);
         }
         if kind == WindowKind::Lock && role != Role::Lock {
+            return Err(DisplayError::Denied);
+        }
+        if kind == WindowKind::Saver && role != Role::Saver {
             return Err(DisplayError::Denied);
         }
         // An application's popup is for its window that has the focus.
@@ -596,7 +623,7 @@ impl<M> Wm<M> {
     fn place(&self, kind: WindowKind, w: i32, h: i32, at: Option<(i32, i32)>) -> (Rect, bool) {
         let tb = if kind == WindowKind::Normal { TITLE_HEIGHT } else { 0 };
         match (kind, at) {
-            (WindowKind::Desktop | WindowKind::Lock, _) => (self.screen(), false),
+            (WindowKind::Desktop | WindowKind::Lock | WindowKind::Saver, _) => (self.screen(), false),
             (WindowKind::Popup, Some((x, y))) => (onto(self.screen(), Rect::new(x, y, w, h)), false),
             (_, Some((x, y))) => (Rect::new(x, y + tb, w, h), false),
             (_, None) => (auto_rect(self.work_area, w, h, tb), true),
@@ -1157,6 +1184,7 @@ impl<M> Wm<M> {
             WindowKind::Popup => 4,
             WindowKind::Notification => 5,
             WindowKind::Lock => 6,
+            WindowKind::Saver => 7,
         }
     }
 
@@ -1587,8 +1615,10 @@ impl<M> Wm<M> {
 
     // ---- frames ------------------------------------------------------------------------
 
-    /// Moves the animations on to `now`: windows that finished closing go.
+    /// Moves the animations on to `now`: windows that finished closing go,
+    /// and the screensaver's fades move on.
     pub fn advance(&mut self, now: u64) {
+        self.advance_saver(now);
         let mut closed = Vec::new();
         for id in core::mem::take(&mut self.animated) {
             let Some(w) = self.windows.get_mut(&id) else { continue };
@@ -1608,9 +1638,9 @@ impl<M> Wm<M> {
         }
     }
 
-    /// Whether a window animates.
+    /// Whether a window animates, or the screensaver fades.
     pub fn animating(&self) -> bool {
-        !self.animated.is_empty()
+        !self.animated.is_empty() || self.saver_fading()
     }
 
     /// Starts window `id`'s animation of `kind`, `duration` long, now.

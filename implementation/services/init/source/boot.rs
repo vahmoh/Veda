@@ -18,9 +18,9 @@ use crate::{Init, Origin};
 /// else loads data through them), then the network, Wi-Fi and Bluetooth
 /// services (drivers attach to them as they start), device management and
 /// drivers, the window system and the lock screen (which unlocks it),
-/// audio, the voice agent, the desktop shell, and last the package
-/// manager, which nothing of the desktop's start waits for.
-const SERVICES: [&str; 11] = [
+/// audio, the voice agent, the desktop shell, and last the screensaver and
+/// the package manager, which nothing of the desktop's start waits for.
+const SERVICES: [&str; 12] = [
     "filesystem",
     "network",
     "wlan",
@@ -31,6 +31,7 @@ const SERVICES: [&str; 11] = [
     "audio",
     "agent",
     "shell",
+    "screensaver",
     "package-manager",
 ];
 
@@ -38,12 +39,13 @@ const SERVICES: [&str; 11] = [
 /// processes cannot recover: drivers reconnect to a restarted compositor,
 /// network, Wi-Fi or Bluetooth service (which keeps its paired devices on
 /// the disk), the shell rebuilds its windows, the lock screen shows itself
-/// again on the screen the window system kept locked, and the package
-/// manager recovers the change it was making from its journal. (The file
-/// system and the device manager are not restarted: one holds the user's
-/// files, the other owns the running drivers.)
-pub const RESTARTABLE: [&str; 9] =
-    ["compositor", "lock", "shell", "audio", "network", "wlan", "bluetooth", "agent", "package-manager"];
+/// again on the screen the window system kept locked, the screensaver
+/// tells the window system again when to start it, and the package manager
+/// recovers the change it was making from its journal. (The file system and
+/// the device manager are not restarted: one holds the user's files, the
+/// other owns the running drivers.)
+pub const RESTARTABLE: [&str; 10] =
+    ["compositor", "lock", "shell", "audio", "network", "wlan", "bluetooth", "agent", "screensaver", "package-manager"];
 
 fn dup(h: &Option<runtime::Vmo>) -> Option<Handle> {
     h.as_ref().and_then(|v| v.0.duplicate(None).ok())

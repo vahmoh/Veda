@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-only
 
 # Settings (1280x800 with the taskbar): applying wallpapers through the
-# desktop shell with the mouse and with the keyboard, and the Lock screen,
-# Agent, Network, Bluetooth, Display, System and About pages. The About page lists
-# the licences of the system's parts, as /system/licences/README has them
-# (settings-about.vts shows their texts). Settings logs every wallpaper
-# change.
+# desktop shell with the mouse and with the keyboard, and the Screensaver,
+# Lock screen, Agent, Network, Bluetooth, Display, System and About pages.
+# The About page lists the licences of the system's parts, as
+# /system/licences/README has them (settings-about.vts shows their texts).
+# Settings logs every wallpaper change.
 boot-cmdline "run=settings"
 fail-on "settings: no /system/licences/README"
 wait-serial "desktop ready" 90
@@ -27,7 +27,11 @@ wait 1
 key ret
 wait-serial "settings: wallpaper changed to /system/wallpapers/Nebula.jpg" 40
 wait 2
-# Up and Down switch between the pages.
+# Up and Down switch between the pages. The Screensaver page's
+# screensavers move: its picture is taken at once.
+key down
+wait 3
+shot target/veda/settings-3-screensaver.png now
 key down
 wait 2
 shot target/veda/settings-3-lock.png

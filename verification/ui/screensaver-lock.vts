@@ -1,0 +1,50 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# The screensaver over the lock screen (1280x800): the screensaver chosen
+# to start after one minute, the screen locked with Super+L; a minute
+# later the screensaver comes on over the lock screen. The key that ends
+# it goes no further: the lock screen still rests, and the next key wakes
+# it, taking the keyboard.
+fail-on "PANIC"
+boot-cmdline "run=settings:screensaver"
+wait-serial "desktop ready" 90
+wait-serial "started settings" 60
+wait-serial "screensaver: ready" 30
+wait 4
+# "1 minute", under "Start after", once scrolled to.
+click 0.6 0.6 wheel-down
+click 0.6 0.6 wheel-down
+click 0.6 0.6 wheel-down
+click 0.6 0.6 wheel-down
+click 0.6 0.6 wheel-down
+click 0.6 0.6 wheel-down
+click 0.6 0.6 wheel-down
+click 0.6 0.6 wheel-down
+wait 1
+click 0.4453 0.8175
+wait-serial "screensaver: chosen: ribbons, after 60 s" 20
+key meta_l-l
+wait-serial "lock: the screen is locked" 20
+wait 3
+shot target/veda/screensaver-lock-1-resting.png
+checkpoint
+wait-serial "compositor: no input for 60 s: the screensaver starts" 80
+wait-serial "screensaver: showing ribbons" 10
+wait 3
+shot target/veda/screensaver-lock-2-saver.png now
+expect-different target/veda/screensaver-lock-1-resting.png target/veda/screensaver-lock-2-saver.png
+# The key ends it, and wakes nothing: the lock screen rests as it was.
+key spc
+wait-serial "compositor: the screensaver ends" 10
+wait-serial "screensaver: ribbons drew" 10
+wait 2
+shot target/veda/screensaver-lock-3-resting.png
+expect-same target/veda/screensaver-lock-1-resting.png target/veda/screensaver-lock-3-resting.png 0.3 0.6 0.7 0.9
+reject-serial "lock: unlocked"
+# The next key wakes it, Enter unlocks it (no password is set).
+key ret
+wait 2
+key ret
+wait-serial "lock: unlocked (no password is set)" 20
+reject-serial "PANIC"

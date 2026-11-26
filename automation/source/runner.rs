@@ -83,6 +83,7 @@ const HOST_TESTED: &[(&str, &[&str])] = &[
     ("browser-core", &[]),
     ("compositor", &[]),
     ("lock-core", &[]),
+    ("screensaver-core", &[]),
     ("shell-common", &[]),
     ("filesystem", &[]),
     ("init", &[]),

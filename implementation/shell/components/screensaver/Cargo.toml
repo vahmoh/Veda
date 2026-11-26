@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+[package]
+name = "screensaver"
+description = "The screensaver: the system service that draws it while the window system shows it, and keeps which one shows and when"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "screensaver"
+path = "source/main.rs"
+test = false
+bench = false
+
+[dependencies]
+runtime = { workspace = true }
+abi = { workspace = true }
+ipc = { workspace = true }
+proto = { workspace = true }
+gfx = { workspace = true }
+ui = { workspace = true }
+screensaver-core = { path = "core" }
+shell-common = { path = "../../libraries" }
+
+[lints]
+workspace = true

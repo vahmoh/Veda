@@ -285,6 +285,7 @@ driver VM; its log comes in Veda's (`driver-virtual-machine: linux:`).
 | `compositor: frames are drawn by the GPU (...)` | The GPU took over, or `frames stay with the processor:` why not |
 | `lock: ready (...)` | Whether a password is set; then `lock: unlocked (no password is set)` as the window system starts locked, or `lock: the screen is locked` and the lock screen asks for it |
 | `lock: the screen locks after N minutes without input` | The idle timeout the window system was told (or `... does not lock for want of input`); `compositor: no input for N s: the screen locks` when it does |
+| `screensaver: ready (...)` | The screensaver chosen and the time it starts after; then `screensaver: the screensaver starts after N minutes without input` as the window system is told, `compositor: no input for N s: the screensaver starts` when it does, and `screensaver: showing NAME` |
 | `shell: startup sound: playing` | The sound started, or why not |
 
 Linux's first commit kept the firmware's setup if it logs

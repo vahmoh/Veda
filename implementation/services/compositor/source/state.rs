@@ -9,7 +9,8 @@
 //! driver's events, a frame), [`Compositor::settle`] carries out what it
 //! decided: its events go out on the windows' channels, the channels and
 //! textures of windows that are gone go too, connections it gave up on are
-//! closed, the services watching the lock hear whether it changed, and the
+//! closed, the services watching the lock hear whether it changed, the
+//! screensaver's service whether the screensaver came on or ended, and the
 //! cursor follows the pointer.
 
 use alloc::collections::BTreeMap;
@@ -19,7 +20,7 @@ use abi::signals;
 use compositor::Wm;
 use compositor::outbox::Write;
 use gfx::{Bitmap, Rect};
-use proto::display::{self as dp, Cursor, DisplayError, LockNotice, SubsurfaceEvent, WindowEvent};
+use proto::display::{self as dp, Cursor, DisplayError, LockNotice, SaverNotice, SubsurfaceEvent, WindowEvent};
 use runtime::object::Channel;
 use runtime::println;
 use runtime::vm::Mapping;
@@ -33,6 +34,9 @@ use crate::startup::Startup;
 /// How many channels may watch the lock at once (the system's services
 /// that do: the lock service, the agent).
 const LOCK_WATCHERS_MAX: usize = 8;
+/// How many channels may watch the screensaver at once (the screensaver
+/// service's, one for each time it reconnected).
+const SAVER_WATCHERS_MAX: usize = 8;
 
 /// A mirror's picture, as the compositor made it (see
 /// `compositor::mirrors`): its place's pixels, opaque, and which picture it
@@ -80,6 +84,10 @@ pub(crate) struct Compositor {
     /// the screen was locked when they were last told.
     pub(crate) lock_watchers: Vec<Channel>,
     pub(crate) told_locked: bool,
+    /// The channels on which the screensaver service watches the
+    /// screensaver, and whether it was on when they were last told.
+    pub(crate) saver_watchers: Vec<Channel>,
+    pub(crate) told_saver: bool,
 }
 
 /// Tells a lock watcher whether the screen is locked: false if it cannot
@@ -87,6 +95,13 @@ pub(crate) struct Compositor {
 /// so that it watches again and hears how it is then.
 fn tell_lock(channel: &Channel, locked: bool) -> bool {
     ipc::send_event(channel, dp::LOCK_NOTICE, LockNotice::Changed { locked }).is_ok()
+}
+
+/// Tells a screensaver watcher whether the screensaver is on: false if it
+/// cannot be told (it has gone, or does not read what it is told), and is
+/// dropped.
+fn tell_saver(channel: &Channel, on: bool) -> bool {
+    ipc::send_event(channel, dp::SAVER_NOTICE, SaverNotice::Changed { on }).is_ok()
 }
 
 /// Whether the service watching on `channel` has gone (closed it).
@@ -157,6 +172,12 @@ impl Compositor {
             println!("the screen is {}", if locked { "locked" } else { "unlocked" });
             self.lock_watchers.retain(|c| tell_lock(c, locked));
         }
+        if self.wm.saver_on() != self.told_saver {
+            let on = self.wm.saver_on();
+            self.told_saver = on;
+            println!("the screensaver {}", if on { "starts" } else { "ends" });
+            self.saver_watchers.retain(|c| tell_saver(c, on));
+        }
         self.update_cursor();
         self.update_thumbnails();
     }
@@ -173,6 +194,23 @@ impl Compositor {
         }
         if tell_lock(&events, self.told_locked) {
             self.lock_watchers.push(events);
+        }
+        Ok(())
+    }
+
+    /// The screensaver service watches the screensaver on `events`: it
+    /// hears whether it is on now, then every change
+    /// ([`Compositor::settle`]).
+    pub(crate) fn watch_saver(&mut self, events: Channel) -> Result<(), DisplayError> {
+        if self.saver_watchers.len() >= SAVER_WATCHERS_MAX {
+            // Those whose service went away make room.
+            self.saver_watchers.retain(|c| !gone(c));
+        }
+        if self.saver_watchers.len() >= SAVER_WATCHERS_MAX {
+            return Err(DisplayError::NoMemory);
+        }
+        if tell_saver(&events, self.told_saver) {
+            self.saver_watchers.push(events);
         }
         Ok(())
     }

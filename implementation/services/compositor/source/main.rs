@@ -276,6 +276,8 @@ fn main() -> i32 {
         gpu_losses: 0,
         lock_watchers: Vec::new(),
         told_locked: false,
+        saver_watchers: Vec::new(),
+        told_saver: false,
     };
     // With the lock screen installed, the window system starts locked, at
     // system start and after a crash alike: the lock service unlocks it
@@ -345,6 +347,7 @@ fn main() -> i32 {
         until(comp.wm.repeat_deadline());
         until(comp.wm.liveness_deadline());
         until(comp.wm.idle_deadline());
+        until(comp.wm.saver_deadline());
         until(comp.wm.mirror_deadline());
         until(comp.wm.heartbeat_deadline());
         ws.clear();
@@ -507,6 +510,9 @@ fn main() -> i32 {
         // After everything that may have kept the screen awake, or stopped.
         if comp.wm.check_idle(now) {
             println!("no input for {} s: the screen locks", comp.wm.idle_timeout() / 1_000_000_000);
+        }
+        if comp.wm.check_saver(now) {
+            println!("no input for {} s: the screensaver starts", comp.wm.saver_timeout() / 1_000_000_000);
         }
         comp.settle();
         // A frame the GPU draws that takes too long.
