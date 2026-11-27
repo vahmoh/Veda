@@ -16,7 +16,7 @@ use std::time::Instant;
 use abi::RawHandle;
 use gfx::Bitmap;
 use image::Format;
-use paint_core::codec::{self, Opened};
+use paint::codec::{self, Opened};
 use runtime::object::Event;
 
 /// The largest file opened (bytes).

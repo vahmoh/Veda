@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! `paint-core` — what Paint does to pictures, apart from its window, so that it can be
-//! tested on the host.
+//! What Paint does to pictures, apart from its window (the program, `main.rs`), so that it
+//! can be tested on the host.
 //!
 //! * [`document`]: a picture being edited: its history, its selection and the edit under way.
 //! * [`history`]: undo and redo, in tiles.

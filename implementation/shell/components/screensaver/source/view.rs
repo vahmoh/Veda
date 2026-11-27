@@ -6,7 +6,7 @@
 //! The window covers the screen (`WindowKind::Saver`), and the window
 //! system shows it over everything while the screensaver is on, fading it
 //! in and out; it takes no input, which the window system keeps. Each frame
-//! is the whole screen, drawn by the screensaver (`screensaver_core`) as it
+//! is the whole screen, drawn by the screensaver (the library's) as it
 //! is at the moment the frame will be seen, and presented whole, as nearly
 //! every pixel changes: no frame is compared with the last.
 //!
@@ -16,7 +16,7 @@
 //!   leaves the processor to whatever works in the background.
 //! * **The time**, when the user asks for it, shows over the screensaver
 //!   as on the lock screen, large with the date under it, and moves each
-//!   minute (`screensaver_core::clock`).
+//!   minute (`screensaver::clock`).
 //! * **Ending.** The window system ends the screensaver and fades it out;
 //!   the window keeps drawing until it has ([`LINGER_NS`]), and goes.
 
@@ -24,7 +24,7 @@ use gfx::{Align, Canvas, Color, Rect, Text};
 use proto::display::{WindowEvent, WindowKind, WindowSpec};
 use runtime::println;
 use runtime::time::DateTime;
-use screensaver_core::{Kind, Saver, clock};
+use screensaver::{Kind, Saver, clock};
 use ui::window::{Display, Window, WindowError};
 
 /// The pace of frames: thirty a second.
@@ -75,7 +75,7 @@ impl View {
         spec.resizable = false;
         spec.app_id = "screensaver".into();
         let window = Window::new(display, spec)?;
-        let saver = screensaver_core::make(kind.id, w, h, seed).ok_or(WindowError::NoMemory)?;
+        let saver = screensaver::make(kind.id, w, h, seed).ok_or(WindowError::NoMemory)?;
         Ok(View {
             window,
             kind,
@@ -138,7 +138,7 @@ impl View {
                 // The screen changed size: the screensaver is made anew
                 // for it, going on from where it was.
                 if size != self.size
-                    && let Some(s) = screensaver_core::make(self.kind.id, size.0, size.1, self.seed)
+                    && let Some(s) = screensaver::make(self.kind.id, size.0, size.1, self.seed)
                 {
                     self.saver = s;
                     self.size = size;

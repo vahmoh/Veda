@@ -34,8 +34,8 @@ use proto::media::{
 use runtime::object::{Channel, Event, Vmo};
 use runtime::println;
 use runtime::sync::Mutex;
-use videos_core::layout;
-use videos_core::playback::{EnginePhase, EngineState};
+use videos::layout;
+use videos::playback::{EnginePhase, EngineState};
 
 use crate::audio;
 use crate::decoder::{self, Decoder, Image};

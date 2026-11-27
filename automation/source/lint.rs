@@ -5,7 +5,7 @@
 //! builds it, its warnings errors:
 //!
 //! * the crates with host unit tests, for the host, their tests too (of a
-//!   service's package, the library alone: the program builds for its
+//!   program's package, the library alone: the program builds for its
 //!   target, below);
 //! * the loader, the kernel and the POSIX layer, for their freestanding
 //!   targets;
@@ -36,9 +36,9 @@ pub fn command(args: &[String]) -> Result {
         return Err(format!("clippy takes no arguments ({arg})"));
     }
     util::status("Checking", "the crates with host tests, and their tests");
-    // A program's package among them (a service's, with its library) has
-    // `runtime` on Veda's targets alone: its library and tests are checked
-    // here, its program below.
+    // A program's package among them (a service's or an application's, with
+    // its library) has `runtime` on Veda's targets alone: its library and
+    // tests are checked here, its program below.
     let program = |package: &str| PROGRAMS.iter().any(|p| p.package == package);
     util::run(runner::host_crates(&["clippy", "--quiet", "--all-targets"], |p| !program(p)).args(DENY_WARNINGS))?;
     util::run(runner::host_crates(&["clippy", "--quiet", "--lib", "--tests"], program).args(DENY_WARNINGS))?;
@@ -61,7 +61,10 @@ pub fn command(args: &[String]) -> Result {
     }
     let web = crate::web::built();
     if !web && PROGRAMS.iter().any(|p| p.web) {
-        util::status("Note", "the browser is not checked: its web engine is not built (`cargo automation web`)");
+        util::status(
+            "Note",
+            "the browser's program is not checked: its web engine is not built (`cargo automation web`)",
+        );
     }
     let (on_std, native): (Vec<&Program>, Vec<&Program>) =
         PROGRAMS.iter().filter(|p| web || !p.web).partition(|p| p.std);

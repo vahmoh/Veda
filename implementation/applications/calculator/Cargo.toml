@@ -8,6 +8,13 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+# What the Calculator works out and decides, tested on the host: exact
+# numbers and their functions, expressions from text to value, Programmer
+# mode's words, units, the keys' edits, the display, history, memory and
+# what it remembers.
+[lib]
+path = "source/lib.rs"
+
 [[bin]]
 name = "calculator"
 path = "source/main.rs"
@@ -15,12 +22,21 @@ test = false
 bench = false
 
 [dependencies]
-runtime = { workspace = true }
 proto = { workspace = true }
 gfx = { workspace = true }
 ui = { workspace = true }
 apps-common = { path = "../common" }
-calculator-core = { path = "core" }
+libm = { workspace = true }
+num-traits = { workspace = true }
+num-integer = { workspace = true }
+num-rational = { workspace = true }
+
+# `runtime` on Veda's targets alone: its `runtime` feature (the program's
+# entry point, allocator and panic handler) would clash with std's in the
+# library's tests on the host ("Library crates" in
+# documentation/CODING.md).
+[target.'cfg(any(target_os = "veda", target_env = "musl"))'.dependencies]
+runtime = { workspace = true }
 
 [lints]
 workspace = true

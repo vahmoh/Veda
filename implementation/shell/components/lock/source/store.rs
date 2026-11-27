@@ -4,21 +4,21 @@
 //! What the lock service keeps, in its private directory
 //! (`/home/.private/lock`), which no other program sees:
 //!
-//! * `password`: the password's record (`lock_core::password`), when one
+//! * `password`: the password's record (`lock::password`), when one
 //!   is set;
 //! * `throttle`: the wrong passwords given since the right one, and when
-//!   the wait they make ends (`lock_core::throttle`);
+//!   the wait they make ends (`lock::throttle`);
 //! * `idle`: how long the screen waits without input before it locks, when
-//!   the user has chosen (`lock_core::idle`).
+//!   the user has chosen (`lock::idle`).
 //!
 //! A file is written whole under another name first, then put in place
 //! (`vfs::replace`), so that a record is never seen half written; the
 //! password's record is read back once written, and taken only if it reads
 //! as it was written.
 
-use lock_core::idle;
-use lock_core::password::{MAX_RECORD, Record, RecordError};
-use lock_core::throttle::Throttle;
+use lock::idle;
+use lock::password::{MAX_RECORD, Record, RecordError};
+use lock::throttle::Throttle;
 use proto::fs::FsError;
 use proto::vfs;
 use runtime::object::Vmo;

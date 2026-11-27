@@ -11,14 +11,14 @@
 //! covers only command lines that look or change something without losing
 //! anything: `run_command` refuses one that deletes, replaces, moves or
 //! ends something, forgets the history or runs a program (as
-//! `terminal_core::classify` reads it), which only `run_risky_command`
+//! `terminal::classify` reads it), which only `run_risky_command`
 //! runs, with the user's consent every time.
 //!
 //! Command lines read back by the agent have Wi-Fi passwords hidden, as in
 //! the command history.
 
-use terminal_core::classify::Effect;
-use terminal_core::syntax::redact;
+use terminal::classify::Effect;
+use terminal::syntax::redact;
 use ui::agent::{self, Action, AppAgentInfo, Risk, Value, arg_f64, arg_opt_int, arg_str, clip, json, show_path};
 
 use crate::{DEFAULT_FONT_SIZE, Terminal};

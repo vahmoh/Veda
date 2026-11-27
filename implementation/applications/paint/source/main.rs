@@ -5,10 +5,10 @@
 //! and text, selections to move, stretch, turn and crop, resizing and effects, with unlimited
 //! undo (within memory) and PNG, JPEG, BMP and QOI files.
 //!
-//! What it does to pictures is the host-tested `paint-core` crate; this is the window around
-//! it: the menus, the toolbar and the tool's options ([`toolbar`]), the canvas ([`canvas`]),
-//! the dialogs ([`dialogs`], [`colors`]), files opened and saved on a thread of their own
-//! ([`files`]), and [`agent`], which lets the voice agent draw.
+//! What it does to pictures is its library's (`lib.rs`), tested on the host; this is the
+//! window around it: the menus, the toolbar and the tool's options ([`toolbar`]), the canvas
+//! ([`canvas`]), the dialogs ([`dialogs`], [`colors`]), files opened and saved on a thread of
+//! their own ([`files`]), and [`agent`], which lets the voice agent draw.
 
 mod agent;
 mod canvas;
@@ -21,11 +21,11 @@ use std::path::Path;
 
 use abi::RawHandle;
 use gfx::{Align, Bitmap, Color, Rect};
-use paint_core::Document;
-use paint_core::codec::{self, format_of};
-use paint_core::effects::Effect;
-use paint_core::settings::{Settings, Tool};
-use paint_core::view::MIN_ZOOM;
+use paint::Document;
+use paint::codec::{self, format_of};
+use paint::effects::Effect;
+use paint::settings::{Settings, Tool};
+use paint::view::MIN_ZOOM;
 use proto::display::modifiers;
 use proto::input::keys;
 use ui::{App, FileDialog, FileDialogResult, Font, Icon, Menu, MenuItem, Ui, WindowSpec};

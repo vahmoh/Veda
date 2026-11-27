@@ -239,11 +239,8 @@ pub fn invoke(b: &mut Browser, action: &str, args: &Value) -> Result<Value, Stri
         }
         "zoom" => {
             let percent = arg_opt_int(args, "percent")?.ok_or("percent is needed")?;
-            let z = browser_core::settings::ZOOMS
-                .iter()
-                .copied()
-                .min_by_key(|z| (i64::from(*z) - percent).abs())
-                .unwrap_or(100);
+            let z =
+                browser::settings::ZOOMS.iter().copied().min_by_key(|z| (i64::from(*z) - percent).abs()).unwrap_or(100);
             if let Some(tab) = b.tabs.current_mut() {
                 tab.zoom = z;
                 if let Some(v) = tab.view {

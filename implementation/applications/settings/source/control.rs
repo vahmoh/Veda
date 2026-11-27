@@ -36,11 +36,11 @@ const PAGES: [&str; 9] =
     ["personalization", "screensaver", "lock", "agent", "network", "bluetooth", "display", "system", "about"];
 
 /// The screensavers the agent may choose, by name, and shuffle.
-const SAVERS: [&str; screensaver_core::KINDS.len() + 1] = {
-    let mut names = [SHUFFLE; screensaver_core::KINDS.len() + 1];
+const SAVERS: [&str; screensavers::KINDS.len() + 1] = {
+    let mut names = [SHUFFLE; screensavers::KINDS.len() + 1];
     let mut i = 0;
-    while i < screensaver_core::KINDS.len() {
-        names[i] = screensaver_core::KINDS[i].id;
+    while i < screensavers::KINDS.len() {
+        names[i] = screensavers::KINDS[i].id;
         i += 1;
     }
     names
@@ -224,7 +224,7 @@ fn saver_call<T>(
 
 /// A choice of screensaver as the agent hears of it.
 fn saver_value(c: &SaverChoice) -> Value {
-    let name = screensaver_core::kind(&c.saver).map_or(c.saver.as_str(), |k| k.name);
+    let name = screensavers::kind(&c.saver).map_or(c.saver.as_str(), |k| k.name);
     json!({ "screensaver": name, "starts_after_minutes": c.after_s / 60, "never_starts": c.after_s == 0, "shows_time": c.clock })
 }
 

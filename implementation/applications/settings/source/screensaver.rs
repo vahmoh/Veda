@@ -8,7 +8,7 @@
 //! choice where no other program can change it.
 //!
 //! The screensavers are drawn here as they are on the screen, small
-//! (`screensaver_core`): the one chosen moves in the page's preview, and
+//! (`screensavers`): the one chosen moves in the page's preview, and
 //! each in the gallery stops at a moment that shows it well, but for the
 //! one under the pointer, which moves. Only the tiles scrolled into view
 //! are drawn, and only while the page is shown does anything move. The
@@ -17,7 +17,7 @@
 
 use gfx::{Bitmap, Canvas};
 use proto::screensaver::{AFTER_CHOICES_S, LinkError, SHUFFLE, SaverChoice, SaverLink, SaverReply};
-use screensaver_core::{KINDS, Saver};
+use screensavers::{KINDS, Saver};
 use ui::{Align, ButtonKind, Color, Cursor, Font, Icon, Rect, Ui};
 
 /// The times the screensaver may start after, as the page names them, in
@@ -50,7 +50,7 @@ struct Moving {
 
 impl Moving {
     fn new(id: &'static str, w: i32, h: i32) -> Option<Moving> {
-        let saver = screensaver_core::make(id, w, h, 7)?;
+        let saver = screensavers::make(id, w, h, 7)?;
         Some(Moving { id, saver, picture: Bitmap::new(w, h) })
     }
 
@@ -249,7 +249,7 @@ impl ScreensaverPage {
             let n = (seconds * 1e9 / SHUFFLE_EACH_NS as f64) as usize;
             KINDS[n % KINDS.len()].id
         } else {
-            screensaver_core::kind(&chosen.saver).map_or(KINDS[0].id, |k| k.id)
+            screensavers::kind(&chosen.saver).map_or(KINDS[0].id, |k| k.id)
         };
         if !self.preview.as_ref().is_some_and(|m| m.fits(id, screen.w, screen.h)) {
             self.preview = Moving::new(id, screen.w, screen.h);
@@ -277,7 +277,7 @@ impl ScreensaverPage {
         let (name, about) = if chosen.saver == SHUFFLE {
             ("Shuffle", "A different one each time")
         } else {
-            screensaver_core::kind(&chosen.saver).map_or(("Unknown", ""), |k| (k.name, k.about))
+            screensavers::kind(&chosen.saver).map_or(("Unknown", ""), |k| (k.name, k.about))
         };
         ui.label(Rect::new(tx, card.y + 42, tw, 30), name, Font::Bold, t.heading_size + 2.0, t.text, Align::Left);
         let used = ui.paragraph(Rect::new(tx, card.y + 76, tw, 40), about, t.font_size - 1.0, t.text_dim);
@@ -471,8 +471,8 @@ impl ScreensaverPage {
 fn small_clock(ui: &mut Ui, screen: Rect) {
     let now = runtime::time::DateTime::now();
     let minute = runtime::time::unix_time_ns() / 60_000_000_000;
-    let (x, y) = screensaver_core::clock::place(screen.w, screen.h, minute);
-    let size = screensaver_core::clock::size(screen.h).max(14.0);
+    let (x, y) = screensavers::clock::place(screen.w, screen.h, minute);
+    let size = screensavers::clock::size(screen.h).max(14.0);
     let time = format!("{:02}:{:02}", now.hour, now.minute);
     let line = (size * 1.3) as i32;
     let r = Rect::new(screen.x + x as i32 - screen.w / 2, screen.y + y as i32 - line / 2, screen.w, line);

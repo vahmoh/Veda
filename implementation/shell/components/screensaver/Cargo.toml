@@ -8,6 +8,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+# The screensavers and what the screensaver decides, tested on the host:
+# what each draws as time passes, which one shows, the times it may start
+# after, and the record of the choice.
+[lib]
+path = "source/lib.rs"
+
 [[bin]]
 name = "screensaver"
 path = "source/main.rs"
@@ -15,14 +21,21 @@ test = false
 bench = false
 
 [dependencies]
-runtime = { workspace = true }
 abi = { workspace = true }
 ipc = { workspace = true }
 proto = { workspace = true }
 gfx = { workspace = true }
 ui = { workspace = true }
-screensaver-core = { path = "core" }
+libm = { workspace = true }
+splash = { workspace = true }
 shell-common = { path = "../../libraries" }
+
+# `runtime` on Veda's targets alone: its `runtime` feature (the program's
+# entry point, allocator and panic handler) would clash with std's in the
+# library's tests on the host ("Library crates" in
+# documentation/CODING.md).
+[target.'cfg(any(target_os = "veda", target_env = "musl"))'.dependencies]
+runtime = { workspace = true }
 
 [lints]
 workspace = true

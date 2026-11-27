@@ -10,12 +10,12 @@
 //! not one a frame.
 
 use gfx::{Color, Path, Rect, StrokeStyle};
-use paint_core::Document;
-use paint_core::render::Renderer;
-use paint_core::settings::{FontChoice, Settings, Tool};
-use paint_core::shapes::{self, Paint, Shape};
-use paint_core::text::TextBox;
-use paint_core::view::View;
+use paint::Document;
+use paint::render::Renderer;
+use paint::settings::{FontChoice, Settings, Tool};
+use paint::shapes::{self, Paint, Shape};
+use paint::text::TextBox;
+use paint::view::View;
 use proto::display::Cursor;
 use ui::Ui;
 

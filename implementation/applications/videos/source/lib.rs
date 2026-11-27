@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! `videos-core` — what the Videos app decides, apart from what it draws
-//! and whom it talks to, so that it can be tested on the host.
+//! What the Videos app decides, apart from what it draws and whom it talks
+//! to (the program, `main.rs`), so that it can be tested on the host.
 //!
 //! * [`playback`]: what the player does with what the engine, the audio
 //!   thread and the pictures say, and with what the user asks.

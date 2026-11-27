@@ -7,11 +7,11 @@
 //! generation, each saying when it is heard), copies it into an output
 //! stream of the audio service, and notes where each piece came from. How
 //! much of the stream has been played then says which moment of the video
-//! is heard: the clock the pictures are shown by (`videos_core::clock`),
+//! is heard: the clock the pictures are shown by (`videos::clock`),
 //! published for the window's thread with how much sound of the position
 //! is queued.
 //!
-//! The stream outlives the audio service (`videos_core::output`): while the
+//! The stream outlives the audio service (`videos::output`): while the
 //! service is away, sound is taken from the ring as fast as it would have
 //! played and dropped (so that the decoder goes on), the window times the
 //! pictures by itself, and the sound comes back with the service.
@@ -31,9 +31,9 @@ use proto::media::{PcmRing, Record, pcm};
 use runtime::object::Event;
 use runtime::println;
 use runtime::sync::Mutex;
-use videos_core::clock::{AudioMap, ClockModel};
-use videos_core::output::{Kept, Output};
-use videos_core::playback::{SoundState, is_newer};
+use videos::clock::{AudioMap, ClockModel};
+use videos::output::{Kept, Output};
+use videos::playback::{SoundState, is_newer};
 
 /// The output stream's buffer (ms): enough to ride out a busy moment, short
 /// enough that pausing and seeking feel immediate.

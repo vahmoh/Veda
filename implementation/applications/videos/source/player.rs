@@ -5,13 +5,13 @@
 //! its sound, and the controls over it.
 //!
 //! What playback does (opening, seeking, playing, pausing, starting with the
-//! sound, the end) is `videos_core::playback`'s; the player feeds it what
+//! sound, the end) is `videos::playback`'s; the player feeds it what
 //! the engine, the audio thread and the pool say, carries out what it asks,
 //! and draws.
 //!
 //! Every frame it works out when the frame will be seen
-//! (`videos_core::pacing`) and what the clock will say then, takes the
-//! newest picture due by then from the pool (`videos_core::select`), and
+//! (`videos::pacing`) and what the clock will say then, takes the
+//! newest picture due by then from the pool (`videos::select`), and
 //! copies it to the window. It presents only when the picture or the
 //! controls changed, and wakes when the next picture is due: a 24 fps video
 //! is presented 24 times a second on a screen that refreshes 75 times.
@@ -26,11 +26,11 @@ use proto::input::keys;
 use proto::media::{FramePool, MediaInfo, SeekMode, pool as pool_layout};
 use runtime::println;
 use ui::{ButtonKind, Cursor, Font, Icon, Ui, WindowState, media};
-use videos_core::layout;
-use videos_core::pacing::{Pacer, Timing};
-use videos_core::playback::{Ask, Effect, EngineState, Phase, Pictures, Playback, SoundAsk};
-use videos_core::select::{self, Picture};
-use videos_core::text;
+use videos::layout;
+use videos::pacing::{Pacer, Timing};
+use videos::playback::{Ask, Effect, EngineState, Phase, Pictures, Playback, SoundAsk};
+use videos::select::{self, Picture};
+use videos::text;
 
 use crate::widgets;
 use crate::{audio, engine, thumbs};

@@ -16,13 +16,13 @@ use std::sync::Arc;
 
 use gfx::Rect;
 use glam::Vec3;
-use interceptor_game::audio::{Cue, Emitter};
-use interceptor_game::camera::View;
-use interceptor_game::career::{MISSIONS, Outcome, SUSPECTS, Save, Units};
-use interceptor_game::env::{TimeOfDay, Weather};
-use interceptor_game::session::{Mode, Phase, Quick, Session};
-use interceptor_game::sound::Sound;
-use interceptor_game::world::World;
+use interceptor::audio::{Cue, Emitter};
+use interceptor::camera::View;
+use interceptor::career::{MISSIONS, Outcome, SUSPECTS, Save, Units};
+use interceptor::env::{TimeOfDay, Weather};
+use interceptor::session::{Mode, Phase, Quick, Session};
+use interceptor::sound::Sound;
+use interceptor::world::World;
 use proto::input::keys;
 
 use crate::speakers::{Speakers, Tune};
@@ -582,7 +582,7 @@ impl App {
             println!(
                 "result: {} in {}, {} hits, {} stars",
                 outcome.ending.title().to_lowercase(),
-                interceptor_game::career::clock(outcome.time),
+                interceptor::career::clock(outcome.time),
                 outcome.hits,
                 outcome.stars
             );

@@ -13,7 +13,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use abi::RawHandle;
-use lock_core::password::{Record, SALT_LEN};
+use lock::password::{Record, SALT_LEN};
 use runtime::object::Event;
 use runtime::sync::{Condvar, Mutex};
 use zeroize::Zeroizing;

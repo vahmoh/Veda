@@ -861,7 +861,7 @@ mod tests {
 
     #[test]
     fn text_is_typed_into_the_picture() {
-        const INTER: &[u8] = include_bytes!("../../../../ports/fonts/Inter-Regular.otf");
+        const INTER: &[u8] = include_bytes!("../../../ports/fonts/Inter-Regular.otf");
         let mut ctx = Text::new();
         ctx.add_font(INTER);
         let mut d = doc();

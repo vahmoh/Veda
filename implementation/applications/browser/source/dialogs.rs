@@ -8,9 +8,9 @@
 //! A page's dialog waits for its answer: the engine hears it as the dialog
 //! closes.
 
-use browser_core::search::ENGINES;
-use browser_core::settings::{Home, Settings, ZOOMS};
-use browser_core::url;
+use browser::search::ENGINES;
+use browser::settings::{Home, Settings, ZOOMS};
+use browser::url;
 use gfx::{Align, Rect};
 use proto::input::keys as code;
 use ui::{ButtonKind, FileDialog, FileDialogResult, Font, Icon, Ui};
@@ -372,7 +372,7 @@ fn history(b: &mut Browser, ui: &mut Ui, mut query: String) -> Option<Modal> {
         .iter()
         .filter(|e| q.is_empty() || e.url.to_lowercase().contains(&q) || e.title.to_lowercase().contains(&q))
         .take(500)
-        .map(|e| (e.url.clone(), e.title.clone(), browser_core::history::ago(e.last, now)))
+        .map(|e| (e.url.clone(), e.title.clone(), browser::history::ago(e.last, now)))
         .collect();
     let picked =
         page_list(ui, "History", &mut query, &rows, "No pages visited yet (right-click a page here to forget it).");
@@ -505,7 +505,7 @@ fn settings(b: &mut Browser, ui: &mut Ui, mut form: Box<SettingsForm>) -> Option
             let s = &mut b.store.settings;
             s.search = ENGINES[form.engine.min(ENGINES.len() - 1)].id.to_string();
             s.home = if form.home_page && !form.home.trim().is_empty() {
-                Home::Page(browser_core::address::resolve(&form.home, s.engine()).unwrap_or_else(|| form.home.clone()))
+                Home::Page(browser::address::resolve(&form.home, s.engine()).unwrap_or_else(|| form.home.clone()))
             } else {
                 Home::NewTab
             };

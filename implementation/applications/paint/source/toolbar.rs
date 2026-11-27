@@ -5,9 +5,9 @@
 //! it, the options of the tool in hand.
 
 use gfx::{Align, Color, Rect};
-use paint_core::fill::Reach;
-use paint_core::settings::{CUSTOM, FontChoice, Settings, Tool, palette};
-use paint_core::shapes::{Kind, Paint, Shape};
+use paint::fill::Reach;
+use paint::settings::{CUSTOM, FontChoice, Settings, Tool, palette};
+use paint::shapes::{Kind, Paint, Shape};
 use proto::display::Cursor;
 use ui::{Font, Icon, Ui};
 
@@ -230,7 +230,7 @@ pub fn toolbar(ui: &mut Ui, r: Rect, s: &mut Settings, can_undo: bool, can_redo:
             if resp.hovered {
                 ui.canvas.stroke_rounded_rect(cell.inflate(1), 5.0, 1.5, t.text);
                 ui.set_cursor(Cursor::Hand);
-                ui.tooltip(id, cell, &paint_core::color::hex(c));
+                ui.tooltip(id, cell, &paint::color::hex(c));
             }
             if resp.clicked {
                 s.primary = c;

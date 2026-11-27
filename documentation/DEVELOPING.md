@@ -254,8 +254,8 @@ GL_TEST_HOST=gles GL_TEST_BACKEND=virgl cargo test -p gl   # ... on OpenGL ES
 GL_TEST_RENDERNODE=/dev/dri/renderD129 GL_TEST_BACKEND=virgl cargo test -p gl   # ... on another GPU
 GL_TEST_BACKEND=gallium cargo test -p gl                    # through Veda's renderer on softpipe
 VR_DEPTH_LOW=1 GL_TEST_BACKEND=gallium cargo test -p gl     # ... with depth kept as on iris
-GL_TEST_BACKEND=gallium GL_GALLIUM_DEVICE=iris cargo test -p gl -p interceptor-game   # ... on an Intel GPU
-GL_GALLIUM_DEVICE=iris cargo test -p interceptor-game        # Interceptor's game: world, drivers, sounds, pictures
+GL_TEST_BACKEND=gallium GL_GALLIUM_DEVICE=iris cargo test -p gl -p interceptor   # ... on an Intel GPU
+GL_GALLIUM_DEVICE=iris cargo test -p interceptor             # Interceptor's game: world, drivers, sounds, pictures
 GL_TEST_BACKEND=gallium GL_GALLIUM_DEVICE=iris cargo test -p gl --release bench_page_frames -- --ignored --nocapture   # a page's frames, read back or drawn in place
 ```
 
@@ -266,7 +266,7 @@ without access to it they are skipped.
 
 Interceptor's game tests save pictures and sounds to the directory
 `INTERCEPTOR_SHOTS` or another variable of
-`implementation/applications/interceptor/game/source/tests/` names.
+`implementation/applications/interceptor/source/tests/` names.
 
 ## Reading the logs
 
@@ -401,6 +401,11 @@ libraries ([Rust on Veda](RUST.md)).
    name = "<name>"
    path = "source/main.rs"
    ```
+
+   What it decides apart from its window, tested on the host, is its
+   library, `source/lib.rs` beside `source/main.rs` rather than a crate of
+   its own, with `runtime` on Veda's targets alone
+   ([Library crates](CODING.md#library-crates)).
 
 3. Write `source/main.rs`:
 
@@ -560,7 +565,7 @@ install into a virtual environment (`python3 -m venv`) with its pip.
 ### Videos and its decoder
 
 Videos (`implementation/applications/videos`) is a `ui` application;
-`videos/core`, tested on the host, has its playback, clock, pacing,
+its library, tested on the host, has its playback, clock, pacing,
 choice of pictures, skipping, layout and memory, and the audio output that
 outlives the audio service, which Music shares. It speaks `proto::media`
 with its decoder (a heartbeat, a frame pool, a sound ring).

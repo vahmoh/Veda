@@ -17,7 +17,7 @@ use proto::input::keys;
 use proto::media::MediaInfo;
 use proto::vfs;
 use ui::{ButtonKind, Cursor, FileDialog, Font, Icon, Ui};
-use videos_core::text;
+use videos::text;
 
 use crate::player::ACCENT;
 use crate::thumbs;

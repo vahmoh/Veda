@@ -21,7 +21,7 @@ dependencies to its errors, tests and licence headers.
   only inside a C library's world, where Rust would need bindings far
   larger than the code: the driver VM renderer's decoder, compiled in
   Mesa's build, and the browser's bridge to WebKit
-  (`implementation/applications/browser/engine`), whose platform
+  (`implementation/applications/browser/source/engine`), whose platform
   subclasses GObject's types and answers its signals. Each is glue, kept
   small; what it serves is Rust.
 * **Proven libraries first.** Where a mature, widely used Rust
@@ -60,8 +60,8 @@ dependencies to its errors, tests and licence headers.
   script `build.rs` beside `Cargo.toml`, where Cargo would look for one:
   `build` in `[package]` names it. The programs on `runtime` alone share
   the `build` crate's (`implementation/libraries/build/source/program.rs`);
-  the kernel's is `source/link.rs`, the browser's `engine/build.rs`, beside
-  the C it compiles.
+  the kernel's is `source/link.rs`, the browser's `source/engine/build.rs`,
+  beside the C it compiles.
 
 ## Architectures
 
@@ -154,19 +154,26 @@ the loader's are hard-float, and programs follow the AAPCS64:
   `#[cfg(target_os = "veda")]`, with `extern crate std;`
   (`apps_common::store`). Tests use `#[cfg(test)] extern crate std;`,
   never `cfg_attr(not(test), no_std)`.
-* **A service's library.** What a system service decides without its
-  objects (`init`'s manifests, the compositor's window manager, the VFS's
-  file systems) is its package's library, `source/lib.rs` beside the
-  program's `source/main.rs`, unit-tested on the host
-  (`cargo test -p <service>`). The package depends on `runtime` for Veda's
-  targets alone, the user target and Veda's own
+* **A program's library.** What a system service or an application
+  decides without its objects or its window (`init`'s manifests, the
+  compositor's window manager, the VFS's file systems, the Calculator's
+  arithmetic, Interceptor's game) is its package's library, `source/lib.rs`
+  beside the program's `source/main.rs`, unit-tested on the host
+  (`cargo test -p <program>`), not a crate of its own in another directory:
+  a program's package is its `Cargo.toml` and `source/` (and an
+  application's manifest, `<name>.app`). The package depends on `runtime`
+  for Veda's targets alone, the user target and Veda's own
   (`[target.'cfg(any(target_os = "veda", target_env = "musl"))'.dependencies]`):
   on the host, `runtime`'s `runtime` feature (the program's entry point,
   allocator and panic handler) would clash with `std`'s in the library's
   tests. What else only the program needs on Veda goes there too, such as
   the compositor's `gl` with its `veda` feature. The program builds for its
   target alone: `cargo automation clippy` checks the library on the host,
-  and the program for its target.
+  and the program for its target. The library has the package's name, as
+  the program uses it (`calculator::Calculator`): a protocol of the same
+  name is imported under another (`proto::lock::lock as protocol`), and
+  another program depending on the library may rename it (Settings'
+  `screensavers`).
 * **Floating point.** `sqrt`, `sin`, `floor`, `powf` and the like are
   **not** in `core` on stable: use `libm` (`libm::sinf(x)`) or num-traits'
   `Float`, whose methods are libm's (`use num_traits::Float;` gives

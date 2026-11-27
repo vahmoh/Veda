@@ -8,6 +8,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+# What Paint does to pictures, tested on the host: strokes, fills, shapes,
+# text, selections, transforms and effects, tiled undo, the view and its
+# rendering, files and what it remembers.
+[lib]
+path = "source/lib.rs"
+
 [[bin]]
 name = "paint"
 path = "source/main.rs"
@@ -15,16 +21,22 @@ test = false
 bench = false
 
 [dependencies]
-runtime = { workspace = true }
 abi = { workspace = true }
 proto = { workspace = true }
 gfx = { workspace = true }
+raster = { workspace = true }
 image = { workspace = true, features = ["encode"] }
 files = { workspace = true }
 ui = { workspace = true }
 libm = { workspace = true }
 apps-common = { path = "../common" }
-paint-core = { path = "core" }
+
+# `runtime` on Veda's targets alone: its `runtime` feature (the program's
+# entry point, allocator and panic handler) would clash with std's in the
+# library's tests on the host ("Library crates" in
+# documentation/CODING.md).
+[target.'cfg(any(target_os = "veda", target_env = "musl"))'.dependencies]
+runtime = { workspace = true }
 
 [lints]
 workspace = true

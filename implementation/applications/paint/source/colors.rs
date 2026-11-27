@@ -9,8 +9,8 @@
 //! pixels), and the hues' bar once.
 
 use gfx::{Align, Bitmap, Color, Rect};
-use paint_core::color::{self, Hsv};
-use paint_core::settings::Settings;
+use paint::color::{self, Hsv};
+use paint::settings::Settings;
 use proto::display::Cursor;
 use proto::input::keys;
 use ui::{Font, Ui};

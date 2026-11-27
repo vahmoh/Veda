@@ -8,7 +8,7 @@
 //! bar, the link under the pointer, a passing note, and the page's menus (a
 //! `<select>`'s options, its context menu).
 
-use browser_core::url;
+use browser::url;
 use gfx::{Align, Color, Rect};
 use proto::input::keys as code;
 use ui::{ButtonKind, Font, Icon, MenuItem, Ui};

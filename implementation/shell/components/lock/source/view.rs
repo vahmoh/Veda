@@ -3,7 +3,8 @@
 
 //! The lock screen's window: what it draws, and what keys and clicks do
 //! there. Its states, what moves it from one to the next and where
-//! everything goes are `lock_core`'s (`screen`, `layout`); this draws them.
+//! everything goes are its library's (`screen`, `layout`); this draws
+//! them.
 //!
 //! * **Resting**: the wallpaper under a veil, the time large in its upper
 //!   part and the date under it, and at the bottom how to unlock.
@@ -29,8 +30,8 @@
 use core::f32::consts::FRAC_PI_2;
 
 use gfx::{Align, Color, Rect};
-use lock_core::layout::Layout;
-use lock_core::screen::{Due, Phase, Screen, Submit, Tone};
+use lock::layout::Layout;
+use lock::screen::{Due, Phase, Screen, Submit, Tone};
 use proto::display::{Cursor, WindowKind, WindowSpec, modifiers};
 use proto::input::keys;
 use proto::lock::MAX_PASSWORD;
@@ -241,8 +242,8 @@ impl Face {
             Some((old, since)) => {
                 old.draw(&mut ui.canvas, card);
                 let t = now.saturating_sub(since) as f32 / CROSS_FADE_NS as f32;
-                backdrop.draw_over(&mut ui.canvas, card, lock_core::screen::ease_in_out(t));
-                ui.repaint_at(now + lock_core::screen::FRAME_NS);
+                backdrop.draw_over(&mut ui.canvas, card, lock::screen::ease_in_out(t));
+                ui.repaint_at(now + lock::screen::FRAME_NS);
             }
             None => backdrop.draw(&mut ui.canvas, card),
         }

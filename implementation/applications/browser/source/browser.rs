@@ -14,13 +14,13 @@
 use std::collections::BTreeMap;
 
 use abi::RawHandle;
-use browser_core::address;
-use browser_core::downloads;
-use browser_core::keys;
-use browser_core::session::{SavedTab, Session};
-use browser_core::settings::{self, Home};
-use browser_core::tabs::Tabs;
-use browser_core::url;
+use browser::address;
+use browser::downloads;
+use browser::keys;
+use browser::session::{SavedTab, Session};
+use browser::settings::{self, Home};
+use browser::tabs::Tabs;
+use browser::url;
 use gfx::Rect;
 use proto::display::{WindowEvent, WindowState};
 use proto::input::keys as code;

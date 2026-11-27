@@ -16,15 +16,15 @@
 //! changes is refused: the agent saves them or discards them first.
 
 use gfx::{Color, Rect};
-use paint_core::Document;
-use paint_core::codec::{self, format_of};
-use paint_core::color;
-use paint_core::effects::Effect;
-use paint_core::fill::Reach;
-use paint_core::settings::{FontChoice, Tool};
-use paint_core::shapes::{Kind, Paint, Shape};
-use paint_core::text::TextBox;
-use paint_core::transform::{Anchor, Resample};
+use paint::Document;
+use paint::codec::{self, format_of};
+use paint::color;
+use paint::effects::Effect;
+use paint::fill::Reach;
+use paint::settings::{FontChoice, Tool};
+use paint::shapes::{Kind, Paint, Shape};
+use paint::text::TextBox;
+use paint::transform::{Anchor, Resample};
 use ui::agent::{
     self, Action, AppAgentInfo, Risk, Value, arg_bool, arg_f64, arg_list, arg_opt_int, arg_opt_str, arg_path, arg_str,
     json, show_path,
@@ -361,7 +361,7 @@ pub fn invoke(app: &mut PaintApp, action: &str, args: &Value) -> Result<Value, S
             no_unsaved(app)?;
             let w = arg_opt_int(args, "width")?.unwrap_or(NEW_SIZE.0 as i64);
             let h = arg_opt_int(args, "height")?.unwrap_or(NEW_SIZE.1 as i64);
-            let max = paint_core::transform::MAX_SIDE as i64;
+            let max = paint::transform::MAX_SIDE as i64;
             if !(1..=max).contains(&w) || !(1..=max).contains(&h) {
                 return Err(format!("a picture is 1 to {max} pixels a side"));
             }
@@ -408,7 +408,7 @@ pub fn invoke(app: &mut PaintApp, action: &str, args: &Value) -> Result<Value, S
             let color = color_arg(args, "color", app.settings.primary)?;
             let mut style = app.settings.stroke(tool, color).ok_or("that tool does not draw lines")?;
             if let Some(size) = opt_f32(args, "size")? {
-                style.size = size.clamp(1.0, paint_core::brush::MAX_SIZE);
+                style.size = size.clamp(1.0, paint::brush::MAX_SIZE);
             }
             app.doc.stroke_path(style, &points);
             Ok(json!({ "drew": "line", "points": points.len() }))
@@ -528,7 +528,7 @@ pub fn invoke(app: &mut PaintApp, action: &str, args: &Value) -> Result<Value, S
                 (_, None, Some(h)) => (libm::round(w0 * h as f64 / h0), h as f64),
                 _ => return Err("give a width, a height or a percentage".into()),
             };
-            let max = paint_core::transform::MAX_SIDE as f64;
+            let max = paint::transform::MAX_SIDE as f64;
             if !(1.0..=max).contains(&w) || !(1.0..=max).contains(&h) {
                 return Err(format!("a picture is 1 to {max} pixels a side"));
             }
@@ -540,7 +540,7 @@ pub fn invoke(app: &mut PaintApp, action: &str, args: &Value) -> Result<Value, S
         "canvas_size" => {
             let w = arg_opt_int(args, "width")?.ok_or("missing number argument 'width'")?;
             let h = arg_opt_int(args, "height")?.ok_or("missing number argument 'height'")?;
-            let max = paint_core::transform::MAX_SIDE as i64;
+            let max = paint::transform::MAX_SIDE as i64;
             if !(1..=max).contains(&w) || !(1..=max).contains(&h) {
                 return Err(format!("a canvas is 1 to {max} pixels a side"));
             }

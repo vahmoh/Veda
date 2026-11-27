@@ -900,8 +900,8 @@ they share.
 |-----------|------------|
 | `components/welcome` (`splash`) | the startup splash's picture (a dark gradient and the Veda ring), which the compositor draws as the system starts, by the processor and the GPU alike |
 | `components/desktop` (`shell`) | the desktop shell: the system service `shell` |
-| `components/lock` (`lock`), `components/lock/core` (`lock-core`) | the lock screen: the system service `lock`, and what it decides, tested on the host |
-| `components/screensaver` (`screensaver`), `components/screensaver/core` (`screensaver-core`) | the screensaver: the system service `screensaver`, and the screensavers and what is decided of them, tested on the host |
+| `components/lock` (`lock`) | the lock screen: the system service `lock`, and what it decides, its library, tested on the host |
+| `components/screensaver` (`screensaver`) | the screensaver: the system service `screensaver`, and the screensavers and what is decided of them, its library, tested on the host |
 | `libraries` (`shell-common`) | what the desktop and the lock screen share: the wallpaper and its blurred copy, OS1's ring and coil, and what the volume keys do and show |
 
 ### The desktop shell
@@ -966,7 +966,7 @@ its window whenever it is locked.
   from memory once checked. The field takes the keyboard alone: nothing is
   copied from it or pasted into it (`ui`'s `secret_input`).
 - **Wrong passwords** cost nothing for the first four; each one after that
-  makes the next wait, 30 s, then 1, 5 and 15 minutes (`lock_core::throttle`).
+  makes the next wait, 30 s, then 1, 5 and 15 minutes (`lock::throttle`).
   The count is kept on disk, so that restarting the service (or the
   computer) gains nothing; Settings' wrong passwords count too.
 - **At start**, with a password set, the lock screen asks for it; with
@@ -977,7 +977,7 @@ its window whenever it is locked.
   input before it locks: never, or 1, 5, 15 or 30 minutes
   (`lock::set_idle_timeout`; Settings alone reads and chooses it, and only
   those times are taken), kept in the private directory. Until a time is
-  chosen it follows the password (`lock_core::idle`): 5 minutes while one
+  chosen it follows the password (`lock::idle`): 5 minutes while one
   is set, never while none is. A password says the computer is to be kept
   from others, which an unattended unlocked screen defeats, and the major
   desktops lock an idle one by default; without one, the lock screen keeps
@@ -999,7 +999,7 @@ its window whenever it is locked.
   password field and a line for what the user should know (a wrong
   password, the wait, Caps Lock). Unlocking, the ring swells and fades and
   the screen fades out over the desktop. Its states, timings and layout
-  are `lock-core`'s, tested on the host on screens from 640x480 to 4K.
+  are its library's, tested on the host on screens from 640x480 to 4K.
 
 ### The screensaver
 
@@ -1025,7 +1025,7 @@ when.
   (`FrameDone`'s time), and presents it whole, uncompared; it draws on
   while the window system fades it out, then closes the window. With the
   time chosen, it shows the time large and the date under it, in a place
-  that changes each minute (`screensaver_core::clock`), fading between
+  that changes each minute (`screensaver::clock`), fading between
   minutes.
 - **A preview** (`screensaver::preview`, Settings' too) has the window
   system start the screensaver at once (`display::start_saver`), showing
@@ -1037,7 +1037,7 @@ when.
   the screensaver (`display::stop_saver`) rather than leave the screen
   holding input for nothing.
 
-**The screensavers** (`screensaver-core`) grow out of the system's own
+**The screensavers** (`screensaver`'s library) grow out of the system's own
 pictures: the light of its wallpapers set moving, and its figure. Ribbons
 (the desktop's ribbons of light, three twisting bands of silk under stars
 and auroral rays), Halo (OS1's coil turning into the ring and back on the
@@ -1281,17 +1281,18 @@ C shim is the only code that calls FFmpeg.
   (`videos: playback:`).
 - **Seeking** starts a new *generation* of the pool and the ring, so that
   what the decoder made for an older one is passed over.
-- **Playback** is a state machine in `videos-core`, tested on the host.
+- **Playback** is a state machine in Videos' library, tested on the host.
   `verification/fakedec` stands in for `media-decoder`, crashing, hanging or
   falling behind when asked; `systest` checks the real decoder (`checkasm`,
   and a sample video against its encoder's MD5s).
 
 ## Applications
 
-Applications keep their logic in `no_std` libraries tested on the host
-(`paint-core`, `calculator-core`, `videos-core`, `interceptor-game`...);
-the program around each has the window, the files and the agent's actions,
-which run the same code as the keyboard and mouse.
+Applications keep their logic in `no_std` libraries tested on the host,
+their packages' (`source/lib.rs`, beside the program's `source/main.rs`:
+`paint`, `calculator`, `videos`, `interceptor`...); the program around
+each has the window, the files and the agent's actions, which run the
+same code as the keyboard and mouse.
 
 - **The Calculator** works in fractions of 128-bit integers
   (`num-rational`), fractions times π, or 64-bit floats where nothing exact
@@ -1304,8 +1305,8 @@ which run the same code as the keyboard and mouse.
   ported to Veda with the libraries it stands on and linked into one
   program, which is also WebKit's web and network processes; the window,
   the tabs and what the browser decides (addresses, search, history,
-  bookmarks, the session) are Rust, the latter host-tested in
-  `browser-core`. Pages are composited on the GPU through `egl` when
+  bookmarks, the session) are Rust, the latter host-tested in the
+  browser's library. Pages are composited on the GPU through `egl` when
   there is one, and painted on the CPU otherwise
   ([The web browser](BROWSER.md)).
 - **Interceptor** (`implementation/applications/interceptor`), police

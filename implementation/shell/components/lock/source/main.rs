@@ -18,7 +18,7 @@
 //!   shows whether a password is set or not; with none, Enter unlocks.
 //! * **The password** is checked on a thread of its own ([`hasher`])
 //!   against its record in the service's private directory ([`store`]).
-//!   Wrong ones count, and make the next wait (`lock_core::throttle`): the
+//!   Wrong ones count, and make the next wait (`lock::throttle`): the
 //!   count is kept there too, so that restarting the service gains
 //!   nothing.
 //! * **Settings** sets, changes and removes the password through the
@@ -28,7 +28,7 @@
 //!   service tells it how long (`display::set_idle_timeout`) whenever it
 //!   (re)connects, and whenever that changes: Settings alone reads and
 //!   chooses the time, which is kept in the private directory; until one
-//!   is chosen, it follows the password (`lock_core::idle`).
+//!   is chosen, it follows the password (`lock::idle`).
 //! * **Failing safe.** Should this service crash, the window system stays
 //!   locked, drawing its own backdrop, until `init` starts it again;
 //!   should the window system restart, it starts locked, and this service
@@ -49,13 +49,13 @@ mod view;
 
 use abi::{WaitItem, signals};
 use ipc::{Decode, Encode};
-use lock_core::password::{SALT_LEN, acceptable};
-use lock_core::screen::{Phase, Screen};
-use lock_core::throttle::Throttle;
+use lock::password::{SALT_LEN, acceptable};
+use lock::screen::{Phase, Screen};
+use lock::throttle::Throttle;
 use proto::audio::audio;
 use proto::display::{LOCK_NOTICE, LockNotice};
 use proto::init::ClientIdentity;
-use proto::lock::{LockError, LockStatus, lock};
+use proto::lock::{LockError, LockStatus, lock as protocol};
 use runtime::object::{Channel, Message};
 use runtime::println;
 use shell_common::volume;
@@ -85,7 +85,7 @@ const REPLACED_NS: u64 = 1_000_000_000;
 const MAX_CLIENTS: usize = 8;
 const MAX_CLIENTS_EACH: usize = 2;
 /// `lock::set_password`'s method number: answered once the hasher is done,
-/// rather than as `lock::dispatch` would, at once.
+/// rather than as `protocol::dispatch` would, at once.
 const SET_PASSWORD: u32 = 2;
 
 /// A connection to the service.
@@ -196,7 +196,7 @@ impl Lock {
     /// How long the screen waits without input before it locks (s; 0:
     /// never).
     fn idle_timeout(&self) -> u32 {
-        lock_core::idle::timeout(self.idle, !matches!(self.password, Found::None))
+        lock::idle::timeout(self.idle, !matches!(self.password, Found::None))
     }
 
     /// Tells the window system how long the screen waits without input
@@ -403,7 +403,7 @@ impl Lock {
 
     /// The password the lock screen sent was `right`, or not; `renewed` is
     /// its record made anew (the one kept was outdated).
-    fn checked(&mut self, right: bool, renewed: Option<lock_core::password::Record>, now: u64) {
+    fn checked(&mut self, right: bool, renewed: Option<lock::password::Record>, now: u64) {
         if right {
             self.throttle.succeeded();
             let _ = self.store.set_throttle(&self.throttle);
@@ -491,7 +491,7 @@ impl Lock {
             return self.set_password_request(client, msg);
         }
         let settings = is_settings(&client.who);
-        match lock::dispatch(&mut Call { lock: self, settings }, msg) {
+        match protocol::dispatch(&mut Call { lock: self, settings }, msg) {
             Ok(reply) => {
                 let _ = reply.send(&client.channel);
             }
@@ -548,7 +548,7 @@ impl Lock {
 
     /// The hasher is done with Settings' request `ticket`: the password is
     /// kept, and Settings answered.
-    fn password_set(&mut self, ticket: u64, result: Result<Option<lock_core::password::Record>, SetError>) {
+    fn password_set(&mut self, ticket: u64, result: Result<Option<lock::password::Record>, SetError>) {
         let Some(i) = self.setting.iter().position(|(t, ..)| *t == ticket) else { return };
         let (_, client, txid) = self.setting.remove(i);
         let answer = match result {
@@ -680,7 +680,7 @@ struct Call<'a> {
     settings: bool,
 }
 
-impl lock::Server for Call<'_> {
+impl protocol::Server for Call<'_> {
     fn status(&mut self) -> LockStatus {
         let lock = &self.lock;
         LockStatus {
@@ -709,7 +709,7 @@ impl lock::Server for Call<'_> {
         if !self.settings {
             return Err(LockError::Denied);
         }
-        lock_core::idle::acceptable(seconds)?;
+        lock::idle::acceptable(seconds)?;
         if self.lock.store.set_idle(seconds).is_err() {
             println!("cannot keep the time the screen locks after");
             return Err(LockError::Unavailable);
@@ -732,7 +732,7 @@ fn main() {
     if hasher.is_none() {
         println!("cannot start the hasher: no password can be checked");
     }
-    let listener = proto::register(lock::NAME).ok();
+    let listener = proto::register(protocol::NAME).ok();
     if listener.is_none() {
         println!("cannot register the lock service");
     }

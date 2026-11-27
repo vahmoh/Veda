@@ -5,7 +5,7 @@
 //! settings, in `~/.config/interceptor/save` (the text of
 //! [`Save::to_text`]), read at start and written whenever they change.
 
-use interceptor_game::career::Save;
+use interceptor::career::Save;
 use proto::fs::vfs;
 use runtime::object::Vmo;
 

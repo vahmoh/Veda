@@ -8,12 +8,12 @@
 //! keys.
 
 use files::format::duration as format_time;
-use music_core::order::Repeat;
+use music::order::Repeat;
 use ui::agent::names::{MIN_SCORE, query_words, score};
 use ui::agent::{
     self, Action, AppAgentInfo, Value, arg_bool, arg_f64, arg_opt_int, arg_opt_str, arg_str, json, show_path,
 };
-use videos_core::control::{self, SeekError};
+use videos::control::{self, SeekError};
 
 use crate::Player;
 use crate::engine::PlayState;

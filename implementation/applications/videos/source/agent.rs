@@ -9,9 +9,9 @@
 use files::format::duration as time;
 use ui::agent::names::{self, MIN_SCORE, query_words, score};
 use ui::agent::{self, Action, AppAgentInfo, Value, arg_bool, arg_f64, arg_opt_int, arg_opt_str, json, show_path};
-use videos_core::control::{self, SeekError};
-use videos_core::playback::Phase;
-use videos_core::text;
+use videos::control::{self, SeekError};
+use videos::playback::Phase;
+use videos::text;
 
 use crate::player::Player;
 use crate::{OpenAt, Videos};

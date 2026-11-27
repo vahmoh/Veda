@@ -4,13 +4,14 @@
 //! Interceptor: police pursuits through Veda Bay, in OpenGL ES 3.0.
 //!
 //! The game itself (the world, the cars, the missions, the pictures, the
-//! sounds) is `interceptor_game`; this program gives it a window, the
-//! keyboard and the mouse, a renderer (the GPU through Veda's renderer
-//! where there is one, the software renderer otherwise) and the speakers,
-//! and draws the menus and the dashboard over its frames. It starts full
-//! screen (Full HD on a 1080p display); on a GPU the scene is rendered at
-//! the window's full resolution, while the software renderer's adapts to
-//! what rendering costs, scaled to the window.
+//! sounds) is its library's (`lib.rs`), tested on the host; this program
+//! gives it a window, the keyboard and the mouse, a renderer (the GPU
+//! through Veda's renderer where there is one, the software renderer
+//! otherwise) and the speakers, and draws the menus and the dashboard over
+//! its frames. It starts full screen (Full HD on a 1080p display); on a
+//! GPU the scene is rendered at the window's full resolution, while the
+//! software renderer's adapts to what rendering costs, scaled to the
+//! window.
 //!
 //! In play: arrows or WASD drive, Space is the handbrake, Shift the
 //! nitrous, Q the siren, H the horn, C changes the camera, R puts the car
@@ -38,10 +39,10 @@ use std::sync::Arc;
 use ::gl::backend::Present;
 use ::gl::{Config, gl};
 use abi::{WaitItem, signals};
-use interceptor_game::career::Stats;
-use interceptor_game::render::{Quality, Renderer};
-use interceptor_game::scale::Scale;
-use interceptor_game::world::World;
+use interceptor::career::Stats;
+use interceptor::render::{Quality, Renderer};
+use interceptor::scale::Scale;
+use interceptor::world::World;
 use proto::display::{Cursor, WindowEvent, WindowSpec, WindowState};
 use ui::window::{Window, connect};
 

@@ -8,7 +8,7 @@
 
 use std::collections::VecDeque;
 
-use interceptor_game::render::{Quality, device_name};
+use interceptor::render::{Quality, device_name};
 
 /// Where a frame's time went (ms): moving the game on (with the events,
 /// the voice agent and the sounds), rendering (handing the GPU the

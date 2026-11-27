@@ -361,7 +361,6 @@ version = "0.1.0"
 dependencies = [
  "abi",
  "apps-common",
- "browser-core",
  "egl",
  "gfx",
  "ipc",
@@ -371,10 +370,6 @@ dependencies = [
  "serde_json",
  "ui",
 ]
-
-[[package]]
-name = "browser-core"
-version = "0.1.0"
 
 [[package]]
 name = "build"
@@ -415,21 +410,14 @@ name = "calculator"
 version = "0.1.0"
 dependencies = [
  "apps-common",
- "calculator-core",
  "gfx",
- "proto",
- "runtime",
- "ui",
-]
-
-[[package]]
-name = "calculator-core"
-version = "0.1.0"
-dependencies = [
  "libm",
  "num-integer",
  "num-rational",
  "num-traits",
+ "proto",
+ "runtime",
+ "ui",
 ]
 
 [[package]]
@@ -1416,30 +1404,20 @@ name = "interceptor"
 version = "0.1.0"
 dependencies = [
  "abi",
- "gfx",
- "gl",
- "glam",
- "interceptor-game",
- "libm",
- "proto",
- "runtime",
- "ui",
-]
-
-[[package]]
-name = "interceptor-game"
-version = "0.1.0"
-dependencies = [
  "audio",
  "fastnoise-lite",
+ "gfx",
  "gl",
  "glam",
  "image",
  "libm",
  "num-traits",
+ "proto",
  "rand 0.10.3",
  "rand_distr",
  "rand_pcg",
+ "runtime",
+ "ui",
 ]
 
 [[package]]
@@ -1564,25 +1542,16 @@ name = "lock"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "argon2",
  "gfx",
  "ipc",
- "lock-core",
+ "libm",
  "proto",
  "runtime",
  "shell-common",
  "splash",
  "ui",
  "zeroize",
-]
-
-[[package]]
-name = "lock-core"
-version = "0.1.0"
-dependencies = [
- "argon2",
- "gfx",
- "libm",
- "proto",
 ]
 
 [[package]]
@@ -1668,19 +1637,14 @@ dependencies = [
  "audio",
  "files",
  "gfx",
- "music-core",
  "num-traits",
  "proto",
  "rand 0.10.3",
  "rand_pcg",
  "runtime",
  "ui",
- "videos-core",
+ "videos",
 ]
-
-[[package]]
-name = "music-core"
-version = "0.1.0"
 
 [[package]]
 name = "musicgen"
@@ -1896,21 +1860,10 @@ dependencies = [
  "gfx",
  "image",
  "libm",
- "paint-core",
  "proto",
+ "raster",
  "runtime",
  "ui",
-]
-
-[[package]]
-name = "paint-core"
-version = "0.1.0"
-dependencies = [
- "files",
- "gfx",
- "image",
- "libm",
- "raster",
 ]
 
 [[package]]
@@ -2375,22 +2328,12 @@ dependencies = [
  "abi",
  "gfx",
  "ipc",
- "proto",
- "runtime",
- "screensaver-core",
- "shell-common",
- "ui",
-]
-
-[[package]]
-name = "screensaver-core"
-version = "0.1.0"
-dependencies = [
- "gfx",
  "libm",
  "proto",
+ "runtime",
  "shell-common",
  "splash",
+ "ui",
 ]
 
 [[package]]
@@ -2479,7 +2422,7 @@ dependencies = [
  "net",
  "proto",
  "runtime",
- "screensaver-core",
+ "screensaver",
  "ui",
  "zeroize",
 ]
@@ -2706,14 +2649,7 @@ dependencies = [
  "net",
  "proto",
  "runtime",
- "terminal-core",
  "ui",
-]
-
-[[package]]
-name = "terminal-core"
-version = "0.1.0"
-dependencies = [
  "vte",
 ]
 
@@ -2924,18 +2860,6 @@ dependencies = [
  "proto",
  "runtime",
  "ui",
- "videos-core",
-]
-
-[[package]]
-name = "videos-core"
-version = "0.1.0"
-dependencies = [
- "abi",
- "files",
- "ipc",
- "proto",
- "runtime",
 ]
 
 [[package]]

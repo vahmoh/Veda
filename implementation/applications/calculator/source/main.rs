@@ -5,24 +5,24 @@
 //! arithmetic, a live result as the expression is typed, a history and a memory.
 //!
 //! What it works out and decides (numbers, expressions, the keys' edits, the keypads, what it
-//! remembers) is the host-tested `calculator-core` crate; this is the window around it: the
-//! display ([`display`]), the keys ([`keypad`]), the history and memory panel, Programmer
-//! mode's bases and bits, the converter, the keyboard, and [`agent`], which lets the voice
-//! agent calculate and convert.
+//! remembers) is its library's (`lib.rs`), tested on the host; this is the window around it:
+//! the display ([`display`]), the keypad's buttons ([`buttons`]), the history and memory
+//! panel, Programmer mode's bases and bits, the converter, the keyboard, and [`agent`], which
+//! lets the voice agent calculate and convert.
 //!
 //! Everything works from the keyboard: digits and operators as typed, Enter for `=`,
 //! Backspace, Delete for CE, Esc for C, F9 to change a sign, the arrows to move in the
 //! expression, Ctrl+C and Ctrl+V, Ctrl+H for the history and Alt+1 to Alt+4 for the modes.
 
 mod agent;
+mod buttons;
 mod display;
-mod keypad;
 
 use std::path::Path;
 
-use calculator_core::keypad::{Action, Options};
-use calculator_core::units::{CATEGORIES, convert};
-use calculator_core::{Base, Calculator, Key, Mode, Number, Style, format_word, store};
+use calculator::keypad::{Action, Options};
+use calculator::units::{CATEGORIES, convert};
+use calculator::{Base, Calculator, Key, Mode, Number, Style, format_word, store};
 use gfx::{Align, Color, Rect};
 use proto::display::{Cursor, modifiers};
 use proto::input::keys;
@@ -168,7 +168,7 @@ impl CalcApp {
     /// Presses `key` as its key on the keyboard did: it lights up on screen.
     fn press_typed(&mut self, key: Key, now: u64) {
         self.calc.press(key);
-        self.flash = Some((Action::Key(key), now + keypad::FLASH_NS));
+        self.flash = Some((Action::Key(key), now + buttons::FLASH_NS));
         self.changed(now);
     }
 
@@ -187,7 +187,7 @@ impl CalcApp {
                 None => c.shown_expression(),
             },
             _ => match c.current_value() {
-                Some(v) => calculator_core::format::format(v, &Style::PLAIN),
+                Some(v) => calculator::format::format(v, &Style::PLAIN),
                 None => c.shown_expression(),
             },
         }
@@ -252,7 +252,7 @@ impl CalcApp {
                     let mut buf = [0u8; 4];
                     self.calc.type_text(ch.encode_utf8(&mut buf));
                     if let Some(key) = typed_key(ch, self.calc.mode()) {
-                        self.flash = Some((Action::Key(key), now + keypad::FLASH_NS));
+                        self.flash = Some((Action::Key(key), now + buttons::FLASH_NS));
                     }
                     self.changed(now);
                 }
@@ -537,12 +537,12 @@ impl CalcApp {
     fn keypad(&mut self, ui: &mut Ui, r: Rect) {
         let now = ui.now();
         let options = Options { second: self.calc.second, hyperbolic: self.calc.hyperbolic, base: self.calc.base() };
-        let layout = calculator_core::keypad::layout(self.calc.mode(), options);
-        let rects = keypad::place(&layout, r, 4);
+        let layout = calculator::keypad::layout(self.calc.mode(), options);
+        let rects = buttons::place(&layout, r, 4);
         let flash = self.flash.filter(|&(_, until)| now < until).map(|(a, _)| a);
         let mut pressed = None;
         for (pad, rect) in layout.pads.iter().zip(rects) {
-            if keypad::key(ui, rect, pad, flash == Some(pad.action)) {
+            if buttons::key(ui, rect, pad, flash == Some(pad.action)) {
                 pressed = Some(pad.action);
             }
         }
@@ -601,7 +601,7 @@ impl CalcApp {
         // The factor: what one of the first unit is in the second.
         if let Ok(one) = convert(Number::ONE, from, to) {
             let style = Style { digits: 6, grouping: true, scientific: false, ascii: false };
-            let text = format!("1 {} = {} {}", from.symbol, calculator_core::format::format(one, &style), to.symbol);
+            let text = format!("1 {} = {} {}", from.symbol, calculator::format::format(one, &style), to.symbol);
             let line = Rect::new(inner.x, to_r.bottom(), inner.w, 24);
             ui.label(line, &text, Font::Regular, 13.0, t.text_dim, Align::Left);
         }
@@ -615,7 +615,7 @@ impl CalcApp {
         r: Rect,
         value: &str,
         caret: Option<usize>,
-        unit: &calculator_core::units::Unit,
+        unit: &calculator::units::Unit,
         from: bool,
     ) {
         let t = ui.theme().clone();
@@ -705,7 +705,7 @@ impl CalcApp {
                                     + " "
                                     + base.label()
                             }
-                            None => calculator_core::format::format(h.result, &self.calc.style),
+                            None => calculator::format::format(h.result, &self.calc.style),
                         };
                         (format!("{} =", h.expression), result, i)
                     })
@@ -782,7 +782,7 @@ impl CalcApp {
                     );
                 }
                 Some(m) => {
-                    let text = calculator_core::format::format(m, &self.calc.style);
+                    let text = calculator::format::format(m, &self.calc.style);
                     let font = ui.ctx.font(Font::Regular);
                     let v = ui.ctx.text.ellipsize(font, 26.0, &text, (body.w - 32) as f32);
                     ui.label(

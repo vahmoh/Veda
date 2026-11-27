@@ -33,9 +33,9 @@ use files::HOME;
 use files::path::display_path;
 use proto::display::modifiers;
 use proto::input::keys;
-use terminal_core::edit::{Edit, LineEditor};
-use terminal_core::screen::{self, Cell, Pos, Screen, Style, color};
-use terminal_core::syntax::redact;
+use terminal::edit::{Edit, LineEditor};
+use terminal::screen::{self, Cell, Pos, Screen, Style, color};
+use terminal::syntax::redact;
 use ui::ui::KeyPress;
 use ui::{App, Color, Cursor, Font, MenuItem, Rect, Ui, WindowSpec};
 

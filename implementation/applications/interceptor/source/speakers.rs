@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! The speakers: a thread that renders the game's sounds
-//! ([`interceptor_game::audio`]) into a stream to the audio service, and
+//! ([`interceptor::audio`]) into a stream to the audio service, and
 //! plays the music on a stream of its own.
 //!
 //! The game hands over what is sounding each frame and the cues of what
@@ -16,8 +16,8 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use abi::{WaitItem, signals};
-use interceptor_game::audio::music::Music;
-use interceptor_game::audio::{Cue, Mixer, RATE, Scene};
+use interceptor::audio::music::Music;
+use interceptor::audio::{Cue, Mixer, RATE, Scene};
 use proto::audio::{OutputStream, StreamSpec, audio};
 use proto::fs::vfs;
 use runtime::object::Event;

@@ -4,7 +4,7 @@
 //! A tab: its page (an engine view, once it has one) and what the browser
 //! shows of it, kept as the engine tells it ([`Tab::apply`]).
 
-use browser_core::url;
+use browser::url;
 use gfx::Bitmap;
 use proto::display::Cursor;
 

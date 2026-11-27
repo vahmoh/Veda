@@ -59,7 +59,7 @@ the other options leaves it out) and `~/.netrc` when asked (`-n`).
 **The agent** runs a command line that runs curl, as any program's, only
 with the user's consent each time: curl writes files (`-o`, `-O`, `-c`),
 sends them (`-T`, `-d @FILE`) and does what `~/.curlrc` says, so it is no
-command that only looks ([`terminal_core::classify`](../implementation/applications/terminal/core/source/classify.rs)).
+command that only looks ([`terminal::classify`](../implementation/applications/terminal/source/classify.rs)).
 The Terminal had a `curl` of its own, a GET in Rust; the program has its
 name now.
 
@@ -257,5 +257,5 @@ released: Veda's C library is musl's, which curl knows.
 - **`verification/real/curl.vts`** reaches the Internet, by hand: HTTPS to
   public sites over HTTP/2, their certificates checked against the
   system's authorities, and one that has expired refused.
-- **Unit tests**: the Terminal's classifier (`cargo test -p
-  terminal-core`), which takes curl for a program.
+- **Unit tests**: the Terminal's classifier (`cargo test -p terminal`),
+  which takes curl for a program.

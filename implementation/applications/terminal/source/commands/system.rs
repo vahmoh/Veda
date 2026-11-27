@@ -8,7 +8,7 @@
 use apps_common::format::{cstr, uptime};
 use apps_common::process::{self, Classifier};
 use files::format::human_size;
-use terminal_core::screen::{Style, color};
+use terminal::screen::{Style, color};
 
 use super::{line_count, options, pad, read_stdin, usage};
 use crate::shell::{Io, Shell};

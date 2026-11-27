@@ -11,8 +11,8 @@
 //! (`display::watch_saver`), and while it is on draws the screensaver
 //! chosen in a window of its own ([`view`]), which the window system fades
 //! in over everything (the lock screen too) and out as it ends. The
-//! screensavers themselves, and what is decided of them, are
-//! `screensaver_core`'s.
+//! screensavers themselves, and what is decided of them, are its
+//! library's (`lib.rs`).
 //!
 //! * **The choice** (which screensaver, a different one each time, how long
 //!   the screen waits without input before it starts, and whether the time
@@ -36,11 +36,11 @@ mod view;
 use abi::{WaitItem, signals};
 use proto::display::{SAVER_NOTICE, SaverNotice};
 use proto::init::ClientIdentity;
-use proto::screensaver::{SHUFFLE, SaverChoice, SaverError, screensaver};
+use proto::screensaver::{SHUFFLE, SaverChoice, SaverError, screensaver as protocol};
 use runtime::object::{Channel, Message};
 use runtime::println;
-use screensaver_core::choice;
-use screensaver_core::noise::Rng;
+use screensaver::choice;
+use screensaver::noise::Rng;
 use ui::window::Display;
 
 use store::Store;
@@ -287,7 +287,7 @@ impl Service {
     /// Answers one request of `client`.
     fn request(&mut self, client: &Client, msg: Message, now: u64) {
         let settings = is_settings(&client.who);
-        match screensaver::dispatch(&mut Call { service: self, settings, now }, msg) {
+        match protocol::dispatch(&mut Call { service: self, settings, now }, msg) {
             Ok(reply) => {
                 let _ = reply.send(&client.channel);
             }
@@ -348,7 +348,7 @@ struct Call<'a> {
     now: u64,
 }
 
-impl screensaver::Server for Call<'_> {
+impl protocol::Server for Call<'_> {
     fn choice(&mut self) -> Result<SaverChoice, SaverError> {
         if !self.settings {
             return Err(SaverError::Denied);
@@ -400,7 +400,7 @@ impl screensaver::Server for Call<'_> {
 fn main() {
     let store = Store::open();
     let choice = store.choice();
-    let listener = proto::register(screensaver::NAME).ok();
+    let listener = proto::register(protocol::NAME).ok();
     if listener.is_none() {
         println!("cannot register the screensaver service");
     }

@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! `lock-core` — what the lock screen decides, apart from how it draws and
-//! whom it talks to, so that it can be tested on the host.
+//! What the lock screen decides, apart from how it draws and whom it talks
+//! to (the program, `main.rs`), so that it can be tested on the host.
 //!
 //! * [`password`]: the password's record, a salted Argon2id hash in the
 //!   PHC string format, checked as it is read back; which new passwords
@@ -16,9 +16,8 @@
 //!   as functions of time.
 //! * [`layout`]: where everything goes on a screen of any size.
 //!
-//! The lock service (`implementation/shell/components/lock`) keeps the
-//! records in its private directory, hashes on a thread of its own and
-//! draws what these say.
+//! The lock service (`main.rs`) keeps the records in its private
+//! directory, hashes on a thread of its own and draws what these say.
 
 #![no_std]
 

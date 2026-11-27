@@ -5,9 +5,9 @@
 //! effects with settings (shown on the picture as they change).
 
 use gfx::{Align, Color, Rect};
-use paint_core::Document;
-use paint_core::effects::Effect;
-use paint_core::transform::{Anchor, MAX_SIDE, Resample};
+use paint::Document;
+use paint::effects::Effect;
+use paint::transform::{Anchor, MAX_SIDE, Resample};
 use proto::display::Cursor;
 use proto::input::keys;
 use ui::{Font, Ui};

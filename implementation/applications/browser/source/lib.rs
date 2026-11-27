@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! `browser-core` — what the browser decides, apart from its window and its
-//! engine, so that it can be tested on the host.
+//! What the browser decides, apart from its window and its engine (the
+//! program, `main.rs`), so that it can be tested on the host.
 //!
 //! * [`address`]: what the address bar's text means: an address to go to,
 //!   or words to search for.

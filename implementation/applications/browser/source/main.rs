@@ -9,8 +9,8 @@
 //! processes are this program started again, which
 //! [`engine::auxiliary_process`] runs. What
 //! the browser decides (addresses, search, history, bookmarks, settings,
-//! the session, downloads' names, keys) is the host-tested
-//! `browser-core`. One browser runs at a time ([`instance`]).
+//! the session, downloads' names, keys) is its library's (`lib.rs`),
+//! tested on the host. One browser runs at a time ([`instance`]).
 //!
 //! * [`browser`]: the tabs, the engine's events, the user's commands, and
 //!   input to the page.

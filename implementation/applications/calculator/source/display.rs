@@ -9,7 +9,7 @@
 //! left. Parentheses the expression leaves open are shown faintly after it, as it will be
 //! worked out.
 
-use calculator_core::Screen;
+use calculator::Screen;
 use gfx::{Align, Color, Rect};
 use proto::display::Cursor;
 use ui::{Font, Ui};

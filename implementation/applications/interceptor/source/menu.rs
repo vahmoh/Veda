@@ -7,10 +7,10 @@
 //! results.
 
 use gfx::{Align, Canvas, Color, Rect, Text};
-use interceptor_game::career::{self, Ending, MISSIONS, Mission};
-use interceptor_game::env::{TimeOfDay, Weather};
-use interceptor_game::road::Section;
-use interceptor_game::session::describe;
+use interceptor::career::{self, Ending, MISSIONS, Mission};
+use interceptor::env::{TimeOfDay, Weather};
+use interceptor::road::Section;
+use interceptor::session::describe;
 
 use crate::app::{App, Item, MAIN, Screen};
 use crate::paint::{self, ACCENT, AMBER, DIM, FAINT, Fonts, GOLD, GREEN, PANEL_DARK, RED, WHITE, rect};
@@ -325,8 +325,8 @@ fn paused(c: &mut Canvas, text: &mut Text, f: &Fonts, app: &mut App) {
     let (x, y) = centre_panel(c, s, w, h);
     paint::centered(c, text, f.bold, 30.0 * s, x + w * 0.5, y + 52.0 * s, "PAUSED", WHITE);
     let what = match app.session.mode {
-        interceptor_game::session::Mode::Career(m) => format!("Mission {:02}: {}", m + 1, MISSIONS[m].name),
-        interceptor_game::session::Mode::Quick(_) => String::from("Quick chase"),
+        interceptor::session::Mode::Career(m) => format!("Mission {:02}: {}", m + 1, MISSIONS[m].name),
+        interceptor::session::Mode::Quick(_) => String::from("Quick chase"),
         _ => format!("Patrol: {} caught, {} lost", app.session.arrests, app.session.escapes),
     };
     paint::centered(c, text, f.regular, 14.0 * s, x + w * 0.5, y + 78.0 * s, &what, DIM);

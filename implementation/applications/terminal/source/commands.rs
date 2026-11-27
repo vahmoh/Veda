@@ -19,8 +19,8 @@ mod session;
 mod system;
 
 use proto::fs::{DirEntry, MAX_IO, file, open_flags};
-use terminal_core::screen::{Style, color};
-use terminal_core::text::{Counts, LastLines, LineSplitter, is_binary, trim_line_end};
+use terminal::screen::{Style, color};
+use terminal::text::{Counts, LastLines, LineSplitter, is_binary, trim_line_end};
 
 use crate::shell::{Io, Shell, Stdin};
 use files::HOME;

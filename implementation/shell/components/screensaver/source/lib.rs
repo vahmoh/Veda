@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! `screensaver-core` — the screensavers, and what the screensaver decides
-//! apart from how it reaches the screen, so that it can be tested on the
-//! host and drawn small in Settings.
+//! The screensavers, and what the screensaver decides apart from how it
+//! reaches the screen (the program, `main.rs`), so that it can be tested on
+//! the host and drawn small in Settings.
 //!
 //! Each screensaver is a [`Saver`]: made for a screen's size and a seed, it
 //! draws the whole screen as it is a given time after it started. What it

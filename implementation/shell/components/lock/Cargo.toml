@@ -8,6 +8,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+# What the lock screen decides, tested on the host: its password's record,
+# the wait after wrong passwords, how long the screen waits without input,
+# its states and its layout.
+[lib]
+path = "source/lib.rs"
+
 [[bin]]
 name = "lock"
 path = "source/main.rs"
@@ -15,7 +21,6 @@ test = false
 bench = false
 
 [dependencies]
-runtime = { workspace = true }
 abi = { workspace = true }
 ipc = { workspace = true }
 proto = { workspace = true }
@@ -23,8 +28,16 @@ gfx = { workspace = true }
 ui = { workspace = true }
 splash = { workspace = true }
 zeroize = { workspace = true, features = ["alloc"] }
-lock-core = { path = "core" }
+argon2 = { workspace = true }
+libm = { workspace = true }
 shell-common = { path = "../../libraries" }
+
+# `runtime` on Veda's targets alone: its `runtime` feature (the program's
+# entry point, allocator and panic handler) would clash with std's in the
+# library's tests on the host ("Library crates" in
+# documentation/CODING.md).
+[target.'cfg(any(target_os = "veda", target_env = "musl"))'.dependencies]
+runtime = { workspace = true }
 
 [lints]
 workspace = true

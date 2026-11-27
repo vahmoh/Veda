@@ -20,7 +20,7 @@ use abi::{RawHandle, signals};
 use runtime::object::Event;
 use runtime::sync::Mutex;
 use runtime::thread::JoinHandle;
-use terminal_core::screen::{Screen, Style};
+use terminal::screen::{Screen, Style};
 
 use crate::shell::Shell;
 

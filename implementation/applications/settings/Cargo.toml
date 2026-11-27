@@ -26,7 +26,10 @@ net = { workspace = true }
 bluetooth = { workspace = true }
 zeroize = { workspace = true, features = ["alloc"] }
 apps-common = { path = "../common" }
-screensaver-core = { path = "../../shell/components/screensaver/core" }
+# The screensavers, which the Screensaver page previews: the screensaver's
+# library, named so beside that page (`screensaver`) and the service's
+# protocol (`proto::screensaver`).
+screensavers = { package = "screensaver", path = "../../shell/components/screensaver" }
 
 [lints]
 workspace = true

@@ -8,6 +8,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+# The Terminal's logic, tested on the host: its scrollback and escape
+# sequences, the shell's command language, what a command line may do,
+# line editing and the bytes commands pass on.
+[lib]
+path = "source/lib.rs"
+
 [[bin]]
 name = "terminal"
 path = "source/main.rs"
@@ -15,7 +21,6 @@ test = false
 bench = false
 
 [dependencies]
-runtime = { workspace = true }
 abi = { workspace = true }
 ipc = { workspace = true }
 proto = { workspace = true }
@@ -23,9 +28,15 @@ files = { workspace = true }
 ui = { workspace = true }
 net = { workspace = true }
 bluetooth = { workspace = true }
-terminal-core = { path = "core" }
+vte = { workspace = true }
 apps-common = { path = "../common" }
 
+# `runtime` on Veda's targets alone: its `runtime` feature (the program's
+# entry point, allocator and panic handler) would clash with std's in the
+# library's tests on the host ("Library crates" in
+# documentation/CODING.md).
+[target.'cfg(any(target_os = "veda", target_env = "musl"))'.dependencies]
+runtime = { workspace = true }
 
 [lints]
 workspace = true

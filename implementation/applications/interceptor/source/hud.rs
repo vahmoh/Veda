@@ -8,12 +8,12 @@
 //! screen, the frame rate with what renders, and the statistics.
 
 use gfx::{Align, Bitmap, Canvas, Color, LineCap, LineJoin, Path, Rect, StrokeStyle, Text};
-use interceptor_game::career::{self, Units};
-use interceptor_game::driver::Role;
-use interceptor_game::game::Game;
-use interceptor_game::pursuit::{self, Pursuit, State};
-use interceptor_game::session::{self, Mode, Phase, Session};
-use interceptor_game::world::World;
+use interceptor::career::{self, Units};
+use interceptor::driver::Role;
+use interceptor::game::Game;
+use interceptor::pursuit::{self, Pursuit, State};
+use interceptor::session::{self, Mode, Phase, Session};
+use interceptor::world::World;
 
 use crate::paint::{self, ACCENT, AMBER, DIM, FAINT, Fonts, GREEN, PANEL, RED, WHITE, centered, rect};
 use crate::perf::{HISTORY, Perf};

@@ -144,7 +144,7 @@ mod tests {
     use super::*;
     use crate::brush::filled;
 
-    const INTER: &[u8] = include_bytes!("../../../../ports/fonts/Inter-Regular.otf");
+    const INTER: &[u8] = include_bytes!("../../../ports/fonts/Inter-Regular.otf");
 
     fn text() -> Text {
         let mut t = Text::new();

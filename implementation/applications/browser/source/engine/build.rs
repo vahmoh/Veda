@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! The browser's build script (`build` in its `Cargo.toml`). Builds the web
-//! engine's bridge (`engine/`, C, beside this script) with the C
+//! engine's bridge (`source/engine/`, C, beside this script) with the C
 //! toolchain's compiler for Veda, and links it with WPE WebKit and every
 //! library it stands on, statically, as `cargo automation web` built them
 //! (`$VEDA_WEB/system`, `target/web/system` by default): their flags and
@@ -10,15 +10,15 @@
 //! (GStreamer, whose plugins and audio sink the bridge registers) say,
 //! through the web build's own pkg-config.
 //!
-//! Its paths are the crate's (`engine/engine.c`): Cargo runs a build script
-//! in its crate's directory, wherever the script is.
+//! Its paths are the crate's (`source/engine/engine.c`): Cargo runs a build
+//! script in its crate's directory, wherever the script is.
 
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const SOURCES: [&str; 3] = ["engine/engine.c", "engine/platform.c", "engine/media.c"];
-const HEADERS: [&str; 2] = ["engine/engine.h", "engine/internal.h"];
+const SOURCES: [&str; 3] = ["source/engine/engine.c", "source/engine/platform.c", "source/engine/media.c"];
+const HEADERS: [&str; 2] = ["source/engine/engine.h", "source/engine/internal.h"];
 const PACKAGES: [&str; 2] = ["wpe-webkit-static-2.0", "gstreamer-full-1.0"];
 
 fn main() {
@@ -67,7 +67,7 @@ fn main() {
             .arg(format!("-ffile-prefix-map={}=browser", manifest.display()))
             .args(&cflags)
             .arg("-I")
-            .arg(manifest.join("engine"))
+            .arg(manifest.join("source/engine"))
             .arg("-c")
             .arg("-o")
             .arg(&object)

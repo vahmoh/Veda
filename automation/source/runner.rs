@@ -73,17 +73,17 @@ const HOST_TESTED: &[(&str, &[&str])] = &[
     ("driver-virtual-machine", &[]),
     ("iommu", &[]),
     ("packages", &["std"]),
-    ("interceptor-game", &[]),
-    ("videos-core", &[]),
-    ("terminal-core", &[]),
+    ("interceptor", &[]),
+    ("videos", &[]),
+    ("terminal", &[]),
     ("apps-common", &[]),
-    ("music-core", &[]),
-    ("calculator-core", &[]),
-    ("paint-core", &[]),
-    ("browser-core", &[]),
+    ("music", &[]),
+    ("calculator", &[]),
+    ("paint", &[]),
+    ("browser", &[]),
     ("compositor", &[]),
-    ("lock-core", &[]),
-    ("screensaver-core", &[]),
+    ("lock", &[]),
+    ("screensaver", &[]),
     ("shell-common", &[]),
     ("filesystem", &[]),
     ("init", &[]),
@@ -268,7 +268,7 @@ fn opengl_tests() -> Result {
             util::status("Testing", "OpenGL ES through Veda's renderer (Mesa's iris, on this machine's Intel GPU)");
             // Interceptor's game too: its shadows, sparks and cars on the
             // GPU.
-            for package in ["gl", "interceptor-game"] {
+            for package in ["gl", "interceptor"] {
                 util::run(
                     gl(package)
                         .env("GL_TEST_BACKEND", "gallium")

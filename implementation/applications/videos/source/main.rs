@@ -54,8 +54,8 @@ use proto::media::SeekMode;
 use runtime::object::Vmo;
 use runtime::println;
 use ui::{App, FileDialog, FileDialogResult, MediaKey, MediaState, Ui, WindowSpec, WindowState};
-use videos_core::playback::{EnginePhase, Phase};
-use videos_core::store;
+use videos::playback::{EnginePhase, Phase};
+use videos::store;
 
 use library::{Card, Entry};
 use player::{Player, Request};

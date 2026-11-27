@@ -31,7 +31,7 @@ use proto::tty::{self, Tty};
 use runtime::object::{Channel, Event, Handle, Process, Socket};
 use runtime::process::{Spawn, SpawnError, is_executable};
 use runtime::sync::Mutex;
-use terminal_core::text::{Capture, Utf8Stream};
+use terminal::text::{Capture, Utf8Stream};
 
 use crate::job::Output;
 use crate::shell::PIPE_LIMIT;

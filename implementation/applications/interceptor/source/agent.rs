@@ -12,11 +12,11 @@
 //! [`serve`] answers the agent between frames; [`Link`] registers the game
 //! with the agent service.
 
-use interceptor_game::camera::View as CameraView;
-use interceptor_game::career::{self, MISSIONS, SUSPECTS, Stats, Units};
-use interceptor_game::env::{TimeOfDay, Weather};
-use interceptor_game::pursuit::State;
-use interceptor_game::session::{self, Mode, Phase, Quick};
+use interceptor::camera::View as CameraView;
+use interceptor::career::{self, MISSIONS, SUSPECTS, Stats, Units};
+use interceptor::env::{TimeOfDay, Weather};
+use interceptor::pursuit::State;
+use interceptor::session::{self, Mode, Phase, Quick};
 use ui::agent::{self, Action, AgentServer, AppAgentInfo, Value, arg_bool, arg_opt_int, arg_opt_str, json};
 
 pub use ui::agent::Registration as Link;
@@ -217,7 +217,7 @@ fn play(app: &App) -> Value {
                     chase["suspect_getting_away"] = json!(true);
                 }
                 if busting > 0.0 {
-                    chase["busting_percent"] = json!((busting / interceptor_game::pursuit::BUST_TIME * 100.0) as u32);
+                    chase["busting_percent"] = json!((busting / interceptor::pursuit::BUST_TIME * 100.0) as u32);
                 }
             }
             State::TakenDown => {

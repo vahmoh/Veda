@@ -12,7 +12,7 @@ use bluetooth::client::{
     self, AdapterState, BluetoothEvent, DeviceInfo, DeviceState, PairingAnswer, PairingPrompt, format_address,
 };
 use runtime::time::Duration;
-use terminal_core::screen::{Style, color};
+use terminal::screen::{Style, color};
 
 use crate::commands::pad;
 use crate::shell::{INTERRUPTED, Io, Shell};

@@ -115,9 +115,8 @@ says whether it is built.
 
 | Path | What it is |
 |------|------------|
-| `implementation/applications/browser/core` | `browser-core`, `no_std` and tested on the host: what the address bar's text means, search, history, bookmarks, the session, settings, downloads' names, tabs' order, and the keys pages get |
-| `implementation/applications/browser/source` | The program: the window (tabs, toolbar, page, dialogs, the browser's own pages), its files, the agent's actions, the engine's interface (`engine.rs`), and pages' sound (`sound.rs`) |
-| `implementation/applications/browser/engine` | The engine's C bridge: `engine.c` runs WebKit's API on a thread of its own; `platform.c` is WebKit's platform on Veda; `media.c` registers GStreamer's plugins and the sink that plays pages' sound |
+| `implementation/applications/browser/source` | The program (`main.rs`): the window (tabs, toolbar, page, dialogs, the browser's own pages), its files, the agent's actions, the engine's interface (`engine.rs`), and pages' sound (`sound.rs`); and its library (`lib.rs`), `no_std` and tested on the host: what the address bar's text means, search, history, bookmarks, the session, settings, downloads' names, tabs' order, and the keys pages get |
+| `implementation/applications/browser/source/engine` | The engine's C bridge: `engine.c` runs WebKit's API on a thread of its own; `platform.c` is WebKit's platform on Veda; `media.c` registers GStreamer's plugins and the sink that plays pages' sound |
 | `implementation/libraries/egl` | `egl`: EGL and OpenGL ES's C functions over Veda's OpenGL ES, for WebKit's compositor |
 | `implementation/ports/wpewebkit` | WebKit's release, Veda's patch, and `build.sh`, which builds the engine |
 | `implementation/ports/*` | The libraries WebKit stands on, and the fonts and certificates it uses ([the ports' README](../implementation/ports/README.md#the-web-engine)) |
@@ -176,7 +175,7 @@ never runs ahead of the screen.
 
 **Input.** The window gives the page the pointer, the wheel and the keys
 it does not keep for itself (its shortcuts), each key as XKB's key code
-and X11's key symbol, which `browser-core::keys` works out from Veda's
+and X11's key symbol, which `browser::keys` works out from Veda's
 key events.
 
 **Memory.** With two pages open (the host's page of the world's scripts,
@@ -535,8 +534,8 @@ and plays it.
 * **Linked in**: Veda links programs statically and loads no code, so
   GStreamer has no plugins to find. Its core, built for static programs,
   calls the program's `gst_init_static_plugins` as it starts, the first
-  time a page has media: `engine/media.c` registers there the plugins the
-  web build linked in (`gst_full_register_plugins`, of
+  time a page has media: `source/engine/media.c` registers there the
+  plugins the web build linked in (`gst_full_register_plugins`, of
   `libgstreamer-full-1.0.a`) and the browser's sink. GStreamer keeps no
   registry on disk, and has no plugin scanner to start.
 * **Sound** goes to Veda's audio service. The sink (`vedaaudiosink`, a
@@ -620,7 +619,7 @@ hook, with `<veda/sandbox.h>`):
 | | A web process keeps | It gives up |
 |---|---|---|
 | Files: its connection to the VFS, confined (`vfs::confine`) | The system image (fonts, fontconfig's configuration, the program), fontconfig's cache (`/tmp/fontconfig`) and the devices, to read; `/dev/null`, to write | Everything else: `/home`, `/tmp`, sockets bound to paths, abstract socket names |
-| Services: its registry channel, and those cloned from it, confined (`registry::confine`) | The audio service, which pages' sound plays through (`engine/media.c`'s sink, in the web process), and the GPU's while pages are composited: the services the browser names (`WEBKIT_VEDA_WEB_PROCESS_SERVICES`) | The network service, so it has no sockets (`EACCES`; the network process fetches for it, and resolves names); the VFS's, as a connection of its own would reach past its view; the launcher; any other |
+| Services: its registry channel, and those cloned from it, confined (`registry::confine`) | The audio service, which pages' sound plays through (`source/engine/media.c`'s sink, in the web process), and the GPU's while pages are composited: the services the browser names (`WEBKIT_VEDA_WEB_PROCESS_SERVICES`) | The network service, so it has no sockets (`EACCES`; the network process fetches for it, and resolves names); the VFS's, as a connection of its own would reach past its view; the launcher; any other |
 | The kernel's abilities (`process_restrict`) | Threads (at `NORMAL` at most, as the browser's, an application's), memory, and JavaScriptCore's pool of executable memory, which the engine reserves (read, write and execute, as on Linux on x86-64) before the sandbox and writes all its JIT code into | Creating, listing and opening processes; reading the kernel log; making any other memory executable (a file's, a memory file's it is sent) |
 
 Its other files are memory files (frames, large messages), which come to
@@ -770,7 +769,7 @@ ports of WebKit give the network process a sandbox extension:
 
 | Test | What it covers |
 |------|----------------|
-| `browser-core`'s unit tests (`cargo test -p browser-core`) | Addresses and search, history, bookmarks, the session, settings, downloads' names, tabs, keys |
+| The browser's unit tests (`cargo test -p browser`) | Addresses and search, history, bookmarks, the session, settings, downloads' names, tabs, keys |
 | `egl`'s and `gl`'s unit tests | The display and configurations WebKit looks for, drawing surfaceless and reading BGRA back, contexts shared across threads (and EGL's access rules), a context whose group would have no renderer failing with `EGL_BAD_ALLOC` rather than rendering in software (one that shares a group still made), fences, pbuffers, every function by name, buffers, renderbuffers of memory files; in `gl`, sharing, deletion across contexts, surfaceless contexts, BGRA uploads and reads, multisampling in the formats the GPU multisamples (`GL_MAX_SAMPLES` only where those are all OpenGL ES 3.0 requires), multisampled depth and stencil drawn into, resolved by a blit and read back, and WebKit's compositing at a page's size (Skia's tiles uploaded whole and in parts, an image turned round by TextureMapper's shader, clears and solid fills, the frame read back whole), which `GL_TEST_BACKEND` runs on a GPU too; memory from outside: what the renderer asks its host for (drawn into, sampled, or shown by a display, as the host takes it), memory only sampled never drawn into or written, and, on Veda's renderer (softpipe, and the host's Intel GPU with `GL_GALLIUM_DEVICE=iris`, through dma-bufs of memory files), a page drawn into its memory being what the processor reads, memory sampled as the processor last wrote it, a page's frames reaching another context's texture of the same memory without copies, and the renderer refusing to write memory it only samples |
 | `compositor`'s unit tests (`cargo test -p compositor`) | Subsurfaces: made for a window of the caller's process alone, presented by the connection that made it; buffers named once, checked against their memory, a few each and so much memory a process; presenting giving back the buffer shown before, and none detached, and a buffer the GPU may still read only once its frame's fence has passed (before the frame's acknowledgement, kept while a channel is full, all of them as the GPU goes), and what was made of buffers going with them; what a present changes of the screen, where the window's frame places it and can be seen, and nothing otherwise; frames placing few subsurfaces and overlays, which do not overlap, and none of another window's, one destroyed meanwhile showing its background; their frames acknowledged once seen, one acknowledgement waiting while a channel is full; subsurfaces going with their window and their connection |
 | `ui`'s and `gfx`'s unit tests | The place of a subsurface in a window's frames (`Ui::subsurface`): each buffer erased again only where something was drawn over the subsurface when it was drawn last, what was drawn over it its overlays, frames drawing nothing over it costing nothing, another place, surface or a cleared frame erased whole, and a second subsurface in a frame erased and overlaid whole, the first kept; an erased area transparent and unnoted; what of a rectangle lies outside others (where the GPU draws a window's own pixels), each pixel once; what drawing touches of an area, by each kind of drawing; frames compared outside an area or within it alone; and a wait woken only by the signals it waited for |

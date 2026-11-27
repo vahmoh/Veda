@@ -6,9 +6,9 @@
 //! star, downloads, the menu); and what opens over the page from them (the
 //! address bar's suggestions, the downloads, the menu).
 
-use browser_core::downloads;
-use browser_core::tabs::tab_width;
-use browser_core::url;
+use browser::downloads;
+use browser::tabs::tab_width;
+use browser::url;
 use gfx::{Align, Color, Rect};
 use proto::input::keys as code;
 use ui::{Font, Icon, MenuItem, Ui};

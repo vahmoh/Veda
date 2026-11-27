@@ -11,7 +11,7 @@
 
 use net::wifi::{self, ConnState, WlanEvent};
 use net::{Duration, IpAddr, NetError};
-use terminal_core::screen::{Style, color};
+use terminal::screen::{Style, color};
 
 use crate::commands::pad;
 use crate::shell::{INTERRUPTED, Io, Shell};

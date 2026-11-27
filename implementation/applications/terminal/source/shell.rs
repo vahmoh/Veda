@@ -3,7 +3,7 @@
 
 //! The command interpreter ("vsh").
 //!
-//! A command line is read by `terminal_core::syntax` (words, quotes,
+//! A command line is read by `terminal::syntax` (words, quotes,
 //! `$VAR` and `~` expansion, lists of pipelines with redirections) and run
 //! here: `*`/`?` wildcards are matched against file names, and each command
 //! is built in (see `commands.rs`) or a program or installed application,
@@ -24,11 +24,11 @@ use std::sync::Arc;
 use proto::fs::{FsError, MAX_IO, Stat, file, open_flags};
 use proto::init::{AppInfo, launcher};
 use runtime::object::Channel;
-use terminal_core::classify::{self, Effect, Lookup};
-use terminal_core::edit;
-use terminal_core::screen::{Cell, Style, cells, color};
-use terminal_core::syntax::{self, Command, Lexer, Routes, Sink, Word};
-use terminal_core::text::{Capture, Utf8Stream};
+use terminal::classify::{self, Effect, Lookup};
+use terminal::edit;
+use terminal::screen::{Cell, Style, cells, color};
+use terminal::syntax::{self, Command, Lexer, Routes, Sink, Word};
+use terminal::text::{Capture, Utf8Stream};
 
 use crate::commands;
 use crate::job::Output;
@@ -479,7 +479,7 @@ impl Shell {
         let _ = self.fs.remove(HISTORY_FILE);
     }
 
-    /// What `line` may do if it runs now (see `terminal_core::classify`).
+    /// What `line` may do if it runs now (see `terminal::classify`).
     pub fn classify(&mut self, line: &str) -> Effect {
         // The applications, for telling them from programs.
         self.apps();

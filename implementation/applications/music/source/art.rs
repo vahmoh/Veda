@@ -4,7 +4,7 @@
 //! Procedurally generated cover art.
 //!
 //! Every track gets a deterministic cover from a style and a seed
-//! (`music_core::cover::CoverSpec`): tracks made by `musicgen` carry an
+//! (`music::cover::CoverSpec`): tracks made by `musicgen` carry an
 //! `art` tag (`style:hue:seed`) chosen to fit the music; other files get a
 //! style derived from a hash of their title. Covers are drawn with ordinary
 //! canvas operations (gradients, circles, paths), which are cheap even
@@ -13,7 +13,7 @@
 use core::f32::consts::TAU;
 
 use gfx::{Bitmap, Canvas, Color, FillRule, Path, Rect, StrokeStyle};
-use music_core::cover::{CoverSpec, Style};
+use music::cover::{CoverSpec, Style};
 use num_traits::Float;
 use rand::{RngExt, SeedableRng};
 use rand_pcg::Pcg32;

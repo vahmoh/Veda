@@ -4,7 +4,7 @@
 //! What the screensaver service keeps, in its private directory
 //! (`/home/.private/screensaver`), which no other program sees: `choice`,
 //! the user's choice of screensaver, of the time it starts after and of
-//! the clock over it (`screensaver_core::choice`).
+//! the clock over it (`screensaver::choice`).
 //!
 //! The record is written whole under another name first, then put in place
 //! (`vfs::replace`), so that it is never seen half written, and read back
@@ -14,7 +14,7 @@ use proto::screensaver::SaverChoice;
 use proto::vfs;
 use runtime::object::Vmo;
 use runtime::println;
-use screensaver_core::choice;
+use screensaver::choice;
 
 /// The service's private directory, and the record in it.
 const DIR: &str = "/home/.private/screensaver";

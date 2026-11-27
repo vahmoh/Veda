@@ -4,7 +4,7 @@
 //! The commands of the shell itself: `help`, `echo`, `clear`, `sleep`,
 //! `history`, `env`, `export`, `unset`, `which` and `exit`.
 
-use terminal_core::screen::{Style, color};
+use terminal::screen::{Style, color};
 
 use super::{BUILTINS, Builtin, Group, find, pad, usage};
 use crate::shell::{INTERRUPTED, Io, Shell};

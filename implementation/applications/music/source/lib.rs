@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! `music-core` — what Music decides, apart from what it draws and whom it
-//! talks to, so that it can be tested on the host.
+//! What Music decides, apart from what it draws and whom it talks to (the
+//! program, `main.rs`), so that it can be tested on the host.
 //!
 //! * [`order`]: the order tracks play in (shuffled or not), what comes
 //!   before and after a track, and what plays when one ends.

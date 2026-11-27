@@ -13,10 +13,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use apps_common::store;
-use browser_core::bookmarks::Bookmarks;
-use browser_core::history::History;
-use browser_core::session::Session;
-use browser_core::settings::Settings;
+use browser::bookmarks::Bookmarks;
+use browser::history::History;
+use browser::session::Session;
+use browser::settings::Settings;
 use proto::vfs;
 
 /// The largest file read back (bytes): larger is no file of the browser's.

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! Interceptor's game: everything but the window, the keyboard and the
-//! speakers, so that it can be tested on the host.
+//! speakers (the program, `main.rs`), so that it can be tested on the host.
 //!
 //! | Module | Contents |
 //! |--------|----------|

@@ -7,7 +7,13 @@ description = "Browser: the web with WPE WebKit, in tabs: search from the addres
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-build = "engine/build.rs"
+build = "source/engine/build.rs"
+
+# What the browser decides, tested on the host: what the address bar's
+# text means, the search engines, key symbols for web pages, tabs,
+# history, bookmarks, settings, the session and downloads' names.
+[lib]
+path = "source/lib.rs"
 
 [[bin]]
 name = "browser"
@@ -16,7 +22,6 @@ test = false
 bench = false
 
 [dependencies]
-runtime = { workspace = true }
 abi = { workspace = true }
 ipc = { workspace = true }
 net = { workspace = true }
@@ -25,9 +30,15 @@ gfx = { workspace = true }
 ui = { workspace = true }
 serde_json = { workspace = true }
 apps-common = { path = "../common" }
-browser-core = { path = "core" }
-# OpenGL ES and EGL for the engine's C (see engine/build.rs).
+# OpenGL ES and EGL for the engine's C (see source/engine/build.rs).
 egl = { workspace = true }
+
+# `runtime` on Veda's targets alone: its `runtime` feature (the program's
+# entry point, allocator and panic handler) would clash with std's in the
+# library's tests on the host ("Library crates" in
+# documentation/CODING.md).
+[target.'cfg(any(target_os = "veda", target_env = "musl"))'.dependencies]
+runtime = { workspace = true }
 
 [lints]
 workspace = true

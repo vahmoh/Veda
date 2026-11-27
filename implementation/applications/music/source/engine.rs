@@ -4,7 +4,7 @@
 //! The playback engine: a background thread that loads the library,
 //! decodes the current track and streams it to the audio service.
 //!
-//! The stream outlives the audio service (`videos_core::output`): while the
+//! The stream outlives the audio service (`videos::output`): while the
 //! service is away the track waits where it was heard last, and goes on
 //! from there in a new stream when the service is back.
 //!
@@ -26,7 +26,7 @@ use runtime::object::Event;
 use runtime::println;
 use runtime::sync::Mutex;
 use runtime::vm::Mapping;
-use videos_core::output::{Kept, Output};
+use videos::output::{Kept, Output};
 
 use crate::library::{self, Track};
 

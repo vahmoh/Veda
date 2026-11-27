@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! `calculator-core` — what the Calculator works out and decides, apart from what it draws,
-//! so that it can be tested on the host.
+//! What the Calculator works out and decides, apart from what it draws (the program,
+//! `main.rs`), so that it can be tested on the host.
 //!
 //! * [`number`]: numbers exact where they can be (fractions, multiples of π) and floats where
 //!   they must be, and their arithmetic and functions.
