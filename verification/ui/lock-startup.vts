@@ -5,7 +5,7 @@
 # password is kept across a restart, the splash dissolves into the lock
 # screen rather than the desktop, and the password unlocks it.
 fail-on "PANIC"
-boot-cmdline "run=settings:lock"
+boot-cmdline "run=settings:users"
 wait-serial "desktop ready" 90
 wait-serial "started settings" 60
 wait 4
@@ -13,11 +13,11 @@ type "veda1234"
 key tab
 type "veda1234"
 key ret
-wait-serial "lock: the password was set" 60
+wait-serial "accounts: user set the password of user" 60
 # Time for the home folder to reach the disk.
 wait 3
 reset
-wait-serial "lock: ready (a password is set)" 90
+wait-serial "lock: ready" 90
 wait-serial "lock: the screen is locked" 90
 wait-serial "compositor: the desktop appears" 90
 reject-serial "compositor: the screen is unlocked"

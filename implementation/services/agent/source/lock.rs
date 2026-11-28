@@ -19,8 +19,18 @@
 //! While the screen is unlocked, the agent tells the window system when
 //! the user talks with it ([`Agent::user_active`]), which counts as input
 //! for the idle lock, on the connection that watches the lock.
+//!
+//! **The account it serves.** The agent keeps one account's settings,
+//! Deepgram key, memory and permissions: the first account's, the one Veda
+//! had before it had accounts. In another account's session it neither
+//! listens nor talks, as while the screen is locked, so that nothing of the
+//! first account's (what it remembers, its files) reaches another. It asks
+//! `init` whose session it is as the screen unlocks ([`serves_session`]):
+//! a session begins and ends only while the screen is locked.
 
+use proto::accounts::FIRST_UID;
 use proto::display::{LOCK_NOTICE, LockNotice, display};
+use proto::init::launcher;
 use runtime::object::Channel;
 use runtime::println;
 
@@ -54,6 +64,22 @@ impl LockWatch {
     /// When to try to watch again, while the agent does not.
     pub(crate) fn deadline(&self) -> u64 {
         if self.channel.is_some() { abi::DEADLINE_INFINITE } else { self.next_try }
+    }
+}
+
+/// Whether the account signed in is the one the agent serves (see the
+/// module's comment): as `init` says, and not if it does not say.
+fn serves_session() -> bool {
+    let Ok(ch) = proto::connect(launcher::NAME) else { return false };
+    let l = launcher::Client::new(ch);
+    l.set_timeout(2_000_000_000);
+    match l.session() {
+        Ok(Ok(Some((_, user)))) if user.uid == FIRST_UID => true,
+        Ok(Ok(Some((_, user)))) => {
+            println!("{} is signed in: the agent serves the first account alone, and does not listen", user.name);
+            false
+        }
+        _ => false,
     }
 }
 
@@ -133,8 +159,10 @@ impl Agent {
         }
     }
 
-    /// The screen is now `locked`, or not.
+    /// The screen is now `locked`, or not: for the agent, locked too in
+    /// the session of an account it does not serve.
     fn set_locked(&mut self, locked: bool) {
+        let locked = locked || !serves_session();
         if locked == self.locked {
             return;
         }

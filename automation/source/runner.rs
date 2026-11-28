@@ -87,6 +87,7 @@ const HOST_TESTED: &[(&str, &[&str])] = &[
     ("shell-common", &[]),
     ("filesystem", &[]),
     ("init", &[]),
+    ("accounts", &[]),
     ("gencommon", &[]),
     ("assetgen", &[]),
     ("musicgen", &[]),

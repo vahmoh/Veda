@@ -88,6 +88,10 @@ impl display::Server for Session<'_> {
         self.comp.wm.clipboard(self.client)
     }
 
+    fn end_session(&mut self) -> Result<(), DisplayError> {
+        self.comp.wm.end_session(self.client)
+    }
+
     fn set_position(&mut self, id: u32, x: i32, y: i32) -> Result<(), DisplayError> {
         self.comp.wm.set_position(self.client, id, x, y)
     }

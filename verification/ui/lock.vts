@@ -1,20 +1,21 @@
 # SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 # SPDX-License-Identifier: GPL-3.0-only
 
-# The lock screen (1280x800): a password set in Settings, the screen locked
+# The lock screen (1280x800): a password set on Settings' Users page, the screen locked
 # with Super+L, wrong passwords refused until the lock screen makes the next
 # wait, the right one unlocking it; then locked again from the start menu.
 fail-on "PANIC"
-boot-cmdline "run=settings:lock"
+boot-cmdline "run=settings:users"
 wait-serial "desktop ready" 90
 wait-serial "started settings" 60
 wait 4
-# The page's first field has the keyboard; Tab goes to the next.
+# The Users page's first password field has the keyboard; Tab goes to the
+# next.
 type "veda1234"
 key tab
 type "veda1234"
 key ret
-wait-serial "lock: the password was set" 60
+wait-serial "accounts: user set the password of user" 60
 wait 2
 shot target/veda/lock-1-settings.png
 key meta_l-l
@@ -27,22 +28,22 @@ wait 2
 shot target/veda/lock-3-asking.png
 type "ope"
 key ret
-wait-serial "lock: a wrong password (1 since the right one)" 30
+wait-serial "accounts: a wrong password for user (1 since the right one)" 30
 wait 2
 shot target/veda/lock-4-wrong.png
 # Four wrong passwords cost nothing; the fifth makes the next wait.
 type "nope"
 key ret
-wait-serial "lock: a wrong password (2 since the right one)" 30
+wait-serial "accounts: a wrong password for user (2 since the right one)" 30
 type "nope"
 key ret
-wait-serial "lock: a wrong password (3 since the right one)" 30
+wait-serial "accounts: a wrong password for user (3 since the right one)" 30
 type "nope"
 key ret
-wait-serial "lock: a wrong password (4 since the right one)" 30
+wait-serial "accounts: a wrong password for user (4 since the right one)" 30
 type "nope"
 key ret
-wait-serial "lock: a wrong password (5 since the right one): the next waits 30 s" 30
+wait-serial "accounts: a wrong password for user (5 since the right one): the next waits 30 s" 30
 checkpoint
 wait 2
 shot target/veda/lock-5-waiting.png

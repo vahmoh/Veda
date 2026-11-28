@@ -3,7 +3,8 @@
 
 # Settings (1280x800 with the taskbar): applying wallpapers through the
 # desktop shell with the mouse and with the keyboard, and the Screensaver,
-# Lock screen, Agent, Network, Bluetooth, Display, System and About pages.
+# Users, Lock screen, Agent, Network, Bluetooth, Display, System and About
+# pages.
 # The About page lists the licences of the system's parts, as
 # /system/licences/README has them (settings-about.vts shows their texts).
 # Settings logs every wallpaper change.
@@ -32,6 +33,9 @@ wait 2
 key down
 wait 3
 shot target/veda/settings-3-screensaver.png now
+key down
+wait 3
+shot target/veda/settings-3-users.png
 key down
 wait 2
 shot target/veda/settings-3-lock.png

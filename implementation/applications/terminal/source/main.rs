@@ -29,7 +29,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use abi::{RawHandle, signals};
-use files::HOME;
+use files::home;
 use files::path::display_path;
 use proto::display::modifiers;
 use proto::input::keys;
@@ -1569,7 +1569,7 @@ fn main() {
 
 /// Runs the program; its exit code.
 fn run() -> i32 {
-    let cwd = runtime::env::args().get(1).cloned().unwrap_or_else(|| String::from(HOME));
+    let cwd = runtime::env::args().get(1).cloned().unwrap_or_else(|| String::from(home()));
     let Some(term) = Terminal::new(&cwd) else {
         println!("cannot create events");
         return 1;

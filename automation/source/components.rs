@@ -103,6 +103,7 @@ impl Program {
 pub const PROGRAMS: &[Program] = &[
     Program::native("init"),
     Program::native("filesystem"),
+    Program::std("accounts"),
     Program::native("systest"),
     Program::native("nettest"),
     Program::native("testmic"),

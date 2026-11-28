@@ -329,7 +329,7 @@ impl Context<'_> {
             Job::Restore { items } => {
                 let (mut restored, mut failed) = (Vec::new(), Vec::new());
                 for (i, (name, origin)) in items.iter().enumerate() {
-                    let shown = original_name(fs, &join(trash::FILES, name));
+                    let shown = original_name(fs, &join(trash::files(), name));
                     if !self.step(i, items.len(), &shown) {
                         stopped = true;
                         break;
@@ -357,7 +357,7 @@ impl Context<'_> {
                         break;
                     }
                     let r = match trash::item_name(p) {
-                        Some(name) if parent(p) == trash::FILES => trash::delete(fs, name),
+                        Some(name) if parent(p) == trash::files() => trash::delete(fs, name),
                         _ => fs.remove_all(p),
                     };
                     match r {
@@ -407,7 +407,7 @@ impl Context<'_> {
 /// name for anything else).
 pub fn original_name(fs: &Fs, path: &str) -> String {
     let name = file_name(path);
-    if parent(path) != trash::FILES {
+    if parent(path) != trash::files() {
         return name.to_string();
     }
     trash::info(fs, name)
@@ -421,7 +421,7 @@ pub fn original_name(fs: &Fs, path: &str) -> String {
 /// deleted with, and what the Trash knew of it goes.
 fn transfer(fs: &Fs, src: &str, dir: &str, copy: bool) -> Result<String, Error> {
     let base = original_name(fs, src);
-    if !copy && parent(src) == trash::FILES {
+    if !copy && parent(src) == trash::files() {
         return trash::restore_to(fs, file_name(src), dir, &base).map(|p| file_name(&p).to_string());
     }
     let name = fs.unique_name(dir, &base);

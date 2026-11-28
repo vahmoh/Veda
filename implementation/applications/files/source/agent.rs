@@ -23,7 +23,7 @@
 use files::format::{format_time, human_size};
 use files::kind::{EDITOR, FileKind, default_app, file_kind, kind_name};
 use files::path::{extension, file_name, file_stem, is_within, join, parent, resolve};
-use files::{HOME, trash};
+use files::{home, trash};
 use ui::agent::{
     self, Action, AppAgentInfo, Risk, Value, arg_bool, arg_list, arg_opt_str, arg_path, arg_str, clip, json, show_path,
 };
@@ -211,7 +211,7 @@ fn properties(p: &Props) -> Value {
 /// A folder as the agent hears of it: `~/Documents`, or `Trash` and
 /// `Trash/Trips` for the Trash and a folder in it.
 fn place(path: &str) -> String {
-    match path.strip_prefix(trash::FILES) {
+    match path.strip_prefix(trash::files()) {
         Some("") => "Trash".into(),
         Some(rest) if rest.starts_with('/') => format!("Trash{rest}"),
         _ => show_path(path),
@@ -325,7 +325,7 @@ fn explicit_path(p: &str, shown: &str) -> Result<String, String> {
     if !p.contains('/') && !p.starts_with('~') {
         return Err(format!("give the full path of \u{201c}{p}\u{201d}, such as {}", show_path(&join(shown, p))));
     }
-    let path = resolve(HOME, p);
+    let path = resolve(home(), p);
     if is_within(&path, "/home/.private") {
         return Err("that location is private".into());
     }
@@ -335,12 +335,12 @@ fn explicit_path(p: &str, shown: &str) -> Result<String, String> {
 /// Whether the agent may rename, move or delete `path`: items in the home
 /// folder or in `/tmp`, not those folders themselves.
 fn changeable(path: &str) -> bool {
-    (is_within(path, HOME) && path != HOME) || (is_within(path, TMP) && path != TMP)
+    (is_within(path, home()) && path != home()) || (is_within(path, TMP) && path != TMP)
 }
 
 /// Whether the agent may move or copy items into the folder `dir`.
 fn destination_allowed(dir: &str) -> bool {
-    is_within(dir, HOME) || is_within(dir, TMP)
+    is_within(dir, home()) || is_within(dir, TMP)
 }
 
 /// Refuses what cannot be the name of one item.
@@ -381,7 +381,7 @@ impl Files {
         }
         let latest = |found: Vec<&Entry>| found.into_iter().max_by_key(|e| e.deleted).map(|e| e.name.clone());
         let lower = w.to_lowercase();
-        let by_path = (w.contains('/') || w.starts_with('~')).then(|| resolve(HOME, w));
+        let by_path = (w.contains('/') || w.starts_with('~')).then(|| resolve(home(), w));
         latest(self.entries.iter().filter(|e| e.origin.is_some() && e.origin == by_path).collect())
             .or_else(|| latest(self.entries.iter().filter(|e| e.shown_name().to_lowercase() == lower).collect()))
             .or_else(|| {
@@ -525,7 +525,7 @@ impl Files {
                     && (raw.len() == 5 || raw.as_bytes()[5] == b'/');
                 let path = if in_trash {
                     let _ = trash::ensure(&self.fs);
-                    resolve(trash::FILES, raw[5..].trim_start_matches('/'))
+                    resolve(trash::files(), raw[5..].trim_start_matches('/'))
                 } else {
                     arg_path(args, "path")?
                 };
@@ -864,7 +864,7 @@ impl Files {
                     .map_err(|_| "which items? give their names as the Trash lists them, one per line".to_string())?;
                 // As the user would: the Trash is shown and the items
                 // restored from there.
-                self.show_folder(trash::FILES)?;
+                self.show_folder(trash::files())?;
                 let mut names = Vec::new();
                 for w in &wanted {
                     let name = self.trash_item(w)?;
@@ -897,7 +897,7 @@ impl Files {
             }
             "empty_trash" => {
                 let wanted = arg_list(args, "names").unwrap_or_default();
-                self.show_folder(trash::FILES)?;
+                self.show_folder(trash::files())?;
                 if wanted.is_empty() {
                     let n = self.entries.len();
                     if n == 0 {
@@ -918,7 +918,7 @@ impl Files {
                 }
                 let mut paths = Vec::new();
                 for w in &wanted {
-                    let path = join(trash::FILES, &self.trash_item(w)?);
+                    let path = join(trash::files(), &self.trash_item(w)?);
                     if !paths.contains(&path) {
                         paths.push(path);
                     }

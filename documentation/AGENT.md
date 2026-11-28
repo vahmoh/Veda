@@ -172,7 +172,9 @@ needs it is held, and runs only after you click Allow.
 * **Only the desktop shell may answer** approvals, and only Settings may
   change the agent's settings, both recognised by the process identity that
   init attaches to every connection (system service names cannot be taken
-  by other programs).
+  by other programs). The agent serves the computer's first account, and
+  only that account's Settings reads or changes its settings, memory and
+  permissions ([Accounts](ACCOUNTS.md)).
 * **Requests** appear in the agent's window
   (`implementation/shell/components/desktop/source/agent.rs`), or as
   notifications while it is closed, show what will happen and on what, and

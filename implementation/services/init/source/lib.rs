@@ -7,6 +7,8 @@
 //! * [`manifests`]: the applications' manifests, the system image's and the
 //!   installed packages', and which of the packages' applications the
 //!   launcher lists and starts.
+//! * [`sessions`]: the account signed in at the computer's screen, which the
+//!   applications run as, and who begins and ends its session.
 
 #![no_std]
 
@@ -15,3 +17,4 @@ extern crate alloc;
 extern crate std;
 
 pub mod manifests;
+pub mod sessions;

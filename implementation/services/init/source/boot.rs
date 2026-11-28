@@ -12,16 +12,18 @@ use proto::startup::device_manager as roles;
 use runtime::object::Handle;
 use runtime::println;
 
-use crate::{Init, Origin};
+use crate::{Init, Origin, RunsAs};
 
 /// System services in start order. File systems come first (everything
-/// else loads data through them), then the network, Wi-Fi and Bluetooth
-/// services (drivers attach to them as they start), device management and
-/// drivers, the window system and the lock screen (which unlocks it),
-/// audio, the voice agent, the desktop shell, and last the screensaver and
-/// the package manager, which nothing of the desktop's start waits for.
-const SERVICES: [&str; 12] = [
+/// else loads data through them), then the accounts (the lock screen signs
+/// in through them), the network, Wi-Fi and Bluetooth services (drivers
+/// attach to them as they start), device management and drivers, the
+/// window system and the lock screen (which unlocks it), audio, the voice
+/// agent, the desktop shell, and last the screensaver and the package
+/// manager, which nothing of the desktop's start waits for.
+const SERVICES: [&str; 13] = [
     "filesystem",
+    "accounts",
     "network",
     "wlan",
     "bluetooth",
@@ -38,14 +40,26 @@ const SERVICES: [&str; 12] = [
 /// Services that are started again if they exit. They hold no state other
 /// processes cannot recover: drivers reconnect to a restarted compositor,
 /// network, Wi-Fi or Bluetooth service (which keeps its paired devices on
-/// the disk), the shell rebuilds its windows, the lock screen shows itself
-/// again on the screen the window system kept locked, the screensaver
-/// tells the window system again when to start it, and the package manager
-/// recovers the change it was making from its journal. (The file system and
-/// the device manager are not restarted: one holds the user's files, the
-/// other owns the running drivers.)
-pub const RESTARTABLE: [&str; 10] =
-    ["compositor", "lock", "shell", "audio", "network", "wlan", "bluetooth", "agent", "screensaver", "package-manager"];
+/// the disk), the accounts service keeps its accounts on the disk and asks
+/// init for the session, the shell rebuilds its windows, the lock screen
+/// shows itself again on the screen the window system kept locked, the
+/// screensaver tells the window system again when to start it, and the
+/// package manager recovers the change it was making from its journal.
+/// (The file system and the device manager are not restarted: one holds
+/// the user's files, the other owns the running drivers.)
+pub const RESTARTABLE: [&str; 11] = [
+    "accounts",
+    "compositor",
+    "lock",
+    "shell",
+    "audio",
+    "network",
+    "wlan",
+    "bluetooth",
+    "agent",
+    "screensaver",
+    "package-manager",
+];
 
 fn dup(h: &Option<runtime::Vmo>) -> Option<Handle> {
     h.as_ref().and_then(|v| v.0.duplicate(None).ok())
@@ -147,9 +161,12 @@ pub fn start_service(init: &mut Init, name: &str, at_boot: bool) {
             args
         }
         "shell" if at_boot && !has("startup-sound=off") => alloc::vec!["startup".into()],
+        // With no lock screen to sign in at, the accounts service signs the
+        // computer's administrator in itself.
+        "accounts" if init.initrd.find("bin/lock").is_none() => alloc::vec!["no-lock-screen".into()],
         _ => Vec::new(),
     };
-    if let Err(e) = init.spawn(name, &path, &args, handles, Origin::Service) {
+    if let Err(e) = init.spawn(name, &path, &args, handles, Origin::Service, RunsAs::system()) {
         println!("could not start {}: {:?}", name, e);
     }
 }
@@ -167,9 +184,13 @@ pub fn cmdline(init: &Init) -> alloc::string::String {
     alloc::string::String::from_utf8_lossy(&info.cmdline[..len]).into_owned()
 }
 
-/// Starts optional programs requested on the kernel command line:
-/// `run=NAME` or `run=NAME:ARG1,ARG2,...`.
+/// Starts optional programs requested on the kernel command line,
+/// `run=NAME` or `run=NAME:ARG1,ARG2,...`, as the session on now.
 pub fn start_requested(init: &mut Init) {
+    let Some(runs) = init.sessions.current().map(|(session, user)| RunsAs { session, user: user.clone() }) else {
+        println!("no one is signed in: the programs the kernel command line asks for wait");
+        return;
+    };
     let cmdline = cmdline(init);
     for arg in cmdline.split_whitespace() {
         if let Some(spec) = arg.strip_prefix("run=") {
@@ -178,14 +199,14 @@ pub fn start_requested(init: &mut Init) {
                 None => (spec, Vec::new()),
             };
             let path = alloc::format!("bin/{name}");
-            match init.spawn(name, &path, &args, Vec::new(), Origin::Requested) {
+            match init.spawn(name, &path, &args, Vec::new(), Origin::Requested, runs.clone()) {
                 Ok(_) => {}
                 Err(e) => println!("cannot start {}: {:?}", name, e),
             }
         }
     }
     if cmdline.split_whitespace().any(|a| a == "systest") {
-        match init.spawn("systest", "bin/systest", &[], Vec::new(), Origin::Requested) {
+        match init.spawn("systest", "bin/systest", &[], Vec::new(), Origin::Requested, runs) {
             Ok(_) => {}
             Err(e) => println!("systest: FAIL (cannot start: {:?})", e),
         }

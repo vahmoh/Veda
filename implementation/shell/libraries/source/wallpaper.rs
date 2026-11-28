@@ -35,9 +35,12 @@ const MAX_FILE: u64 = 64 << 20;
 /// without the picture.
 const VFS_TIMEOUT_NS: u64 = 10_000_000_000;
 
-/// Where the desktop shell remembers the wallpaper chosen (its path), for
-/// itself and for the lock screen.
-pub const CONFIG: &str = "/home/user/.config/wallpaper";
+/// Where the desktop shell remembers the wallpaper an account chose (its
+/// path), in that account's home `home`, for itself and for the lock
+/// screen: each account has its own.
+pub fn config(home: &str) -> String {
+    format!("{home}/.config/wallpaper")
+}
 /// The longest wallpaper path remembered (bytes).
 pub const MAX_PATH: u64 = 4096;
 
@@ -157,17 +160,32 @@ impl Wallpaper {
     }
 }
 
-/// The path of the wallpaper the user chose, as the desktop shell
-/// remembers it ([`CONFIG`]), if it remembers one.
-pub fn remembered(vfs: &proto::vfs::Client) -> Option<String> {
-    crate::read_file(vfs, CONFIG, MAX_PATH).and_then(|b| String::from_utf8(b).ok())
+/// Whether a program may have the picture at `path` shown as the wallpaper:
+/// a system service (`service`) any; a program of the account of home
+/// `home` one in that home, `/tmp` or the system image (or the procedural
+/// wallpaper), never one of another account's home, which the shell, which
+/// reaches every home, would otherwise read for it.
+pub fn may_show(service: bool, home: &str, path: &str) -> bool {
+    if service || path == PROCEDURAL {
+        return true;
+    }
+    let path = files::path::normalize(path);
+    let within = |dir: &str| files::path::is_within(&path, dir) && path != dir;
+    within(files::path::SYSTEM) || within(files::path::TMP) || (!home.is_empty() && within(home))
 }
 
-/// The wallpaper the user chose, for a `w` x `h` screen: the one
-/// remembered, else the first installed, else (none can be read) the
-/// procedural one.
-pub fn chosen(vfs: Option<&proto::vfs::Client>, w: i32, h: i32) -> Wallpaper {
-    let saved = vfs.and_then(remembered);
+/// The path of the wallpaper the account of home `home` chose, as the
+/// desktop shell remembers it ([`config`]), if it remembers one. With no
+/// account (`None`: no one is signed in), none.
+pub fn remembered(vfs: &proto::vfs::Client, home: Option<&str>) -> Option<String> {
+    crate::read_file(vfs, &config(home?), MAX_PATH).and_then(|b| String::from_utf8(b).ok())
+}
+
+/// The wallpaper the account of home `home` chose, for a `w` x `h` screen:
+/// the one remembered, else the first installed (the system's own, with no
+/// account), else (none can be read) the procedural one.
+pub fn chosen(vfs: Option<&proto::vfs::Client>, home: Option<&str>, w: i32, h: i32) -> Wallpaper {
+    let saved = vfs.and_then(|v| remembered(v, home));
     let installed = vfs.map(list).unwrap_or_default();
     for path in saved.into_iter().chain(installed.into_iter().take(1)) {
         if let Ok(wp) = Wallpaper::open(vfs, &path, w, h) {
@@ -280,6 +298,29 @@ fn work(shared: &Shared, ready: &Event) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_shows_pictures_it_reaches_itself() {
+        let alice = "/home/alice";
+        for ok in ["/home/alice/Pictures/a.jpg", "/system/wallpapers/dunes.jpg", "/tmp/x.png", PROCEDURAL] {
+            assert!(may_show(false, alice, ok), "{ok}");
+        }
+        for not in [
+            "/home/user/Pictures/private.jpg",
+            "/home/alice/../user/Pictures/private.jpg",
+            "/home/alicex/a.jpg",
+            "/home/.private/agent/x",
+            "/home/alice",
+            "/system",
+            "/elsewhere/a.jpg",
+        ] {
+            assert!(!may_show(false, alice, not), "{not}");
+        }
+        // A program of no account's home reaches no home's; a system
+        // service shows any.
+        assert!(!may_show(false, "", "/home/user/a.jpg") && may_show(false, "", "/system/wallpapers/a.jpg"));
+        assert!(may_show(true, "", "/home/user/Pictures/a.jpg"));
+    }
 
     #[test]
     fn the_procedural_wallpaper_fills_the_screen_the_same_every_time() {

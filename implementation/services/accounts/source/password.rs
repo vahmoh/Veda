@@ -10,8 +10,8 @@
 //!
 //! * **Hashing** takes Argon2's defaults, which are OWASP's choice for
 //!   Argon2id: 19 MiB of memory and two passes, so that each guess costs
-//!   whoever makes it what checking one costs the lock screen, a fraction
-//!   of a second, and as much memory.
+//!   whoever makes it what checking one costs the accounts service, a
+//!   fraction of a second, and as much memory.
 //! * **A record read back is untrusted** (it is a file): only Argon2id of
 //!   version 1.3 is taken, salted with [`SALT_LEN`] bytes at least, with
 //!   parameters within [`MAX_MEMORY_KIB`], [`MAX_PASSES`] and [`MAX_LANES`],
@@ -20,7 +20,7 @@
 //! * **Checking** compares the hashes in constant time (`password-hash`'s
 //!   `Output`), and costs the same whether the password is right or not.
 //! * **New passwords** ([`acceptable`]) have at least `MIN_PASSWORD`
-//!   characters and at most `MAX_PASSWORD` bytes (`proto::lock`'s).
+//!   characters and at most `MAX_PASSWORD` bytes (`proto::accounts`'s).
 
 use alloc::string::{String, ToString};
 use core::fmt;
@@ -28,7 +28,7 @@ use core::fmt;
 use argon2::password_hash::phc::PasswordHash;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use argon2::{Algorithm, Argon2, Params, Version};
-use proto::lock::{LockError, MAX_PASSWORD, MIN_PASSWORD};
+use proto::accounts::{AccountError, MAX_PASSWORD, MIN_PASSWORD};
 
 /// Random bytes a password is salted with.
 pub const SALT_LEN: usize = 16;
@@ -88,7 +88,7 @@ impl Record {
     }
 
     /// The record of `password` made with `params` (cheaper ones, in tests).
-    fn create_with(password: &[u8], salt: &[u8], params: Params) -> Result<Record, RecordError> {
+    pub(crate) fn create_with(password: &[u8], salt: &[u8], params: Params) -> Result<Record, RecordError> {
         if salt.len() < SALT_LEN {
             return Err(RecordError::Unsafe);
         }
@@ -152,12 +152,12 @@ fn checked(hash: &PasswordHash) -> Result<Params, RecordError> {
     Ok(p)
 }
 
-/// Whether `password` may be the lock screen's new password.
-pub fn acceptable(password: &str) -> Result<(), LockError> {
+/// Whether `password` may be an account's new password.
+pub fn acceptable(password: &str) -> Result<(), AccountError> {
     if password.chars().count() < MIN_PASSWORD {
-        Err(LockError::TooShort)
+        Err(AccountError::TooShort)
     } else if password.len() > MAX_PASSWORD {
-        Err(LockError::TooLong)
+        Err(AccountError::TooLong)
     } else {
         Ok(())
     }
@@ -238,12 +238,12 @@ mod tests {
 
     #[test]
     fn new_passwords_are_long_enough_and_not_too_long() {
-        assert_eq!(acceptable("abc"), Err(LockError::TooShort));
-        assert_eq!(acceptable(""), Err(LockError::TooShort));
+        assert_eq!(acceptable("abc"), Err(AccountError::TooShort));
+        assert_eq!(acceptable(""), Err(AccountError::TooShort));
         assert_eq!(acceptable("1234"), Ok(()));
         // Characters, not bytes: four letters with accents are four.
         assert_eq!(acceptable("éèêë"), Ok(()));
         assert_eq!(acceptable(&"a".repeat(MAX_PASSWORD)), Ok(()));
-        assert_eq!(acceptable(&"a".repeat(MAX_PASSWORD + 1)), Err(LockError::TooLong));
+        assert_eq!(acceptable(&"a".repeat(MAX_PASSWORD + 1)), Err(AccountError::TooLong));
     }
 }

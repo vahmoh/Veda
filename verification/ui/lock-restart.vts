@@ -7,7 +7,7 @@
 # Then the window system is ended while the screen is unlocked: it starts
 # again locked, and the lock screen asks for the password.
 fail-on "PANIC"
-boot-cmdline "run=settings:lock"
+boot-cmdline "run=settings:users"
 wait-serial "desktop ready" 90
 wait-serial "started settings" 60
 wait 4
@@ -15,7 +15,7 @@ type "veda1234"
 key tab
 type "veda1234"
 key ret
-wait-serial "lock: the password was set" 60
+wait-serial "accounts: user set the password of user" 60
 checkpoint
 # The Terminal ends the lock service a few seconds after the screen locks.
 key meta_l
@@ -29,7 +29,7 @@ key ret
 key meta_l-l
 wait-serial "lock: the screen is locked" 20
 wait-serial "restarting lock" 30
-wait-serial "lock: ready (a password is set)" 30
+wait-serial "lock: ready" 30
 wait-serial "lock: the screen is locked" 30
 # Locked all along: nothing unlocked it while the service was away.
 reject-serial "compositor: the screen is unlocked"

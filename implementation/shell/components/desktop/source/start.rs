@@ -307,16 +307,42 @@ impl StartMenu {
         resp.clicked
     }
 
-    /// The user, and locking the screen, settings and power.
+    /// The account signed in, whose menu changes its settings or signs it
+    /// out, and locking the screen, settings and power.
     fn footer(&mut self, ui: &mut Ui, m: &mut Model, r: Rect) {
         let t = ui.theme().clone();
         ui.canvas.fill_rect(r, Color::rgba(0, 0, 0, 46));
         ui.canvas.fill_rect(Rect::new(r.x, r.y, r.w, 1), Color::rgba(255, 255, 255, 18));
         let cy = r.y + r.h / 2;
         let avatar = Rect::new(r.x + PAD, cy - 17, 34, 34);
+        let name = m.account.as_ref().map_or("", |a| a.full_name.as_str());
+        let name_w = (r.right() - PAD - 3 * 46 - (avatar.right() + 12)).max(40);
+        let font = ui.ctx.font(Font::Bold);
+        let name = ui.ctx.text.ellipsize(font, 14.0, name, name_w as f32);
+        // The picture and the name are one button, as on the major desktops.
+        let shown = ui.measure(&name, Font::Bold, 14.0) as i32;
+        let account_r = Rect::new(avatar.x - 6, cy - 21, avatar.w + 12 + shown + 18, 42);
+        let resp = ui.interact(ui.id("account"), account_r);
+        if resp.hovered && m.account.is_some() {
+            ui.canvas.fill_rounded_rect(account_r, 8.0, Color::rgba(255, 255, 255, 14));
+            ui.set_cursor(ui::Cursor::Hand);
+        }
         ui.canvas.fill_rounded_rect_gradient(avatar, 17.0, t.accent, t.accent2);
         ui.icon(avatar, Icon::User, 18.0, Color::WHITE);
-        ui.label(Rect::new(avatar.right() + 12, cy - 11, 200, 22), "User", Font::Bold, 14.0, t.text, Align::Left);
+        ui.label(Rect::new(avatar.right() + 12, cy - 11, name_w, 22), &name, Font::Bold, 14.0, t.text, Align::Left);
+        if resp.clicked && m.account.is_some() {
+            ui.open_context_menu("account", account_r.x, account_r.y - 8);
+        }
+        let account_menu = [MenuItem::new("Account settings"), MenuItem::new("Sign out")];
+        match ui.context_menu("account", &account_menu) {
+            Some(0) => {
+                if m.app("settings").is_some() {
+                    m.push(Action::Launch("settings".into(), vec!["users".into()]));
+                }
+            }
+            Some(1) => m.push(Action::Power(crate::power::SIGN_OUT)),
+            _ => {}
+        }
 
         let power_r = Rect::new(r.right() - PAD - 38, cy - 19, 38, 38);
         if ui.icon_button(power_r, Icon::Power, "Power") {

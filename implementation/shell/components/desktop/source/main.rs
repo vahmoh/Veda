@@ -38,6 +38,7 @@
 //! longer than a few seconds, so that one that hangs does not freeze the
 //! desktop.
 
+mod account;
 mod agent;
 mod approval;
 mod apps;
@@ -87,6 +88,8 @@ const AUDIO_TIMEOUT_NS: u64 = 2_000_000_000;
 const AUDIO_POLL_NS: u64 = 2_000_000_000;
 /// How long writing the home folder to disk before the power goes may take.
 const SYNC_TIMEOUT_NS: u64 = 120_000_000_000;
+/// How often the shell asks for the accounts service while it is away.
+const ACCOUNTS_RETRY_NS: u64 = 2_000_000_000;
 /// How long an application in the background that the user closed has to
 /// close before it is brought to the front, where what it asks shows.
 const CLOSE_WAIT_NS: u64 = 1_500_000_000;
@@ -229,6 +232,8 @@ pub struct Model {
     /// The firewall's questions waiting for the user's answer, the oldest
     /// first.
     pub firewall: Vec<net::FirewallQuestion>,
+    /// The account signed in, whose desktop it is (`None`: no one is).
+    pub account: Option<account::Signed>,
     pub actions: Vec<Action>,
 }
 
@@ -365,6 +370,10 @@ struct Shell {
     next_agent_try: u64,
     /// The startup sound, until it has played (at system start only).
     startup: Option<startup::StartupSound>,
+    /// The accounts service: who is signed in, and news of it; when to ask
+    /// for it again while it is away.
+    accounts: account::Accounts,
+    next_accounts_try: u64,
 }
 
 /// Connects to a service only if it is running: a call to a service that
@@ -439,8 +448,10 @@ impl Shell {
     }
 
     fn set_wallpaper(&mut self, wp: Wallpaper) {
-        if let Some(vfs) = &self.vfs {
-            write_file(vfs, wallpaper::CONFIG, wp.path.as_bytes());
+        // Remembered for the account signed in: with no one, it is the
+        // system's own, for now.
+        if let (Some(vfs), Some(a)) = (&self.vfs, &self.model.account) {
+            write_file(vfs, &wallpaper::config(&a.home), wp.path.as_bytes());
         }
         self.model.wallpaper = wp;
         self.model.wallpaper_generation += 1;
@@ -1045,8 +1056,8 @@ impl Shell {
                 }
                 Action::SetPreviews(on) => {
                     self.model.previews = on;
-                    if let Some(vfs) = &self.vfs {
-                        write_file(vfs, background::CONFIG, background::config_for(on).as_bytes());
+                    if let (Some(vfs), Some(a)) = (&self.vfs, &self.model.account) {
+                        write_file(vfs, &background::config(&a.home), background::config_for(on).as_bytes());
                     }
                     if let Some(p) = &mut self.agent_win {
                         p.host.invalidate();
@@ -1136,7 +1147,8 @@ impl Shell {
                 Action::NextWallpaper => self.next_wallpaper(),
                 Action::RefreshDesktop => self.refresh_desktop(),
                 Action::Trash(path) => {
-                    match files::trash::put(&self.fs, &path) {
+                    let Some(home) = self.model.account.as_ref().map(|a| a.home.clone()) else { continue };
+                    match files::trash::Trash::of(&home).put(&self.fs, &path) {
                         Ok(_) => println!("moved {} to the Trash", path),
                         Err(e) => {
                             let name = files::path::file_name(&path);
@@ -1178,7 +1190,7 @@ impl Shell {
             return;
         }
         self.next_desktop_poll = now + DESKTOP_POLL_NS;
-        if !self.desktop.busy() && self.desktop.stale(&self.fs) {
+        if !self.desktop.busy() && self.desktop.stale(&self.model, &self.fs) {
             self.refresh_desktop();
         }
     }
@@ -1252,6 +1264,11 @@ impl Shell {
         if client.loading {
             return answer_wallpaper(&client.channel, header.txid, Err(ShellError::Unavailable));
         }
+        // The shell reads every home; the program asking, only its own.
+        if !wallpaper::may_show(client.who.service, &client.who.home, &path) {
+            println!("{} named a picture outside its account's reach for the wallpaper", client.who.name);
+            return answer_wallpaper(&client.channel, header.txid, Err(ShellError::NotFound));
+        }
         match self.load_wallpaper(&path, Some((client.id, header.txid))) {
             None => client.loading = true,
             Some(result) => answer_wallpaper(&client.channel, header.txid, result),
@@ -1301,6 +1318,9 @@ impl Shell {
             let _ = vfs.sync();
             vfs.set_timeout(SERVICE_TIMEOUT_NS);
         }
+        if what == power::SIGN_OUT {
+            return self.sign_out();
+        }
         let why = match self.launcher.as_ref().map(|l| l.power(what)) {
             Some(Ok(Ok(()))) => return,
             Some(Ok(Err(e))) => e.to_string(),
@@ -1310,6 +1330,68 @@ impl Shell {
         let what = if what == proto::init::power::REBOOT { "restart" } else { "shut down" };
         println!("cannot {what}: {why}");
         self.post_notification(&format!("Couldn't {what}"), &format!("Because {why}."), "warning");
+    }
+
+    /// Follows the account signed in, as the accounts service says the
+    /// accounts or the session changed (and, while it is away, asking now
+    /// and then).
+    fn check_accounts(&mut self) {
+        let now = runtime::time::now_ns();
+        let news = self.accounts.take_news();
+        let retry = !self.accounts.connected() && now >= self.next_accounts_try;
+        if !news && !retry {
+            return;
+        }
+        if retry {
+            self.next_accounts_try = now + ACCOUNTS_RETRY_NS;
+        }
+        let signed = self.accounts.signed_in();
+        if signed == self.model.account {
+            return;
+        }
+        let switched = signed.as_ref().map(|a| a.uid) != self.model.account.as_ref().map(|a| a.uid);
+        self.model.account = signed;
+        if switched {
+            self.account_switched();
+        }
+        self.invalidate_all();
+    }
+
+    /// Another account is signed in, or none is: its desktop, wallpaper and
+    /// choices take the last one's place (the system's wallpaper, with no
+    /// one).
+    fn account_switched(&mut self) {
+        let home = self.model.account.as_ref().map(|a| a.home.clone());
+        match &self.model.account {
+            Some(a) => println!("the desktop is {}'s (user {})", a.full_name, a.uid),
+            None => println!("no one is signed in: the desktop is the system's"),
+        }
+        self.model.previews = match (&self.vfs, &home) {
+            (Some(v), Some(h)) => read_small(v, &background::config(h)).is_none_or(|t| background::previews_from(&t)),
+            _ => true,
+        };
+        let remembered = self.vfs.as_ref().and_then(|v| wallpaper::remembered(v, home.as_deref()));
+        let path =
+            remembered.or_else(|| self.wallpapers().into_iter().next()).unwrap_or_else(|| wallpaper::PROCEDURAL.into());
+        if path != self.model.wallpaper.path
+            && let Some(Err(e)) = self.load_wallpaper(&path, None)
+        {
+            println!("wallpaper not changed: {:?}", e);
+        }
+        self.refresh_desktop();
+    }
+
+    /// Signs the account out, once its applications have closed: the screen
+    /// locks first, so that nothing of its desktop shows as its session
+    /// ends, and the lock screen then asks who signs in next.
+    fn sign_out(&mut self) {
+        if !matches!(self.display.lock(), Ok(Ok(()))) {
+            println!("the window system did not lock the screen");
+        }
+        if let Err(why) = self.accounts.sign_out() {
+            println!("cannot sign out: {why}");
+            self.post_notification("Couldn't sign out", &format!("Because {why}."), "warning");
+        }
     }
 
     /// Turns the launcher's crash reports into notifications, and takes the
@@ -1441,6 +1523,12 @@ impl Shell {
         if let Some(ch) = &self.firewall_watch {
             items.push(WaitItem { handle: ch.raw(), signals: readable, ..Default::default() });
         }
+        if let Some(news) = self.accounts.news_handle() {
+            items.push(WaitItem { handle: news, signals: readable, ..Default::default() });
+        } else {
+            // The accounts service is away: asked again in a moment.
+            deadline = deadline.min(runtime::time::now_ns() + ACCOUNTS_RETRY_NS);
+        }
         match &self.agent {
             Some(a) => {
                 items.push(WaitItem { handle: a.events_handle(), signals: readable, ..Default::default() });
@@ -1490,6 +1578,7 @@ impl Shell {
             self.check_wifi();
             self.check_firewall();
             self.check_agent();
+            self.check_accounts();
             self.play_startup_sound();
             self.wait();
         }
@@ -1635,7 +1724,12 @@ fn run() -> i32 {
     let mut apps = launcher.as_ref().and_then(|l| l.apps().ok()).unwrap_or_default();
     apps::sort(&mut apps);
 
-    let wallpaper = wallpaper::chosen(vfs.as_ref(), screen.w, screen.h);
+    // The account signed in (none yet, as the system starts), whose
+    // wallpaper and desktop show.
+    let mut accounts = account::Accounts::connect();
+    let signed = accounts.signed_in();
+    let home = signed.as_ref().map(|a| a.home.clone());
+    let wallpaper = wallpaper::chosen(vfs.as_ref(), home.as_deref(), screen.w, screen.h);
 
     let mut spec = WindowSpec::new("Desktop", screen.w as u32, screen.h as u32);
     spec.kind = WindowKind::Desktop;
@@ -1670,8 +1764,10 @@ fn run() -> i32 {
     }
     // Whether the agent's window previews what works in the background, as
     // the user last chose.
-    let previews =
-        vfs.as_ref().and_then(|v| read_small(v, background::CONFIG)).is_none_or(|t| background::previews_from(&t));
+    let previews = match (&vfs, &home) {
+        (Some(v), Some(h)) => read_small(v, &background::config(h)).is_none_or(|t| background::previews_from(&t)),
+        _ => true,
+    };
     let model = Model {
         screen,
         apps,
@@ -1692,6 +1788,7 @@ fn run() -> i32 {
         tip: None,
         agent: agent::AgentModel::default(),
         firewall: Vec::new(),
+        account: signed,
         actions: Vec::new(),
     };
     let fs = files::Fs::connect();
@@ -1741,6 +1838,8 @@ fn run() -> i32 {
         task_events,
         hidden_by_show_desktop: Vec::new(),
         closing: Vec::new(),
+        accounts,
+        next_accounts_try: 0,
     };
     shell.refresh_windows();
     shell.refresh_audio();

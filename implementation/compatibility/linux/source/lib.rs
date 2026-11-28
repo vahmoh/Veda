@@ -144,13 +144,19 @@ fn launch() -> Result<Launch, String> {
 }
 
 /// The Linux root the program's tree is (`crate::namespace`): its
-/// environment's `VEDA_LINUX_ROOT`, or the default, if it is a directory.
+/// environment's `VEDA_LINUX_ROOT`, or the default in its home (`HOME`), if
+/// it is a directory.
 fn linux_root(env: &[Vec<u8>]) -> String {
-    let prefix = [namespace::ROOT_VARIABLE, b"="].concat();
-    if let Some(named) = env.iter().find_map(|e| e.strip_prefix(prefix.as_slice())) {
-        return String::from_utf8_lossy(named).into_owned();
+    let var = |name: &[u8]| {
+        let prefix = [name, b"="].concat();
+        env.iter().find_map(|e| e.strip_prefix(prefix.as_slice())).map(|v| String::from_utf8_lossy(v).into_owned())
+    };
+    if let Some(named) = var(namespace::ROOT_VARIABLE) {
+        return named;
     }
-    let path = alloc::ffi::CString::new(namespace::DEFAULT_ROOT).unwrap_or_default();
+    let Some(home) = var(b"HOME").filter(|h| h.starts_with('/')) else { return String::new() };
+    let default = alloc::format!("{}/{}", home.trim_end_matches('/'), namespace::DEFAULT_ROOT);
+    let path = alloc::ffi::CString::new(default.as_str()).unwrap_or_default();
     let mut st = [0u8; 256];
     // SAFETY: our own path and buffer.
     let found = unsafe {
@@ -159,7 +165,7 @@ fn linux_root(env: &[Vec<u8>]) -> String {
             [linux::at::FDCWD as usize, path.as_ptr() as usize, st.as_mut_ptr() as usize, 0, 0, 0],
         )
     };
-    if found.is_ok() { String::from(namespace::DEFAULT_ROOT) } else { String::new() }
+    if found.is_ok() { default } else { String::new() }
 }
 
 /// Runs the Linux program this process was started for; never returns.

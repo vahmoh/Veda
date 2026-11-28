@@ -884,6 +884,17 @@ impl<M> Wm<M> {
         Ok(self.clipboard.clone())
     }
 
+    /// `client` says the session at the screen ended: what it left goes
+    /// (the clipboard), as it does with the session on other systems. Only
+    /// the lock service may, which hears of it from the accounts service.
+    pub fn end_session(&mut self, client: u64) -> Result<(), DisplayError> {
+        if self.role(client) != Role::Lock {
+            return Err(DisplayError::Denied);
+        }
+        self.clipboard = String::new();
+        Ok(())
+    }
+
     /// The top-level windows (the topmost [`LIST_MAX`]), bottom to top, for
     /// the shell's taskbar and the agent; nothing for anyone else.
     pub fn list_windows(&self, client: u64) -> Vec<WindowInfo> {

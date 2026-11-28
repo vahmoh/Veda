@@ -3,14 +3,14 @@
 
 [package]
 name = "lock"
-description = "The lock screen: the system service that shows it while the screen is locked, asks for the password and unlocks the screen"
+description = "The lock screen: the system service that shows it while the screen is locked, signs accounts in and unlocks the screen"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-# What the lock screen decides, tested on the host: its password's record,
-# the wait after wrong passwords, how long the screen waits without input,
-# its states and its layout.
+# What the lock screen decides, tested on the host: who it is for (the
+# account signed in, or the accounts to sign in), how long the screen waits
+# without input, its states and its layout.
 [lib]
 path = "source/lib.rs"
 
@@ -28,7 +28,6 @@ gfx = { workspace = true }
 ui = { workspace = true }
 splash = { workspace = true }
 zeroize = { workspace = true, features = ["alloc"] }
-argon2 = { workspace = true }
 libm = { workspace = true }
 shell-common = { path = "../../libraries" }
 

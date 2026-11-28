@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use files::format::{friendly_time, human_size};
 use files::kind::{FileKind, file_kind, kind_name};
 use files::path::{display_path, file_name, is_read_only, is_within, join, parent, resolve};
-use files::{HOME, trash};
+use files::{home, trash};
 use ui::{Align, ButtonKind, Color, Cursor, Font, Icon, MenuItem, Rect, Ui};
 
 use crate::icons;
@@ -128,9 +128,9 @@ fn finish_drag(f: &mut Files, ui: &mut Ui) {
         };
         let text = match &f.drop_target {
             // Whatever the keys say, what is dropped on the Trash goes there.
-            Some(target) if target == trash::FILES => format!("Move {what} to the Trash"),
+            Some(target) if target == trash::files() => format!("Move {what} to the Trash"),
             Some(target) => {
-                let name = if target == HOME {
+                let name = if target == home() {
                     "Home"
                 } else if target == "/" {
                     "Computer"
@@ -177,11 +177,11 @@ fn finish_drag(f: &mut Files, ui: &mut Ui) {
 fn breadcrumbs(cwd: &str) -> Vec<(String, String, Option<Icon>)> {
     let mut out = Vec::new();
     let rest = if trash::contains(cwd) {
-        out.push(("Trash".to_string(), trash::FILES.to_string(), Some(Icon::Trash)));
-        &cwd[trash::FILES.len()..]
-    } else if is_within(cwd, HOME) {
-        out.push(("Home".to_string(), HOME.to_string(), Some(Icon::Home)));
-        &cwd[HOME.len()..]
+        out.push(("Trash".to_string(), trash::files().to_string(), Some(Icon::Trash)));
+        &cwd[trash::files().len()..]
+    } else if is_within(cwd, home()) {
+        out.push(("Home".to_string(), home().to_string(), Some(Icon::Home)));
+        &cwd[home().len()..]
     } else {
         out.push(("Computer".to_string(), "/".to_string(), Some(Icon::Monitor)));
         cwd
@@ -406,14 +406,17 @@ fn draw_sidebar(f: &mut Files, ui: &mut Ui, r: Rect) {
     let t = ui.theme().clone();
     ui.canvas.fill_rect(r, t.surface);
     ui.canvas.fill_rect(Rect::new(r.right() - 1, r.y, 1, r.h), t.border);
+    // The account's places, each with its icon.
+    let (desktop, documents, pictures) = (files::path::desktop(), files::path::documents(), files::path::pictures());
+    let (music, videos) = (files::path::music(), files::path::videos());
     let places: [(&str, Icon, &str); 7] = [
-        ("Home", Icon::Home, HOME),
-        ("Desktop", Icon::Monitor, "/home/user/Desktop"),
-        ("Documents", Icon::Document, "/home/user/Documents"),
-        ("Pictures", Icon::Image, "/home/user/Pictures"),
-        ("Music", Icon::Music, "/home/user/Music"),
-        ("Videos", Icon::Video, "/home/user/Videos"),
-        ("Trash", Icon::Trash, trash::FILES),
+        ("Home", Icon::Home, home()),
+        ("Desktop", Icon::Monitor, &desktop),
+        ("Documents", Icon::Document, &documents),
+        ("Pictures", Icon::Image, &pictures),
+        ("Music", Icon::Music, &music),
+        ("Videos", Icon::Video, &videos),
+        ("Trash", Icon::Trash, trash::files()),
     ];
     let locations: [(&str, Icon, &str); 3] =
         [("Computer", Icon::Cpu, "/"), ("System", Icon::Lock, "/system"), ("Temporary", Icon::Clock, "/tmp")];
@@ -1284,7 +1287,7 @@ fn context_menus(f: &mut Files, ui: &mut Ui) {
     }
 
     // Sidebar place menu (the Trash's offers to empty it).
-    let trash_place = f.context_target.as_deref() == Some(trash::FILES);
+    let trash_place = f.context_target.as_deref() == Some(trash::files());
     let place = if trash_place {
         vec![MenuItem::new("Open"), MenuItem::new("Empty Trash")]
     } else {

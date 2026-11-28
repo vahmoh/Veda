@@ -211,7 +211,7 @@ Python's terms:
   and system time as one.
 - **Files have no links or permissions.** `os.link`, `os.symlink` and
   `os.mkfifo` are not there (pathlib's raise `UnsupportedOperation`);
-  `os.chmod` changes nothing, and a file is the one user's (`os.chown` to
+  `os.chmod` changes nothing, and a file is its account's (`os.chown` to
   another fails, `PermissionError`). A file keeps one time, its
   modification's, which `st_atime` and `st_ctime` give too. Its blocks
   are all there: a file seeked past its end takes the space it skips, and

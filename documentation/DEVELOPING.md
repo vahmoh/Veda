@@ -283,7 +283,8 @@ driver VM; its log comes in Veda's (`driver-virtual-machine: linux:`).
 | `compositor: the desktop appears (...)` | After `the shell did not say the desktop may appear` if the startup sound was late |
 | `compositor: desktop shown after N ms (...)` | From the window system's start: time black, the splash (at least 2.1 s), frame rate, and frames: in the firmware's framebuffer or a driver's flips (as many as vertical blanks: none missed), by the GPU or the processor |
 | `compositor: frames are drawn by the GPU (...)` | The GPU took over, or `frames stay with the processor:` why not |
-| `lock: ready (...)` | Whether a password is set; then `lock: unlocked (no password is set)` as the window system starts locked, or `lock: the screen is locked` and the lock screen asks for it |
+| `accounts: N account(s)` | The accounts read (`made the first account, ...` on a new home); then `accounts: NAME signed in (session N)` and `init: session N began: NAME (user UID)` |
+| `lock: ready` | Then `lock: unlocked (no password is set)` as the window system starts locked, for a computer whose one account has no password, or `lock: the screen is locked` and the lock screen asks for one |
 | `lock: the screen locks after N minutes without input` | The idle timeout the window system was told (or `... does not lock for want of input`); `compositor: no input for N s: the screen locks` when it does |
 | `screensaver: ready (...)` | The screensaver chosen and the time it starts after; then `screensaver: the screensaver starts after N minutes without input` as the window system is told, `compositor: no input for N s: the screensaver starts` when it does, and `screensaver: showing NAME` |
 | `shell: startup sound: playing` | The sound started, or why not |
@@ -364,7 +365,7 @@ from this machine.
 | The system's shared libraries ([Linking and loading](LINKING.md)), without the symbols linking does not read: the C library's shared object, which is the dynamic linker, and GCC's runtime's | `/system/lib/libc.so`; `/system/lib/libgcc_s.so.1`, `libstdc++.so.6`, `libatomic.so.1` |
 | The native C toolchain, `target/toolchain/native/system` | `/system/bin/gcc` ..., `/system/include`, `/system/lib`, `/system/libexec` |
 | Python, once built (`target/python`): the interpreter (also as `python3.15` and `python`) and its standard library; its tests in an image built with `--python-tests`; `verification/python`, for `systest` and the scripts | `/system/bin/python3`, `/system/lib/python3.15/`; `/system/lib/python3.15/test/`; `/system/tests/python/` |
-| The databases Linux keeps in `/etc`: `passwd` and `group` (the one user) and `services` (IANA's registry, from the `iana-etc` port) | `/system/etc/` |
+| The databases Linux keeps in `/etc`: `passwd` and `group` (the first account) and `services` (IANA's registry, from the `iana-etc` port) | `/system/etc/` |
 | The system's repository (`automation/source/packages.rs`): its index, signed and offering nothing yet; its configuration, with the public key the index is checked against; what the system provides (`veda` at its version) | `/system/packages/index.vidx`, `/system/etc/packages/repositories/system.repo`, `/system/etc/packages/provides` |
 | The tests' repositories, signed by a key whose secret is no secret, with their public key; their packages hold the C test program `hello`, and the Calculator's program as an application's (`apps`) | `/system/tests/packages/` |
 | The certificate authorities OpenSSL trusts (Mozilla's list, from the `ca-certificates` port), once curl, the web engine or Python is built | `/system/etc/ssl/cert.pem` |
@@ -373,8 +374,8 @@ from this machine.
 | `verification/fakedec/clips/*`, for the stand-in decoder | `/system/tests/videos/fake/` |
 | The driver VM's Linux, once built: its kernel (a bzImage on AMD64) and the programs of `implementation/guests/linux/` | `/system/linux/kernel`, `/system/linux/initramfs.cpio` |
 
-At boot, the image's `samples/` is copied into the home directory
-(`/system/samples/Pictures/x.png` → `/home/user/Pictures/x.png`). Images
+As a new home starts, the image's `samples/` is copied into the first
+account's home (`/system/samples/Pictures/x.png` → `/home/user/Pictures/x.png`). Images
 leave out their free space (sparse files); the boot partition holds its
 files and the 64 MiB a stick's logs may take.
 

@@ -467,7 +467,7 @@ before the change or as it is after, never between.
 | A package writes outside its place (`../`, links, devices, another package's files) | Paths are plain and under `/home/packages`'s directories; a package holds files alone; a file of another package's, or of none, is never replaced |
 | A package runs code as it installs | Packages run nothing as they install: the service only writes files |
 | A program changes what another runs, or what the user installed | Only the package manager changes `/home/packages` (the VFS's rule, by the identity the registry gives each connection) |
-| A program installs or removes software unasked | Only the Terminal (whose programs speak for it), Settings and the programs the kernel command line asks for may change packages or repositories |
+| A program installs or removes software unasked | Only the Terminal (whose programs speak for it) and Settings, in an administrator's session ([Accounts](ACCOUNTS.md)), and the programs the kernel command line asks for may change packages or repositories |
 | A package's application passes for one of the system's, whose rights services give by name | The launcher lists none whose id is a system application's or a system program's name |
 | A package's application runs a program that another program wrote | Its program is in `/home/packages` or `/system`, which only the package manager and the image change; the launcher reads it through a connection that reaches nothing else |
 | A package crowds the start menu or the taskbar, or makes the list of applications too large to send | Its applications are in the start menu's list alone, at most 64, each manifest's values bounded |

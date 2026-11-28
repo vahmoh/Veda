@@ -9,8 +9,16 @@ use interceptor::career::Save;
 use proto::fs::vfs;
 use runtime::object::Vmo;
 
-const DIR: &str = "/home/user/.config/interceptor";
-const PATH: &str = "/home/user/.config/interceptor/save";
+/// Its directory, in the home of the account the game runs as (`HOME`).
+fn dir() -> String {
+    let home = std::env::var("HOME").ok().filter(|h| h.starts_with('/')).unwrap_or_else(|| "/home/user".into());
+    format!("{home}/.config/interceptor")
+}
+
+/// The save, in it.
+fn path() -> String {
+    format!("{}/save", dir())
+}
 /// The largest save read (bytes): what the game writes is well under a
 /// kilobyte; anything much larger is not its file.
 const MOST: u64 = 8 * 1024;
@@ -31,13 +39,13 @@ impl Store {
     /// or is too large to be one).
     pub fn load(&self) -> Save {
         let Some(vfs) = &self.vfs else { return Save::default() };
-        let Some(stat) = vfs.stat(PATH.into()).ok().and_then(|r| r.ok()) else { return Save::default() };
+        let Some(stat) = vfs.stat(path()).ok().and_then(|r| r.ok()) else { return Save::default() };
         if stat.size > MOST {
             // Not read (and replaced at the next save).
-            println!("{PATH} is too large to be a save: ignored");
+            println!("{} is too large to be a save: ignored", path());
             return Save::default();
         }
-        let Some((vmo, len)) = vfs.read_file(PATH.into()).ok().and_then(|r| r.ok()) else {
+        let Some((vmo, len)) = vfs.read_file(path()).ok().and_then(|r| r.ok()) else {
             return Save::default();
         };
         // No more than was looked at, should it have grown since.
@@ -55,11 +63,11 @@ impl Store {
         let data = text.as_bytes();
         // The directories, the first time (each may exist already).
         if !self.made {
-            let mut dir = String::new();
-            for part in DIR.split('/').filter(|p| !p.is_empty()) {
-                dir.push('/');
-                dir.push_str(part);
-                let _ = vfs.mkdir(dir.clone());
+            let mut made = String::new();
+            for part in dir().split('/').filter(|p| !p.is_empty()) {
+                made.push('/');
+                made.push_str(part);
+                let _ = vfs.mkdir(made.clone());
             }
             self.made = true;
         }
@@ -67,7 +75,7 @@ impl Store {
         if vmo.write(0, data).is_err() {
             return false;
         }
-        let stored = matches!(vfs.write_file(PATH.into(), vmo, data.len() as u64), Ok(Ok(())));
+        let stored = matches!(vfs.write_file(path(), vmo, data.len() as u64), Ok(Ok(())));
         // Its directory made again next time, should it have gone.
         self.made &= stored;
         stored

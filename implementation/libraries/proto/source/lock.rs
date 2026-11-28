@@ -2,33 +2,25 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! The lock screen's service (`lock`): what Settings shows and changes of
-//! the lock screen, its password above all, and how long the screen waits
+//! the lock screen: whether the screen is locked, and how long it waits
 //! without input before it locks.
 //!
-//! The password is the lock service's alone. It keeps a salted Argon2id
-//! hash of it in its private directory, and gives neither the password
-//! nor the hash to anyone. Settings sets, changes and removes it, giving
-//! the password set now each time, so that someone who has the unlocked
-//! computer for a moment cannot change it; wrong passwords given there
-//! count towards the same limit as those typed on the lock screen.
-//!
-//! Hashing a password takes a moment on purpose (a fraction of a second,
-//! more under emulation), so the service answers
-//! [`lock::Client::set_password`] once it is done, and [`LockLink`] calls
-//! it from a background thread, for applications that must not wait.
-//! Locking the screen is the window system's (`display::lock`).
+//! The lock screen is also where an account signs in. Passwords are the
+//! accounts service's (`proto::accounts`): the lock screen has it check the
+//! one typed, as it signs an account in or unlocks the session's, and
+//! keeps none itself. Locking the screen is the window system's
+//! (`display::lock`).
 //!
 //! **Locking after a while without input** is the window system's too
 //! (`display::set_idle_timeout`): the lock service tells it the time, one
 //! of [`IDLE_CHOICES_S`], which Settings alone reads and chooses. Until a
-//! time is chosen, the screen locks after [`DEFAULT_IDLE_S`] while a
-//! password is set, and never while none is: a password says the computer
-//! is to be kept from others, which an unattended unlocked screen defeats,
-//! while without one the lock screen keeps nothing from anyone, and locking
-//! it unasked would only interrupt.
+//! time is chosen, the screen locks after [`DEFAULT_IDLE_S`] while the
+//! account signed in has a password, and never while it has none: a
+//! password says the computer is to be kept from others, which an
+//! unattended unlocked screen defeats, while without one the lock screen
+//! keeps nothing from anyone, and locking it unasked would only interrupt.
 
 use alloc::collections::VecDeque;
-use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt;
@@ -37,11 +29,6 @@ use abi::RawHandle;
 use ipc::{enumeration, message, protocol};
 use runtime::object::Event;
 use runtime::sync::{Condvar, Mutex};
-
-/// The fewest characters a password has.
-pub const MIN_PASSWORD: usize = 4;
-/// The most bytes a password has.
-pub const MAX_PASSWORD: usize = 256;
 
 /// The times the screen may wait without input before it locks (seconds),
 /// as Settings offers them: never (0), or 1, 5, 15 or 30 minutes.
@@ -53,20 +40,11 @@ pub const DEFAULT_IDLE_S: u32 = 300;
 enumeration! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum LockError {
-        /// The caller may not do this: only Settings sets the password and
-        /// reads and chooses the time the screen locks after.
+        /// The caller may not do this: only Settings reads and chooses the
+        /// time the screen locks after.
         Denied = 1,
-        /// The password given as the one set now is not.
-        WrongPassword = 2,
-        /// The new password has fewer than [`MIN_PASSWORD`] characters.
-        TooShort = 3,
-        /// The new password has more than [`MAX_PASSWORD`] bytes.
-        TooLong = 4,
-        /// Too many wrong passwords: none is taken for a while
-        /// ([`LockStatus::wait_s`] says how long).
-        Throttled = 5,
-        /// The lock service could not keep the password, or the time
-        /// chosen (its store could not be written).
+        /// The lock service could not keep the time chosen (its store
+        /// could not be written).
         Unavailable = 6,
         /// The time asked for is not one of [`IDLE_CHOICES_S`].
         Invalid = 7,
@@ -77,10 +55,6 @@ impl fmt::Display for LockError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             LockError::Denied => f.write_str("Only Settings may change the lock screen."),
-            LockError::WrongPassword => f.write_str("The current password is not right."),
-            LockError::TooShort => write!(f, "The password is too short: use at least {MIN_PASSWORD} characters."),
-            LockError::TooLong => write!(f, "The password is too long: use at most {MAX_PASSWORD} bytes."),
-            LockError::Throttled => f.write_str("Too many wrong passwords were given. Wait a little, then try again."),
             LockError::Unavailable => f.write_str("The lock screen could not keep the change."),
             LockError::Invalid => f.write_str("The screen cannot lock after that time: choose one Settings offers."),
         }
@@ -91,12 +65,11 @@ message! {
     /// The lock screen's state.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
     pub struct LockStatus {
-        /// A password is set: the lock screen asks for it.
+        /// The account signed in has a password, which the lock screen
+        /// asks for.
         pub password: bool,
         /// The screen is locked.
         pub locked: bool,
-        /// Seconds until another password is taken (0: one is taken now).
-        pub wait_s: u32,
     }
 }
 
@@ -105,13 +78,9 @@ protocol! {
     pub mod lock = "lock" {
         /// The lock screen's state.
         1 => fn status() -> LockStatus;
-        /// Settings only: sets the password the lock screen asks for.
-        /// `current` is the password set now (empty when none is); an
-        /// empty `new` removes it. Answered once both are hashed.
-        2 => fn set_password(current: String, new: String) -> Result<(), LockError>;
         /// Settings only: how long the screen waits without input before
         /// it locks (seconds; 0: never): the time chosen or, until one is,
-        /// the default for whether a password is set.
+        /// the default for whether the account signed in has a password.
         3 => fn idle_timeout() -> Result<u32, LockError>;
         /// Settings only: the screen waits `seconds` without input before
         /// it locks, from now on and after a restart: one of
@@ -120,9 +89,8 @@ protocol! {
     }
 }
 
-/// How long [`LockLink`] waits for an answer: hashing two passwords under
-/// emulation takes seconds.
-const LINK_TIMEOUT_NS: u64 = 60_000_000_000;
+/// How long [`LockLink`] waits for an answer.
+const LINK_TIMEOUT_NS: u64 = 10_000_000_000;
 
 /// Why [`LockLink`] got no answer, or the answer it got.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,8 +118,6 @@ impl fmt::Display for LinkError {
 pub enum LockReply {
     /// The outcome of [`LockLink::request_status`].
     Status(Result<LockStatus, LinkError>),
-    /// The outcome of [`LockLink::set_password`].
-    PasswordSet(Result<(), LinkError>),
     /// The outcome of [`LockLink::request_idle_timeout`] (seconds).
     IdleTimeout(Result<u32, LinkError>),
     /// The outcome of [`LockLink::set_idle_timeout`]: the time set, or why
@@ -161,7 +127,6 @@ pub enum LockReply {
 
 enum Request {
     Status,
-    SetPassword { current: String, new: String },
     IdleTimeout,
     SetIdleTimeout(u32),
 }
@@ -171,7 +136,6 @@ impl Request {
     fn unanswered(self, e: LinkError) -> LockReply {
         match self {
             Request::Status => LockReply::Status(Err(e)),
-            Request::SetPassword { .. } => LockReply::PasswordSet(Err(e)),
             Request::IdleTimeout => LockReply::IdleTimeout(Err(e)),
             Request::SetIdleTimeout(_) => LockReply::IdleTimeoutSet(Err(e)),
         }
@@ -219,12 +183,6 @@ impl LockLink {
     /// Asks for the lock screen's state ([`LockReply::Status`]).
     pub fn request_status(&self) {
         self.send(Request::Status);
-    }
-
-    /// Sets the password, `current` being the one set now (empty when none
-    /// is) and an empty `new` removing it ([`LockReply::PasswordSet`]).
-    pub fn set_password(&self, current: String, new: String) {
-        self.send(Request::SetPassword { current, new });
     }
 
     /// Asks how long the screen waits without input before it locks
@@ -286,13 +244,6 @@ fn worker(shared: Arc<Shared>, event: Event) {
                     LockReply::Status(Err(LinkError::NotResponding))
                 }
             },
-            (Some(c), Request::SetPassword { current, new }) => match c.set_password(current, new) {
-                Ok(r) => LockReply::PasswordSet(r.map_err(LinkError::Lock)),
-                Err(_) => {
-                    client = None;
-                    LockReply::PasswordSet(Err(LinkError::NotResponding))
-                }
-            },
             (Some(c), Request::IdleTimeout) => match c.idle_timeout() {
                 Ok(r) => LockReply::IdleTimeout(r.map_err(LinkError::Lock)),
                 Err(_) => {
@@ -334,12 +285,12 @@ mod tests {
 
     #[test]
     fn the_lock_says_what_it_is_on_the_wire() {
-        let s = LockStatus { password: true, locked: true, wait_s: 900 };
+        let s = LockStatus { password: true, locked: true };
         assert_eq!(roundtrip(s), s);
         for locked in [false, true] {
             assert_eq!(roundtrip(LockNotice::Changed { locked }), LockNotice::Changed { locked });
         }
-        let refused: Result<(), LockError> = Err(LockError::Throttled);
+        let refused: Result<(), LockError> = Err(LockError::Unavailable);
         assert_eq!(roundtrip(refused), refused);
         for idle in [Ok(1800), Err(LockError::Denied), Err(LockError::Invalid)] {
             let idle: Result<u32, LockError> = idle;
@@ -357,9 +308,8 @@ mod tests {
 
     #[test]
     fn refusals_say_what_to_do() {
-        assert!(LockError::TooShort.to_string().contains(&MIN_PASSWORD.to_string()));
-        assert!(LockError::TooLong.to_string().contains(&MAX_PASSWORD.to_string()));
-        let e = LinkError::Lock(LockError::WrongPassword);
-        assert_eq!(e.to_string(), LockError::WrongPassword.to_string());
+        assert!(LockError::Invalid.to_string().contains("Settings offers"));
+        let e = LinkError::Lock(LockError::Denied);
+        assert_eq!(e.to_string(), LockError::Denied.to_string());
     }
 }

@@ -32,8 +32,8 @@ use crate::{SECTIONS, Section, Settings};
 const CALL_TIMEOUT_NS: u64 = 3_000_000_000;
 const CATALOG_TIMEOUT_NS: u64 = 20_000_000_000;
 
-const PAGES: [&str; 9] =
-    ["personalization", "screensaver", "lock", "agent", "network", "bluetooth", "display", "system", "about"];
+const PAGES: [&str; 10] =
+    ["personalization", "screensaver", "users", "lock", "agent", "network", "bluetooth", "display", "system", "about"];
 
 /// The screensavers the agent may choose, by name, and shuffle.
 const SAVERS: [&str; screensavers::KINDS.len() + 1] = {
@@ -48,7 +48,8 @@ const SAVERS: [&str; screensavers::KINDS.len() + 1] = {
 
 pub fn info() -> AppAgentInfo {
     api::info(
-        "System settings: the wallpaper, the screensaver, the lock screen's password (which only the user types), \
+        "System settings: the wallpaper, the screensaver, the accounts and their passwords (which only the user \
+         changes), when the screen locks, \
          the agent's voice, name and language model, network, Bluetooth, display, system details, and the version \
          and the licences of the system's parts.",
         vec![
@@ -111,6 +112,7 @@ fn section_name(s: Section) -> &'static str {
     match s {
         Section::Personalization => "personalization",
         Section::Screensaver => "screensaver",
+        Section::Users => "users",
         Section::Lock => "lock",
         Section::Agent => "agent",
         Section::Network => "network",

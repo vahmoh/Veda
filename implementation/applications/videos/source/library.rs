@@ -10,7 +10,7 @@
 
 use files::format::duration as time;
 use files::kind::{FileKind, TYPES, VIDEOS, is_video};
-use files::path::{HOME, display_path, join, natural_cmp};
+use files::path::{display_path, home, join, natural_cmp};
 use gfx::{Align, Bitmap, Color, Rect};
 use proto::fs::FsError;
 use proto::input::keys;
@@ -25,7 +25,7 @@ use crate::{OpenAt, Videos};
 
 /// The folder shown unless another is asked for: `~/Videos`.
 pub fn videos_dir() -> String {
-    join(HOME, "Videos")
+    join(home(), "Videos")
 }
 
 const HEADER_H: i32 = 92;

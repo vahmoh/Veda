@@ -52,8 +52,14 @@
 //! service's directory follows the service: it moves from the old name to
 //! the new as the file system starts (`filesystem::renamed`). A
 //! connection can give that access up (`vfs::renounce_private`). The root,
-//! `/home`, `/home/user`, `/tmp` and `/home/.private` cannot be removed,
-//! moved or replaced (see `filesystem::access`).
+//! `/home`, `/tmp` and `/home/.private` cannot be removed, moved or
+//! replaced, nor can a home but by the accounts service (see
+//! `filesystem::access`).
+//!
+//! **Homes.** Each account's home, `/home/<name>`, is its own: a program
+//! that runs as an account reaches that home of `/home` and the installed
+//! packages, and nothing else there (see `filesystem::access`). The first
+//! account's, `/home/user`, is the one a new home starts with.
 //!
 //! **Confined connections.** A connection can give up, for good, all but a
 //! few places of the namespace (`vfs::confine`, `filesystem::view`):
@@ -125,6 +131,7 @@ use runtime::object::{Channel, Handle, Vmo};
 use runtime::println;
 
 use dev::Dev;
+use filesystem::HOME;
 use filesystem::access::{self, Connections, PACKAGES, PRIVATE};
 use filesystem::loans::{Loans, TakenBack};
 use filesystem::locks::{self, FileId, Locks, Outcome, Owner, Owners};
@@ -133,7 +140,6 @@ use filesystem::shared_memory::Shm;
 use filesystem::snapshot::{self, Samples};
 use filesystem::tree::{self, Data, Kind, Node, NodeId, Tree};
 use filesystem::view::{Reach, View};
-use filesystem::{HOME, USER};
 use persist::Store;
 use sockets::Sockets;
 
@@ -141,7 +147,7 @@ runtime::entry!(main);
 
 const SYSTEM: &str = "system";
 const DEV: &str = "dev";
-/// Directories every home has.
+/// Directories every home has, in the first account's of a new home.
 const HOME_DIRS: [&str; 5] =
     ["home/user/Documents", "home/user/Pictures", "home/user/Music", "home/user/Videos", "home/user/Desktop"];
 /// Changes are saved once nothing changed for this long...
@@ -753,9 +759,10 @@ struct Session<'a> {
 }
 
 impl Session<'_> {
-    /// The client, as far as private directories go.
+    /// The client, as far as homes and private directories go.
     fn access(&self) -> access::Client<'_> {
-        access::Client { service: self.who.service && !*self.renounced, name: &self.who.name }
+        let client = access::Client::new(self.who.service, &self.who.name, &self.who.home);
+        if *self.renounced { client.renounced() } else { client }
     }
 
     /// How the connection's view reaches the path of `full`, its
@@ -857,14 +864,16 @@ impl Session<'_> {
     /// are hidden.
     fn entries_seen(&self, comps: &[&str], size: u64) -> u64 {
         let ram = &self.fs.ram;
+        let access = self.access();
         match comps {
             [] => size + MOUNTS.len() as u64,
-            [HOME] if !self.access().sees(comps, PRIVATE) && ram.lookup(&[HOME, PRIVATE]).is_ok() => {
-                size.saturating_sub(1)
-            }
-            [HOME, PRIVATE] => {
-                (self.access().service && ram.lookup(&[HOME, PRIVATE, self.who.name.as_str()]).is_ok()) as u64
-            }
+            // Its own home, the packages, and for a service all but other
+            // services' private directories: few, counted.
+            [HOME] => match ram.lookup(comps).and_then(|id| ram.entries_after(id, "")) {
+                Ok(entries) => entries.filter(|e| access.sees(comps, &e.name)).count() as u64,
+                Err(_) => size,
+            },
+            [HOME, PRIVATE] => (access.service && ram.lookup(&[HOME, PRIVATE, self.who.name.as_str()]).is_ok()) as u64,
             _ => size,
         }
     }
@@ -896,7 +905,7 @@ impl Session<'_> {
         if m1 == Mount::Shm {
             return self.fs.shm.rename(&c1, &c2, replace);
         }
-        if m1 == Mount::Ram && (access::fixed(&c1) || (replace && access::fixed(&c2))) {
+        if m1 == Mount::Ram && (self.access().keeps(&c1) || (replace && self.access().keeps(&c2))) {
             return Err(FsError::Denied);
         }
         // What the move adds to /home's snapshot and takes from it.
@@ -1090,7 +1099,7 @@ impl vfs::Server for Session<'_> {
 
     fn remove(&mut self, path: String) -> Result<(), FsError> {
         let (m, comps) = self.resolve(&path, Reach::Write)?;
-        if m == Mount::Ram && access::fixed(&comps) {
+        if m == Mount::Ram && self.access().keeps(&comps) {
             return Err(FsError::Denied);
         }
         if m == Mount::Shm {
@@ -1386,8 +1395,8 @@ impl vfs::Server for Session<'_> {
             return Err(self.refuse(&path, "it may not lend", FsError::Denied, true));
         }
         let comps = tree::components(&path)?;
-        // Nor is the user's home folder lent whole, or what holds it.
-        if [HOME, USER].starts_with(&comps) {
+        // Nor is a home lent whole, or what holds it.
+        if access::unlendable(&comps) {
             return Err(FsError::Denied);
         }
         let (m, inside) = self.resolve(&path, Reach::Read)?;
@@ -1833,7 +1842,7 @@ impl file::Server for FileSession<'_> {
 fn fresh_ram() -> Tree {
     let mut ram = Tree::new(false, device::RAM, runtime::time::unix_time_ns);
     let _ = ram.mkdir_all(&[filesystem::TMP]);
-    let _ = ram.mkdir_all(&[HOME, USER]);
+    let _ = ram.mkdir_all(&[HOME]);
     ram
 }
 
@@ -1852,16 +1861,19 @@ fn build(archive: &initrd::Archive<'static>, image: SystemImage, live: bool) -> 
     let mut store = if live { None } else { Store::connect() };
     let restored = store.as_mut().and_then(|s| s.load(fresh_ram, &samples));
     let found = restored.is_some();
+    // A new home is the first account's, with the samples and the folders
+    // every home has; a restored one is as it was kept (the accounts service
+    // makes the folders an account lacks as it signs in).
     let mut ram = restored.unwrap_or_else(|| {
         let mut ram = fresh_ram();
         samples.seed(&mut ram, None);
+        for dir in HOME_DIRS {
+            if let Ok(comps) = tree::components(dir) {
+                let _ = ram.mkdir_all(&comps);
+            }
+        }
         ram
     });
-    for dir in HOME_DIRS {
-        if let Ok(comps) = tree::components(dir) {
-            let _ = ram.mkdir_all(&comps);
-        }
-    }
     // Where the installed packages are, which every home has, made before
     // anything else could make something there.
     let _ = ram.mkdir_all(&[HOME, PACKAGES]);

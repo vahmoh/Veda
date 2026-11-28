@@ -7,12 +7,17 @@
 //! them.
 //!
 //! * **Resting**: the wallpaper under a veil, the time large in its upper
-//!   part and the date under it, and at the bottom how to unlock.
+//!   part and the date under it, and at the bottom how to unlock or sign
+//!   in.
+//! * **Choosing**: with several accounts to sign in, the card rises with
+//!   them in a list, each with its picture and full name, one at a time
+//!   chosen: Up and Down move, Enter or a click chooses, the wheel scrolls
+//!   a long list.
 //! * **Asking**: the wallpaper blurs and dims, and the card rises: the
-//!   user's picture in the ring of Veda's figure (OS1's, as the agent and
-//!   the splash have it), their name, the password field with its button,
-//!   and a line under it for what the user should know (the wait after
-//!   wrong passwords, a wrong password, Caps Lock).
+//!   account's picture in the ring of Veda's figure (OS1's, as the agent
+//!   and the splash have it), its full name, the password field with its
+//!   button, and a line under it for what the user should know (the wait
+//!   after wrong passwords, a wrong password, Caps Lock).
 //! * **Checking**: a light runs round the ring, and round the button.
 //! * **Unlocking**: the ring swells and fades and everything lifts away;
 //!   then the whole lock screen fades out over the desktop.
@@ -32,9 +37,10 @@ use core::f32::consts::FRAC_PI_2;
 use gfx::{Align, Color, Rect};
 use lock::layout::Layout;
 use lock::screen::{Due, Phase, Screen, Submit, Tone};
+use lock::signin::{For, Person};
+use proto::accounts::MAX_PASSWORD;
 use proto::display::{Cursor, WindowKind, WindowSpec, modifiers};
 use proto::input::keys;
-use proto::lock::MAX_PASSWORD;
 use runtime::time::DateTime;
 use shell_common::{presence, volume};
 use ui::window::{Display, WindowError};
@@ -43,10 +49,11 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::backdrop::Backdrop;
 
-/// The one account, as the start menu names it.
-const USER: &str = "User";
-/// The resting screen's hint.
+/// The resting screen's hint, unlocking a session and signing in.
 const HINT: &str = "Press any key or click to unlock";
+const HINT_SIGN_IN: &str = "Press any key or click to sign in";
+/// What the card says while the accounts are not known.
+const UNKNOWN: &str = "The accounts cannot be read now. Try again in a moment.";
 /// The colours of the line under the field: a warning (Caps Lock) and an
 /// error (a wrong password, the wait), light enough to read on the dimmed
 /// wallpaper.
@@ -60,15 +67,23 @@ const CROSS_FADE_NS: u64 = 450_000_000;
 
 /// What the window asks of the lock service.
 pub enum Request {
-    /// The password typed is to be checked (taken out of the field).
-    Check(Zeroizing<String>),
-    /// The dissolve is over: the screen is to be unlocked.
-    Unlock,
+    /// The password typed (taken out of the field; empty for an account
+    /// without one) is to be checked: as account `uid`'s, to sign it in, or
+    /// (`None`) as the session account's, to unlock it.
+    Check { uid: Option<u32>, password: Zeroizing<String> },
+    /// The dissolve is over: the screen is to be unlocked (for an account
+    /// whose `password` was typed, or one without).
+    Unlock { password: bool },
     /// The fade is over: the window may close.
     Close,
     /// A volume key was pressed, or Volume Down or Up is held, its step
     /// this many percent: the volume is to move.
     Volume(volume::Key, u32),
+}
+
+/// The Unix time, in seconds.
+fn unix_s() -> u64 {
+    runtime::time::unix_time_ns() / 1_000_000_000
 }
 
 /// White, `a` opaque (0 to 1).
@@ -95,6 +110,18 @@ fn shadowed(ui: &mut Ui, r: Rect, text: &str, font: Font, size: f32, color: Colo
 /// What the window draws from, beside its host.
 struct Face {
     screen: Screen,
+    /// Who it is for, as the accounts service last said, and when (Unix
+    /// time, s), from which the accounts' waits count down.
+    who: For,
+    who_at: u64,
+    /// The account chosen to sign in (with several to choose from); the one
+    /// marked in the list, and the first shown of a list longer than shows.
+    chosen: Option<u32>,
+    marked: usize,
+    first_row: usize,
+    /// Why the accounts service refused the last password, other than its
+    /// being wrong, while the line says so.
+    refusal: Option<String>,
     /// Where everything goes, on a screen of `size`.
     layout: Layout,
     size: (i32, i32),
@@ -118,8 +145,8 @@ pub struct View {
 }
 
 impl View {
-    /// Opens the lock screen on a `w` x `h` screen, as `screen` says it is.
-    pub fn open(display: &Display, w: i32, h: i32, screen: Screen) -> Result<View, WindowError> {
+    /// Opens the lock screen on a `w` x `h` screen, for `who`.
+    pub fn open(display: &Display, w: i32, h: i32, who: For) -> Result<View, WindowError> {
         let mut spec = WindowSpec::new("Lock screen", w as u32, h as u32);
         spec.kind = WindowKind::Lock;
         spec.x = 0;
@@ -129,8 +156,15 @@ impl View {
         let mut host = Host::new(display, spec)?;
         // The backdrop covers every pixel.
         host.clear = false;
+        let now = runtime::time::now_ns();
         let face = Face {
-            screen,
+            screen: Screen::new(now, who.ask(None)),
+            who,
+            who_at: unix_s(),
+            chosen: None,
+            marked: 0,
+            first_row: 0,
+            refusal: None,
             layout: Layout::new(w, h),
             size: (w, h),
             field: Zeroizing::new(String::with_capacity(MAX_PASSWORD + 4)),
@@ -138,7 +172,7 @@ impl View {
             caps_lock: false,
             volume: None,
         };
-        Ok(View { host, face, opened: runtime::time::now_ns(), drawn: false })
+        Ok(View { host, face, opened: now, drawn: false })
     }
 
     /// When it was opened, and whether it has drawn itself since.
@@ -168,6 +202,35 @@ impl View {
     pub fn checked(&mut self, now: u64, right: bool) {
         self.face.screen.checked(now, right);
         self.face.sent = 0;
+        self.face.refusal = None;
+        self.host.invalidate();
+    }
+
+    /// The accounts service took no password at `now`, for `why` (other
+    /// than its being wrong): the field asks again, and the line says why.
+    pub fn refused(&mut self, now: u64, why: String) {
+        self.checked(now, false);
+        self.face.refusal = Some(why);
+    }
+
+    /// Who the lock screen is for, as the accounts service now says: it
+    /// starts again resting if that offers something else than it did, but
+    /// while it checks or unlocks; the waits and the passwords of the same
+    /// accounts change in place.
+    pub fn set_for(&mut self, who: For, now: u64) {
+        let face = &mut self.face;
+        let busy = matches!(face.screen.phase(), Phase::Checking | Phase::Unlocking | Phase::Fading | Phase::Gone);
+        if !face.who.offers_same(&who) && !busy {
+            face.chosen = None;
+            face.marked = 0;
+            face.first_row = 0;
+            face.field.zeroize();
+            face.screen = Screen::relocked(now, who.ask(None));
+        } else {
+            face.screen.set_password(who.ask(face.chosen).password);
+        }
+        face.who = who;
+        face.who_at = unix_s();
         self.host.invalidate();
     }
 
@@ -178,50 +241,50 @@ impl View {
         self.host.invalidate();
     }
 
-    /// A password was set or removed meanwhile.
-    pub fn set_password(&mut self, password: bool) {
-        self.face.screen.set_password(password);
-        self.host.invalidate();
-    }
-
     /// The screen was locked again at `now` as it unlocked: the lock screen
     /// rests again, at once.
     pub fn relock(&mut self, now: u64) {
-        let password = self.face.screen.password();
-        self.face.screen = Screen::relocked(now, password);
-        self.face.field.zeroize();
-        self.face.sent = 0;
+        let face = &mut self.face;
+        face.chosen = None;
+        face.screen = Screen::relocked(now, face.who.ask(None));
+        face.field.zeroize();
+        face.sent = 0;
+        face.refusal = None;
         self.host.invalidate();
     }
 
     /// Takes its events and draws over `backdrop` (and `previous`, the one
-    /// it replaced, and since when), `wait_s` seconds left before another
-    /// password is taken: what it asks of the service.
-    pub fn pump(&mut self, backdrop: &Backdrop, previous: Option<(&Backdrop, u64)>, wait_s: u64) -> Vec<Request> {
+    /// it replaced, and since when): what it asks of the service.
+    pub fn pump(&mut self, backdrop: &Backdrop, previous: Option<(&Backdrop, u64)>) -> Vec<Request> {
         if !self.drawn {
             // It appears from its first frame, which may have waited for the
             // wallpaper.
             self.drawn = true;
-            let password = self.face.screen.password();
-            self.face.screen = Screen::new(runtime::time::now_ns(), password);
+            self.face.screen = Screen::new(runtime::time::now_ns(), self.face.who.ask(None));
         }
         let mut out = Vec::new();
         let View { host, face, .. } = self;
-        host.pump(|ui| face.update(ui, backdrop, previous, wait_s, &mut out));
+        host.pump(|ui| face.update(ui, backdrop, previous, &mut out));
         out
     }
 }
 
 impl Face {
-    fn update(
-        &mut self,
-        ui: &mut Ui,
-        backdrop: &Backdrop,
-        previous: Option<(&Backdrop, u64)>,
-        wait_s: u64,
-        out: &mut Vec<Request>,
-    ) {
+    /// The account the card is for: the one chosen, or the only one.
+    fn person(&self) -> Option<&Person> {
+        self.chosen.and_then(|uid| self.who.person(uid)).or_else(|| self.who.only())
+    }
+
+    /// Seconds until another password is taken for the account the card is
+    /// for.
+    fn wait_s(&self) -> u64 {
+        let wait = self.person().map_or(0, |p| p.wait_s as u64);
+        wait.saturating_sub(unix_s().saturating_sub(self.who_at))
+    }
+
+    fn update(&mut self, ui: &mut Ui, backdrop: &Backdrop, previous: Option<(&Backdrop, u64)>, out: &mut Vec<Request>) {
         let now = ui.now();
+        let wait_s = self.wait_s();
         // The window is the screen's size, which the window system says.
         if (ui.width, ui.height) != self.size {
             self.size = (ui.width, ui.height);
@@ -230,7 +293,7 @@ impl Face {
         self.input(ui, now, wait_s, out);
         if let Some(due) = self.screen.tick(now, self.field.is_empty()) {
             out.push(match due {
-                Due::Unlock => Request::Unlock,
+                Due::Unlock => Request::Unlock { password: self.screen.password() },
                 Due::Close => Request::Close,
             });
         }
@@ -307,33 +370,77 @@ impl Face {
         if key || click {
             self.screen.input(now);
         }
+        let enter = ui.input.key(keys::ENTER) || ui.input.key(keys::KPENTER);
+        if self.screen.choosing() {
+            return self.choose_keys(ui, now, enter);
+        }
         if !self.screen.takes_keys() {
             return;
         }
         if ui.input.key(keys::ESC) {
             if self.field.is_empty() {
-                self.screen.rest(now);
+                self.screen.back(now);
+                if self.screen.choosing() {
+                    self.chosen = None;
+                    self.refusal = None;
+                }
             } else {
                 self.field.zeroize();
                 self.screen.typed(now);
             }
         }
-        // With no password set, Enter unlocks (the field is not there to
-        // take it).
-        if !self.screen.password() && (ui.input.key(keys::ENTER) || ui.input.key(keys::KPENTER)) {
+        // With no password set, Enter signs in or unlocks (the field is not
+        // there to take it).
+        if !self.screen.password() && enter {
             self.submit(now, wait_s, out);
         }
     }
 
-    /// Enter, or the button: the password goes to be checked, or (none
-    /// set) the screen unlocks.
+    /// The keys of a frame in which the user chooses an account: Up and
+    /// Down (and Home and End) mark one, Enter chooses it, Esc rests.
+    fn choose_keys(&mut self, ui: &mut Ui, now: u64, enter: bool) {
+        let count = self.who.choices().len();
+        if count == 0 {
+            return;
+        }
+        for k in &ui.input.keys {
+            match k.code {
+                keys::UP => self.marked = self.marked.saturating_sub(1),
+                keys::DOWN => self.marked = (self.marked + 1).min(count - 1),
+                keys::HOME => self.marked = 0,
+                keys::END => self.marked = count - 1,
+                _ => {}
+            }
+        }
+        if ui.input.key(keys::ESC) {
+            self.screen.rest(now);
+        } else if enter {
+            self.choose(now, self.marked);
+        }
+    }
+
+    /// The user chose the account at `index` of the list at `now`.
+    fn choose(&mut self, now: u64, index: usize) {
+        let Some(p) = self.who.choices().get(index) else { return };
+        let (uid, password) = (p.uid, p.password);
+        self.marked = index;
+        self.chosen = Some(uid);
+        self.refusal = None;
+        self.screen.choose(now, password);
+    }
+
+    /// Enter, or the button: the password (or none, for an account without
+    /// one) goes to be checked, to sign the account in or to unlock.
     fn submit(&mut self, now: u64, wait_s: u64, out: &mut Vec<Request>) {
+        let Some(person) = self.person() else { return };
+        let uid = self.who.signs_in().then_some(person.uid);
         if self.screen.submit(now, !self.field.is_empty(), wait_s) == Submit::Check {
             self.sent = self.field.chars().count();
+            self.refusal = None;
             let mut password = Zeroizing::new(String::with_capacity(self.field.len()));
             password.push_str(&self.field);
             self.field.zeroize();
-            out.push(Request::Check(password));
+            out.push(Request::Check { uid, password });
         }
     }
 
@@ -358,13 +465,14 @@ impl Face {
         shadowed(ui, l.date.translate(0, lift), &date, Font::Regular, l.date_size, white(0.86 * a));
     }
 
-    /// How to unlock, at the bottom of a resting screen.
+    /// How to unlock or sign in, at the bottom of a resting screen.
     fn hint(&self, ui: &mut Ui, a: f32) {
         let l = &self.layout;
         let size = l.hint_size;
+        let hint = if self.who.signs_in() { HINT_SIGN_IN } else { HINT };
         let icon = (size * 1.2) as i32;
         let gap = (8.0 * l.unit) as i32;
-        let text_w = ui.measure(HINT, Font::Regular, size) as i32;
+        let text_w = ui.measure(hint, Font::Regular, size) as i32;
         let x = (ui.width - (icon + gap + text_w)) / 2;
         let glyph = Rect::new(x, l.hint.y + (l.hint.h - icon) / 2, icon, icon);
         Icon::Lock.draw(&mut ui.canvas, glyph.translate(0, 1), icon as f32, faded(Color::rgba(0, 0, 0, 110), a));
@@ -376,20 +484,25 @@ impl Face {
             f,
             size,
             text.translate(0, 1),
-            HINT,
+            hint,
             faded(Color::rgba(0, 0, 0, 120), a),
             Align::Left,
         );
-        ui.ctx.text.draw_in(&mut ui.canvas, f, size, text, HINT, white(0.82 * a), Align::Left);
+        ui.ctx.text.draw_in(&mut ui.canvas, f, size, text, hint, white(0.82 * a), Align::Left);
     }
 
-    /// The card: the ring and the user's picture, their name, the field and
-    /// the line under it, `card` of the way into view and `gone` of the way
-    /// out.
+    /// The card: the ring and the account's picture, its name, the field
+    /// and the line under it (or the accounts to choose from), `card` of the
+    /// way into view and `gone` of the way out.
     fn card(&mut self, ui: &mut Ui, now: u64, card: f32, gone: f32, wait_s: u64, out: &mut Vec<Request>) {
         let l = self.layout;
         let rise = ((1.0 - card) * l.rise as f32) as i32 - (gone * l.rise as f32) as i32;
         let a = card * (1.0 - gone);
+        if self.screen.choosing() {
+            self.chooser(ui, now, rise, a);
+            self.message(ui, now, rise, a, wait_s);
+            return;
+        }
         let th = ui.theme().clone();
         let (cx, cy, r) = l.avatar;
         let (fx, fy) = (cx as f32, (cy + rise) as f32);
@@ -428,19 +541,106 @@ impl Face {
         ui.canvas.fill_rounded_rect_gradient(pic, r as f32, faded(th.accent, a), faded(th.accent2, a));
         Icon::User.draw(&mut ui.canvas, pic, r as f32 * 1.05, white(a));
 
-        shadowed(ui, l.name.translate(0, rise), USER, Font::Bold, l.name_size, white(a));
+        let Some(name) = self.person().map(|p| p.full_name.clone()) else {
+            // No one to sign in or unlock for, until the accounts service says.
+            shadowed(ui, l.message.translate(0, rise), UNKNOWN, Font::Regular, l.message_size, faded(AMBER, a));
+            return;
+        };
+        shadowed(ui, l.name.translate(0, rise), &name, Font::Bold, l.name_size, white(a));
         if self.screen.password() {
             self.field(ui, now, rise, a, wait_s, out);
         } else {
             self.unlock_button(ui, now, rise, a, wait_s, out);
         }
-        if let Some((tone, text)) = self.screen.message(now, wait_s, self.caps_lock) {
+        self.message(ui, now, rise, a, wait_s);
+    }
+
+    /// The line under the field (or the list), if it says anything.
+    fn message(&self, ui: &mut Ui, now: u64, rise: i32, a: f32, wait_s: u64) {
+        let l = self.layout;
+        let said = match (&self.refusal, self.screen.message(now, wait_s, self.caps_lock)) {
+            // Why the last password was refused, in place of its being wrong.
+            (Some(why), Some((Tone::Error, _))) if wait_s == 0 => Some((Tone::Error, why.clone())),
+            (_, said) => said,
+        };
+        if let Some((tone, text)) = said {
             let color = match tone {
                 Tone::Info => white(0.82),
                 Tone::Warning => AMBER,
                 Tone::Error => ROSE,
             };
             shadowed(ui, l.message.translate(0, rise), &text, Font::Regular, l.message_size, faded(color, a));
+        }
+    }
+
+    /// The accounts to choose from: a row each, the one marked lit, as many
+    /// as fit, scrolled to keep the marked one in view.
+    fn chooser(&mut self, ui: &mut Ui, now: u64, rise: i32, a: f32) {
+        let l = self.layout;
+        let count = self.who.choices().len();
+        if count == 0 {
+            return;
+        }
+        let area = l.chooser.translate(0, rise);
+        // The wheel moves the mark a row a notch.
+        let (_, wheel) = ui.input.scroll;
+        if wheel != 0 && ui.hovered(area) {
+            let moved = self.marked as i64 - wheel.signum() as i64;
+            self.marked = moved.clamp(0, count as i64 - 1) as usize;
+        }
+        self.marked = self.marked.min(count - 1);
+        let rows = l.rows.min(count);
+        if self.marked < self.first_row {
+            self.first_row = self.marked;
+        } else if self.marked >= self.first_row + rows {
+            self.first_row = self.marked + 1 - rows;
+        }
+        self.first_row = self.first_row.min(count - rows);
+        // Centred where the card is, however few.
+        let top = area.y + (l.rows - rows) as i32 * l.row_h / 2;
+        let th = ui.theme().clone();
+        let mut chosen = None;
+        for (i, person) in self.who.choices().iter().enumerate().skip(self.first_row).take(rows) {
+            let row = Rect::new(area.x, top + (i - self.first_row) as i32 * l.row_h, area.w, l.row_h);
+            let resp = ui.interact(ui.id(&format!("account-{}", person.uid)), row.inset(0, 2, 0, 2));
+            if resp.hovered {
+                ui.set_cursor(Cursor::Hand);
+            }
+            let lit = i == self.marked || resp.hovered;
+            let pill = row.inset(0, (4.0 * l.unit) as i32, 0, (4.0 * l.unit) as i32);
+            let radius = pill.h as f32 / 2.0;
+            ui.canvas.fill_rounded_rect(pill, radius, faded(Color::rgba(255, 255, 255, if lit { 46 } else { 20 }), a));
+            if i == self.marked {
+                ui.canvas.stroke_rounded_rect(pill, radius, (1.5 * l.unit).max(1.0), white(0.55 * a));
+            }
+            // The account's picture, as on the card, then its full name.
+            let r = l.row_avatar;
+            let pic =
+                Rect::new(pill.x + (pill.h - 2 * r) / 2 + (4.0 * l.unit) as i32, pill.y + pill.h / 2 - r, 2 * r, 2 * r);
+            ui.canvas.fill_rounded_rect_gradient(pic, r as f32, faded(th.accent, a), faded(th.accent2, a));
+            Icon::User.draw(&mut ui.canvas, pic, r as f32 * 1.05, white(a));
+            let gap = (12.0 * l.unit) as i32;
+            let text = Rect::new(pic.right() + gap, pill.y, pill.right() - pic.right() - 2 * gap, pill.h);
+            let font = ui.ctx.font(Font::Bold);
+            let shown = ui.ctx.text.ellipsize(font, l.row_size, &person.full_name, text.w as f32);
+            ui.ctx.text.draw_in(&mut ui.canvas, font, l.row_size, text, &shown, white(a), Align::Left);
+            if resp.clicked {
+                chosen = Some(i);
+            }
+        }
+        // More above or below: a hint of them at the list's edges.
+        let more = |ui: &mut Ui, y: i32, icon: Icon| {
+            let s = (14.0 * l.unit) as i32;
+            icon.draw(&mut ui.canvas, Rect::new(area.x + (area.w - s) / 2, y - s / 2, s, s), s as f32, white(0.6 * a));
+        };
+        if self.first_row > 0 {
+            more(ui, top - (6.0 * l.unit) as i32, Icon::ChevronUp);
+        }
+        if self.first_row + rows < count {
+            more(ui, top + rows as i32 * l.row_h + (6.0 * l.unit) as i32, Icon::ChevronDown);
+        }
+        if let Some(i) = chosen {
+            self.choose(now, i);
         }
     }
 
@@ -536,7 +736,8 @@ impl Face {
         }
     }
 
-    /// With no password set: a button that unlocks (Enter does too).
+    /// With no password set: a button that signs in or unlocks (Enter does
+    /// too).
     fn unlock_button(&mut self, ui: &mut Ui, now: u64, rise: i32, a: f32, wait_s: u64, out: &mut Vec<Request>) {
         let l = self.layout;
         let w = l.field.w.min((220.0 * l.unit) as i32);
@@ -551,7 +752,8 @@ impl Face {
             faded(Color::BLACK, 0.25 * a),
         );
         ui.canvas.fill_rounded_rect_gradient(r, r.h as f32 / 2.0, faded(top, a), faded(bottom, a));
-        ui.label(r, "Unlock", Font::Bold, l.text_size, white(a), Align::Center);
+        let label = if self.who.signs_in() { "Sign in" } else { "Unlock" };
+        ui.label(r, label, Font::Bold, l.text_size, white(a), Align::Center);
         if resp.hovered {
             ui.set_cursor(Cursor::Hand);
         }

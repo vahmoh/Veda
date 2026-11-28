@@ -3,7 +3,9 @@
 
 //! The desktop: the wallpaper, shortcut icons (the Trash first, then the
 //! home folder, games and the files in `~/Desktop`) and the context menus
-//! of the desktop and its icons.
+//! of the desktop and its icons. They are the account signed in's: its
+//! home's desktop folder and Trash (`crate::account`), and none while no
+//! one is signed in.
 //!
 //! Items of `~/Desktop` can be dragged onto the Trash, or into the home
 //! folder or a folder on the desktop. The icons follow `~/Desktop` and the
@@ -12,8 +14,9 @@
 //! items it has; whether the Trash has any) is compared every few seconds,
 //! and the folder is read again only when that changed.
 
+use files::Fs;
 use files::path::natural_cmp;
-use files::{Fs, HOME, trash};
+use files::trash::Trash;
 use gfx::{Align, Color, Rect};
 use ui::{Cursor, Icon, MenuItem, Ui};
 
@@ -49,7 +52,7 @@ impl Shortcut {
     /// items, for the Trash).
     fn drop_dir(&self) -> Option<&str> {
         match &self.kind {
-            Kind::Trash { .. } => Some(trash::FILES),
+            Kind::Trash { .. } => self.args.first().map(String::as_str),
             Kind::Folder { path, .. } => Some(path),
             _ => None,
         }
@@ -71,7 +74,6 @@ const APP_SHORTCUTS: &[&str] = &["interceptor"];
 const CELL_W: i32 = 92;
 const CELL_H: i32 = 98;
 const MARGIN: i32 = 14;
-const DESKTOP_DIR: &str = "/home/user/Desktop";
 /// How far the pointer moves with the button down before it drags.
 const DRAG_START: i32 = 8;
 
@@ -89,19 +91,20 @@ struct Stamp {
     trash_full: bool,
 }
 
-fn stamp(fs: &Fs) -> Stamp {
+fn stamp(fs: &Fs, m: &Model) -> Stamp {
+    let Some(a) = &m.account else { return Stamp::default() };
     Stamp {
-        desktop: fs.stat(DESKTOP_DIR).ok().map(|s| (s.modified, s.size)),
+        desktop: fs.stat(&a.desktop()).ok().map(|s| (s.modified, s.size)),
         // A folder's size is how many items it has.
-        trash_full: fs.stat(trash::FILES).is_ok_and(|s| s.size > 0),
+        trash_full: fs.stat(Trash::of(&a.home).files()).is_ok_and(|s| s.size > 0),
     }
 }
 
-/// What is in `~/Desktop` (name, folder), in icon order: folders first,
-/// then in natural name order.
-fn desktop_items(fs: &Fs) -> Vec<(String, bool)> {
+/// What is in the folder `dir` (name, folder), in icon order: folders
+/// first, then in natural name order.
+fn desktop_items(fs: &Fs, dir: &str) -> Vec<(String, bool)> {
     let mut items: Vec<(String, bool)> = fs
-        .read_dir(DESKTOP_DIR)
+        .read_dir(dir)
         .unwrap_or_default()
         .into_iter()
         .filter(|e| !e.name.starts_with('.'))
@@ -175,8 +178,8 @@ impl Desktop {
 
     /// Whether `~/Desktop` or the Trash changed since the icons were made
     /// (two looks at the folders, not reading them).
-    pub fn stale(&self, fs: &Fs) -> bool {
-        stamp(fs) != self.stamp
+    pub fn stale(&self, m: &Model, fs: &Fs) -> bool {
+        stamp(fs, m) != self.stamp
     }
 
     /// An icon is being dragged, or a menu is open: the icons should not
@@ -185,16 +188,25 @@ impl Desktop {
         self.drag.as_ref().is_some_and(|d| d.active) || self.menu_open
     }
 
-    /// Rebuilds the icon list: the Trash, fixed shortcuts and `~/Desktop`.
+    /// Rebuilds the icon list: the Trash, fixed shortcuts and `~/Desktop`,
+    /// those of the account signed in (none, with no one signed in).
     pub fn refresh(&mut self, m: &Model, fs: &Fs) {
-        let stamp = stamp(fs);
-        let desktop = desktop_items(fs);
+        let stamp = stamp(fs, m);
+        let Some(account) = &m.account else {
+            self.items.clear();
+            self.selected = None;
+            self.generation += 1;
+            self.stamp = stamp;
+            return;
+        };
+        let (home, desktop_dir) = (account.home.as_str(), account.desktop());
+        let desktop = desktop_items(fs, &desktop_dir);
         let mut items = Vec::new();
         if m.app("files").is_some() {
             items.push(Shortcut {
                 label: "Trash".into(),
                 app: "files".into(),
-                args: vec![trash::FILES.into()],
+                args: vec![Trash::of(home).files().into()],
                 icon: if stamp.trash_full { Icon::TrashFull } else { Icon::Trash },
                 color: "trash".into(),
                 kind: Kind::Trash { full: stamp.trash_full },
@@ -202,10 +214,10 @@ impl Desktop {
             items.push(Shortcut {
                 label: "Home".into(),
                 app: "files".into(),
-                args: vec![HOME.into()],
+                args: vec![home.into()],
                 icon: Icon::Home,
                 color: "home".into(),
-                kind: Kind::Folder { path: HOME.into(), on_desktop: false },
+                kind: Kind::Folder { path: home.into(), on_desktop: false },
             });
         }
         for &id in APP_SHORTCUTS {
@@ -221,7 +233,7 @@ impl Desktop {
             }
         }
         for (name, is_dir) in &desktop {
-            let path = format!("{DESKTOP_DIR}/{name}");
+            let path = format!("{desktop_dir}/{name}");
             if *is_dir {
                 items.push(Shortcut {
                     label: name.clone(),
@@ -358,7 +370,8 @@ impl Desktop {
             Some(0) => Some(Action::NextWallpaper),
             Some(1) => Some(Action::Launch("settings".into(), Vec::new())),
             Some(3) => Some(Action::Launch("terminal".into(), Vec::new())),
-            Some(4) => Some(Action::Launch("files".into(), vec![HOME.into()])),
+            // Files starts in its account's home.
+            Some(4) => Some(Action::Launch("files".into(), Vec::new())),
             Some(6) => Some(Action::RefreshDesktop),
             Some(7) => Some(Action::Launch("settings".into(), vec!["about".into()])),
             _ => None,

@@ -7,9 +7,12 @@
 //! abilities (through the [`crate::registrar`]); only the desktop shell
 //! attaches the interface, answers approvals, wakes the agent, puts it to
 //! sleep and mutes it. Settings' connections are handed to Settings' own
-//! thread ([`crate::admin`]).
+//! thread ([`crate::admin`]), as it runs as the account the agent serves
+//! (the first): the agent's settings, its memory and its permissions are
+//! that account's, and no other account's Settings sees or changes them.
 
 use ::agent::deepgram;
+use proto::accounts::FIRST_UID;
 use proto::agent::{
     AgentConfig, AgentError, AgentEvent, AgentStatus, MemoryItem, ModelCatalog, Permission, UiLink, agent,
 };
@@ -27,10 +30,12 @@ pub struct Conn {
 }
 
 impl Agent {
-    /// Takes the new connections (Settings' to its own thread).
+    /// Takes the new connections (Settings' to its own thread, as it runs
+    /// as the account the agent serves; another account's is refused what
+    /// is that account's, as any program is).
     pub(crate) fn accept(&mut self, listener: &Channel) {
         while let Some((channel, who)) = proto::accept_with_identity(listener) {
-            if who.app && who.name == "settings" {
+            if who.app && who.name == "settings" && who.uid == FIRST_UID {
                 self.settings.add(channel, who);
                 continue;
             }

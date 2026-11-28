@@ -28,8 +28,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
 
-use crate::HOME;
 use crate::tree::{self, Data, Kind, MAX_NAME, Node, NodeId, Tree};
+use crate::{HOME, USER};
 
 /// A directory.
 pub const R_DIR: u8 = 1;
@@ -330,7 +330,8 @@ fn record_components(path: &str) -> Option<Vec<&str>> {
 
 /// Rebuilds `/home` in a RAM file system that has none yet from the `len`
 /// bytes of snapshot that `src` gives, then adds the samples the snapshot
-/// did not know.
+/// did not know to the first account's home, if it is still there (a
+/// removed account takes its home with it).
 pub fn read(src: &mut impl Source, len: u64, ram: &mut Tree, samples: &Samples) -> Result<(), ReadError> {
     let mut r = Reader { src, left: len };
     let mut known = BTreeSet::new();
@@ -363,7 +364,9 @@ pub fn read(src: &mut impl Source, len: u64, ram: &mut Tree, samples: &Samples) 
             n.modified = modified;
         }
     }
-    samples.seed(ram, Some(&known));
+    if ram.lookup(&[HOME, USER]).is_ok() {
+        samples.seed(ram, Some(&known));
+    }
     Ok(())
 }
 

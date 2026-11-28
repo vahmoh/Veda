@@ -6,12 +6,12 @@
 //! kilobytes of each file.
 
 use audio::source;
-use files::path::{HOME, join};
+use files::path::{home, join};
 use proto::fs::{open_flags, vfs};
 
 /// Where the library lives: `~/Music`.
 pub fn music_dir() -> String {
-    join(HOME, "Music")
+    join(home(), "Music")
 }
 /// Bytes read from each end of a file to find its format and tags.
 const PROBE_BYTES: u32 = 8192;

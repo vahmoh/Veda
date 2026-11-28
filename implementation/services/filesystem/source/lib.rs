@@ -8,9 +8,9 @@
 //!   the writable file system (`/home` and `/tmp`) both are, and the pages
 //!   its directories are listed in.
 //! * [`snapshot`]: how `/home` is written to the home disk and read back.
-//! * [`access`]: who may reach the system services' private directories,
-//!   which places of the namespace stay where they are, and how many
-//!   connections a program may hold.
+//! * [`access`]: who may reach each account's home and the system services'
+//!   private directories, which places of the namespace stay where they
+//!   are, and how many connections a program may hold.
 //! * [`renamed`]: the private directories of services that were renamed,
 //!   moved to their new names as the file system starts.
 //! * [`view`]: what a confined connection reaches (`vfs::confine`).
@@ -40,7 +40,8 @@ pub mod view;
 /// The directory of the writable file system that the home disk keeps:
 /// `/home`.
 pub const HOME: &str = "home";
-/// The user's home directory in it: `/home/user`.
+/// The first account's home in it, `/home/user`: Veda's one user's before
+/// it had accounts, which a new home starts with, with the samples.
 pub const USER: &str = "user";
 /// Scratch space: `/tmp`.
 pub const TMP: &str = "tmp";

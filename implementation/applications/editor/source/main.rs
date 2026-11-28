@@ -29,7 +29,6 @@ use ui::{App, FileDialog, FileDialogResult, Font, Icon, Menu, MenuItem, Ui, Wind
 
 use view::{Command, TextView, ViewOptions};
 
-const DEFAULT_DIR: &str = "/home/user/Documents";
 const DEFAULT_FONT_SIZE: f32 = 14.0;
 const TOAST_NS: u64 = 2_500_000_000;
 /// The largest file the editor opens (bytes).
@@ -162,7 +161,7 @@ impl Tab {
     }
 
     fn dir(&self) -> String {
-        self.path.as_deref().map_or(DEFAULT_DIR, parent).into()
+        self.path.as_deref().map_or_else(files::path::documents, |p| parent(p).into())
     }
 }
 
@@ -354,7 +353,7 @@ impl Editor {
 
     fn save_as(&mut self, i: usize, then: Then) {
         let tab = &self.tabs[i];
-        let dir = if tab.read_only { DEFAULT_DIR.into() } else { tab.dir() };
+        let dir = if tab.read_only { files::path::documents() } else { tab.dir() };
         let name = if tab.path.is_some() { tab.title.clone() } else { format!("{}.txt", tab.title) };
         self.modal = Some(Modal::SaveAs { dialog: FileDialog::save("Save As", &dir, &name), tab: tab.id, then });
     }

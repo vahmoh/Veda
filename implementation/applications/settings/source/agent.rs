@@ -322,6 +322,9 @@ impl Edits {
 pub struct AgentPage {
     link: Option<Link>,
     available: bool,
+    /// The agent refused its settings: it serves another account (the
+    /// first), whose they are.
+    not_ours: bool,
     config: Option<AgentConfig>,
     status: Option<AgentStatus>,
     memories: Vec<MemoryItem>,
@@ -378,6 +381,7 @@ impl AgentPage {
         AgentPage {
             link,
             available: true,
+            not_ours: false,
             config: None,
             status: None,
             memories: Vec::new(),
@@ -506,6 +510,13 @@ impl AgentPage {
                             self.error = Some(explain(e));
                         }
                     }
+                    Reply::Failed(AgentError::Denied) => {
+                        if !self.not_ours {
+                            println!("the agent serves another account: its settings are not shown");
+                        }
+                        self.available = true;
+                        self.not_ours = true;
+                    }
                     Reply::Failed(e) => self.error = Some(explain(e)),
                 }
             }
@@ -570,6 +581,8 @@ impl AgentPage {
         ui.label(Rect::new(r.x, r.y, r.w, 36), "Agent", Font::Bold, t.title_size, t.text, Align::Left);
         let summary = if !self.available {
             String::from("The agent is not running.")
+        } else if self.not_ours {
+            String::from("The agent serves the computer's first account alone: its settings are that account's.")
         } else {
             match (&self.status, &self.config) {
                 (Some(_), Some(c)) if !c.enabled => format!("{} is switched off.", c.name),

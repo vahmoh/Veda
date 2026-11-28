@@ -1,0 +1,42 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+[package]
+name = "accounts"
+description = "The accounts service: the people who use the computer, their passwords, and who is signed in"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# What the accounts service decides, tested on the host: account names, the
+# passwords' records, the waits after wrong passwords, the database of
+# accounts and its rules, and who may ask what.
+[lib]
+path = "source/lib.rs"
+
+[[bin]]
+name = "accounts"
+path = "source/main.rs"
+test = false
+bench = false
+
+[dependencies]
+abi = { workspace = true }
+ipc = { workspace = true }
+proto = { workspace = true }
+argon2 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+zeroize = { workspace = true, features = ["alloc"] }
+# The program: homes made with their folders, and removed whole.
+files = { workspace = true }
+
+# `runtime` on Veda's targets alone: its `runtime` feature (the program's
+# entry point, allocator and panic handler) would clash with std's in the
+# library's tests on the host ("Library crates" in
+# documentation/CODING.md).
+[target.'cfg(any(target_os = "veda", target_env = "musl"))'.dependencies]
+runtime = { workspace = true }
+
+[lints]
+workspace = true

@@ -11,8 +11,15 @@
 
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::vec::Vec;
+
+/// Where the application keeps its file `name` (its settings, its state):
+/// `~/.config/<name>`, in the home of the account it runs as, so that each
+/// account has its own.
+pub fn config(name: &str) -> PathBuf {
+    Path::new(files::path::home()).join(".config").join(name)
+}
 
 /// The file at `path`, if it holds at most `limit` bytes: a larger one is
 /// none of the application's.
@@ -47,6 +54,12 @@ mod tests {
         let dir = std::env::temp_dir().join(std::format!("apps-common-store-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn settings_are_kept_in_the_accounts_home() {
+        // Given no home, a program has the first account's.
+        assert_eq!(config("paint/settings"), PathBuf::from("/home/user/.config/paint/settings"));
     }
 
     #[test]

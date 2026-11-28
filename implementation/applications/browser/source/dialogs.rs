@@ -66,7 +66,10 @@ impl Modal {
     }
 
     pub fn files(request: Request, _multiple: bool) -> Modal {
-        Modal::Files { request, dialog: Box::new(FileDialog::open("Choose a file", "/home/user")) }
+        Modal::Files {
+            request,
+            dialog: Box::new(FileDialog::open("Choose a file", &crate::store::home().to_string_lossy())),
+        }
     }
 
     pub fn settings(s: &Settings) -> Modal {

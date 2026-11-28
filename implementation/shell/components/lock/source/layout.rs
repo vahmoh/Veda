@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! Where everything on the lock screen goes, on a screen of any size: the
-//! clock and the date in its upper part; the user's ring, their name, the
-//! password field and the line under it in the lower; the hint at the
-//! bottom. Sizes follow the screen's height (or its width, on a screen
-//! taller than it is wide), so that the lock screen looks the same on a
-//! laptop and on a 4K monitor.
+//! clock and the date in its upper part; the account's ring, its name, the
+//! password field and the line under it in the lower, or in their place
+//! the accounts to choose from; the hint at the bottom. Sizes follow the
+//! screen's height (or its width, on a screen taller than it is wide), so
+//! that the lock screen looks the same on a laptop and on a 4K monitor.
 
 use gfx::Rect;
 
@@ -40,6 +40,15 @@ pub struct Layout {
     /// The line under the field: the wait, a wrong password, Caps Lock.
     pub message: Rect,
     pub message_size: f32,
+    /// The accounts to choose from: where the list is, in place of the
+    /// ring, the name and the field; how high each row is, and how many
+    /// show (the others scroll into view); the size of their names, and the
+    /// radius of their pictures.
+    pub chooser: Rect,
+    pub row_h: i32,
+    pub rows: usize,
+    pub row_size: f32,
+    pub row_avatar: i32,
     /// The hint at the bottom of a resting screen.
     pub hint: Rect,
     pub hint_size: f32,
@@ -78,6 +87,12 @@ impl Layout {
         let submit = Rect::new(field.right() - px(5.0) - d, field.y + (field_h - d) / 2, d, d);
         let message_size = 14.0 * u;
         let message = centred(field.bottom() + px(12.0), w, px(24.0));
+        // From the ring's top to the line under the field, as many rows as
+        // fit, up to six, the list centred there.
+        let (top, bottom) = (cy - ring as i32, message.y - px(8.0));
+        let row_h = px(54.0);
+        let rows = ((bottom - top) / row_h.max(1)).clamp(1, 6);
+        let chooser = centred(top + (bottom - top - rows * row_h) / 2, field_w, rows * row_h);
 
         let hint_size = 15.0 * u;
         let hint = centred(h - px(64.0), w, px(26.0));
@@ -99,6 +114,11 @@ impl Layout {
             text_size: 16.0 * u,
             message,
             message_size,
+            chooser,
+            row_h,
+            rows: rows as usize,
+            row_size: 17.0 * u,
+            row_avatar: px(18.0),
             hint,
             hint_size,
             volume,
@@ -150,7 +170,15 @@ mod tests {
             assert!(l.message.bottom() < l.volume.y, "{w}x{h}");
             // The button is in the field.
             assert!(l.field.contains_rect(&l.submit), "{w}x{h}");
+            // The accounts to choose from take the ring's, the name's and the
+            // field's place, under the date and over the line, rows whole.
+            assert!(screen.contains_rect(&l.chooser), "{w}x{h}: {:?}", l.chooser);
+            assert!(l.date.bottom() < l.chooser.y && l.chooser.bottom() <= l.message.y, "{w}x{h}");
+            assert!((1..=6).contains(&l.rows) && l.chooser.h == l.rows as i32 * l.row_h, "{w}x{h}");
+            assert!(2 * l.row_avatar < l.row_h, "{w}x{h}");
         }
+        // A screen of the usual size shows a few accounts at once.
+        assert!(Layout::new(1280, 800).rows >= 3);
     }
 
     #[test]

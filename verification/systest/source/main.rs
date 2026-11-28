@@ -857,6 +857,7 @@ fn main() -> i32 {
         Some("hold") => return memory::hold(),
         Some("fill") => return memory::fill(),
         Some("limits") => return policy::limits(runtime::env::args().get(2)),
+        Some("homes") => return policy::homes(),
         Some("job") => return posix::job(),
         Some("end") => return posix::end(runtime::env::args().get(2)),
         Some("restricted") => return posix::restricted(),
@@ -869,7 +870,7 @@ fn main() -> i32 {
         _ => {}
     }
     println!("starting");
-    let tests: [Test; 59] = [
+    let tests: [Test; 61] = [
         ("starved threads run", test_starved_threads_run),
         ("ipc primitives", test_ipc_primitives),
         ("short sleeps", test_short_sleeps),
@@ -925,6 +926,8 @@ fn main() -> i32 {
         ("packages' applications", packages::test_applications),
         ("what applications may do", policy::test_application_limits),
         ("the lock", policy::test_the_lock),
+        ("accounts", policy::test_accounts),
+        ("homes", policy::test_homes),
         ("private directories", policy::test_private_directories),
         ("crash report", test_crash_report),
         ("service restart", test_service_restart),

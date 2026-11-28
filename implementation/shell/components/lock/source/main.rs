@@ -2,56 +2,65 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! `lock` — the lock screen: the system service that shows it while the
-//! screen is locked, asks for the password, and alone unlocks the screen.
+//! screen is locked, signs accounts in and unlocks the session's, and alone
+//! unlocks the screen.
 //!
 //! The window system keeps the lock (`proto::display`): while the screen
 //! is locked it draws only this service's windows, and gives the keyboard
 //! and the pointer to nothing else. This service watches the lock
 //! (`display::watch_lock`) and shows the lock screen ([`view`]) whenever
 //! the screen is locked: by the user (Super+L, the start menu), by the
-//! agent, or as the window system starts.
+//! agent, as the window system starts, or as an account signs out.
 //!
+//! * **Who it is for** is the accounts service's to say (`proto::accounts`,
+//!   `lock::signin`): with an account signed in, the lock screen asks for
+//!   its password and unlocks its session; with none, it signs one in,
+//!   letting the user choose when several may. It hears of every change
+//!   (`accounts::watch`).
+//! * **Passwords** are the accounts service's to check: this service sends
+//!   what is typed there ([`link`], from a thread of its own, as checking
+//!   takes a moment), and keeps none. Wrong ones count against their
+//!   account there, and make its next wait.
 //! * **As the window system starts** (with the system, or again after a
-//!   crash) it is locked. With a password set, the lock screen asks for it;
-//!   with none, the screen is unlocked at once, so that the desktop
-//!   appears as it would without a lock. Locked later, the lock screen
-//!   shows whether a password is set or not; with none, Enter unlocks.
-//! * **The password** is checked on a thread of its own ([`hasher`])
-//!   against its record in the service's private directory ([`store`]).
-//!   Wrong ones count, and make the next wait (`lock::throttle`): the
-//!   count is kept there too, so that restarting the service gains
-//!   nothing.
-//! * **Settings** sets, changes and removes the password through the
-//!   `lock` protocol (`proto::lock`), giving the one set now; no one else
-//!   may. The request is answered once the hasher is done.
+//!   crash) it is locked. With no account signed in and one alone that may
+//!   sign in, without a password, the lock service signs it in at once, so
+//!   that the desktop appears as it would without a lock; likewise a session
+//!   whose account has no password is unlocked at once. Otherwise the lock
+//!   screen asks.
+//! * **The password kept before accounts**, in this service's private
+//!   directory ([`store`]), is handed over to the accounts service as this
+//!   service starts, then removed: it is the first account's from then on.
+//!   Until it is handed over the first account does not sign in, so that no
+//!   other password signs it in.
 //! * **Locking after a while without input** is the window system's: this
 //!   service tells it how long (`display::set_idle_timeout`) whenever it
 //!   (re)connects, and whenever that changes: Settings alone reads and
 //!   chooses the time, which is kept in the private directory; until one
-//!   is chosen, it follows the password (`lock::idle`).
+//!   is chosen, it follows the password of the account signed in
+//!   (`lock::idle`).
 //! * **Failing safe.** Should this service crash, the window system stays
 //!   locked, drawing its own backdrop, until `init` starts it again;
 //!   should the window system restart, it starts locked, and this service
-//!   reconnects and shows the lock screen again. A record of the password
-//!   that is there but cannot be read keeps the screen locked: no password
-//!   typed unlocks it.
-//! * **The backdrop** is the desktop's wallpaper, made into the lock
-//!   screen's ([`backdrop`]) on a thread of its own: as the service starts,
-//!   and whenever the screen locks with another wallpaper chosen since.
+//!   reconnects and shows the lock screen again. With the accounts service
+//!   away, or the accounts not to be read, no one signs in and nothing is
+//!   unlocked.
+//! * **The backdrop** is the wallpaper of the account signed in (the
+//!   system's, with none), made into the lock screen's ([`backdrop`]) on a
+//!   thread of its own: as the service starts, and whenever the screen
+//!   locks with another wallpaper chosen since.
 //! * **The volume keys**, which the lock screen hears as it hears every
 //!   key, set the volume through the audio service as the desktop's do
 //!   (`shell_common::volume`).
 
 mod backdrop;
-mod hasher;
+mod link;
 mod store;
 mod view;
 
 use abi::{WaitItem, signals};
-use ipc::{Decode, Encode};
-use lock::password::{SALT_LEN, acceptable};
-use lock::screen::{Phase, Screen};
-use lock::throttle::Throttle;
+use lock::screen::Phase;
+use lock::signin::For;
+use proto::accounts::{ACCOUNT_EVENT, Account, AccountError, AccountEvent, LinkError, Session};
 use proto::audio::audio;
 use proto::display::{LOCK_NOTICE, LockNotice};
 use proto::init::ClientIdentity;
@@ -63,8 +72,8 @@ use ui::window::Display;
 use zeroize::Zeroizing;
 
 use backdrop::{Backdrop, Painter};
-use hasher::{Done, Hasher, Job, SetError};
-use store::{Found, Store};
+use link::{Answer, Ask, Link};
+use store::{Legacy, Store};
 use view::{Request, View};
 
 /// How long the service waits for the window system's answers.
@@ -84,9 +93,8 @@ const REPLACED_NS: u64 = 1_000_000_000;
 /// Connections to the service: in all, and from one process.
 const MAX_CLIENTS: usize = 8;
 const MAX_CLIENTS_EACH: usize = 2;
-/// `lock::set_password`'s method number: answered once the hasher is done,
-/// rather than as `protocol::dispatch` would, at once.
-const SET_PASSWORD: u32 = 2;
+/// How soon it asks the accounts service again when it did not answer.
+const ASK_AGAIN_NS: u64 = 2_000_000_000;
 
 /// A connection to the service.
 struct Client {
@@ -94,8 +102,6 @@ struct Client {
     id: u64,
     channel: Channel,
     who: ClientIdentity,
-    /// A password it set is being hashed: it sets one at a time.
-    setting: bool,
 }
 
 /// The lock service (see the module's comment).
@@ -112,18 +118,41 @@ struct Lock {
     /// screen.
     next_try: u64,
     store: Store,
-    password: Found,
-    throttle: Throttle,
+    /// The accounts service, through a thread of its own.
+    link: Option<Link>,
+    /// The accounts and the session, as it last said, and who the lock
+    /// screen is for of them.
+    accounts: Vec<Account>,
+    session: Option<Session>,
+    /// The accounts service has said who is signed in since the service
+    /// started.
+    heard: bool,
+    /// A session ended whose leavings the window system is still to forget
+    /// (`display::end_session`); `true` if the lock screen saw it end, to
+    /// say so.
+    session_left: Option<bool>,
+    who: For,
+    /// Its news of the accounts and the session.
+    news: Option<Channel>,
+    /// When to ask it again, after it did not answer.
+    ask_again: Option<u64>,
+    /// The password kept before accounts is being handed over: nothing signs
+    /// in by itself before. What is handed over, kept to hand over again
+    /// should the accounts service not have been there to take it.
+    adopting: bool,
+    legacy: Option<(Zeroizing<String>, String)>,
+    /// The window system started locked, and the service decides what to do
+    /// (sign in by itself, unlock, or ask) once the accounts are known.
+    starting: bool,
     /// How long the user chose the screen waits without input before it
     /// locks (s), if they did; what the window system was told, since it
     /// was last reached.
     idle: Option<u32>,
     told_idle: Option<u32>,
-    hasher: Option<Hasher>,
-    /// The check the lock screen waits for (its ticket).
+    /// The check the lock screen waits for (its ticket); the sign-in the
+    /// service made by itself.
     checking: Option<u64>,
-    /// Settings' requests the hasher has: (ticket, client, request).
-    setting: Vec<(u64, u64, u32)>,
+    signing_in: Option<u64>,
     next_ticket: u64,
     painter: Option<Painter>,
     backdrop: Option<Backdrop>,
@@ -138,18 +167,6 @@ struct Lock {
     next_client: u64,
     /// The clients with requests waiting (as the last wait found).
     ready: Vec<u64>,
-}
-
-/// The Unix time, in seconds.
-fn unix_s() -> u64 {
-    runtime::time::unix_time_ns() / 1_000_000_000
-}
-
-/// A new salt, from the kernel's random number generator.
-fn salt() -> [u8; SALT_LEN] {
-    let mut s = [0u8; SALT_LEN];
-    runtime::object::random_bytes(&mut s);
-    s
 }
 
 /// Whether `name` is registered: a connection to a service not registered
@@ -189,6 +206,7 @@ impl Lock {
         // A window system that restarted knows nothing of it.
         self.told_idle = None;
         self.tell_idle_timeout();
+        self.forget_session();
         // Ready before the screen is first locked.
         self.refresh_backdrop();
     }
@@ -196,7 +214,13 @@ impl Lock {
     /// How long the screen waits without input before it locks (s; 0:
     /// never).
     fn idle_timeout(&self) -> u32 {
-        lock::idle::timeout(self.idle, !matches!(self.password, Found::None))
+        lock::idle::timeout(self.idle, self.who.session_password())
+    }
+
+    /// The home of the account signed in, whose wallpaper the backdrop is.
+    fn session_home(&self) -> Option<&str> {
+        let uid = self.session?.uid;
+        self.accounts.iter().find(|a| a.uid == uid).map(|a| a.home.as_str())
     }
 
     /// Tells the window system how long the screen waits without input
@@ -214,6 +238,24 @@ impl Lock {
             }
             Ok(Err(e)) => println!("the window system did not take the time to lock after: {:?}", e),
             Err(e) => println!("the window system did not answer: {}", e),
+        }
+    }
+
+    /// Has the window system forget what a session that ended left with it
+    /// (the clipboard), if one did: now, or once it is reached again.
+    fn forget_session(&mut self) {
+        let Some(said) = self.session_left else { return };
+        let Some(display) = &self.display else { return };
+        match display.end_session() {
+            Ok(result) => {
+                self.session_left = None;
+                match result {
+                    Ok(()) if said => println!("the session ended: the window system forgot what it left"),
+                    Ok(()) => {}
+                    Err(e) => println!("the window system did not forget the session: {e:?}"),
+                }
+            }
+            Err(e) => println!("the window system did not answer: {e}"),
         }
     }
 
@@ -265,13 +307,18 @@ impl Lock {
             }
             return;
         }
-        // As the window system starts, with no password set, it is
-        // unlocked at once: there is nothing to keep from anyone.
-        if first && matches!(self.password, Found::None) {
-            self.unlock("no password is set");
-            return;
+        // As the window system starts, what to do is decided once the
+        // accounts are known.
+        if first {
+            self.starting = true;
+            return self.start(now);
         }
         println!("the screen is locked");
+        self.show_or_relock(now);
+    }
+
+    /// Shows the lock screen, or shows it again resting if it was going.
+    fn show_or_relock(&mut self, now: u64) {
         match &mut self.view {
             Some(v) if matches!(v.phase(), Phase::Unlocking | Phase::Fading | Phase::Gone) => v.relock(now),
             Some(_) => {}
@@ -280,13 +327,49 @@ impl Lock {
         self.refresh_backdrop();
     }
 
+    /// As the window system starts locked, once the accounts are known and
+    /// the password kept before them handed over: signs the one account
+    /// without a password in, unlocks a session whose account has none, or
+    /// shows the lock screen.
+    fn start(&mut self, now: u64) {
+        if !self.starting || self.adopting || self.who == For::Unknown {
+            return;
+        }
+        self.starting = false;
+        if let Some(uid) = self.who.automatic() {
+            let ticket = self.ticket();
+            self.signing_in = Some(ticket);
+            if let Some(link) = &self.link {
+                link.ask(Ask::SignIn { ticket, uid, password: Zeroizing::new(String::new()) });
+            }
+            return;
+        }
+        if let For::Unlock(p) = &self.who
+            && !p.password
+        {
+            let ticket = self.ticket();
+            self.signing_in = Some(ticket);
+            if let Some(link) = &self.link {
+                link.ask(Ask::Unlock { ticket, password: Zeroizing::new(String::new()) });
+            }
+            return;
+        }
+        println!("the screen is locked");
+        self.show_or_relock(now);
+    }
+
+    /// A ticket for a check.
+    fn ticket(&mut self) -> u64 {
+        self.next_ticket += 1;
+        self.next_ticket
+    }
+
     /// Shows the lock screen (the window system draws its own backdrop
     /// until it has drawn itself).
     fn show(&mut self, now: u64) {
         let Some(display) = &self.display else { return };
         let (w, h) = self.screen;
-        let password = !matches!(self.password, Found::None);
-        match View::open(display, w, h, Screen::new(now, password)) {
+        match View::open(display, w, h, self.who.clone()) {
             Ok(v) => self.view = Some(v),
             Err(e) => {
                 println!("cannot show the lock screen: {:?}", e);
@@ -313,8 +396,173 @@ impl Lock {
     /// one shown.
     fn refresh_backdrop(&mut self) {
         if let Some(p) = &self.painter {
-            p.refresh(self.screen.0, self.screen.1, self.backdrop.as_ref());
+            p.refresh(self.screen.0, self.screen.1, self.backdrop.as_ref(), self.session_home());
         }
+    }
+
+    // ---- the accounts -----------------------------------------------------
+
+    /// Takes the accounts service's answers.
+    fn take_answers(&mut self, now: u64) {
+        let Some(link) = &self.link else { return };
+        for answer in link.take() {
+            match answer {
+                Answer::Adopted(result) => self.adopted(result, now),
+                Answer::Accounts(Ok((accounts, session))) => self.accounts_are(accounts, session, now),
+                Answer::Accounts(Err(e)) => {
+                    if self.who != For::Unknown {
+                        println!("the accounts service did not say who may sign in: {e}");
+                    }
+                    self.who_is(For::Unknown, now);
+                    self.ask_again = Some(now + ASK_AGAIN_NS);
+                }
+                Answer::Watching(Ok(news)) => self.news = Some(news),
+                Answer::Watching(Err(_)) => self.ask_again = Some(now + ASK_AGAIN_NS),
+                Answer::SignedIn { ticket, result } => self.answered(ticket, result.map(|_| ()), now),
+                Answer::Unlocked { ticket, result } => self.answered(ticket, result, now),
+            }
+        }
+    }
+
+    /// The accounts service answered the hand-over of the password kept
+    /// before accounts: what is kept here goes once it has it.
+    fn adopted(&mut self, result: Result<(), LinkError>, now: u64) {
+        match result {
+            Ok(()) => println!("the password kept before accounts was handed over"),
+            // Handed over already: it has its own.
+            Err(LinkError::Accounts(AccountError::Invalid)) => {}
+            // It was not there yet, or did not answer: handed over again as
+            // it is asked again.
+            Err(LinkError::NotRunning | LinkError::NotResponding) => {
+                self.ask_again = Some(now + ASK_AGAIN_NS);
+                return;
+            }
+            Err(e) => {
+                // Handed over at the next start: until then, the first
+                // account waits for it.
+                println!("cannot hand over the password kept before accounts: {e}");
+                self.legacy = None;
+                self.adopting = false;
+                return;
+            }
+        }
+        self.store.forget_legacy();
+        self.legacy = None;
+        self.adopting = false;
+    }
+
+    /// The accounts and the session are as the accounts service says.
+    fn accounts_are(&mut self, accounts: Vec<Account>, session: Option<Session>, now: u64) {
+        let ended = self.session.is_some() && session.is_none();
+        // What the session that ended left with the window system goes with
+        // it; started again with none on, the lock service cannot tell
+        // whether one ended meanwhile, so that goes too.
+        let replaced = self.session.is_some_and(|was| session.is_none_or(|s| s.id != was.id));
+        if replaced || (!self.heard && session.is_none()) {
+            self.session_left = Some(replaced);
+        }
+        self.heard = true;
+        let wallpaper = self.session.map(|s| s.uid) != session.map(|s| s.uid);
+        self.who_is(For::of(&accounts, session), now);
+        self.accounts = accounts;
+        self.session = session;
+        // Until a time is chosen, it follows the password of the account
+        // signed in.
+        self.tell_idle_timeout();
+        // An account that signs out leaves the screen locked, for the next.
+        if ended && !self.locked {
+            self.lock_screen();
+        }
+        self.forget_session();
+        if wallpaper {
+            self.refresh_backdrop();
+        }
+        self.start(now);
+    }
+
+    /// The lock screen is for `who` from now on.
+    fn who_is(&mut self, who: For, now: u64) {
+        if let Some(v) = &mut self.view {
+            v.set_for(who.clone(), now);
+        }
+        self.who = who;
+    }
+
+    /// Locks the screen (an account signed out).
+    fn lock_screen(&mut self) {
+        let Some(display) = &self.display else { return };
+        match display.lock() {
+            Ok(Ok(())) => println!("locked the screen: no one is signed in"),
+            other => println!("the window system did not lock the screen: {other:?}"),
+        }
+    }
+
+    /// The accounts service answered check `ticket`.
+    fn answered(&mut self, ticket: u64, result: Result<(), LinkError>, now: u64) {
+        if self.signing_in == Some(ticket) {
+            self.signing_in = None;
+            match result {
+                Ok(()) => self.unlock("no password is set"),
+                // The lock screen asks, then.
+                Err(e) => {
+                    println!("cannot sign in or unlock by itself: {e}");
+                    self.show_or_relock(now);
+                }
+            }
+            return;
+        }
+        if self.checking != Some(ticket) {
+            return;
+        }
+        self.checking = None;
+        let Some(v) = &mut self.view else { return };
+        match result {
+            Ok(()) => v.checked(now, true),
+            Err(LinkError::Accounts(AccountError::WrongPassword)) => {
+                println!("a wrong password");
+                v.checked(now, false);
+            }
+            Err(e) => {
+                println!("the password was not taken: {e}");
+                v.refused(now, e.to_string());
+            }
+        }
+    }
+
+    /// Takes the accounts service's news: what changed is asked for again.
+    fn take_news(&mut self, now: u64) {
+        let Some(news) = &self.news else { return };
+        let mut changed = false;
+        let gone = loop {
+            match news.read() {
+                Ok(msg) => changed |= ipc::decode_event::<AccountEvent>(msg).is_ok_and(|(o, _)| o == ACCOUNT_EVENT),
+                Err(abi::Error::ShouldWait) => break false,
+                Err(_) => break true,
+            }
+        };
+        if gone {
+            // It restarted: watched again, as soon as it is back.
+            self.news = None;
+            self.ask_again = Some(now);
+        } else if changed && let Some(link) = &self.link {
+            link.ask(Ask::Refresh);
+        }
+    }
+
+    /// Asks the accounts service again for what it did not answer.
+    fn ask_again(&mut self, now: u64) {
+        if self.ask_again.is_none_or(|at| now < at) {
+            return;
+        }
+        self.ask_again = None;
+        let Some(link) = &self.link else { return };
+        if let Some((record, throttle)) = &self.legacy {
+            link.ask(Ask::Adopt { record: record.clone(), throttle: throttle.clone() });
+        }
+        if self.news.is_none() {
+            link.ask(Ask::Watch);
+        }
+        link.ask(Ask::Refresh);
     }
 
     // ---- the lock screen --------------------------------------------------
@@ -324,7 +572,6 @@ impl Lock {
         if self.locked && self.view.is_none() && self.display.is_some() && now >= self.next_try {
             self.show(now);
         }
-        let wait_s = self.throttle.wait(unix_s());
         if self.previous.as_ref().is_some_and(|(_, since)| now.saturating_sub(*since) >= REPLACED_NS) {
             self.previous = None;
         }
@@ -337,20 +584,15 @@ impl Lock {
             return;
         }
         let previous = self.previous.as_ref().map(|(b, since)| (b, *since));
-        let requests = v.pump(backdrop, previous, wait_s);
+        let requests = v.pump(backdrop, previous);
         if v.closed() {
             return self.lost_display();
         }
         for r in requests {
             match r {
-                Request::Check(password) => self.check(password, now),
-                Request::Unlock => {
-                    let why = if matches!(self.password, Found::None) {
-                        "no password is set"
-                    } else {
-                        "the password is right"
-                    };
-                    self.unlock(why);
+                Request::Check { uid, password } => self.check(uid, password),
+                Request::Unlock { password } => {
+                    self.unlock(if password { "the password is right" } else { "no password is set" });
                 }
                 Request::Close => self.view = None,
                 Request::Volume(key, step) => self.volume_key(key, step, now),
@@ -387,69 +629,22 @@ impl Lock {
         }
     }
 
-    /// The lock screen sends `password` to be checked.
-    fn check(&mut self, password: Zeroizing<String>, now: u64) {
-        let record = match &self.password {
-            Found::Set(r) => r.clone(),
-            // No password typed matches a record that cannot be read.
-            Found::Damaged(_) => return self.checked(false, None, now),
-            Found::None => return self.unlock("no password is set"),
+    /// The lock screen sends `password` to be checked: as account `uid`'s,
+    /// signing it in, or as the session account's, unlocking.
+    fn check(&mut self, uid: Option<u32>, password: Zeroizing<String>) {
+        let ticket = self.ticket();
+        self.checking = Some(ticket);
+        let Some(link) = &self.link else {
+            self.checking = None;
+            if let Some(v) = &mut self.view {
+                v.refused(runtime::time::now_ns(), LinkError::NotRunning.to_string());
+            }
+            return;
         };
-        let Some(hasher) = &self.hasher else { return self.checked(false, None, now) };
-        self.next_ticket += 1;
-        self.checking = Some(self.next_ticket);
-        hasher.give(Job::Check { ticket: self.next_ticket, record, password, salt: salt() });
-    }
-
-    /// The password the lock screen sent was `right`, or not; `renewed` is
-    /// its record made anew (the one kept was outdated).
-    fn checked(&mut self, right: bool, renewed: Option<lock::password::Record>, now: u64) {
-        if right {
-            self.throttle.succeeded();
-            let _ = self.store.set_throttle(&self.throttle);
-            if let Some(r) = renewed
-                && self.store.set_password(Some(&r)).is_ok()
-            {
-                println!("the password's record was made anew, with stronger parameters");
-                self.password = Found::Set(r);
-            }
-        } else {
-            self.failed();
-        }
-        if let Some(v) = &mut self.view {
-            v.checked(now, right);
-        }
-    }
-
-    /// A wrong password was given: it counts, and may make the next wait.
-    fn failed(&mut self) {
-        let wait = self.throttle.failed(unix_s());
-        if self.store.set_throttle(&self.throttle).is_err() {
-            println!("cannot keep the count of wrong passwords");
-        }
-        let n = self.throttle.failures();
-        if wait > 0 {
-            println!("a wrong password ({n} since the right one): the next waits {wait} s");
-        } else {
-            println!("a wrong password ({n} since the right one)");
-        }
-    }
-
-    /// Takes what the hasher has done.
-    fn take_hashed(&mut self, now: u64) {
-        let Some(hasher) = &self.hasher else { return };
-        for done in hasher.take() {
-            match done {
-                Done::Checked { ticket, right, renewed } => {
-                    // Only the check the lock screen still waits for.
-                    if self.checking == Some(ticket) {
-                        self.checking = None;
-                        self.checked(right, renewed, now);
-                    }
-                }
-                Done::Set { ticket, result } => self.password_set(ticket, result),
-            }
-        }
+        link.ask(match uid {
+            Some(uid) => Ask::SignIn { ticket, uid, password },
+            None => Ask::Unlock { ticket, password },
+        });
     }
 
     // ---- the `lock` protocol ----------------------------------------------
@@ -466,7 +661,7 @@ impl Lock {
                 }
                 self.next_client += 1;
                 self.ready.push(self.next_client);
-                self.clients.push(Client { id: self.next_client, channel, who, setting: false });
+                self.clients.push(Client { id: self.next_client, channel, who });
             }
         }
         for id in core::mem::take(&mut self.ready) {
@@ -487,100 +682,12 @@ impl Lock {
 
     /// Answers one request of `client`.
     fn request(&mut self, client: &mut Client, msg: Message) {
-        if ipc::Header::parse(&msg.bytes).is_ok_and(|h| h.ordinal == SET_PASSWORD) {
-            return self.set_password_request(client, msg);
-        }
         let settings = is_settings(&client.who);
         match protocol::dispatch(&mut Call { lock: self, settings }, msg) {
             Ok(reply) => {
                 let _ = reply.send(&client.channel);
             }
             Err(e) => println!("bad request: {}", e),
-        }
-    }
-
-    /// `lock::set_password`, from Settings alone: the current password is
-    /// checked and the new one hashed on the hasher's thread, and the
-    /// request answered once that is done ([`Lock::password_set`]).
-    fn set_password_request(&mut self, client: &mut Client, mut msg: Message) {
-        let decoded = ipc::open(&mut msg).and_then(|(h, mut d)| {
-            let current = String::decode(&mut d)?;
-            let new = String::decode(&mut d)?;
-            d.finish()?;
-            Ok((h, Zeroizing::new(current), Zeroizing::new(new)))
-        });
-        let (header, current, new) = match decoded {
-            Ok(v) => v,
-            Err(_) => {
-                if let Ok(h) = ipc::Header::parse(&msg.bytes) {
-                    let _ = ipc::refuse(&client.channel, h, ipc::Refusal::Malformed);
-                }
-                return;
-            }
-        };
-        let refuse = |e: LockError| answer_set(&client.channel, header.txid, Err(e));
-        if !is_settings(&client.who) {
-            return refuse(LockError::Denied);
-        }
-        if client.setting {
-            return refuse(LockError::Unavailable);
-        }
-        if self.throttle.wait(unix_s()) > 0 {
-            return refuse(LockError::Throttled);
-        }
-        if !new.is_empty()
-            && let Err(e) = acceptable(&new)
-        {
-            return refuse(e);
-        }
-        let Some(hasher) = &self.hasher else { return refuse(LockError::Unavailable) };
-        // A record that cannot be read is no password to give: Settings
-        // (on an unlocked screen) replaces it.
-        let record = match &self.password {
-            Found::Set(r) => Some(r.clone()),
-            Found::None | Found::Damaged(_) => None,
-        };
-        self.next_ticket += 1;
-        self.setting.push((self.next_ticket, client.id, header.txid));
-        client.setting = true;
-        hasher.give(Job::Set { ticket: self.next_ticket, record, current, new, salt: salt() });
-    }
-
-    /// The hasher is done with Settings' request `ticket`: the password is
-    /// kept, and Settings answered.
-    fn password_set(&mut self, ticket: u64, result: Result<Option<lock::password::Record>, SetError>) {
-        let Some(i) = self.setting.iter().position(|(t, ..)| *t == ticket) else { return };
-        let (_, client, txid) = self.setting.remove(i);
-        let answer = match result {
-            Ok(record) => match self.store.set_password(record.as_ref()) {
-                Ok(()) => {
-                    // The password set was given: the count starts again.
-                    self.throttle.succeeded();
-                    let _ = self.store.set_throttle(&self.throttle);
-                    println!("the password was {}", if record.is_some() { "set" } else { "removed" });
-                    self.password = record.map_or(Found::None, Found::Set);
-                    let password = !matches!(self.password, Found::None);
-                    if let Some(v) = &mut self.view {
-                        v.set_password(password);
-                    }
-                    // Until a time is chosen, it follows the password.
-                    self.tell_idle_timeout();
-                    Ok(())
-                }
-                Err(_) => {
-                    println!("cannot keep the password");
-                    Err(LockError::Unavailable)
-                }
-            },
-            Err(SetError::WrongPassword) => {
-                self.failed();
-                Err(LockError::WrongPassword)
-            }
-            Err(SetError::Hashing) => Err(LockError::Unavailable),
-        };
-        if let Some(c) = self.clients.iter_mut().find(|c| c.id == client) {
-            c.setting = false;
-            answer_set(&c.channel, txid, answer);
         }
     }
 
@@ -607,8 +714,14 @@ impl Lock {
         {
             deadline = deadline.min(v.opened().0 + WALLPAPER_WAIT_NS);
         }
-        if let Some(h) = &self.hasher {
-            items.push(WaitItem { handle: h.event_handle(), signals: signals::SIGNALED, ..Default::default() });
+        if let Some(l) = &self.link {
+            items.push(WaitItem { handle: l.event_handle(), signals: signals::SIGNALED, ..Default::default() });
+        }
+        if let Some(n) = &self.news {
+            items.push(WaitItem { handle: n.raw(), signals: readable, ..Default::default() });
+        }
+        if let Some(at) = self.ask_again {
+            deadline = deadline.min(at);
         }
         if let Some(p) = &self.painter {
             items.push(WaitItem { handle: p.event_handle(), signals: signals::SIGNALED, ..Default::default() });
@@ -634,7 +747,9 @@ impl Lock {
             let now = runtime::time::now_ns();
             self.connect_display(now);
             self.take_notices(now);
-            self.take_hashed(now);
+            self.take_answers(now);
+            self.take_news(now);
+            self.ask_again(now);
             if let Some(b) = self.painter.as_ref().and_then(Painter::take) {
                 let old = self.backdrop.replace(b);
                 if let Some(v) = &mut self.view {
@@ -650,13 +765,6 @@ impl Lock {
             self.wait();
         }
     }
-}
-
-/// Answers a `lock::set_password` request.
-fn answer_set(channel: &Channel, txid: u32, result: Result<(), LockError>) {
-    let mut e = ipc::Encoder::with_header(SET_PASSWORD, txid, ipc::FLAG_RESPONSE);
-    result.encode(&mut e);
-    let _ = e.send(channel);
 }
 
 /// Whether `who` is Settings, which alone changes the lock screen.
@@ -682,18 +790,7 @@ struct Call<'a> {
 
 impl protocol::Server for Call<'_> {
     fn status(&mut self) -> LockStatus {
-        let lock = &self.lock;
-        LockStatus {
-            password: !matches!(lock.password, Found::None),
-            locked: lock.locked,
-            wait_s: lock.throttle.wait(unix_s()) as u32,
-        }
-    }
-
-    /// Not reached: `Lock::set_password_request` answers these once the
-    /// hasher is done.
-    fn set_password(&mut self, _current: String, _new: String) -> Result<(), LockError> {
-        Err(LockError::Unavailable)
+        LockStatus { password: self.lock.who.session_password(), locked: self.lock.locked }
     }
 
     fn idle_timeout(&mut self) -> Result<u32, LockError> {
@@ -722,16 +819,30 @@ impl protocol::Server for Call<'_> {
 
 fn main() {
     let store = Store::open();
-    let password = store.password();
-    if let Found::Damaged(e) = &password {
-        println!("{e}: no password typed unlocks the screen");
-    }
-    let throttle = store.throttle(unix_s());
     let idle = store.idle();
-    let hasher = Hasher::start();
-    if hasher.is_none() {
-        println!("cannot start the hasher: no password can be checked");
+    let link = Link::start();
+    if link.is_none() {
+        println!("cannot reach the accounts service: no one can sign in");
     }
+    // The password kept before accounts is handed over first, or that none
+    // was kept: until then, the first account does not sign in.
+    let mut legacy = None;
+    if let Some(l) = &link {
+        legacy = match store.legacy() {
+            Legacy::Kept(record, throttle) => Some((record, throttle)),
+            Legacy::None => Some((Zeroizing::new(String::new()), String::new())),
+            Legacy::Unreadable => {
+                println!("cannot read the password kept before accounts: it is handed over later");
+                None
+            }
+        };
+        if let Some((record, throttle)) = &legacy {
+            l.ask(Ask::Adopt { record: record.clone(), throttle: throttle.clone() });
+        }
+        l.ask(Ask::Watch);
+        l.ask(Ask::Refresh);
+    }
+    let adopting = legacy.is_some();
     let listener = proto::register(protocol::NAME).ok();
     if listener.is_none() {
         println!("cannot register the lock service");
@@ -744,13 +855,21 @@ fn main() {
         screen: (0, 0),
         next_try: 0,
         store,
-        password,
-        throttle,
+        link,
+        accounts: Vec::new(),
+        session: None,
+        heard: false,
+        session_left: None,
+        who: For::Unknown,
+        news: None,
+        ask_again: None,
+        adopting,
+        legacy,
+        starting: false,
         idle,
         told_idle: None,
-        hasher,
         checking: None,
-        setting: Vec::new(),
+        signing_in: None,
         next_ticket: 0,
         painter: Painter::start(),
         backdrop: None,
@@ -762,6 +881,6 @@ fn main() {
         next_client: 0,
         ready: Vec::new(),
     };
-    println!("ready ({})", if matches!(lock.password, Found::None) { "no password set" } else { "a password is set" });
+    println!("ready");
     lock.run()
 }

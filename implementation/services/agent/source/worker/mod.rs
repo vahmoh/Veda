@@ -262,14 +262,28 @@ struct Ctx {
 /// Trash's records, and although every one is checked
 /// ([`agent::files`]), this connection needs no access to private
 /// directories at all, so it gives that access up, for good: the file
-/// system then treats it as an application's. A connection that could not
-/// give it up is not used: file actions then fail.
+/// system then treats it as an application's. Nor does it need any home
+/// but that of the account the agent serves (`crate::lock`): it confines
+/// itself to that home and `/tmp`, and the system image to read, so that
+/// another account's files are not there for it, whatever a path says. A
+/// connection that could not give all that up is not used: file actions
+/// then fail.
 fn user_files() -> ::files::Fs {
+    use proto::fs::Place;
     let fs = ::files::Fs::connect();
-    match fs.renounce_private() {
-        Ok(()) => fs,
-        Err(e) => {
-            println!("the file system did not take the worker's private access away ({e}): no file actions");
+    if let Err(e) = fs.renounce_private() {
+        println!("the file system did not take the worker's private access away ({e}): no file actions");
+        return ::files::Fs::unavailable();
+    }
+    let places = vec![
+        Place { path: agent::files::HOME.into(), write: true },
+        Place { path: ::files::path::TMP.into(), write: true },
+        Place { path: ::files::path::SYSTEM.into(), write: false },
+    ];
+    match fs.client().map(|c| c.confine(places)) {
+        Some(Ok(Ok(()))) => fs,
+        other => {
+            println!("the file system did not confine the worker's files ({other:?}): no file actions");
             ::files::Fs::unavailable()
         }
     }

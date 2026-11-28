@@ -4,48 +4,47 @@
 //! What the lock service keeps, in its private directory
 //! (`/home/.private/lock`), which no other program sees:
 //!
-//! * `password`: the password's record (`lock::password`), when one
-//!   is set;
-//! * `throttle`: the wrong passwords given since the right one, and when
-//!   the wait they make ends (`lock::throttle`);
 //! * `idle`: how long the screen waits without input before it locks, when
-//!   the user has chosen (`lock::idle`).
+//!   the user has chosen (`lock::idle`);
+//! * before Veda had accounts, `password` and `throttle`: the password's
+//!   record and the count of wrong ones, which the lock service hands over
+//!   to the accounts service as it starts ([`Store::legacy`]), and then
+//!   removes.
 //!
 //! A file is written whole under another name first, then put in place
-//! (`vfs::replace`), so that a record is never seen half written; the
-//! password's record is read back once written, and taken only if it reads
-//! as it was written.
+//! (`vfs::replace`), so that a record is never seen half written, and read
+//! back once written: taken only if it reads as it was written.
 
 use lock::idle;
-use lock::password::{MAX_RECORD, Record, RecordError};
-use lock::throttle::Throttle;
 use proto::fs::FsError;
 use proto::vfs;
 use runtime::object::Vmo;
 use runtime::println;
+use zeroize::Zeroizing;
 
 /// The lock service's private directory.
 const DIR: &str = "/home/.private/lock";
 const PASSWORD: &str = "/home/.private/lock/password";
 const THROTTLE: &str = "/home/.private/lock/throttle";
 const IDLE: &str = "/home/.private/lock/idle";
-/// The longest throttle and idle records read (bytes).
+/// The longest records read (bytes): the password's is some 100 bytes
+/// long, one longer is damaged.
+const MAX_PASSWORD: u64 = 4096;
 const MAX_THROTTLE: u64 = 64;
 const MAX_IDLE: u64 = 16;
 /// How long the store waits for the file system before it gives up.
 const VFS_TIMEOUT_NS: u64 = 10_000_000_000;
 
-/// The password's record as it was found.
-#[derive(Debug)]
-pub enum Found {
-    /// None is set.
+/// What the lock screen kept before Veda had accounts.
+pub enum Legacy {
+    /// Nothing: no password was set (or it was handed over).
     None,
-    /// One is set.
-    Set(Record),
-    /// The file is there but is not a record that is taken: a password is
-    /// set, which none typed matches (the screen stays locked rather than
-    /// open to anyone).
-    Damaged(RecordError),
+    /// The password's record (as it was, damaged or not), and the count
+    /// of wrong ones.
+    Kept(Zeroizing<String>, String),
+    /// The file system did not say: nothing is handed over, and the first
+    /// account waits for it.
+    Unreadable,
 }
 
 /// The private directory.
@@ -65,65 +64,40 @@ impl Store {
             v.set_timeout(VFS_TIMEOUT_NS);
             let _ = v.mkdir(DIR.into());
         } else {
-            println!("no file system: no password can be checked or kept");
+            println!("no file system: the time the screen locks after cannot be kept");
         }
         Store { vfs }
     }
 
-    /// The password's record. Without the file system, one may be set: as
-    /// one that cannot be read, so that the screen stays locked.
-    pub fn password(&self) -> Found {
-        let Some(vfs) = &self.vfs else { return Found::Damaged(RecordError::Malformed) };
+    /// What the lock screen kept before Veda had accounts.
+    pub fn legacy(&self) -> Legacy {
+        let Some(vfs) = &self.vfs else { return Legacy::Unreadable };
         match vfs.stat(PASSWORD.into()) {
-            Ok(Err(FsError::NotFound)) => return Found::None,
+            Ok(Err(FsError::NotFound)) => return Legacy::None,
             Ok(Ok(_)) => {}
-            // The file system did not say: as damaged, so that the screen
-            // stays locked.
-            _ => return Found::Damaged(RecordError::Malformed),
+            _ => return Legacy::Unreadable,
         }
-        let text = shell_common::read_file(vfs, PASSWORD, MAX_RECORD as u64).and_then(|b| String::from_utf8(b).ok());
-        match text.as_deref().map(Record::parse) {
-            Some(Ok(r)) => Found::Set(r),
-            Some(Err(e)) => Found::Damaged(e),
-            None => Found::Damaged(RecordError::Malformed),
-        }
+        let Some(bytes) = shell_common::read_file(vfs, PASSWORD, MAX_PASSWORD) else { return Legacy::Unreadable };
+        // A record that is not one (empty, not text) is handed over as
+        // damaged, never as none: it signs no one in, as it unlocked no
+        // screen.
+        let record =
+            String::from_utf8(bytes).ok().filter(|r| !r.trim().is_empty()).unwrap_or_else(|| String::from("damaged"));
+        let throttle = shell_common::read_file(vfs, THROTTLE, MAX_THROTTLE)
+            .and_then(|b| String::from_utf8(b).ok())
+            .unwrap_or_default();
+        Legacy::Kept(Zeroizing::new(record), throttle)
     }
 
-    /// Keeps `record` as the password's (or removes the password's, for
-    /// `None`).
-    pub fn set_password(&self, record: Option<&Record>) -> Result<(), WriteError> {
-        let vfs = self.vfs.as_ref().ok_or(WriteError)?;
-        let Some(record) = record else {
-            return match vfs.remove(PASSWORD.into()) {
-                Ok(Ok(())) | Ok(Err(FsError::NotFound)) => Ok(()),
-                _ => Err(WriteError),
-            };
-        };
-        write(vfs, PASSWORD, record.as_str().as_bytes())?;
-        // Read back: what is kept must be what was made.
-        match self.password() {
-            Found::Set(back) if back == *record => Ok(()),
-            _ => Err(WriteError),
-        }
-    }
-
-    /// The wrong passwords given and the wait they make, at `now` (Unix
-    /// time, s).
-    pub fn throttle(&self, now: u64) -> Throttle {
-        let Some(vfs) = &self.vfs else { return Throttle::new() };
-        match vfs.stat(THROTTLE.into()) {
-            Ok(Err(FsError::NotFound)) => Throttle::new(),
-            _ => {
-                let text = shell_common::read_file(vfs, THROTTLE, MAX_THROTTLE).and_then(|b| String::from_utf8(b).ok());
-                Throttle::parse(text.as_deref().unwrap_or(""), now)
+    /// Removes what the lock screen kept before accounts, once the accounts
+    /// service has it.
+    pub fn forget_legacy(&self) {
+        let Some(vfs) = &self.vfs else { return };
+        for path in [PASSWORD, THROTTLE] {
+            if !matches!(vfs.remove(path.into()), Ok(Ok(())) | Ok(Err(FsError::NotFound))) {
+                println!("cannot remove {path}");
             }
         }
-    }
-
-    /// Keeps the wrong passwords given and the wait they make.
-    pub fn set_throttle(&self, t: &Throttle) -> Result<(), WriteError> {
-        let vfs = self.vfs.as_ref().ok_or(WriteError)?;
-        write(vfs, THROTTLE, t.record().as_bytes())
     }
 
     /// How long the user chose the screen waits without input before it

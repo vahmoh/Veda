@@ -21,8 +21,9 @@ use alloc::string::String;
 
 use files::path::{self, file_name, is_within, join, parent};
 
-/// The user's home folder: `~`, and where relative paths start.
-pub const HOME: &str = path::HOME;
+/// The home folder of the account the agent serves, the first account's
+/// (`agent::lock`): `~`, and where relative paths start.
+pub const HOME: &str = path::FIRST_HOME;
 /// The directory of the services' private directories.
 const PRIVATE: &str = "/home/.private";
 

@@ -71,6 +71,32 @@ message! {
         /// program with (the test microphone). Such a program is an
         /// application otherwise (`app`).
         pub requested: bool,
+        /// The account it runs as (`accounts::SYSTEM_UID` for the system's
+        /// processes): its session's, for what the launcher started in one
+        /// and what that started in turn. It never changes while the
+        /// process runs.
+        pub uid: u32,
+        /// That account's home directory (empty for the system's
+        /// processes): the one of `/home` that its programs reach.
+        pub home: String,
+        /// That account was an administrator as its session began.
+        pub admin: bool,
+    }
+}
+
+message! {
+    /// An account signed in at the computer's screen, as the accounts
+    /// service begins its session (`launcher::begin_session`).
+    #[derive(Debug, Clone, PartialEq, Eq, Default)]
+    pub struct SessionUser {
+        /// Its user id (`accounts::FIRST_UID` and above).
+        pub uid: u32,
+        /// Its login name, the applications' `USER` and `LOGNAME`.
+        pub name: String,
+        /// Its home directory, their `HOME`: `/home/<name>`.
+        pub home: String,
+        /// It is an administrator.
+        pub admin: bool,
     }
 }
 
@@ -132,6 +158,8 @@ enumeration! {
         NoMemory = 3,
         Denied = 4,
         Failed = 5,
+        /// No account is signed in for the program to run as.
+        NoSession = 6,
     }
 }
 
@@ -145,6 +173,7 @@ impl core::fmt::Display for LaunchError {
             LaunchError::NoMemory => "not enough memory",
             LaunchError::Denied => "permission denied",
             LaunchError::Failed => "the system could not do it",
+            LaunchError::NoSession => "no one is signed in",
         })
     }
 }
@@ -156,7 +185,10 @@ pub mod power {
 }
 
 protocol! {
-    /// Starts programs and manages running ones.
+    /// Starts programs and manages running ones. What it starts runs as an
+    /// account: the caller's, for an application (what it starts runs as
+    /// it does), and otherwise the session's at the computer's screen
+    /// (`NoSession` while none is on).
     pub mod launcher = "launcher" {
         /// Starts the executable at `path` in the system image with `args`;
         /// returns its koid.
@@ -188,5 +220,17 @@ protocol! {
         /// (`display::run_headless`). An application that does not present
         /// it (one with its own event loop) runs on the screen as usual.
         9 => fn launch_headless(id: String, args: Vec<String>, token: Event) -> Result<u64, LaunchError>;
+        /// For the accounts service alone, once it has checked who signs in:
+        /// begins the session of `user` at the computer's screen, in which
+        /// the launcher starts applications from then on, and the programs
+        /// the kernel command line asks for, in the first. Returns its
+        /// number. `Denied` while another session is on.
+        10 => fn begin_session(user: SessionUser) -> Result<u64, LaunchError>;
+        /// For the accounts service alone: ends session `id`, and every
+        /// process that runs in it.
+        11 => fn end_session(id: u64) -> Result<(), LaunchError>;
+        /// For system services: the session on now (its number and its
+        /// account), if one is.
+        12 => fn session() -> Result<Option<(u64, SessionUser)>, LaunchError>;
     }
 }

@@ -91,7 +91,8 @@
 //! notifications, managing other windows, mirrors and hearing the shell's
 //! keys are the shell's (the system service `shell`), listing the windows
 //! the shell's and the agent's, headless tokens the agent's, the clipboard
-//! the focused window's process's.
+//! the focused window's process's (it goes as the session ends, which the
+//! lock service says).
 //!
 //! **The lock.** While the screen is locked, the window system draws only
 //! the lock screen's windows (the system service `lock`'s), and only they
@@ -657,6 +658,11 @@ protocol! {
         /// the application draws costs no more than what is seen of it. It
         /// counts towards the shell's subsurfaces (`NoMemory` past them).
         45 => fn create_mirror(window: u32, source: u32) -> Result<u32, DisplayError>;
+        /// The lock service only (`Denied` for others), as the accounts
+        /// service tells it: the session at the screen ended, and what it
+        /// left with the window system goes with it (the clipboard), so
+        /// that the next account's programs find none of it.
+        46 => fn end_session() -> Result<(), DisplayError>;
     }
 }
 

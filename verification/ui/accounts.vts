@@ -1,0 +1,136 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# Accounts (1280x800). The first account, an administrator, adds a standard
+# account with a password on Settings' Users page, and signs out from its
+# menu in the start menu. The lock screen then offers both accounts; the new
+# one, chosen, signs in with its password, a wrong one first, which counts
+# against it alone. Its programs run as it, with its home, and reach no
+# other (`systest homes`, from its Terminal); the agent, which serves the
+# first account, does not listen, and its settings are not this account's
+# to see (Settings' Agent page). Signed out again, what its programs left
+# in /tmp, and the clipboard, go with its session; the first account, which
+# has no password, signs in from the list, and removes the other from the
+# Users page, keeping its files in its own home.
+fail-on "PANIC"
+fail-on "homes: FAIL"
+boot-cmdline "run=settings:users"
+wait-serial "desktop ready" 90
+wait-serial "started settings" 60
+wait 4
+# "Add account", under the account's own.
+click 0.7727 0.7638
+wait 2
+type "Alice Lidell"
+# The login name is suggested from the full name (alice); then the password,
+# twice, and Enter.
+key tab
+key tab
+type "alice1234"
+key tab
+type "alice1234"
+key ret
+wait-serial "accounts: user made the standard account alice (user 1001)" 60
+wait 3
+shot target/veda/accounts-1-added.png
+# The account's menu: its picture and name, at the foot of the start menu.
+key meta_l
+wait 2
+click 0.32 0.885
+wait 1
+key down
+key down
+key ret
+wait-serial "accounts: user signed out (session 1)" 60
+wait-serial "lock: the session ended: the window system forgot what it left" 30
+reject-serial "accounts: user signed in (session 2)"
+wait 3
+# Woken by a click, the lock screen offers both accounts, the one signed in
+# last first.
+click 0.5 0.1
+wait 2
+shot target/veda/accounts-2-choosing.png
+key down
+key ret
+wait 2
+type "wrong"
+key ret
+wait-serial "accounts: a wrong password for alice (1 since the right one)" 30
+wait 2
+type "alice1234"
+key ret
+wait-serial "accounts: alice signed in (session 2)" 60
+wait-serial "lock: unlocked (the password is right)" 30
+wait-serial "agent: alice is signed in: the agent serves the first account alone" 30
+wait 3
+shot target/veda/accounts-3-desktop.png
+# Its programs run as it, and reach its home alone.
+key meta_l
+wait 2
+type "terminal"
+key ret
+wait-serial "started terminal" 30
+wait 4
+type "systest homes"
+key ret
+wait-serial "homes of alice: PASS" 60
+type "touch /tmp/alice-was-here"
+key ret
+wait 2
+shot target/veda/accounts-4-terminal.png
+type "run settings agent"
+key ret
+wait-serial "started settings" 30
+wait-serial "settings: the agent serves another account: its settings are not shown" 30
+wait 3
+shot target/veda/accounts-5-agent.png
+# Signed out, the Terminal and Settings closed with its session, and what
+# they left in /tmp removed; the first account, second in the list now, signs
+# in without a password.
+key meta_l
+wait 2
+click 0.32 0.885
+wait 1
+key down
+key down
+key ret
+wait-serial "accounts: alice signed out (session 2)" 60
+wait-serial "thing(s) a session left in /tmp and /dev/shm" 30
+wait-serial "lock: the session ended: the window system forgot what it left" 30
+wait 3
+click 0.5 0.1
+wait 2
+key down
+key ret
+wait 2
+key ret
+wait-serial "accounts: user signed in (session 3)" 60
+wait-serial "lock: unlocked (no password is set)" 30
+wait-serial "agent: the screen is unlocked" 30
+wait 3
+# "Account settings", in the account's menu, opens the Users page.
+key meta_l
+wait 2
+click 0.32 0.885
+wait 1
+key down
+key ret
+wait-serial "started settings" 30
+wait 4
+# Maximised (Super+Up): the positions below assume it. "Change..." on the
+# other account's row, then "Remove...", its menu's last item, and in the
+# dialog that asks, "Remove", its files kept.
+key meta_l-up
+wait 3
+click 0.9195 0.7775
+wait 1
+key down
+key down
+key down
+key down
+key ret
+wait 2
+shot target/veda/accounts-6-remove.png
+click 0.6102 0.6113
+wait-serial "accounts: user removed the account alice (its files moved to /home/user/Removed accounts/alice)" 30
+reject-serial "PANIC"

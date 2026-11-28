@@ -34,13 +34,16 @@ use crate::commands;
 use crate::job::Output;
 use crate::program::{self, Console, Destination, Input, Run};
 use files::path::{display_path, file_name, glob_match, has_wildcards, is_read_only, normalize, resolve};
-use files::{Fs, HOME, default_app};
+use files::{Fs, default_app, home};
 
 /// Shown after an operation failed because the disk is full.
 const NO_SPACE_HINT: &str = "The disk is full: delete files you no longer need ('df' shows how much space is left).";
 
 /// The command history file (kept across sessions).
-const HISTORY_FILE: &str = "/home/user/.vsh_history";
+/// The history's file, in the account's home.
+fn history_file() -> String {
+    files::path::join(home(), ".vsh_history")
+}
 /// Commands kept in the history.
 const MAX_HISTORY: usize = 500;
 /// The most of the history file read when the Terminal starts (its end):
@@ -343,10 +346,11 @@ fn find_app<'a>(apps: &'a [AppInfo], name: &str) -> Option<&'a AppInfo> {
 impl Shell {
     pub fn new(cwd: &str) -> Shell {
         let fs = Fs::connect();
-        let cwd = if fs.is_dir(cwd) { normalize(cwd) } else { HOME.to_string() };
+        let cwd = if fs.is_dir(cwd) { normalize(cwd) } else { home().to_string() };
         let env = vec![
-            ("HOME".to_string(), HOME.to_string()),
-            ("USER".to_string(), "user".to_string()),
+            ("HOME".to_string(), home().to_string()),
+            // The account's, as `init` gave them.
+            ("USER".to_string(), runtime::env::var("USER").unwrap_or_else(|| "user".to_string())),
             ("HOSTNAME".to_string(), "veda".to_string()),
             ("SHELL".to_string(), "vsh".to_string()),
             // The system's programs, then those of the packages installed,
@@ -376,9 +380,11 @@ impl Shell {
         self.interrupt.load(Ordering::Relaxed)
     }
 
-    /// The prompt: `user@veda:~/Documents$ `.
+    /// The prompt: `alice@veda:~/Documents$ `, with the account's login
+    /// name (`USER`).
     pub fn prompt(&self) -> Vec<Cell> {
-        let mut c = cells("user@veda", Style::fg(color::BRIGHT_GREEN).bold());
+        let who = format!("{}@veda", self.var("USER").unwrap_or_default());
+        let mut c = cells(&who, Style::fg(color::BRIGHT_GREEN).bold());
         c.extend(cells(":", Style::PLAIN));
         c.extend(cells(&display_path(&self.cwd), Style::fg(color::BRIGHT_BLUE).bold()));
         c.extend(cells("$ ", Style::PLAIN));
@@ -432,12 +438,12 @@ impl Shell {
         if self.history.len() > MAX_HISTORY {
             self.history.remove(0);
         }
-        let _ = self.fs.append(HISTORY_FILE, format!("{line}\n").as_bytes());
+        let _ = self.fs.append(&history_file(), format!("{line}\n").as_bytes());
     }
 
     /// Loads the history saved by earlier sessions (keeping the file short).
     pub fn load_history(&mut self) {
-        let Some((data, cut)) = self.read_end(HISTORY_FILE, HISTORY_BYTES) else { return };
+        let Some((data, cut)) = self.read_end(&history_file(), HISTORY_BYTES) else { return };
         let text = String::from_utf8_lossy(&data);
         let mut lines = text.lines();
         if cut {
@@ -451,7 +457,7 @@ impl Shell {
         if start > 0 || cut {
             let mut trimmed = self.history.join("\n");
             trimmed.push('\n');
-            let _ = self.fs.write(HISTORY_FILE, trimmed.as_bytes());
+            let _ = self.fs.write(&history_file(), trimmed.as_bytes());
         }
     }
 
@@ -476,7 +482,7 @@ impl Shell {
     /// Forgets the history, also on disk.
     pub fn clear_history(&mut self) {
         self.history.clear();
-        let _ = self.fs.remove(HISTORY_FILE);
+        let _ = self.fs.remove(&history_file());
     }
 
     /// What `line` may do if it runs now (see `terminal::classify`).
@@ -490,7 +496,7 @@ impl Shell {
             "PWD" => Some(cwd.clone()),
             _ => env.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone()),
         };
-        let lx = Lexer { vars: Some(&vars), home: HOME, lenient: false };
+        let lx = Lexer { vars: Some(&vars), home: home(), lenient: false };
         classify::classify(line, &lx, &self.cwd, &ShellLookup(self))
     }
 
@@ -585,7 +591,7 @@ impl Shell {
         // The whole line is checked first; then each item of the list is
         // expanded when its turn comes, so that it sees what the items
         // before it did (`prog; echo $?`).
-        let items = match syntax::split_list(line, HOME) {
+        let items = match syntax::split_list(line, home()) {
             Ok(items) => items,
             Err(e) => {
                 out.styled(&format!("vsh: {e}\n"), Style::ERROR);
@@ -604,7 +610,7 @@ impl Shell {
             }
             let parsed = {
                 let vars = |key: &str| self.var(key);
-                syntax::parse_item(text, &Lexer { vars: Some(&vars), home: HOME, lenient: false })
+                syntax::parse_item(text, &Lexer { vars: Some(&vars), home: home(), lenient: false })
             };
             let pipeline = match parsed {
                 Ok(p) => p,

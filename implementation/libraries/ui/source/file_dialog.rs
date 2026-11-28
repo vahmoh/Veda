@@ -44,20 +44,14 @@ pub enum FileDialogResult {
     Chosen(String),
 }
 
-/// Shortcuts in the sidebar: the user's places, in `files`' order with
+/// Shortcuts in the sidebar: the account's places, in `files`' order with
 /// their icons, then the system image.
-const PLACES: [(&str, &str, Icon); 7] = {
-    let p = &files::path::PLACES;
-    [
-        (p[0].name, p[0].path, Icon::Home),
-        (p[1].name, p[1].path, Icon::Monitor),
-        (p[2].name, p[2].path, Icon::Document),
-        (p[3].name, p[3].path, Icon::Image),
-        (p[4].name, p[4].path, Icon::Music),
-        (p[5].name, p[5].path, Icon::Video),
-        ("System", files::path::SYSTEM, Icon::Cpu),
-    ]
-};
+fn places() -> Vec<(&'static str, String, Icon)> {
+    let icons = [Icon::Home, Icon::Monitor, Icon::Document, Icon::Image, Icon::Music, Icon::Video];
+    let mut out: Vec<_> = files::path::places().into_iter().zip(icons).map(|(p, i)| (p.name, p.path, i)).collect();
+    out.push(("System", files::path::SYSTEM.into(), Icon::Cpu));
+    out
+}
 
 pub struct FileDialog {
     mode: FileDialogMode,
@@ -92,7 +86,7 @@ impl FileDialog {
             focus_name: true,
         };
         if !d.navigate(dir) {
-            d.navigate("/home/user");
+            d.navigate(files::path::home());
         }
         d
     }
@@ -208,7 +202,7 @@ impl FileDialog {
 
             // Sidebar with places.
             let side = Rect::new(inner.x, inner.y + 44, 150, inner.h - 44 - 96);
-            for (i, (label, path, icon)) in PLACES.iter().enumerate() {
+            for (i, (label, path, icon)) in places().iter().enumerate() {
                 let r = Rect::new(side.x, side.y + i as i32 * 34, side.w, 32);
                 let id = ui.id(label) ^ 0xf11e;
                 let resp = ui.interact(id, r);

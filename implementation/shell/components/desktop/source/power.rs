@@ -1,14 +1,16 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Restarting and shutting down without losing work.
+//! Restarting, shutting down and signing out without losing work.
 //!
-//! Restart and Shut down first ask every application window to close, as
-//! its close button would: an application with unsaved work asks the user
-//! what to do with it (the Text Editor's "Save changes?"). Once no window
-//! is left, the home folder is written to disk and the machine powers off
-//! (`Shell::power_off`). Windows still open after [`CLOSE_WAIT_NS`] are
-//! listed on a card, from which the user cancels, or powers off anyway.
+//! Restart, Shut down and Sign out first ask every application window to
+//! close, as its close button would: an application with unsaved work asks
+//! the user what to do with it (the Text Editor's "Save changes?"). Once no
+//! window is left, the home folder is written to disk and the machine
+//! powers off, or the account signs out (`Shell::power_off`), which ends
+//! what still runs of its session. Windows still open after
+//! [`CLOSE_WAIT_NS`] are listed on a card, from which the user cancels, or
+//! goes on anyway.
 
 use gfx::{Align, Rect};
 use proto::display::{WindowKind, WindowSpec};
@@ -21,6 +23,9 @@ use crate::{Model, chrome, taskbar};
 /// How long the applications have to close before the card shows what is
 /// still open.
 pub const CLOSE_WAIT_NS: u64 = 5_000_000_000;
+/// What signing out is, beside `power::REBOOT` and `power::SHUTDOWN`: no
+/// power action of the launcher's, but the account's session ending.
+pub const SIGN_OUT: u32 = 0x100;
 
 const WIDTH: i32 = 440;
 const HEIGHT: i32 = 250;
@@ -38,7 +43,7 @@ pub enum Choice {
 
 /// A restart or shutdown waiting for the applications to close.
 pub struct PowerOff {
-    /// `power::REBOOT` or `power::SHUTDOWN`.
+    /// `power::REBOOT`, `power::SHUTDOWN` or [`SIGN_OUT`].
     pub what: u32,
     /// When the card is due.
     card_at: u64,
@@ -103,8 +108,11 @@ fn card(ui: &mut Ui, m: &Model, what: u32, origin: (i32, i32)) -> Option<Choice>
     let t = ui.theme().clone();
     let w = ui.width;
     chrome::popup_background(&mut ui.canvas, &m.wallpaper.blurred, origin);
-    let restart = what == power::REBOOT;
-    let heading = if restart { "Restarting\u{2026}" } else { "Shutting down\u{2026}" };
+    let (heading, force) = match what {
+        power::REBOOT => ("Restarting\u{2026}", "Restart anyway"),
+        SIGN_OUT => ("Signing out\u{2026}", "Sign out anyway"),
+        _ => ("Shutting down\u{2026}", "Shut down anyway"),
+    };
     ui.label(Rect::new(20, 16, w - 40, 24), heading, Font::Bold, 15.0, t.text, Align::Left);
     let note = "These apps are still open. Save what you need in them and close them, or go on without them.";
     ui.paragraph(Rect::new(20, 44, w - 40, 40), note, 12.5, t.text_dim);
@@ -121,7 +129,6 @@ fn card(ui: &mut Ui, m: &Model, what: u32, origin: (i32, i32)) -> Option<Choice>
         ui.label(Rect::new(28, y, w - 56, 20), &more, Font::Regular, 12.5, t.text_faint, Align::Left);
     }
     let by = HEIGHT - 50;
-    let force = if restart { "Restart anyway" } else { "Shut down anyway" };
     let mut choice = None;
     if ui.button(Rect::new(w - 20 - 150 - 8 - 100, by, 100, 34), "Cancel") {
         choice = Some(Choice::Cancel);

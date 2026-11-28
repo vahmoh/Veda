@@ -10,8 +10,8 @@ license.workspace = true
 build = "../../libraries/build/source/program.rs"
 
 # What the launcher decides, tested on the host: the applications'
-# manifests, and which of the installed packages' applications it lists and
-# starts.
+# manifests, which of the installed packages' applications it lists and
+# starts, and the session at the computer's screen, which they run as.
 [lib]
 path = "source/lib.rs"
 

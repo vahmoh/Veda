@@ -18,8 +18,6 @@ mod agent;
 mod buttons;
 mod display;
 
-use std::path::Path;
-
 use calculator::keypad::{Action, Options};
 use calculator::units::{CATEGORIES, convert};
 use calculator::{Base, Calculator, Key, Mode, Number, Style, format_word, store};
@@ -30,8 +28,8 @@ use ui::{App, Font, Icon, MenuItem, Ui, WindowSpec};
 
 use display::Drawn;
 
-/// Where the Calculator keeps what it remembers.
-const STATE_FILE: &str = "/home/user/.config/calculator/state";
+/// Where the Calculator keeps what it remembers (in `~/.config`).
+const STATE_FILE: &str = "calculator/state";
 /// The largest state file read (bytes): a full history is some 10 KB.
 const STATE_MAX: usize = 256 * 1024;
 /// How long after a change what is remembered is written (ns).
@@ -89,7 +87,7 @@ impl Store {
     }
 
     fn load(&mut self) -> Calculator {
-        match apps_common::store::read(Path::new(STATE_FILE), STATE_MAX) {
+        match apps_common::store::read(&apps_common::store::config(STATE_FILE), STATE_MAX) {
             Ok(bytes) => {
                 self.written = String::from_utf8_lossy(&bytes).into_owned();
                 store::load(&self.written)
@@ -105,7 +103,7 @@ impl Store {
         if text == self.written {
             return;
         }
-        match apps_common::store::write(Path::new(STATE_FILE), text.as_bytes()) {
+        match apps_common::store::write(&apps_common::store::config(STATE_FILE), text.as_bytes()) {
             Ok(()) => self.written = text,
             Err(e) => eprintln!("could not save the state: {e}"),
         }

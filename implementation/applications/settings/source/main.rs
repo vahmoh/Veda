@@ -16,11 +16,14 @@
 //!   a preview, through the screensaver service ([`screensaver`]): the one
 //!   chosen moves in the page's preview, each in the gallery as the
 //!   pointer is over it.
-//! * **Lock screen**: the password the lock screen asks for, set, changed
-//!   and removed through the lock service ([`lock`]), and how long the
-//!   screen waits without input before it locks by itself: never, or 1, 5,
-//!   15 or 30 minutes (until one is chosen, 5 minutes with a password set
-//!   and never without).
+//! * **Users**: your account, its full name and password, and as an
+//!   administrator, every account of the computer: adding them, their
+//!   types and passwords, disabling and removing them, through the accounts
+//!   service ([`users`]).
+//! * **Lock screen**: how long the screen waits without input before it
+//!   locks by itself: never, or 1, 5, 15 or 30 minutes (until one is chosen,
+//!   5 minutes when your account has a password and never without), through
+//!   the lock service ([`lock`]).
 //! * **Agent**: the voice agent: Deepgram API key, name and voice, language
 //!   and speech models, listening, and what it remembers.
 //! * **Network & Internet**: Wi-Fi (switch, connection, networks in range,
@@ -41,7 +44,7 @@
 //! own voice, name and language model, and choose and start the
 //! screensaver; nothing lets it change the firewall.
 //!
-//! Usage: `settings [personalization|screensaver|lock|agent|network|bluetooth|display|system|about]`.
+//! Usage: `settings [personalization|screensaver|users|lock|agent|network|bluetooth|display|system|about]`.
 
 mod about;
 mod agent;
@@ -51,6 +54,7 @@ mod firewall;
 mod lock;
 mod network;
 mod screensaver;
+mod users;
 
 use gfx::{Bitmap, FillRule, Filter, LineJoin, Path, StrokeStyle};
 use proto::display::{ScreenInfo, modifiers};
@@ -74,13 +78,14 @@ const CLOSE_WAIT_NS: u64 = 2_000_000_000;
 
 /// The user's pictures: `~/Pictures`.
 fn pictures_dir() -> String {
-    files::path::join(files::path::HOME, "Pictures")
+    files::path::join(files::path::home(), "Pictures")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Section {
     Personalization,
     Screensaver,
+    Users,
     Lock,
     Agent,
     Network,
@@ -90,10 +95,11 @@ enum Section {
     About,
 }
 
-const SECTIONS: [(Section, &str, Icon, &str); 9] = [
+const SECTIONS: [(Section, &str, Icon, &str); 10] = [
     (Section::Personalization, "Personalization", Icon::Palette, "Wallpaper"),
     (Section::Screensaver, "Screensaver", Icon::Moon, "Idle screen, preview"),
-    (Section::Lock, "Lock screen", Icon::Lock, "Password, locking"),
+    (Section::Users, "Users", Icon::User, "Accounts, passwords"),
+    (Section::Lock, "Lock screen", Icon::Lock, "Locking by itself"),
     (Section::Agent, "Agent", Icon::Agent, "Voice, model, memory"),
     (Section::Network, "Network & Internet", Icon::Wifi, "Wi-Fi, Ethernet, status"),
     (Section::Bluetooth, "Bluetooth", Icon::Bluetooth, "Headphones, devices"),
@@ -140,6 +146,8 @@ struct Settings {
     agent: Option<agent::AgentPage>,
     /// Started the first time the Lock screen page is shown.
     lock: Option<lock::LockPage>,
+    /// Started the first time the Users page is shown.
+    users: Option<users::UsersPage>,
     /// Started the first time the Screensaver page is shown.
     saver: Option<screensaver::ScreensaverPage>,
     /// The agent service, for the voice agent's actions.
@@ -306,6 +314,7 @@ impl Settings {
             bt: bluetooth::BluetoothPage::new(),
             agent: None,
             lock: None,
+            users: None,
             saver: None,
             link: control::AgentLink::default(),
             last_section: section,
@@ -335,8 +344,8 @@ impl Settings {
                 }
             }
             // What was typed goes.
-            Section::Lock => {
-                if let Some(p) = &mut self.lock {
+            Section::Users => {
+                if let Some(p) = &mut self.users {
                     p.leave();
                 }
             }
@@ -453,50 +462,60 @@ impl Settings {
             t.text,
             Align::Left,
         );
-        let mut y = r.y + 84;
-        for (section, title, icon, hint) in SECTIONS {
-            let row = Rect::new(r.x + 10, y, r.w - 20, 54);
-            let id = ui.id(title) ^ 0x5ec7;
-            let resp = ui.interact(id, row);
-            let active = self.section == section;
-            if active {
-                ui.canvas.fill_rounded_rect(row, t.radius_large, Color::rgba(255, 255, 255, 16));
-                ui.canvas.fill_rounded_rect(Rect::new(row.x, row.y + 15, 3, row.h - 30), 1.5, t.accent);
-            } else if resp.hovered {
-                ui.canvas.fill_rounded_rect(row, t.radius_large, Color::rgba(255, 255, 255, 8));
+        // The sections, which scroll in a window too short for them all.
+        let list = Rect::new(r.x, r.y + 84, r.w, r.h - 84);
+        let content_h = SECTIONS.len() as i32 * 58 + 10;
+        ui.scroll_area(list, "sidebar", content_h, |ui, off| {
+            let mut y = list.y - off;
+            for (section, title, icon, hint) in SECTIONS {
+                let row = Rect::new(r.x + 10, y, r.w - 20, 54);
+                y += 58;
+                // Rows scrolled out of the list are neither drawn nor
+                // clicked.
+                if row.bottom() <= list.y || row.y >= list.bottom() {
+                    continue;
+                }
+                let id = ui.id(title) ^ 0x5ec7;
+                let resp = ui.interact(id, row);
+                let active = self.section == section;
+                if active {
+                    ui.canvas.fill_rounded_rect(row, t.radius_large, Color::rgba(255, 255, 255, 16));
+                    ui.canvas.fill_rounded_rect(Rect::new(row.x, row.y + 15, 3, row.h - 30), 1.5, t.accent);
+                } else if resp.hovered {
+                    ui.canvas.fill_rounded_rect(row, t.radius_large, Color::rgba(255, 255, 255, 8));
+                }
+                if resp.hovered {
+                    ui.set_cursor(Cursor::Hand);
+                }
+                ui.icon(
+                    Rect::new(row.x + 14, row.y, 22, row.h),
+                    icon,
+                    19.0,
+                    if active { t.accent_hover } else { t.text_dim },
+                );
+                ui.label(
+                    Rect::new(row.x + 48, row.y + 8, row.w - 56, 22),
+                    title,
+                    if active { Font::Bold } else { Font::Regular },
+                    t.font_size,
+                    t.text,
+                    Align::Left,
+                );
+                ui.label(
+                    Rect::new(row.x + 48, row.y + 28, row.w - 56, 18),
+                    hint,
+                    Font::Regular,
+                    t.small_size,
+                    t.text_faint,
+                    Align::Left,
+                );
+                if resp.clicked && self.section != section {
+                    self.section = section;
+                    // Rows above were drawn with the old selection.
+                    ui.repaint();
+                }
             }
-            if resp.hovered {
-                ui.set_cursor(Cursor::Hand);
-            }
-            ui.icon(
-                Rect::new(row.x + 14, row.y, 22, row.h),
-                icon,
-                19.0,
-                if active { t.accent_hover } else { t.text_dim },
-            );
-            ui.label(
-                Rect::new(row.x + 48, row.y + 8, row.w - 56, 22),
-                title,
-                if active { Font::Bold } else { Font::Regular },
-                t.font_size,
-                t.text,
-                Align::Left,
-            );
-            ui.label(
-                Rect::new(row.x + 48, row.y + 28, row.w - 56, 18),
-                hint,
-                Font::Regular,
-                t.small_size,
-                t.text_faint,
-                Align::Left,
-            );
-            if resp.clicked && self.section != section {
-                self.section = section;
-                // Rows above were drawn with the old selection.
-                ui.repaint();
-            }
-            y += 58;
-        }
+        });
     }
 
     /// Page title and subtitle; returns the y below them.
@@ -996,6 +1015,9 @@ impl App for Settings {
         if self.section == Section::Lock {
             self.lock.get_or_insert_with(lock::LockPage::new).poll();
         }
+        if self.section == Section::Users {
+            self.users.get_or_insert_with(users::UsersPage::new).poll();
+        }
         if self.section == Section::Screensaver {
             self.saver.get_or_insert_with(screensaver::ScreensaverPage::new).poll();
         }
@@ -1011,6 +1033,7 @@ impl App for Settings {
         let id = match section {
             Section::Personalization => "content-p",
             Section::Screensaver => "content-v",
+            Section::Users => "content-u",
             Section::Lock => "content-l",
             Section::Agent => "content-g",
             Section::Network => "content-n",
@@ -1025,6 +1048,7 @@ impl App for Settings {
             let used = match section {
                 Section::Personalization => self.personalization(ui, r, content),
                 Section::Screensaver => self.saver.as_mut().map_or(0, |p| p.draw(ui, r, content)),
+                Section::Users => self.users.as_mut().map_or(0, |p| p.draw(ui, r)),
                 Section::Lock => self.lock.as_mut().map_or(0, |p| p.draw(ui, r)),
                 Section::Agent => self.agent.as_mut().map_or(0, |p| p.draw(ui, r)),
                 Section::Network => self.net.draw(ui, r),
@@ -1041,6 +1065,11 @@ impl App for Settings {
         }
         if section == Section::Agent
             && let Some(p) = &mut self.agent
+        {
+            p.overlay(ui);
+        }
+        if section == Section::Users
+            && let Some(p) = &mut self.users
         {
             p.overlay(ui);
         }
@@ -1067,7 +1096,7 @@ impl App for Settings {
             p.flush();
             p.finish(runtime::time::now_ns() + CLOSE_WAIT_NS);
         }
-        if let Some(p) = &mut self.lock {
+        if let Some(p) = &mut self.users {
             p.leave();
         }
         true
@@ -1105,6 +1134,9 @@ impl App for Settings {
         if let Some(h) = self.lock.as_ref().and_then(|p| p.wait_handle()) {
             v.push((h, abi::signals::SIGNALED));
         }
+        if let Some(h) = self.users.as_ref().and_then(|p| p.wait_handle()) {
+            v.push((h, abi::signals::SIGNALED));
+        }
         if let Some(h) = self.saver.as_ref().and_then(|p| p.wait_handle()) {
             v.push((h, abi::signals::SIGNALED));
         }
@@ -1115,7 +1147,8 @@ impl App for Settings {
 fn main() {
     let section = match std::env::args().nth(1).map(|s| s.to_ascii_lowercase()) {
         Some(s) if s.starts_with("agent") || s.starts_with("voice") => Section::Agent,
-        Some(s) if s.starts_with("lock") || s.starts_with("pass") => Section::Lock,
+        Some(s) if s.starts_with("user") || s.starts_with("account") || s.starts_with("pass") => Section::Users,
+        Some(s) if s.starts_with("lock") => Section::Lock,
         Some(s) if s.starts_with("screen") || s.contains("saver") => Section::Screensaver,
         Some(s) if s.starts_with("disp") => Section::Display,
         Some(s) if s.starts_with("net") || s.starts_with("wi") => Section::Network,

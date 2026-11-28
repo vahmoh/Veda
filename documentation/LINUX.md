@@ -70,10 +70,13 @@ holds a Linux system's files, is its `/`, and Veda's `/home`, `/tmp`,
 | Anything else | The root's: `/usr/lib/libz.so.1` is `ROOT/usr/lib/libz.so.1` |
 
 The root is the directory the program's environment names in
-`VEDA_LINUX_ROOT`, or else `/home/linux`, if there is one. Without one, a
-Linux program's tree is Veda's own, with `/system/etc` as its `/etc` (the
-user and group databases, the services), which is all a statically linked
-program needs.
+`VEDA_LINUX_ROOT`, or else `~/.linux`, in the home of the account it runs
+as, if there is one: each account has its own, as no account's programs
+reach another's home ([Accounts](ACCOUNTS.md#homes)). A computer that had a
+`/home/linux` before Veda had accounts finds it as the first account's
+`~/.linux`. Without one, a Linux program's tree is Veda's own, with
+`/system/etc` as its `/etc` (the user and group databases, the services),
+which is all a statically linked program needs.
 
 ```text
 user@veda:~$ VEDA_LINUX_ROOT=/home/user/alpine ./program-for-alpine
@@ -269,7 +272,8 @@ process's handles allow, as a program of Veda's.
 - **Sandboxes hold.** A Linux program started by a sandboxed one is
   sandboxed the same way: its connections to the VFS and the registry are
   those it was given.
-- **No privileges.** It runs as the one user (1000), with no capabilities;
+- **No privileges.** It runs as its account (`getuid` says 1000 for each,
+  [Accounts](ACCOUNTS.md#limitations-and-next-steps)), with no capabilities;
   what needs privileges on Linux is refused.
 - **Its own memory.** Linux compatibility shares the process with the
   program, which could overwrite it, as a C program can its C library: it

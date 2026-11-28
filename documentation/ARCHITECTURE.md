@@ -13,7 +13,7 @@ who may call what, and links to each subsystem's own document.
 **Contents:**
 
 - **The core:** [Boot](#boot), [The kernel](#the-kernel),
-  [User space](#user-space)
+  [User space](#user-space), [Accounts](#accounts)
 - **Devices and data:** [Devices](#devices),
   [Storage and files](#storage-and-files), [Networking](#networking),
   [Packages](#packages)
@@ -55,6 +55,7 @@ who may call what, and links to each subsystem's own document.
 | Service | Role | Restarted if it exits |
 |---------|------|-----------------------|
 | `filesystem` | the file systems | no: it holds the user's files |
+| `accounts` | the accounts, their passwords, who is signed in | yes: its accounts are on disk, and `init` keeps the session |
 | `network`, `wlan` | the network and Wi-Fi services | yes |
 | `bluetooth` | Bluetooth: adapters, pairing, headphones' audio | yes: its paired devices are on disk |
 | `device-manager` | devices, drivers and the driver VM | no: it owns the running drivers |
@@ -74,8 +75,9 @@ the driver VM's display driver has shown its first picture, or
 (`splash`) then fades in, and the desktop dissolves in with the startup
 sound once the desktop and the taskbar have each presented a frame, the
 splash has been up for 2.1 s and the shell has the sound ready (3 s at
-most). With a password set, the window system is still locked then, and
-the splash dissolves into the lock screen instead
+most). Unless the computer's one account has no password (and is signed in
+at once), the window system is still locked then, and the splash dissolves
+into the lock screen instead, where an account signs in
 ([The lock screen](#the-lock-screen)). `init` asks for the sequence and
 the sound only at system start: a window system or shell restarted after
 a crash shows the desktop (or the lock screen) at once, silently.
@@ -381,8 +383,9 @@ each is:
   connects to no other, lists only them and registers none.
 - **Identity.** With each connection the registry gives the service the
   client's identity (`proto::init::ClientIdentity`: process, program name,
-  and whether it is a system service, an application or a program the
-  kernel command line asked for), which no process can forge; services
+  whether it is a system service, an application or a program the kernel
+  command line asked for, and the account it runs as, with its home and
+  whether it is an administrator), which no process can forge; services
   decide who may do what by it. A program that a process starts itself
   speaks for that process (the Terminal's programs speak for the
   Terminal). System services may register any name and keep it; other
@@ -390,8 +393,9 @@ each is:
   that none can stand in for a service not registered yet.
 - **The launcher** in `init` starts programs of the system image and
   installed applications, whose threads run at `NORMAL` at most
-  ([The kernel](#the-kernel)), lists the running ones and ends them with
-  their jobs. For the agent alone it starts an application in the
+  ([The kernel](#the-kernel)), as the account of the session at the
+  computer's screen ([Accounts](#accounts)), lists the running ones and
+  ends them with their jobs. For the agent alone it starts an application in the
   background (`launch_headless`), handing it the window system's token
   among its startup handles (`proto::startup::application::HEADLESS`),
   which makes its windows headless once it presents it
@@ -415,6 +419,33 @@ each is:
   `/system`, and stays out of the start menu's pinned grid and off the
   taskbar. `init`'s library (`implementation/services/init/source/lib.rs`)
   holds these rules, tested on the host.
+
+## Accounts
+
+Several people may share a computer, each with an account of their own:
+its home, its settings, its password. [Accounts](ACCOUNTS.md) has it all.
+
+- **The accounts service** (`implementation/services/accounts`) alone keeps
+  the accounts and their passwords (salted Argon2id hashes, in its private
+  directory), checks passwords, counting the wrong ones against their
+  account, and decides who may change which account: an account changes its
+  own full name, and its password with the one set now; an administrator,
+  giving their password, every account.
+- **Sessions.** One account at a time is signed in at the computer's
+  screen. The lock screen signs it in, through the accounts service, which
+  asks `init` to begin its session (`launcher::begin_session`); `init`
+  holds the session, starts every application in it as its account, with
+  its `HOME`, `USER` and `LOGNAME`, and puts the account in the identity of
+  every process the application starts in turn. Signing out (the shell)
+  ends the session with every process of it, and the accounts service
+  empties `/tmp` and `/dev/shm`, which every account's programs share.
+- **Homes.** Each account's home, `/home/<name>`, is its own: the VFS gives
+  a program that runs as an account its home and the installed packages,
+  and nothing else of `/home`; only the accounts service makes and removes
+  homes.
+- **The first account** is the one Veda had before it had accounts
+  (`user`, home `/home/user`), and keeps what that had: the lock screen's
+  password is handed over to the accounts service as it first starts.
 
 ## Devices
 
@@ -499,8 +530,15 @@ gives every other device to Linux in [the driver VM](DRIVERVM.md).
   `packages`) to their new names, where nothing would be lost
   (`filesystem::renamed`). A connection can give up that access for
   good (`renounce_private`), as the agent's worker does. The root, `/home`,
-  `/home/user`, `/tmp`, `/home/.private` and `/home/packages` cannot be
-  removed, moved or replaced.
+  `/tmp`, `/home/.private` and `/home/packages` cannot be removed, moved or
+  replaced.
+- **Homes.** Each account's home, `/home/<name>`, is its own
+  (`filesystem::access`): a program that runs as an account (as its
+  identity says) reaches that home and the installed packages, and nothing
+  else of `/home`, which listings show it alone; the system's services
+  reach every home. Only the accounts service makes, moves and removes a
+  home, or anything else directly in `/home`. A new home is the first
+  account's, `/home/user`, with the samples.
 - **Installed packages.** `/home/packages` holds the files of the packages
   installed: every program reads them and runs the programs among them,
   and only the package manager (`package-manager`, a system service that has
@@ -663,8 +701,9 @@ What it decides is `packages` (`implementation/libraries/packages`),
 tested on the host.
 
 - **Who may do what**, by identity: anyone lists what is installed and
-  offered; only the Terminal (and the programs it runs), Settings and the
-  programs the kernel command line asks for install, remove, update and
+  offered; only the Terminal (and the programs it runs) and Settings, in
+  an administrator's session, and the programs the kernel command line
+  asks for install, remove, update and
   change the repositories.
 - **Repositories.** A repository's index is taken only signed by a key it
   is trusted with, naming the repository, not expired and not older than
@@ -776,7 +815,8 @@ tested on the host.
   managing other windows, mirrors and the start menu's, agent's and
   volume keys are the shell's; listing the windows is the shell's and
   the agent's, headless tokens the agent's; the
-  clipboard is the focused window's process's (the shell may set it too);
+  clipboard is the focused window's process's (the shell may set it too),
+  and goes with the session (the lock service says it ended);
   lock screens, unlocking and the idle timeout are the lock service's,
   locking is the shell's, the agent's and the lock service's, and saying
   that the user is there the agent's; the screensaver's windows, when it
@@ -929,9 +969,15 @@ or remove some).
   Restart and Shut down ask them to close too, and bring those still there
   to the front with the card, where what they ask shows.
 - **Restart and Shut down** ask every application window to close, as its
-  close button would, and power off once none is left. **Lock**, in the
-  start menu beside Settings and the power button, asks the compositor to
-  lock the screen.
+  close button would, and power off once none is left. **Sign out**, in the
+  menu of the account signed in (its picture and name, at the foot of the
+  start menu), does the same, then locks the screen and has the accounts
+  service end the session. **Lock**, in the start menu beside Settings and
+  the power button, asks the compositor to lock the screen.
+- **The account signed in** is the desktop's (`account`): its desktop
+  folder, Trash, wallpaper and choices, followed as the accounts service
+  says the session changed; with no one signed in, the system's wallpaper
+  shows behind the lock screen.
 - **The volume keys** move the master volume through the audio service
   (`shell_common::volume`), as Linux's desktops and Windows do, GNOME's
   rules where they differ: Mute mutes or unmutes; Volume Down and Up move
@@ -948,37 +994,37 @@ or remove some).
 ### The lock screen
 
 The lock service (`implementation/shell/components/lock`) shows the lock
-screen while the screen is locked, asks for the password, and alone unlocks
-the screen. The compositor keeps the lock
+screen while the screen is locked, signs accounts in and unlocks the
+session's, and alone unlocks the screen. The compositor keeps the lock
 ([The window system](#the-window-system)); the service watches it and shows
 its window whenever it is locked.
 
-- **The password** is Settings' to set, change and remove, through the
-  `lock` protocol (`proto::lock`), giving the one set now each time.
-  The service keeps only a salted Argon2id hash of it, in the PHC string
-  format (19 MiB of memory and two passes, OWASP's choice), in its private
-  directory (`/home/.private/lock`), written whole under another name and
-  put in place in one step. A record read back is checked: only Argon2id
-  1.3, and parameters within what checking may cost.
-- **Checking** runs on a thread of its own, so that the screen keeps
-  drawing (a light runs round the ring) while Argon2 takes its fraction of
-  a second. The comparison is constant-time, and what was typed is wiped
-  from memory once checked. The field takes the keyboard alone: nothing is
-  copied from it or pasted into it (`ui`'s `secret_input`).
-- **Wrong passwords** cost nothing for the first four; each one after that
-  makes the next wait, 30 s, then 1, 5 and 15 minutes (`lock::throttle`).
-  The count is kept on disk, so that restarting the service (or the
-  computer) gains nothing; Settings' wrong passwords count too.
-- **At start**, with a password set, the lock screen asks for it; with
-  none, the service unlocks the screen at once, and the desktop appears as
-  it would without a lock. Locked later, the lock screen shows either way;
-  with no password, Enter unlocks it.
+- **Who it is for** is the accounts service's to say (`lock::signin`,
+  [Accounts](ACCOUNTS.md)): with an account signed in, the lock screen asks
+  for its password and unlocks its session; with none, it offers the
+  accounts that may sign in, most recently signed in first, and when there
+  are several the user chooses one (Up and Down, Enter, or a click), then
+  types its password.
+- **Passwords** are the accounts service's: it keeps their hashes, checks
+  what the lock screen sends it on a thread of its own and counts the wrong
+  ones against their account (the first four cost nothing; each one after
+  that makes the next wait, 30 s, then 1, 5 and 15 minutes). The lock
+  service keeps none: it asks from a thread of its own, so that the screen
+  keeps drawing (a light runs round the ring) meanwhile. What was typed is
+  wiped from memory once sent. The field takes the keyboard alone: nothing
+  is copied from it or pasted into it (`ui`'s `secret_input`).
+- **At start**, a computer whose one account has no password signs it in
+  at once, and the desktop appears as it would without a lock; otherwise
+  the lock screen asks. Locked later, the lock screen shows either way;
+  for an account with no password, Enter unlocks it. The password the lock
+  screen kept before Veda had accounts is handed over to the accounts
+  service as the service starts, and becomes the first account's.
 - **Locking by itself.** Settings chooses how long the screen waits without
   input before it locks: never, or 1, 5, 15 or 30 minutes
   (`lock::set_idle_timeout`; Settings alone reads and chooses it, and only
   those times are taken), kept in the private directory. Until a time is
-  chosen it follows the password (`lock::idle`): 5 minutes while one
-  is set, never while none is. A password says the computer is to be kept
+  chosen it follows the password of the account signed in (`lock::idle`):
+  5 minutes while it has one, never while it has none. A password says the computer is to be kept
   from others, which an unattended unlocked screen defeats, and the major
   desktops lock an idle one by default; without one, the lock screen keeps
   nothing from anyone, and locking it unasked would only interrupt. The
@@ -988,16 +1034,18 @@ its window whenever it is locked.
   ([The window system](#the-window-system)).
 - **Failing safe.** A lock service that crashes leaves the screen locked,
   showing the compositor's backdrop, until `init` starts it again; a
-  compositor that crashes starts again locked; a record that is there but
-  cannot be read lets no password unlock the screen. The agent stops
-  listening while the screen is locked ([The voice agent](#the-voice-agent)).
+  compositor that crashes starts again locked; with the accounts service
+  away, or an account's password record not to be read, no password signs
+  in or unlocks. The agent stops listening while the screen is locked
+  ([The voice agent](#the-voice-agent)).
 - **The volume keys** work as on the desktop, and raise nothing: the
   volume they set shows for a moment where the hint is.
-- **What it shows.** Resting, the wallpaper (the desktop's) under a veil,
-  the time large and the date; a key or a click raises the card, over the
-  wallpaper blurred: the user's picture in the ring of Veda's figure, the
-  password field and a line for what the user should know (a wrong
-  password, the wait, Caps Lock). Unlocking, the ring swells and fades and
+- **What it shows.** Resting, the wallpaper (the account signed in's, the
+  system's with none) under a veil, the time large and the date; a key or
+  a click raises the card, over the wallpaper blurred: the account's
+  picture in the ring of Veda's figure, its full name, the password field
+  and a line for what the user should know (a wrong password, the wait,
+  Caps Lock), or the accounts to choose from. Unlocking, the ring swells and fades and
   the screen fades out over the desktop. Its states, timings and layout
   are its library's, tested on the host on screens from 640x480 to 4K.
 
@@ -1015,8 +1063,9 @@ when.
   minutes; and whether the time shows over it. The service keeps it in its
   private directory (`/home/.private/screensaver`), written whole and read
   back, a part that cannot be read counting as not chosen. Until the user
-  chooses, the ribbons, after 10 minutes: after the lock screen's 5 while a
-  password is set, so that a locked screen rests on the lock screen first.
+  chooses, the ribbons, after 10 minutes: after the lock screen's 5 while the
+  account signed in has a password, so that a locked screen rests on the
+  lock screen first.
   The service tells the window system the time as it reaches it, after a
   restart of either, and whenever it changes.
 - **Drawing.** While the screensaver is on, the service draws it whole in
@@ -1353,6 +1402,10 @@ the actions every `ui` application offers over the `agentapp` protocol
   microphone hears whatever is said near the computer (a television,
   people in the room), and if that counted, an unattended computer would
   stay unlocked while anyone talked near it.
+- **One account's.** The agent serves the first account, whose settings,
+  key, memory and permissions it keeps: in another account's session it
+  neither listens nor talks, as while the screen is locked, so that nothing
+  of the first account's reaches another ([Accounts](ACCOUNTS.md)).
 - **Private store.** The settings, the Deepgram key, memory and permissions
   live in `/home/.private/agent`. The worker reaches the user's files
   through a connection of its own, which has given up private access, and
@@ -1483,7 +1536,7 @@ Libraries are crates named after their directory
 | `implementation/libraries/wlan` | IEEE 802.11 (frames, RSN, handshakes, SAE, station and access point) |
 | `implementation/libraries/bluetooth` | Bluetooth above L2CAP: SDP, AVDTP, the A2DP source, the SBC encoder, the paired devices' file, and the client API ([Bluetooth](BLUETOOTH.md)) |
 | `implementation/libraries/packages` | packages: versions and dependencies, the package and index formats and their signatures, the resolver, and the transactions that install and remove packages and recover ([Packages](PACKAGES.md)) |
-| `implementation/services/`, `implementation/drivers/`, `implementation/applications/` | system services, drivers and applications (the applications with their manifests, `<name>.app`, and what they share in `common`) |
+| `implementation/services/`, `implementation/drivers/`, `implementation/applications/` | system services (the accounts among them, [Accounts](ACCOUNTS.md)), drivers and applications (the applications with their manifests, `<name>.app`, and what they share in `common`) |
 | `implementation/shell/` | the shell ([The shell](#the-shell)): the splash's picture (`components/welcome`), the desktop shell (`components/desktop`), the lock screen (`components/lock`), the screensaver (`components/screensaver`) and what they share (`libraries`) |
 | `implementation/guests/linux/` | the driver VM's Linux programs: its `init`, Veda's drivers for Linux (`input`, `alsa`, `net`, `wifi`, `bluetooth`, `kms`), the renderer, `logkeeper` (the system's log on the live system's stick), and its tests (`bridgetest`, `pcitest`, `gpiotest`, `efivartest`, `timertest`, `kmspause`) |
 | `implementation/ports/` | third-party software built from source, most of it with a small patch of Veda's (see its `README.md`): the C toolchain (GCC, binutils, GMP, MPFR, MPC, musl), Rust for Veda's target, FFmpeg and dav1d, curl (with OpenSSL, nghttp2, zlib, Brotli, Zstandard, libpsl and libidn2, built by `curl/build.sh`), the driver VM's Linux (with zlib and elfutils for its build), its own toolchain (the same GCC, binutils and musl, unpatched) and Mesa, the crates Veda changes (smoltcp, zune-jpeg, libc, getrandom, rustix, errno, socket2, mio, tokio), the web engine (WPE WebKit, the libraries it stands on, and the tools their builds run, built by `wpewebkit/build.sh`), and the fonts and certificate authorities, unmodified |

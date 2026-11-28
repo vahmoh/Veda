@@ -26,6 +26,9 @@ net = { workspace = true }
 bluetooth = { workspace = true }
 zeroize = { workspace = true, features = ["alloc"] }
 apps-common = { path = "../common" }
+# The accounts' names, which the Users page checks as they are typed and
+# suggests a login name by: the accounts service's library.
+accounts = { path = "../../services/accounts" }
 # The screensavers, which the Screensaver page previews: the screensaver's
 # library, named so beside that page (`screensaver`) and the service's
 # protocol (`proto::screensaver`).

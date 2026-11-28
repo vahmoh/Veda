@@ -24,7 +24,9 @@ const MAX_FILE: usize = 16 << 20;
 /// How long after a change the file is written (ns).
 const SAVE_AFTER_NS: u64 = 2_000_000_000;
 
-fn home() -> PathBuf {
+/// The home of the account the browser runs as (`HOME`, as `init` gives
+/// it), where its settings, history and downloads are.
+pub fn home() -> PathBuf {
     std::env::var_os("HOME").map_or_else(|| PathBuf::from("/home/user"), PathBuf::from)
 }
 

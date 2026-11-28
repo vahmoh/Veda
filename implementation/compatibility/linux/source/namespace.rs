@@ -14,11 +14,12 @@
 //! Linux compatibility's to answer (`crate::proc`).
 //!
 //! The root is `VEDA_LINUX_ROOT`'s directory, if the program's environment
-//! names one, or else `/home/linux`, if there is one. Without one, the
-//! program's tree is Veda's own, with Veda's `/system/etc` as its `/etc`
-//! (the users, groups and services there are Linux's databases), which is
-//! enough for programs that need no files of a Linux system (statically
-//! linked ones).
+//! names one, or else `.linux` in the home of the account it runs as
+//! (`HOME`), if there is one: each account has its own, as its programs
+//! reach no other's home. Without one, the program's tree is Veda's own,
+//! with Veda's `/system/etc` as its `/etc` (the users, groups and services
+//! there are Linux's databases), which is enough for programs that need no
+//! files of a Linux system (statically linked ones).
 
 use alloc::string::String;
 use core::sync::atomic::{AtomicPtr, Ordering};
@@ -28,8 +29,8 @@ use posix::host::Namespace;
 /// Where the program's tree is Veda's own, whatever its root.
 const VEDA: [&str; 4] = ["/home", "/tmp", "/dev", "/system"];
 
-/// The default Linux root.
-pub const DEFAULT_ROOT: &str = "/home/linux";
+/// The default Linux root, in the home of the account the program runs as.
+pub const DEFAULT_ROOT: &str = ".linux";
 
 /// The variable of the program's environment that names its root.
 pub const ROOT_VARIABLE: &[u8] = b"VEDA_LINUX_ROOT";

@@ -29,6 +29,7 @@
 //! asks: the token is the window system's to give, and only to the agent,
 //! but the launcher holds to who asks too.
 
+use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -45,7 +46,7 @@ use proto::init::{AppInfo, ClientIdentity, LaunchError, TaskEvent};
 use runtime::object::{Channel, Event, Handle, Vmo};
 use runtime::println;
 
-use crate::{Image, Init, Origin};
+use crate::{Image, Init, Origin, RunsAs};
 
 /// `launcher::launch_app`'s method number: `init` answers it itself, as an
 /// installed package's application starts once its program is read; and
@@ -78,8 +79,9 @@ enum Want {
     Page,
     /// The manifest of the application of this id.
     Manifest(String),
-    /// The program of an application to start.
-    Program(Start),
+    /// The program of an application to start (boxed: the others are
+    /// small).
+    Program(Box<Start>),
 }
 
 /// An installed package's application to start once its program is read,
@@ -93,6 +95,8 @@ struct Start {
     args: Vec<String>,
     /// Handles it starts with beyond its registry (the headless token).
     extra: Vec<(u32, Handle)>,
+    /// What it runs as.
+    runs: RunsAs,
 }
 
 /// A reading of the installed packages' applications, under way.
@@ -235,7 +239,7 @@ impl Init {
             }
             Want::Page => self.take_page(answer(refused, &mut d)),
             Want::Manifest(id) => self.take_manifest(&id, answer(refused, &mut d)),
-            Want::Program(start) => self.start_installed(start, answer(refused, &mut d)),
+            Want::Program(start) => self.start_installed(*start, answer(refused, &mut d)),
         }
     }
 
@@ -383,17 +387,24 @@ impl Init {
             println!("{} may not start applications in the background", who.name);
             return self.answer_launch(conn, call, Err(LaunchError::Denied));
         }
+        let runs = match self.runs_for(who) {
+            Ok(runs) => runs,
+            Err(e) => {
+                println!("{} may not start {} now: {}", who.name, id, e);
+                return self.answer_launch(conn, call, Err(e));
+            }
+        };
         let extra: Vec<(u32, Handle)> =
             token.into_iter().map(|t| (proto::startup::application::HEADLESS, t.0)).collect();
-        if let Some(result) = self.launch_app(conn, call, id, args, extra) {
+        if let Some(result) = self.launch_app(conn, call, id, args, extra, runs) {
             self.answer_launch(conn, call, result);
         }
     }
 
-    /// Starts application `id` with `extra` handles, for the launcher's
-    /// call `call` (its method and transaction) on connection `conn`: at
-    /// once, or once its program is read (`None`: the call is answered
-    /// then).
+    /// Starts application `id` with `extra` handles as `runs`, for the
+    /// launcher's call `call` (its method and transaction) on connection
+    /// `conn`: at once, or once its program is read (`None`: the call is
+    /// answered then).
     fn launch_app(
         &mut self,
         conn: u64,
@@ -401,11 +412,12 @@ impl Init {
         id: String,
         args: Vec<String>,
         extra: Vec<(u32, Handle)>,
+        runs: RunsAs,
     ) -> Option<Result<u64, LaunchError>> {
         let Some(app) = self.apps.iter().find(|a| a.id == id) else { return Some(Err(LaunchError::NotFound)) };
         let exe = app.exe.clone();
         let Some(Program::Packages(path)) = program(&exe) else {
-            return Some(self.spawn(&id, &exe, &args, extra, Origin::Launched));
+            return Some(self.spawn(&id, &exe, &args, extra, Origin::Launched, runs));
         };
         let starting = self.installed.waiting.values().filter(|w| matches!(w, Want::Program(_))).count();
         if starting >= MAX_STARTING {
@@ -415,7 +427,7 @@ impl Init {
         if !self.connect_vfs() {
             return Some(Err(LaunchError::Failed));
         }
-        let start = Start { conn, call, id, path: path.to_string(), args, extra };
+        let start = Box::new(Start { conn, call, id, path: path.to_string(), args, extra, runs });
         match self.send(READ_FILE, path.to_string(), Want::Program(start)) {
             Ok(()) => None,
             Err(_) => Some(Err(LaunchError::Failed)),
@@ -428,7 +440,7 @@ impl Init {
         let result = match file {
             Ok((vmo, len)) => {
                 let image = Image::Read(&vmo, len as usize);
-                self.spawn_image(&start.id, &start.path, &start.args, start.extra, Origin::Launched, image)
+                self.spawn_image(&start.id, &start.path, &start.args, start.extra, Origin::Launched, start.runs, image)
             }
             Err(FsError::NotFound) => Err(LaunchError::NotFound),
             Err(e) => {

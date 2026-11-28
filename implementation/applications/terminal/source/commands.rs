@@ -23,8 +23,8 @@ use terminal::screen::{Style, color};
 use terminal::text::{Counts, LastLines, LineSplitter, is_binary, trim_line_end};
 
 use crate::shell::{Io, Shell, Stdin};
-use files::HOME;
 use files::format::{format_time, human_size};
+use files::home;
 use files::kind::{EDITOR, FILES, FileKind, default_app, file_kind};
 use files::path::{SYSTEM, display_path, extension, file_name, glob_match, is_read_only, join};
 
@@ -847,7 +847,7 @@ fn cmd_ls(sh: &mut Shell, io: &mut Io, args: &[String]) -> i32 {
 
 fn cmd_cd(sh: &mut Shell, io: &mut Io, args: &[String]) -> i32 {
     let target = match args.get(1).map(String::as_str) {
-        None => HOME.to_string(),
+        None => home().to_string(),
         Some("-") => match &sh.prev_dir {
             Some(p) => {
                 let p = p.clone();
@@ -1329,7 +1329,7 @@ fn cmd_rmdir(sh: &mut Shell, io: &mut Io, args: &[String]) -> i32 {
 
 /// Paths that must never be deleted or overwritten wholesale.
 fn protected(path: &str) -> bool {
-    matches!(path, "/" | "/home" | HOME | "/system" | "/tmp")
+    matches!(path, "/" | "/home" | "/system" | "/tmp") || path == home()
 }
 
 fn cmd_rm(sh: &mut Shell, io: &mut Io, args: &[String]) -> i32 {
@@ -1617,7 +1617,7 @@ fn cmd_df(sh: &mut Shell, io: &mut Io, args: &[String]) -> i32 {
     let targets: Vec<String> = if args.len() > 1 {
         args[1..].iter().map(|a| sh.resolve(a)).collect()
     } else {
-        vec![HOME.to_string(), "/tmp".to_string(), SYSTEM.to_string()]
+        vec![home().to_string(), "/tmp".to_string(), SYSTEM.to_string()]
     };
     let shown: Vec<String> = targets.iter().map(|p| display_path(p)).collect();
     let w = shown.iter().map(|s| s.chars().count()).max().unwrap_or(6).max(6) + 2;

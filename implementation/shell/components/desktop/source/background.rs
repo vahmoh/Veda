@@ -54,16 +54,19 @@ const ROWS: usize = 4;
 const RADIUS: f32 = 8.0;
 /// What a preview shows where the application's window does not reach.
 const BACKDROP: Color = Color::hex(0x101014);
-/// Where the file the previews' choice is kept is.
-pub const CONFIG: &str = "/home/user/.config/agent-window";
+/// Where the file the previews' choice is kept is, in the home `home` of
+/// the account signed in: each account has its own.
+pub fn config(home: &str) -> String {
+    format!("{home}/.config/agent-window")
+}
 
-/// Whether the previews show, as kept in [`CONFIG`]: they do, unless it
+/// Whether the previews show, as kept in [`config`]: they do, unless it
 /// says otherwise.
 pub fn previews_from(config: &str) -> bool {
     !config.lines().any(|l| l.trim() == "previews=off")
 }
 
-/// What [`CONFIG`] keeps for `previews`.
+/// What [`config`] keeps for `previews`.
 pub fn config_for(previews: bool) -> String {
     format!("previews={}\n", if previews { "on" } else { "off" })
 }

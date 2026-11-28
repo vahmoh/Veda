@@ -5,15 +5,20 @@
 //! put back where it was or deleted for good.
 //!
 //! The layout is the home trash of freedesktop.org's Trash specification,
-//! as Linux desktops keep it: [`FILES`] holds the items, and [`INFO`] a
-//! `NAME.trashinfo` for each, saying where it was and when it was deleted
-//! (in local time):
+//! as Linux desktops keep it, in each home ([`Trash::of`]): its `files`
+//! holds the items, and its `info` a `NAME.trashinfo` for each, saying
+//! where it was and when it was deleted (in local time):
 //!
 //! ```text
 //! [Trash Info]
 //! Path=/home/user/Documents/Notes%20for%20Monday.txt
 //! DeletionDate=2026-10-08T14:03:12
 //! ```
+//!
+//! Every account has its own, in its home, which its programs reach and no
+//! other's: the module's functions are the Trash of the account the
+//! program runs as ([`Trash::mine`]); a program of the system's that acts
+//! for whoever is signed in (the desktop shell) takes theirs by their home.
 //!
 //! An item keeps its name in the Trash unless an item there has it already
 //! (then `notes (2).txt`). Its info is written first, as a file that must
@@ -25,9 +30,9 @@
 //!
 //! Info is a file any program can write, and items are restored for the
 //! user by programs that may reach more than the user's files (the agent,
-//! a system service). So an item is put back only somewhere in the home
-//! folder or `/tmp`, outside the Trash and any `.private` folder
-//! ([`restorable`]), and only a bounded record is read.
+//! a system service). So an item is put back only somewhere in its Trash's
+//! home or `/tmp`, outside the Trash and any `.private` folder
+//! ([`Trash::restorable`]), and only a bounded record is read.
 //!
 //! The parts that only handle text (info records, their paths and dates)
 //! are pure and unit-tested on the host.
@@ -39,15 +44,10 @@ use core::ops::ControlFlow;
 
 use runtime::time::DateTime;
 
-use crate::fs::{Error, Fs, FsError, Hook, Progress, Result};
-use crate::path::{HOME, TMP, file_name, is_within, join, natural_cmp, normalize, parent, unique_name};
+use alloc::boxed::Box;
 
-/// The Trash.
-pub const DIR: &str = "/home/user/.local/share/Trash";
-/// The items in the Trash.
-pub const FILES: &str = "/home/user/.local/share/Trash/files";
-/// What is known about each item: `NAME.trashinfo`.
-pub const INFO: &str = "/home/user/.local/share/Trash/info";
+use crate::fs::{Error, Fs, FsError, Hook, Progress, Result};
+use crate::path::{TMP, file_name, home, is_within, join, natural_cmp, normalize, parent, unique_name};
 
 const INFO_SUFFIX: &str = ".trashinfo";
 const NS_PER_SEC: u64 = 1_000_000_000;
@@ -70,7 +70,7 @@ pub struct Info {
 /// An item in the Trash.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
-    /// Its name in [`FILES`].
+    /// Its name in the Trash's `files`.
     pub name: String,
     pub is_dir: bool,
     /// Bytes for a file, entries for a folder (as `DirEntry::size`).
@@ -80,11 +80,6 @@ pub struct Item {
 }
 
 impl Item {
-    /// Its path in the Trash.
-    pub fn path(&self) -> String {
-        join(FILES, &self.name)
-    }
-
     /// The name it had before it was deleted.
     pub fn original_name(&self) -> &str {
         self.info.as_ref().map(|i| file_name(&i.origin)).filter(|n| !n.is_empty()).unwrap_or(&self.name)
@@ -96,196 +91,300 @@ impl Item {
     }
 }
 
-/// True for a path in the Trash, and for the folder of its items itself.
-pub fn contains(path: &str) -> bool {
-    is_within(path, FILES)
+/// A home's Trash (see the module's comment).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Trash {
+    home: String,
+    /// `<home>/.local/share/Trash`, its items, and what is known of each.
+    dir: String,
+    files: String,
+    info: String,
 }
 
-/// The name of the item in the Trash that `path` is or lies within.
-pub fn item_name(path: &str) -> Option<&str> {
-    let rest = path.strip_prefix(FILES)?.strip_prefix('/')?;
-    rest.split('/').next().filter(|n| !n.is_empty())
-}
-
-fn info_path(name: &str) -> String {
-    format!("{INFO}/{name}{INFO_SUFFIX}")
-}
-
-/// Makes the Trash's folders if they are missing.
-pub fn ensure(fs: &Fs) -> Result<()> {
-    fs.mkdir_all(FILES)?;
-    fs.mkdir_all(INFO)
-}
-
-/// Moves `path` to the Trash; returns its name there.
-pub fn put(fs: &Fs, path: &str) -> Result<String> {
-    if is_within(path, DIR) {
-        return Err(Error::InTrash);
+impl Trash {
+    /// The Trash of the home `home`.
+    pub fn of(home: &str) -> Trash {
+        let dir = join(home, ".local/share/Trash");
+        Trash { home: home.into(), files: join(&dir, "files"), info: join(&dir, "info"), dir }
     }
-    if is_within(DIR, path) {
-        return Err(Error::HoldsTrash);
+
+    /// The Trash of the account this program runs as.
+    pub fn mine() -> &'static Trash {
+        static MINE: runtime::sync::Mutex<Option<&'static Trash>> = runtime::sync::Mutex::new(None);
+        let mut mine = MINE.lock();
+        mine.get_or_insert_with(|| Box::leak(Box::new(Trash::of(home()))))
     }
-    if fs.stat(path)?.read_only {
-        return Err(Error::Fs(FsError::ReadOnly));
+
+    /// The Trash itself.
+    pub fn dir(&self) -> &str {
+        &self.dir
     }
-    ensure(fs)?;
-    let record = info_text(path, runtime::time::unix_time_ns());
-    for _ in 0..ATTEMPTS {
-        let name = unique_name(file_name(path), |n| fs.exists(&join(FILES, n)) || fs.exists(&info_path(n)));
-        match fs.create_new(&info_path(&name), record.as_bytes()) {
-            Ok(()) => {}
-            Err(Error::Fs(FsError::Exists)) => continue,
-            Err(e) => return Err(e),
+
+    /// The folder of its items.
+    pub fn files(&self) -> &str {
+        &self.files
+    }
+
+    /// The path of its item called `name`.
+    pub fn path(&self, name: &str) -> String {
+        join(&self.files, name)
+    }
+
+    /// True for a path in the Trash, and for the folder of its items itself.
+    pub fn contains(&self, path: &str) -> bool {
+        is_within(path, &self.files)
+    }
+
+    /// The name of the item in the Trash that `path` is or lies within.
+    pub fn item_name<'a>(&self, path: &'a str) -> Option<&'a str> {
+        let rest = path.strip_prefix(self.files.as_str())?.strip_prefix('/')?;
+        rest.split('/').next().filter(|n| !n.is_empty())
+    }
+
+    fn info_path(&self, name: &str) -> String {
+        format!("{}/{name}{INFO_SUFFIX}", self.info)
+    }
+
+    /// Makes the Trash's folders if they are missing.
+    pub fn ensure(&self, fs: &Fs) -> Result<()> {
+        fs.mkdir_all(&self.files)?;
+        fs.mkdir_all(&self.info)
+    }
+
+    /// Moves `path` to the Trash; returns its name there.
+    pub fn put(&self, fs: &Fs, path: &str) -> Result<String> {
+        if is_within(path, &self.dir) {
+            return Err(Error::InTrash);
         }
-        match fs.rename(path, &join(FILES, &name)) {
-            Ok(()) => return Ok(name),
-            Err(e) => {
-                let _ = fs.remove(&info_path(&name));
-                if e != Error::Fs(FsError::Exists) {
-                    return Err(e);
+        if is_within(&self.dir, path) {
+            return Err(Error::HoldsTrash);
+        }
+        if fs.stat(path)?.read_only {
+            return Err(Error::Fs(FsError::ReadOnly));
+        }
+        self.ensure(fs)?;
+        let record = info_text(path, runtime::time::unix_time_ns());
+        for _ in 0..ATTEMPTS {
+            let name = unique_name(file_name(path), |n| fs.exists(&self.path(n)) || fs.exists(&self.info_path(n)));
+            match fs.create_new(&self.info_path(&name), record.as_bytes()) {
+                Ok(()) => {}
+                Err(Error::Fs(FsError::Exists)) => continue,
+                Err(e) => return Err(e),
+            }
+            match fs.rename(path, &self.path(&name)) {
+                Ok(()) => return Ok(name),
+                Err(e) => {
+                    let _ = fs.remove(&self.info_path(&name));
+                    if e != Error::Fs(FsError::Exists) {
+                        return Err(e);
+                    }
                 }
             }
         }
+        Err(Error::Fs(FsError::Exists))
     }
-    Err(Error::Fs(FsError::Exists))
-}
 
-/// What is known about the item called `name`.
-pub fn info(fs: &Fs, name: &str) -> Option<Info> {
-    let bytes = fs.read_limited(&info_path(name), MAX_INFO).ok()?;
-    parse_info(core::str::from_utf8(&bytes).ok()?)
-}
-
-/// The items in the Trash, most recently deleted first.
-pub fn items(fs: &Fs) -> Result<Vec<Item>> {
-    let entries = match fs.read_dir(FILES) {
-        Ok(entries) => entries,
-        Err(Error::Fs(FsError::NotFound)) => return Ok(Vec::new()),
-        Err(e) => return Err(e),
-    };
-    let mut items: Vec<Item> = entries
-        .into_iter()
-        .map(|e| Item { info: info(fs, &e.name), name: e.name, is_dir: e.is_dir, size: e.size })
-        .collect();
-    items.sort_by(|a, b| b.deleted().cmp(&a.deleted()).then_with(|| natural_cmp(&a.name, &b.name)));
-    Ok(items)
-}
-
-/// How many items are in the Trash (from the size of its folder of items,
-/// which is its number of entries: one call, however full the Trash).
-pub fn count(fs: &Fs) -> usize {
-    fs.stat(FILES).map_or(0, |s| if s.is_dir { s.size as usize } else { 0 })
-}
-
-/// Where an item whose info says it was at `origin` may be restored to:
-/// that path, normalised, if it is in the home folder or `/tmp`, and
-/// neither in the Trash nor in any `.private` folder (see the module's
-/// overview).
-pub fn restorable(origin: &str) -> Option<String> {
-    if !origin.starts_with('/') {
-        return None;
+    /// What is known about the item called `name`.
+    pub fn info(&self, fs: &Fs, name: &str) -> Option<Info> {
+        let bytes = fs.read_limited(&self.info_path(name), MAX_INFO).ok()?;
+        parse_info(core::str::from_utf8(&bytes).ok()?)
     }
-    let path = normalize(origin);
-    let inside = [HOME, TMP].iter().any(|place| is_within(&path, place) && path != *place);
-    let private = path.split('/').any(|c| c == ".private");
-    (inside && !private && !is_within(&path, DIR)).then_some(path)
-}
 
-/// Puts the item called `name` back where it was: under a free name like
-/// its own if that one is taken now, in its folder made again if that is
-/// gone. Returns its path. An item whose info names no place it may go
-/// back to ([`restorable`]) has an unknown origin.
-pub fn restore(fs: &Fs, name: &str) -> Result<String> {
-    fs.stat(&join(FILES, name))?;
-    let origin = info(fs, name).and_then(|i| restorable(&i.origin)).ok_or(Error::UnknownOrigin)?;
-    restore_to(fs, name, parent(&origin), file_name(&origin))
-}
-
-/// Moves the item called `name` out of the Trash into the folder `dir`, as
-/// `base` or a free name like it. Returns its path.
-pub fn restore_to(fs: &Fs, name: &str, dir: &str, base: &str) -> Result<String> {
-    let from = join(FILES, name);
-    if is_within(dir, &from) {
-        return Err(Error::IntoItself);
-    }
-    fs.mkdir_all(dir)?;
-    for _ in 0..ATTEMPTS {
-        let to = join(dir, &fs.unique_name(dir, base));
-        match fs.rename(&from, &to) {
-            Ok(()) => {
-                let _ = fs.remove(&info_path(name));
-                return Ok(to);
-            }
-            Err(Error::Fs(FsError::Exists)) => continue,
+    /// The items in the Trash, most recently deleted first.
+    pub fn items(&self, fs: &Fs) -> Result<Vec<Item>> {
+        let entries = match fs.read_dir(&self.files) {
+            Ok(entries) => entries,
+            Err(Error::Fs(FsError::NotFound)) => return Ok(Vec::new()),
             Err(e) => return Err(e),
+        };
+        let mut items: Vec<Item> = entries
+            .into_iter()
+            .map(|e| Item { info: self.info(fs, &e.name), name: e.name, is_dir: e.is_dir, size: e.size })
+            .collect();
+        items.sort_by(|a, b| b.deleted().cmp(&a.deleted()).then_with(|| natural_cmp(&a.name, &b.name)));
+        Ok(items)
+    }
+
+    /// How many items are in the Trash (from the size of its folder of
+    /// items, which is its number of entries: one call, however full the
+    /// Trash).
+    pub fn count(&self, fs: &Fs) -> usize {
+        fs.stat(&self.files).map_or(0, |s| if s.is_dir { s.size as usize } else { 0 })
+    }
+
+    /// Where an item whose info says it was at `origin` may be restored to:
+    /// that path, normalised, if it is in the Trash's home or `/tmp`, and
+    /// neither in the Trash nor in any `.private` folder (see the module's
+    /// overview).
+    pub fn restorable(&self, origin: &str) -> Option<String> {
+        if !origin.starts_with('/') {
+            return None;
+        }
+        let path = normalize(origin);
+        let inside = [self.home.as_str(), TMP].iter().any(|place| is_within(&path, place) && path != *place);
+        let private = path.split('/').any(|c| c == ".private");
+        (inside && !private && !is_within(&path, &self.dir)).then_some(path)
+    }
+
+    /// Puts the item called `name` back where it was: under a free name
+    /// like its own if that one is taken now, in its folder made again if
+    /// that is gone. Returns its path. An item whose info names no place it
+    /// may go back to ([`Trash::restorable`]) has an unknown origin.
+    pub fn restore(&self, fs: &Fs, name: &str) -> Result<String> {
+        fs.stat(&self.path(name))?;
+        let origin = self.info(fs, name).and_then(|i| self.restorable(&i.origin)).ok_or(Error::UnknownOrigin)?;
+        self.restore_to(fs, name, parent(&origin), file_name(&origin))
+    }
+
+    /// Moves the item called `name` out of the Trash into the folder `dir`,
+    /// as `base` or a free name like it. Returns its path.
+    pub fn restore_to(&self, fs: &Fs, name: &str, dir: &str, base: &str) -> Result<String> {
+        let from = self.path(name);
+        if is_within(dir, &from) {
+            return Err(Error::IntoItself);
+        }
+        fs.mkdir_all(dir)?;
+        for _ in 0..ATTEMPTS {
+            let to = join(dir, &fs.unique_name(dir, base));
+            match fs.rename(&from, &to) {
+                Ok(()) => {
+                    let _ = fs.remove(&self.info_path(name));
+                    return Ok(to);
+                }
+                Err(Error::Fs(FsError::Exists)) => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(Error::Fs(FsError::Exists))
+    }
+
+    /// Deletes the item called `name` for good.
+    pub fn delete(&self, fs: &Fs, name: &str) -> Result<()> {
+        self.delete_with(fs, name, &mut |_, _| ControlFlow::Continue(())).map(|_| ())
+    }
+
+    /// Deletes the item called `name` for good, telling `hook` of
+    /// everything deleted. Stopped, it leaves the rest of the item in the
+    /// Trash.
+    pub fn delete_with(&self, fs: &Fs, name: &str, hook: Hook) -> Result<Progress> {
+        // The item goes before its info: info left alone is ignored.
+        let progress = match fs.remove_all_with(&self.path(name), hook) {
+            Ok(progress) => progress,
+            Err(Error::Fs(FsError::NotFound)) => Progress::default(),
+            Err(e) => return Err(e),
+        };
+        match fs.remove(&self.info_path(name)) {
+            Ok(()) | Err(Error::Fs(FsError::NotFound)) => Ok(progress),
+            Err(e) => Err(e),
         }
     }
-    Err(Error::Fs(FsError::Exists))
+
+    /// Deletes everything in the Trash for good; returns how many items
+    /// went. Whatever cannot be deleted stays, and the first error is
+    /// returned.
+    pub fn empty(&self, fs: &Fs) -> Result<usize> {
+        self.empty_with(fs, &mut |_, _| ControlFlow::Continue(()))
+    }
+
+    /// Deletes everything in the Trash for good as [`Trash::empty`] does,
+    /// telling `hook` of everything deleted (the progress counting from the
+    /// first item). Stopped, it leaves the rest in the Trash and fails with
+    /// [`Error::Cancelled`].
+    pub fn empty_with(&self, fs: &Fs, hook: Hook) -> Result<usize> {
+        let mut first = None;
+        let mut gone = 0;
+        let mut so_far = Progress::default();
+        for e in fs.read_dir(&self.files).unwrap_or_default() {
+            let base = so_far;
+            let r = fs.remove_all_with(&self.path(&e.name), &mut |path, p| {
+                so_far = base + p;
+                hook(path, so_far)
+            });
+            match r {
+                Ok(_) => gone += 1,
+                Err(Error::Cancelled) => {
+                    first = Some(Error::Cancelled);
+                    break;
+                }
+                Err(err) => {
+                    first.get_or_insert(err);
+                }
+            }
+        }
+        // Info goes unless its item stayed.
+        let left: Vec<String> = fs.read_dir(&self.files).unwrap_or_default().into_iter().map(|e| e.name).collect();
+        for e in fs.read_dir(&self.info).unwrap_or_default() {
+            let item = e.name.strip_suffix(INFO_SUFFIX);
+            if item.is_none_or(|n| !left.iter().any(|l| l == n)) {
+                let _ = fs.remove(&join(&self.info, &e.name));
+            }
+        }
+        match first {
+            Some(e) => Err(e),
+            None => Ok(gone),
+        }
+    }
 }
 
-/// Deletes the item called `name` for good.
+// ---- the account's own -------------------------------------------------------
+//
+// The Trash of the account the program runs as, for the programs that work
+// in its home alone (applications): `Trash::mine`'s.
+
+/// The folder of the account's Trash's items.
+pub fn files() -> &'static str {
+    Trash::mine().files()
+}
+
+/// True for a path in the account's Trash, and for the folder of its items.
+pub fn contains(path: &str) -> bool {
+    Trash::mine().contains(path)
+}
+
+/// The name of the item in the account's Trash that `path` is or lies
+/// within.
+pub fn item_name(path: &str) -> Option<&str> {
+    Trash::mine().item_name(path)
+}
+
+/// Makes the account's Trash's folders if they are missing.
+pub fn ensure(fs: &Fs) -> Result<()> {
+    Trash::mine().ensure(fs)
+}
+
+/// Moves `path` to the account's Trash; returns its name there.
+pub fn put(fs: &Fs, path: &str) -> Result<String> {
+    Trash::mine().put(fs, path)
+}
+
+/// What is known about the item called `name` in the account's Trash.
+pub fn info(fs: &Fs, name: &str) -> Option<Info> {
+    Trash::mine().info(fs, name)
+}
+
+/// The items in the account's Trash, most recently deleted first.
+pub fn items(fs: &Fs) -> Result<Vec<Item>> {
+    Trash::mine().items(fs)
+}
+
+/// Puts the item called `name` of the account's Trash back where it was.
+pub fn restore(fs: &Fs, name: &str) -> Result<String> {
+    Trash::mine().restore(fs, name)
+}
+
+/// Moves the item called `name` out of the account's Trash into `dir`.
+pub fn restore_to(fs: &Fs, name: &str, dir: &str, base: &str) -> Result<String> {
+    Trash::mine().restore_to(fs, name, dir, base)
+}
+
+/// Deletes the item called `name` of the account's Trash for good.
 pub fn delete(fs: &Fs, name: &str) -> Result<()> {
-    delete_with(fs, name, &mut |_, _| ControlFlow::Continue(())).map(|_| ())
+    Trash::mine().delete(fs, name)
 }
 
-/// Deletes the item called `name` for good, telling `hook` of everything
-/// deleted. Stopped, it leaves the rest of the item in the Trash.
-pub fn delete_with(fs: &Fs, name: &str, hook: Hook) -> Result<Progress> {
-    // The item goes before its info: info left alone is ignored.
-    let progress = match fs.remove_all_with(&join(FILES, name), hook) {
-        Ok(progress) => progress,
-        Err(Error::Fs(FsError::NotFound)) => Progress::default(),
-        Err(e) => return Err(e),
-    };
-    match fs.remove(&info_path(name)) {
-        Ok(()) | Err(Error::Fs(FsError::NotFound)) => Ok(progress),
-        Err(e) => Err(e),
-    }
-}
-
-/// Deletes everything in the Trash for good; returns how many items went.
-/// Whatever cannot be deleted stays, and the first error is returned.
+/// Deletes everything in the account's Trash for good.
 pub fn empty(fs: &Fs) -> Result<usize> {
-    empty_with(fs, &mut |_, _| ControlFlow::Continue(()))
-}
-
-/// Deletes everything in the Trash for good as [`empty`] does, telling
-/// `hook` of everything deleted (the progress counting from the first
-/// item). Stopped, it leaves the rest in the Trash and fails with
-/// [`Error::Cancelled`].
-pub fn empty_with(fs: &Fs, hook: Hook) -> Result<usize> {
-    let mut first = None;
-    let mut gone = 0;
-    let mut so_far = Progress::default();
-    for e in fs.read_dir(FILES).unwrap_or_default() {
-        let base = so_far;
-        let r = fs.remove_all_with(&join(FILES, &e.name), &mut |path, p| {
-            so_far = base + p;
-            hook(path, so_far)
-        });
-        match r {
-            Ok(_) => gone += 1,
-            Err(Error::Cancelled) => {
-                first = Some(Error::Cancelled);
-                break;
-            }
-            Err(err) => {
-                first.get_or_insert(err);
-            }
-        }
-    }
-    // Info goes unless its item stayed.
-    let left: Vec<String> = fs.read_dir(FILES).unwrap_or_default().into_iter().map(|e| e.name).collect();
-    for e in fs.read_dir(INFO).unwrap_or_default() {
-        let item = e.name.strip_suffix(INFO_SUFFIX);
-        if item.is_none_or(|n| !left.iter().any(|l| l == n)) {
-            let _ = fs.remove(&join(INFO, &e.name));
-        }
-    }
-    match first {
-        Some(e) => Err(e),
-        None => Ok(gone),
-    }
+    Trash::mine().empty(fs)
 }
 
 // ---- info records ------------------------------------------------------------
@@ -459,18 +558,45 @@ mod tests {
 
     #[test]
     fn places_in_the_trash() {
-        assert!(contains(FILES));
-        assert!(contains(&join(FILES, "a.txt")));
-        assert!(!contains(DIR) && !contains(INFO) && !contains("/home/user/x"));
-        assert_eq!(item_name(&join(FILES, "a.txt")), Some("a.txt"));
-        assert_eq!(item_name(&format!("{FILES}/Trips/Beacon.jpg")), Some("Trips"));
-        assert_eq!(item_name(FILES), None);
-        assert_eq!(item_name(&format!("{FILES}x/a")), None);
-        assert_eq!(item_name("/home/user/a"), None);
+        let t = Trash::of("/home/user");
+        let files = t.files();
+        assert_eq!((t.dir(), files), ("/home/user/.local/share/Trash", "/home/user/.local/share/Trash/files"));
+        assert!(t.contains(files));
+        assert!(t.contains(&join(files, "a.txt")));
+        assert!(
+            !t.contains(t.dir()) && !t.contains("/home/user/.local/share/Trash/info") && !t.contains("/home/user/x")
+        );
+        assert_eq!(t.item_name(&join(files, "a.txt")), Some("a.txt"));
+        assert_eq!(t.item_name(&format!("{files}/Trips/Beacon.jpg")), Some("Trips"));
+        assert_eq!(t.item_name(files), None);
+        assert_eq!(t.item_name(&format!("{files}x/a")), None);
+        assert_eq!(t.item_name("/home/user/a"), None);
+        assert_eq!(t.path("notes (2).txt"), format!("{files}/notes (2).txt"));
+        // The program's own is its account's (here, as given no home, the
+        // first account's).
+        assert_eq!(Trash::mine(), &t);
+        assert_eq!(files_of_mine(), files);
+    }
+
+    fn files_of_mine() -> &'static str {
+        super::files()
+    }
+
+    #[test]
+    fn each_home_has_its_own() {
+        let alice = Trash::of("/home/alice");
+        assert_eq!(alice.files(), "/home/alice/.local/share/Trash/files");
+        assert!(!alice.contains("/home/user/.local/share/Trash/files/x"));
+        // Its items go back only into its own home.
+        assert_eq!(alice.restorable("/home/alice/notes.txt").as_deref(), Some("/home/alice/notes.txt"));
+        assert_eq!(alice.restorable("/home/user/notes.txt"), None);
+        assert_eq!(alice.restorable("/tmp/x").as_deref(), Some("/tmp/x"));
     }
 
     #[test]
     fn items_go_back_only_to_the_users_places() {
+        let t = Trash::of("/home/user");
+        let restorable = |origin: &str| t.restorable(origin);
         assert_eq!(restorable("/home/user/Documents/a.txt").as_deref(), Some("/home/user/Documents/a.txt"));
         assert_eq!(restorable("/tmp/x").as_deref(), Some("/tmp/x"));
         assert_eq!(restorable("/home/user//Music/./b.qoa").as_deref(), Some("/home/user/Music/b.qoa"));
@@ -506,7 +632,6 @@ mod tests {
         let item = Item { name: "notes (2).txt".to_string(), is_dir: false, size: 3, info: Some(info) };
         assert_eq!(item.original_name(), "notes.txt");
         assert_eq!(item.deleted(), 5);
-        assert_eq!(item.path(), format!("{FILES}/notes (2).txt"));
         let stray = Item { name: "x".to_string(), is_dir: true, size: 0, info: None };
         assert_eq!(stray.original_name(), "x");
         assert_eq!(stray.deleted(), 0);

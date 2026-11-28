@@ -2,53 +2,93 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! Absolute, `/`-separated paths as the VFS uses them, and the well-known
-//! places among them ([`PLACES`]).
+//! places among them ([`places`]).
 //!
 //! Paths are plain strings. [`normalize`] and [`resolve`] produce the
 //! canonical form used everywhere else: absolute, no `.` or `..`
 //! components, no repeated or trailing slashes (except the root, `/`).
+//!
+//! **The home** is that of the account the program runs as ([`home`]): its
+//! `HOME`, which `init` gives every program it starts in an account's
+//! session, and the programs they start inherit. Each account's is its own,
+//! `/home/<name>`, and the file system lets its programs reach no other. A
+//! program of the system's (a service), which runs for no account, has the
+//! first account's ([`FIRST_HOME`]); one that acts for whoever is signed in
+//! (the desktop shell) asks the accounts service for theirs.
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 
-/// The user's home directory.
-pub const HOME: &str = "/home/user";
-/// The user's desktop: what is in it shows on the desktop.
-pub const DESKTOP: &str = "/home/user/Desktop";
-/// The user's documents (where the Text Editor opens and saves).
-pub const DOCUMENTS: &str = "/home/user/Documents";
-/// The user's pictures (what Photos shows).
-pub const PICTURES: &str = "/home/user/Pictures";
-/// The user's music (what Music plays).
-pub const MUSIC: &str = "/home/user/Music";
-/// The user's videos (what Videos shows).
-pub const VIDEOS: &str = "/home/user/Videos";
+/// The first account's home: Veda's one user's before it had accounts, and
+/// the home of a program given none.
+pub const FIRST_HOME: &str = "/home/user";
+/// The folders every home has, by their names in it, in the order
+/// sidebars list them: the accounts service makes them with a home, and
+/// the VFS in the first account's of a new home.
+pub const FOLDERS: [&str; 5] = ["Desktop", "Documents", "Pictures", "Music", "Videos"];
 /// The read-only system image.
 pub const SYSTEM: &str = "/system";
 /// Scratch space, which does not outlast a restart.
 pub const TMP: &str = "/tmp";
 
-/// A well-known folder of the user's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The home of the account this program runs as: its `HOME` (absolute,
+/// normalised), else [`FIRST_HOME`]. Read once: a program's account does
+/// not change while it runs.
+pub fn home() -> &'static str {
+    static HOME: runtime::sync::Mutex<Option<&'static str>> = runtime::sync::Mutex::new(None);
+    let mut home = HOME.lock();
+    home.get_or_insert_with(|| {
+        let given = runtime::env::var("HOME").filter(|h| h.starts_with('/')).map(|h| normalize(&h));
+        let given = given.filter(|h| h != "/").unwrap_or_else(|| FIRST_HOME.to_string());
+        Box::leak(given.into_boxed_str())
+    })
+}
+
+/// The account's desktop: what is in it shows on the desktop.
+pub fn desktop() -> String {
+    join(home(), "Desktop")
+}
+
+/// The account's documents (where the Text Editor opens and saves).
+pub fn documents() -> String {
+    join(home(), "Documents")
+}
+
+/// The account's pictures (what Photos shows).
+pub fn pictures() -> String {
+    join(home(), "Pictures")
+}
+
+/// The account's music (what Music plays).
+pub fn music() -> String {
+    join(home(), "Music")
+}
+
+/// The account's videos (what Videos shows).
+pub fn videos() -> String {
+    join(home(), "Videos")
+}
+
+/// A well-known folder of the account's.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Place {
     /// Its name for people.
     pub name: &'static str,
-    pub path: &'static str,
+    pub path: String,
 }
 
-/// The user's places, in the order sidebars list them: the home folder,
-/// then the folders every home has (the VFS makes any missing at every
-/// start).
-pub const PLACES: [Place; 6] = [
-    Place { name: "Home", path: HOME },
-    Place { name: "Desktop", path: DESKTOP },
-    Place { name: "Documents", path: DOCUMENTS },
-    Place { name: "Pictures", path: PICTURES },
-    Place { name: "Music", path: MUSIC },
-    Place { name: "Videos", path: VIDEOS },
-];
+/// The account's places, in the order sidebars list them: the home folder,
+/// then the folders every home has ([`FOLDERS`]).
+pub fn places() -> Vec<Place> {
+    let home = home();
+    let mut out = Vec::with_capacity(1 + FOLDERS.len());
+    out.push(Place { name: "Home", path: home.to_string() });
+    out.extend(FOLDERS.iter().map(|&name| Place { name, path: join(home, name) }));
+    out
+}
 
 /// Normalises an absolute path: collapses `.`, `..` (never above the root)
 /// and repeated or trailing slashes. An empty path becomes `/`.
@@ -79,10 +119,10 @@ pub fn normalize(path: &str) -> String {
 /// relative to `cwd`. The result is normalised.
 pub fn resolve(cwd: &str, path: &str) -> String {
     if path == "~" {
-        return HOME.to_string();
+        return home().to_string();
     }
     if let Some(rest) = path.strip_prefix("~/") {
-        return normalize(&format!("{HOME}/{rest}"));
+        return normalize(&format!("{}/{rest}", home()));
     }
     if path.starts_with('/') { normalize(path) } else { normalize(&format!("{cwd}/{path}")) }
 }
@@ -131,9 +171,10 @@ pub fn extension(name: &str) -> String {
 
 /// `path` with the home directory written as `~` (for prompts and titles).
 pub fn display_path(path: &str) -> String {
-    if path == HOME {
+    let home = home();
+    if path == home {
         "~".to_string()
-    } else if let Some(rest) = path.strip_prefix(HOME).filter(|r| r.starts_with('/')) {
+    } else if let Some(rest) = path.strip_prefix(home).filter(|r| r.starts_with('/')) {
         format!("~{rest}")
     } else {
         path.to_string()
@@ -269,7 +310,7 @@ mod tests {
         assert_eq!(resolve("/home/user/Documents", ".."), "/home/user");
         assert_eq!(resolve("/home/user", "../../.."), "/");
         assert_eq!(resolve("/tmp", "/system/bin/"), "/system/bin");
-        assert_eq!(resolve("/tmp", "~"), HOME);
+        assert_eq!(resolve("/tmp", "~"), home());
         assert_eq!(resolve("/tmp", "~/Music/../Pictures"), "/home/user/Pictures");
         assert_eq!(resolve("/", "a"), "/a");
         assert_eq!(resolve("/a", "."), "/a");
@@ -308,7 +349,7 @@ mod tests {
 
     #[test]
     fn display_and_containment() {
-        assert_eq!(display_path(HOME), "~");
+        assert_eq!(display_path(home()), "~");
         assert_eq!(display_path("/home/user/Music"), "~/Music");
         assert_eq!(display_path("/home/username"), "/home/username");
         assert_eq!(display_path("/system"), "/system");
@@ -352,12 +393,17 @@ mod tests {
 
     #[test]
     fn places_are_in_the_home_folder() {
-        assert_eq!(PLACES[0].path, HOME);
-        for place in &PLACES[1..] {
-            assert_eq!(parent(place.path), HOME, "{place:?}");
-            assert_eq!(file_name(place.path), place.name);
-            assert_eq!(normalize(place.path), place.path);
+        // A program given no home has the first account's.
+        assert_eq!(home(), FIRST_HOME);
+        let places = places();
+        assert_eq!(places[0].path, home());
+        assert_eq!(places.len(), 1 + FOLDERS.len());
+        for place in &places[1..] {
+            assert_eq!(parent(&place.path), home(), "{place:?}");
+            assert_eq!(file_name(&place.path), place.name);
+            assert_eq!(normalize(&place.path), place.path);
         }
+        assert_eq!((desktop(), pictures()), ("/home/user/Desktop".to_string(), "/home/user/Pictures".to_string()));
     }
 
     #[test]

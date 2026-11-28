@@ -23,6 +23,10 @@
 //!   programs the kernel command line asks for, is an application's memory
 //!   class (`abi::memory_class`): when memory runs out, the kernel ends one
 //!   of them before any system service.
+//! * Holds the **session** at the computer's screen, which the accounts
+//!   service begins and ends (`init::sessions`): what the launcher starts
+//!   runs as its account, which every connection's identity carries, and
+//!   ends with it.
 
 #![no_std]
 #![no_main]
@@ -44,11 +48,12 @@ use alloc::vec::Vec;
 
 use abi::startup::role;
 use abi::{resource_kind, signals};
+use init::sessions::{self, Sessions};
 use ipc::WaitSet;
 use proto::fs::vfs;
 use proto::init::{
-    AppInfo, ClientIdentity, LISTENER_CONNECT, LaunchError, RegistryError, TASK_EVENT, TaskEvent, TaskInfo, launcher,
-    registry,
+    AppInfo, ClientIdentity, LISTENER_CONNECT, LaunchError, RegistryError, SessionUser, TASK_EVENT, TaskEvent,
+    TaskInfo, launcher, registry,
 };
 use runtime::object::{Channel, Handle, Process, Resource, Vmo};
 use runtime::println;
@@ -95,16 +100,33 @@ pub enum Origin {
 /// runs at `HIGH`).
 const APPLICATION_PRIORITY: usize = abi::priority::NORMAL;
 
+/// The account a process runs as, and the session it runs in: none (0),
+/// and no account, for the system's processes.
+#[derive(Debug, Clone, Default)]
+pub struct RunsAs {
+    pub session: u64,
+    pub user: SessionUser,
+}
+
+impl RunsAs {
+    /// What the system's processes run as.
+    pub fn system() -> RunsAs {
+        RunsAs::default()
+    }
+}
+
 /// A process started by init.
 struct Child {
     name: String,
     process: Process,
     origin: Origin,
+    runs: RunsAs,
 }
 
-/// The applications through which the user manages the system, which may
-/// end its processes as well as applications: Task Manager, and the
-/// Terminal's `kill -f` (the programs the Terminal starts speak for it).
+/// The applications through which an administrator manages the system,
+/// which may end its processes as well as applications: Task Manager, and
+/// the Terminal's `kill -f` (the programs the Terminal starts speak for
+/// it).
 const MANAGERS: [&str; 2] = ["task-manager", "terminal"];
 
 /// Connections that may wait for a service to register: from one process,
@@ -146,6 +168,11 @@ pub struct Init {
     restarts: BTreeMap<String, Vec<u64>>,
     /// Channels that receive [`TaskEvent`]s (from `launcher::watch`).
     watchers: Vec<Channel>,
+    /// The session at the computer's screen.
+    sessions: Sessions,
+    /// The programs the kernel command line asks for wait for the first
+    /// session, to start in it.
+    requested_waiting: bool,
 }
 
 const CHILD_KEY: u64 = 1 << 48;
@@ -200,6 +227,9 @@ impl Init {
                 service: c.origin == Origin::Service,
                 app: c.origin != Origin::Service,
                 requested: c.origin == Origin::Requested,
+                uid: c.runs.user.uid,
+                home: c.runs.user.home.clone(),
+                admin: c.runs.user.admin,
             },
             None => ClientIdentity { koid: owner, ..Default::default() },
         }
@@ -213,7 +243,7 @@ impl Init {
     }
 
     /// Starts `path` from the system image with a registry channel plus
-    /// `extra` handles.
+    /// `extra` handles, as `runs`.
     pub fn spawn(
         &mut self,
         name: &str,
@@ -221,13 +251,15 @@ impl Init {
         args: &[String],
         extra: Vec<(u32, Handle)>,
         origin: Origin,
+        runs: RunsAs,
     ) -> Result<u64, LaunchError> {
         let (file, file_path) = self.program(path).ok_or(LaunchError::NotFound)?;
-        self.spawn_image(name, &file_path, args, extra, origin, Image::System(file))
+        self.spawn_image(name, &file_path, args, extra, origin, runs, Image::System(file))
     }
 
     /// Starts the program `image`, which is the file at `path`, with a
-    /// registry channel plus `extra` handles.
+    /// registry channel plus `extra` handles, as `runs`: an account's
+    /// program with its `HOME`, `USER` and `LOGNAME`, the system's without.
     pub fn spawn_image(
         &mut self,
         name: &str,
@@ -235,14 +267,18 @@ impl Init {
         args: &[String],
         extra: Vec<(u32, Handle)>,
         origin: Origin,
+        runs: RunsAs,
         image: Image,
     ) -> Result<u64, LaunchError> {
         let registry = self.new_registry_channel(0, None).ok_or(LaunchError::NoMemory)?;
+        let environment = (runs.session != 0).then(|| sessions::environment(&runs.user));
         let mut spawn = runtime::process::Spawn::new(name).path(path).handle(role::REGISTRY, registry.into_handle());
         for a in args {
             spawn = spawn.arg(a);
         }
-        spawn = spawn.env("HOME=/home/user");
+        for var in environment.iter().flatten() {
+            spawn = spawn.env(var);
+        }
         for (r, h) in extra {
             spawn = spawn.handle(r, h);
         }
@@ -294,23 +330,66 @@ impl Init {
         if let Some(c) = self.conns.get_mut(&self.next_key) {
             c.kind = ConnKind::Registry { owner: koid, confined: None };
         }
-        self.children.insert(koid, Child { name: name.to_string(), process, origin });
+        self.children.insert(koid, Child { name: name.to_string(), process, origin, runs });
         Ok(koid)
+    }
+
+    /// What a program the launcher starts for `who` runs as
+    /// (`init::sessions`): an application's own account and session, or
+    /// for the system's processes the session on now.
+    pub fn runs_for(&self, who: &ClientIdentity) -> Result<RunsAs, LaunchError> {
+        let caller = self.children.get(&who.koid).map(|c| &c.runs).filter(|r| r.session != 0);
+        let (session, user) = self.sessions.runs_for(caller.map(|r| (r.session, &r.user)))?;
+        Ok(RunsAs { session, user })
+    }
+
+    /// `launcher::begin_session`, for `who`: the accounts service alone.
+    fn begin_session(&mut self, who: &ClientIdentity, user: SessionUser) -> Result<u64, LaunchError> {
+        if !sessions::may_change(who) {
+            println!("{} may not begin a session", who.name);
+            return Err(LaunchError::Denied);
+        }
+        let (uid, name) = (user.uid, user.name.clone());
+        let id = self.sessions.begin(user)?;
+        println!("session {id} began: {name} (user {uid})");
+        // The programs the kernel command line asks for start in the first.
+        if core::mem::take(&mut self.requested_waiting) {
+            boot::start_requested(self);
+        }
+        Ok(id)
+    }
+
+    /// `launcher::end_session`, for `who`: the accounts service alone. Every
+    /// process that runs in the session ends, with what it started.
+    fn end_session(&mut self, who: &ClientIdentity, id: u64) -> Result<(), LaunchError> {
+        if !sessions::may_change(who) {
+            println!("{} may not end a session", who.name);
+            return Err(LaunchError::Denied);
+        }
+        let user = self.sessions.end(id)?;
+        let mut ended = 0;
+        for child in self.children.values().filter(|c| c.runs.session == id) {
+            if child.process.kill_tree().is_ok() {
+                ended += 1;
+            }
+        }
+        println!("session {id} of {} ended, and {ended} program(s) of it", user.name);
+        Ok(())
     }
 
     /// Ends process `koid` for `who`, with every process it started (and
     /// those they started): its job, so that nothing it ran (a decoder, a
-    /// program in a terminal) outlives it. An application may end
-    /// applications and the processes they started; the system's processes
-    /// (its services, and what they started: drivers, the driver VM) only
-    /// the system services, the user's tools for managing the system
-    /// ([`MANAGERS`]) and the programs the kernel command line asked for.
-    /// No one ends init.
+    /// program in a terminal) outlives it. An application may end its own
+    /// account's applications and the processes they started; the system's
+    /// processes (its services, and what they started: drivers, the driver
+    /// VM) and other accounts' only the system services, an
+    /// administrator's tools for managing the system ([`MANAGERS`]) and the
+    /// programs the kernel command line asked for. No one ends init.
     fn end(&self, who: &ClientIdentity, koid: u64) -> Result<(), LaunchError> {
         if koid == self.koid {
             return Err(LaunchError::Denied);
         }
-        let manages = who.service || who.requested || (who.app && MANAGERS.contains(&who.name.as_str()));
+        let manages = who.service || who.requested || (who.app && who.admin && MANAGERS.contains(&who.name.as_str()));
         let processes = self.root.create(resource_kind::PROCESS, 0, 0).map_err(|_| LaunchError::Failed)?;
         let opened;
         let process = match self.children.get(&koid) {
@@ -320,33 +399,40 @@ impl Init {
                 &opened
             }
         };
-        if !manages && !self.is_application(&processes, process) {
-            println!("{} may not end process {}, which is the system's", who.name, koid);
-            return Err(LaunchError::Denied);
+        if !manages {
+            match self.application_of(&processes, process) {
+                Some(uid) if uid == who.uid => {}
+                Some(_) => {
+                    println!("{} may not end process {}, which is another account's", who.name, koid);
+                    return Err(LaunchError::Denied);
+                }
+                None => {
+                    println!("{} may not end process {}, which is the system's", who.name, koid);
+                    return Err(LaunchError::Denied);
+                }
+            }
         }
         process.kill_tree().map_err(|_| LaunchError::Failed)
     }
 
-    /// Whether `process` is an application, or descends from one: whether
-    /// the first of its ancestors (itself included) that init started was
-    /// started as an application. A process whose lineage is lost (a parent
-    /// that ended) counts as the system's.
-    fn is_application(&self, processes: &Resource, process: &Process) -> bool {
-        let Ok(info) = process.info() else { return false };
+    /// The account `process` runs as, if it is an application or descends
+    /// from one: if the first of its ancestors (itself included) that init
+    /// started was started as an application. A process whose lineage is
+    /// lost (a parent that ended) counts as the system's (`None`).
+    fn application_of(&self, processes: &Resource, process: &Process) -> Option<u32> {
+        let info = process.info().ok()?;
         let (mut koid, mut parent) = (info.koid, info.parent_koid);
         for _ in 0..MAX_ANCESTORS {
             if let Some(child) = self.children.get(&koid) {
-                return child.origin != Origin::Service;
+                return (child.origin != Origin::Service).then_some(child.runs.user.uid);
             }
             if parent == 0 || parent == self.koid {
-                return false;
+                return None;
             }
-            let Ok(info) = runtime::object::process_open(processes, parent).and_then(|p| p.info()) else {
-                return false;
-            };
+            let info = runtime::object::process_open(processes, parent).and_then(|p| p.info()).ok()?;
             (koid, parent) = (info.koid, info.parent_koid);
         }
-        false
+        None
     }
 
     /// Forgets service `name` if the process that registered it is gone (its
@@ -507,7 +593,8 @@ impl Init {
         impl launcher::Server for Launch<'_> {
             fn launch(&mut self, path: String, args: Vec<String>) -> Result<u64, LaunchError> {
                 let name = path.rsplit('/').next().unwrap_or(&path).to_string();
-                self.init.spawn(&name, &path, &args, Vec::new(), Origin::Launched)
+                let runs = self.init.runs_for(&self.who)?;
+                self.init.spawn(&name, &path, &args, Vec::new(), Origin::Launched, runs)
             }
 
             /// Not reached: `Init::launch_app_call` answers these.
@@ -593,6 +680,24 @@ impl Init {
             /// For the package manager alone.
             fn refresh_apps(&mut self) -> Result<(), LaunchError> {
                 self.init.refresh_apps(&self.who)
+            }
+
+            /// For the accounts service alone.
+            fn begin_session(&mut self, user: SessionUser) -> Result<u64, LaunchError> {
+                self.init.begin_session(&self.who, user)
+            }
+
+            /// For the accounts service alone.
+            fn end_session(&mut self, id: u64) -> Result<(), LaunchError> {
+                self.init.end_session(&self.who, id)
+            }
+
+            /// For system services.
+            fn session(&mut self) -> Result<Option<(u64, SessionUser)>, LaunchError> {
+                if !self.who.service {
+                    return Err(LaunchError::Denied);
+                }
+                Ok(self.init.sessions.current().map(|(id, user)| (id, user.clone())))
             }
         }
         let reply = launcher::dispatch(&mut Launch { init: self, who }, msg);
@@ -735,11 +840,22 @@ fn main() -> i32 {
         next_key: 0,
         restarts: BTreeMap::new(),
         watchers: Vec::new(),
+        sessions: Sessions::new(),
+        requested_waiting: false,
     };
     init.system_apps = apps::load(&init.initrd);
     init.apps = init.system_apps.clone();
     println!("{} application(s) installed", init.apps.len());
     boot::start_system(&mut init);
-    boot::start_requested(&mut init);
+    // The programs the kernel command line asks for start in the first
+    // session: the accounts service begins it as someone signs in, or
+    // without one, init itself, as the account Veda had before it had
+    // accounts.
+    if init.initrd.find(&alloc::format!("bin/{}", sessions::ACCOUNTS)).is_some() {
+        init.requested_waiting = true;
+    } else {
+        let _ = init.sessions.begin(sessions::legacy());
+        boot::start_requested(&mut init);
+    }
     init.run()
 }

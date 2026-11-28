@@ -3,12 +3,22 @@
 
 //! Who may reach what, and how much of the VFS a program may hold.
 //!
+//! **Homes.** Each account's home, `/home/<name>`, is its own: a program
+//! that runs as an account (as the registry identifies the client: what
+//! the launcher started in its session, and what that started) reaches
+//! that home and no other, and nothing else of `/home` but the installed
+//! packages; listings of `/home` show it nothing more. Whatever else is or
+//! comes to be in `/home` (another account's home, a home kept after its
+//! account went) is out of its reach until it is its own: nothing is
+//! shared by being put there. The system's processes (the services, and
+//! what they start) reach every home, as they act for whoever is signed in.
+//!
 //! **Private directories.** `/home/.private/<service>` belongs to the
-//! system service of that name (as the registry identifies the client):
-//! only it reaches what is inside, only services reach `/home/.private`
-//! itself, and listings show a client no private directory but its own. A
-//! service may give that up for a connection (`vfs::renounce_private`),
-//! which is then treated as an application's.
+//! system service of that name: only it reaches what is inside, only
+//! services reach `/home/.private` itself, and listings show a client no
+//! private directory but its own. A service may give that up for a
+//! connection (`vfs::renounce_private`), which is then treated as an
+//! application's.
 //!
 //! **Installed packages.** `/home/packages` holds the files of the packages
 //! installed: every program reads them (and runs the programs among them),
@@ -16,12 +26,14 @@
 //! has not renounced its private access) changes what is there, so that no
 //! application can change what another runs, nor what the user installed.
 //!
-//! **Fixed places.** The root, `/home`, the user's home, `/tmp`,
-//! `/home/.private` and `/home/packages` stay where they are: nothing
-//! removes, moves or replaces them. Everything counts on them, and the
-//! private directories are private only where the guard looks for them, so
-//! moving `/home` would take them out from under it (and would leave the
-//! home disk nothing to keep).
+//! **Places that stay.** The root, `/home`, `/tmp`, `/home/.private` and
+//! `/home/packages` stay where they are: nothing removes, moves or replaces
+//! them. Everything counts on them, and the private directories are private
+//! only where the guard looks for them, so moving `/home` would take them
+//! out from under it (and would leave the home disk nothing to keep). Nor
+//! does anything but the accounts service (`accounts`) remove, move or
+//! replace a home, or anything else directly in `/home`: it makes them as
+//! accounts are made, and takes them away as they go ([`Client::keeps`]).
 //!
 //! **Connections.** Every connection, a client's or an open file's, is a
 //! handle in the VFS's one wait set; [`Connections`] keeps their number
@@ -41,7 +53,7 @@ use alloc::collections::BTreeMap;
 
 use proto::fs::FsError;
 
-use crate::{HOME, TMP, USER};
+use crate::{HOME, TMP};
 
 /// The directory in `/home` that holds the services' private directories.
 pub const PRIVATE: &str = ".private";
@@ -49,23 +61,54 @@ pub const PRIVATE: &str = ".private";
 pub const PACKAGES: &str = "packages";
 /// The system service that alone changes what `/home/packages` holds.
 pub const INSTALLER: &str = "package-manager";
+/// The system service that alone makes, moves and removes homes.
+pub const ACCOUNTS: &str = "accounts";
 
-/// Who a client is, as far as reaching private directories goes.
+/// Who a client is, as far as reaching homes and private directories goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Client<'a> {
     /// A system service that has not renounced its private directory.
     pub service: bool,
     /// Its name: a service's private directory has it.
     pub name: &'a str,
+    /// The name in `/home` of the home of the account it runs as: the one
+    /// home it reaches (an empty one reaches none). `None` for the system
+    /// services, which reach every home.
+    pub home: Option<&'a str>,
 }
 
-impl Client<'_> {
+impl<'a> Client<'a> {
+    /// The client a connection is, as the registry identifies it: of a
+    /// system `service` or not, named `name`, whose account's home
+    /// directory is `home`. A system service reaches every home; any other
+    /// program its own (`/home/<name>`), and none if it has none there, as
+    /// one whose program the registry no longer knows.
+    pub fn new(service: bool, name: &'a str, home: &'a str) -> Client<'a> {
+        let home = (!service).then(|| home.strip_prefix("/home/").filter(|n| !n.contains('/')).unwrap_or(""));
+        Client { service, name, home }
+    }
+
+    /// The client once it has renounced its private directory: it reaches
+    /// what an application does there, and the homes as it did (a service
+    /// acts for whoever is signed in).
+    pub fn renounced(self) -> Client<'a> {
+        Client { service: false, ..self }
+    }
+
+    /// Whether `name`, in `/home`, is the client's: its own home, or any
+    /// for a system service.
+    fn owns(&self, name: &str) -> bool {
+        self.home.is_none_or(|home| !home.is_empty() && home == name)
+    }
+
     /// Whether the client may reach `comps`, a path of the writable file
     /// system.
     pub fn may_reach(&self, comps: &[&str]) -> bool {
         match comps {
             [HOME, PRIVATE] => self.service,
             [HOME, PRIVATE, owner, ..] => self.service && *owner == self.name,
+            [HOME, PACKAGES, ..] => true,
+            [HOME, name, ..] => self.owns(name),
             _ => true,
         }
     }
@@ -84,17 +127,34 @@ impl Client<'_> {
     /// shows the client the entry `name`.
     pub fn sees(&self, comps: &[&str], name: &str) -> bool {
         match comps {
-            [HOME] => name != PRIVATE || self.service,
+            [HOME] => match name {
+                PRIVATE => self.service,
+                PACKAGES => true,
+                home => self.owns(home),
+            },
             [HOME, PRIVATE] => self.service && name == self.name,
             _ => true,
         }
     }
+
+    /// Whether `comps` (a path of the writable file system) stays where it
+    /// is for the client: nothing removes, moves or replaces it. The places
+    /// everything counts on stay for everyone; a home, and whatever else is
+    /// directly in `/home`, for all but the accounts service.
+    pub fn keeps(&self, comps: &[&str]) -> bool {
+        match comps {
+            [] | [HOME] | [HOME, PRIVATE] | [HOME, PACKAGES] | [TMP] => true,
+            [HOME, _] => !(self.service && self.name == ACCOUNTS),
+            _ => false,
+        }
+    }
 }
 
-/// Whether `comps` (a path of the writable file system) is one of the
-/// places that stay where they are.
-pub fn fixed(comps: &[&str]) -> bool {
-    matches!(comps, [] | [HOME] | [HOME, USER] | [HOME, PRIVATE] | [HOME, PACKAGES] | [TMP])
+/// Whether `comps` is a place no connection lends (`vfs::lend`): the root,
+/// `/home`, or anything directly in it (a home whole, the installed
+/// packages, the private directories).
+pub fn unlendable(comps: &[&str]) -> bool {
+    matches!(comps, [] | [HOME] | [HOME, _])
 }
 
 /// Connections the VFS serves at once, of all kinds (the listener for new
@@ -201,10 +261,12 @@ impl Connections {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::USER;
 
-    const AGENT: Client = Client { service: true, name: "agent" };
-    const SHELL: Client = Client { service: true, name: "shell" };
-    const APP: Client = Client { service: false, name: "agent" };
+    const AGENT: Client = Client { service: true, name: "agent", home: None };
+    const SHELL: Client = Client { service: true, name: "shell", home: None };
+    const APP: Client = Client { service: false, name: "agent", home: Some(USER) };
+    const ALICE: Client = Client { service: false, name: "files", home: Some("alice") };
 
     #[test]
     fn private_directories_are_their_services_alone() {
@@ -212,8 +274,8 @@ mod tests {
         assert!(AGENT.may_reach(&key) && AGENT.may_reach(&[HOME, PRIVATE]));
         assert!(!SHELL.may_reach(&key) && SHELL.may_reach(&[HOME, PRIVATE]));
         // An application named like the service, or the service once it
-        // has renounced its access, is an application.
-        let renounced = Client { service: false, ..AGENT };
+        // has renounced its access, is an application there.
+        let renounced = AGENT.renounced();
         for c in [APP, renounced] {
             assert!(!c.may_reach(&key) && !c.may_reach(&[HOME, PRIVATE, "agent"]) && !c.may_reach(&[HOME, PRIVATE]));
             assert!(c.may_reach(&[HOME, USER, PRIVATE]) && c.may_reach(&[HOME]) && c.may_reach(&[]));
@@ -226,13 +288,55 @@ mod tests {
     }
 
     #[test]
+    fn each_accounts_home_is_its_own() {
+        let mine = [HOME, "alice", "Documents", "notes.txt"];
+        let theirs = [HOME, USER, "Documents", "notes.txt"];
+        assert!(ALICE.may_reach(&mine) && ALICE.may_reach(&[HOME, "alice"]));
+        assert!(!ALICE.may_reach(&theirs) && !ALICE.may_reach(&[HOME, USER]));
+        assert!(APP.may_reach(&theirs) && !APP.may_reach(&mine));
+        // Nor anything else of /home but the packages: a Linux root left
+        // there, a home kept after its account went, one to come.
+        for elsewhere in ["linux", "bob", "alice2", "alicex", ".", ""] {
+            assert!(!ALICE.may_reach(&[HOME, elsewhere, "x"]), "{elsewhere}");
+            assert!(!ALICE.sees(&[HOME], elsewhere), "{elsewhere}");
+        }
+        assert!(ALICE.may_reach(&[HOME, PACKAGES, "bin", "hello"]) && ALICE.sees(&[HOME], PACKAGES));
+        // Listings of /home show an account its own home alone.
+        assert!(ALICE.sees(&[HOME], "alice") && !ALICE.sees(&[HOME], USER) && !ALICE.sees(&[HOME], PRIVATE));
+        // What is not in /home is everyone's still.
+        assert!(ALICE.may_reach(&[TMP, "x"]) && ALICE.may_reach(&[HOME]) && ALICE.may_reach(&[]));
+        // The system services reach every home, and see each, a service that
+        // renounced its private directory too.
+        for c in [AGENT, SHELL, AGENT.renounced()] {
+            assert!(c.may_reach(&mine) && c.may_reach(&theirs) && c.sees(&[HOME], "alice") && c.sees(&[HOME], USER));
+        }
+    }
+
+    #[test]
+    fn homes_come_from_the_identity() {
+        assert_eq!(Client::new(false, "files", "/home/alice"), ALICE);
+        assert_eq!(Client::new(false, "agent", "/home/user").home, Some(USER));
+        // A system service reaches every home, whatever its identity says.
+        assert_eq!(Client::new(true, "shell", ""), SHELL);
+        assert_eq!(Client::new(true, "shell", "/home/alice").home, None);
+        // Any other program without a home of /home (one whose program the
+        // registry no longer knows) reaches none.
+        for odd in ["", "/home/", "/home/a/b", "/elsewhere/alice", "home/alice", "/home"] {
+            let c = Client::new(false, "x", odd);
+            assert_eq!(c.home, Some(""), "{odd:?}");
+            assert!(!c.may_reach(&[HOME, "a"]) && !c.may_reach(&[HOME, USER]) && !c.sees(&[HOME], "alice"), "{odd}");
+            assert!(c.may_reach(&[HOME, PACKAGES]) && c.may_reach(&[TMP]), "{odd}");
+        }
+    }
+
+    #[test]
     fn only_the_packages_service_changes_the_installed_packages() {
-        const PACKAGES_SERVICE: Client = Client { service: true, name: INSTALLER };
+        const PACKAGES_SERVICE: Client = Client { service: true, name: INSTALLER, home: None };
         let program = [HOME, PACKAGES, "bin", "hello"];
         assert!(PACKAGES_SERVICE.may_change(&program) && PACKAGES_SERVICE.may_change(&[HOME, PACKAGES]));
         // Everyone else reads and runs them, and changes the rest.
-        let renounced = Client { service: false, ..PACKAGES_SERVICE };
-        let app = Client { service: false, name: INSTALLER };
+        let renounced = PACKAGES_SERVICE.renounced();
+        let app = Client { service: false, name: INSTALLER, home: Some(USER) };
         for c in [AGENT, SHELL, APP, renounced, app] {
             assert!(!c.may_change(&program) && !c.may_change(&[HOME, PACKAGES]), "{c:?}");
             assert!(c.may_reach(&program) && c.sees(&[HOME], PACKAGES));
@@ -243,17 +347,40 @@ mod tests {
 
     #[test]
     fn the_namespace_stays_put() {
-        for fixed_place in [&[][..], &[HOME], &[HOME, USER], &[HOME, PRIVATE], &[HOME, PACKAGES], &[TMP]] {
-            assert!(fixed(fixed_place), "{fixed_place:?}");
+        const ACCOUNTS_SERVICE: Client = Client { service: true, name: ACCOUNTS, home: None };
+        for c in [AGENT, SHELL, APP, ALICE, ACCOUNTS_SERVICE] {
+            for fixed_place in [&[][..], &[HOME], &[HOME, PRIVATE], &[HOME, PACKAGES], &[TMP]] {
+                assert!(c.keeps(fixed_place), "{fixed_place:?} for {c:?}");
+            }
+            for free in [
+                &[HOME, USER, "Documents"][..],
+                &[HOME, PRIVATE, "agent"],
+                &[HOME, PACKAGES, "bin"],
+                &[TMP, "x"],
+                &["elsewhere"],
+            ] {
+                assert!(!c.keeps(free), "{free:?} for {c:?}");
+            }
         }
-        for free in [
-            &[HOME, USER, "Documents"][..],
-            &[HOME, PRIVATE, "agent"],
-            &[HOME, PACKAGES, "bin"],
-            &[TMP, "x"],
-            &["elsewhere"],
-        ] {
-            assert!(!fixed(free), "{free:?}");
+        // Homes, and all else directly in /home, are the accounts service's
+        // to take away.
+        for home in [USER, "alice", "linux"] {
+            assert!(!ACCOUNTS_SERVICE.keeps(&[HOME, home]));
+            for c in [AGENT, SHELL, APP, ALICE] {
+                assert!(c.keeps(&[HOME, home]), "{home} for {c:?}");
+            }
+        }
+        // An application named like it is not it.
+        assert!(Client { service: false, name: ACCOUNTS, home: Some("alice") }.keeps(&[HOME, "alice"]));
+    }
+
+    #[test]
+    fn no_home_is_lent_whole() {
+        for whole in [&[][..], &[HOME], &[HOME, USER], &[HOME, "alice"], &[HOME, PACKAGES]] {
+            assert!(unlendable(whole), "{whole:?}");
+        }
+        for part in [&[HOME, USER, "Documents"][..], &[TMP], &[TMP, "x"], &["system"]] {
+            assert!(!unlendable(part), "{part:?}");
         }
     }
 

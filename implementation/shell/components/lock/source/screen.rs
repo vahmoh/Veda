@@ -5,22 +5,30 @@
 //! what it shows moves with time.
 //!
 //! ```text
-//!            key or click          Enter              right
-//!  Resting ───────────────▶ Asking ─────▶ Checking ─────────▶ Unlocking ──▶ Fading ──▶ Gone
-//!     ▲                      │  ▲            │                 (locked)     (unlocked)
-//!     └─ left alone, empty ──┘  └── wrong ───┘
+//!            key or click            Enter              right
+//!  Resting ─────┬───────────▶ Asking ─────▶ Checking ─────────▶ Unlocking ──▶ Fading ──▶ Gone
+//!     ▲         │  several      ▲  │  ▲          │                 (locked)     (unlocked)
+//!     │         └─▶ Choosing ───┘  │  └─ wrong ──┘
+//!     │              ▲    choose   │
+//!     │              └───── Esc ───┘
+//!     └─ left alone, empty, or Esc
 //! ```
 //!
 //! * **Resting**: the time and the date over the wallpaper. A key or a
 //!   click asks for the password, and a key that types a character types
-//!   the password's first.
-//! * **Asking**: the wallpaper blurs and dims, and the user's ring, the
+//!   the password's first; with several accounts to sign in, it asks which
+//!   first (**Choosing**).
+//! * **Choosing**: the accounts that may sign in, one of which the user
+//!   chooses (`crate::signin`); then the screen asks for its password.
+//! * **Asking**: the wallpaper blurs and dims, and the account's ring, the
 //!   field and the line under it rise into view. With no password set,
-//!   Enter (or the button) unlocks. Left alone with nothing typed for
-//!   [`REST_AFTER_NS`], or Esc on an empty field, it rests again.
-//! * **Checking**: the password is being hashed. A light runs round the
-//!   ring and nothing typed is taken. A wrong password shakes the field
-//!   and says so; too many make the next wait ([`crate::throttle`]).
+//!   Enter (or the button) signs in or unlocks. Left alone with nothing
+//!   typed for [`REST_AFTER_NS`], or Esc on an empty field, it rests again,
+//!   or goes back to the accounts, if it chose one.
+//! * **Checking**: the accounts service is checking the password. A light
+//!   runs round the ring and nothing typed is taken. A wrong password shakes
+//!   the field and says so; too many make the next wait (the accounts
+//!   service's `throttle`).
 //! * **Unlocking**: the ring swells and fades and the words lift away,
 //!   the screen still locked; then the window system unlocks it
 //!   ([`Due::Unlock`]) and the lock screen fades out over the desktop
@@ -59,6 +67,7 @@ const CHECK_TURNS: f32 = 0.9;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
     Resting,
+    Choosing,
     Asking,
     Checking,
     Unlocking,
@@ -69,13 +78,23 @@ pub enum Phase {
 /// What Enter (or the button) does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Submit {
-    /// The password typed is to be checked.
+    /// The password typed (or none, for an account without one) is to be
+    /// checked.
     Check,
     /// Nothing: no password is taken now (the screen is not asking for
     /// one, nothing is typed, or too many were wrong).
     Nothing,
-    /// The screen unlocks (no password is set).
-    Unlock,
+}
+
+/// Whom the lock screen asks for, and what for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Ask {
+    /// The account it asks for has a password.
+    pub password: bool,
+    /// The user chooses an account first: several may sign in.
+    pub chooses: bool,
+    /// It signs the account in, rather than unlocking its session.
+    pub signs_in: bool,
 }
 
 /// What is due as time passes.
@@ -139,15 +158,15 @@ pub struct Screen {
     last_input: u64,
     /// When the last wrong password came back, while the line says so.
     wrong_at: Option<u64>,
-    /// A password is set.
-    password: bool,
+    /// Whom it asks for.
+    ask: Ask,
     /// When it appeared, fading in (`None`: shown at once).
     appeared: Option<u64>,
 }
 
 impl Screen {
-    /// A lock screen appearing at `now`, resting; `password` if one is set.
-    pub fn new(now: u64, password: bool) -> Screen {
+    /// A lock screen appearing at `now`, resting, that asks as `ask` says.
+    pub fn new(now: u64, ask: Ask) -> Screen {
         Screen {
             phase: Phase::Resting,
             since: now,
@@ -156,34 +175,56 @@ impl Screen {
             card_since: now,
             last_input: now,
             wrong_at: None,
-            password,
+            ask,
             appeared: Some(now),
         }
     }
 
     /// The lock screen shown again at `now` (the screen was locked again as
     /// it unlocked): resting, at once.
-    pub fn relocked(now: u64, password: bool) -> Screen {
-        Screen { appeared: None, ..Screen::new(now, password) }
+    pub fn relocked(now: u64, ask: Ask) -> Screen {
+        Screen { appeared: None, ..Screen::new(now, ask) }
     }
 
     pub fn phase(&self) -> Phase {
         self.phase
     }
 
-    /// Whether a password is set (the screen asks for it).
+    /// Whom it asks for.
+    pub fn ask(&self) -> Ask {
+        self.ask
+    }
+
+    /// Whether the account asked for has a password (the screen asks for
+    /// it).
     pub fn password(&self) -> bool {
-        self.password
+        self.ask.password
     }
 
     /// A password was set or removed meanwhile.
     pub fn set_password(&mut self, password: bool) {
-        self.password = password;
+        self.ask.password = password;
     }
 
     /// Whether the field takes what is typed.
     pub fn takes_keys(&self) -> bool {
         self.phase == Phase::Asking
+    }
+
+    /// Whether the user is choosing an account.
+    pub fn choosing(&self) -> bool {
+        self.phase == Phase::Choosing
+    }
+
+    /// The user chose an account at `now`, whose password it now asks for
+    /// (`password`, if it has one).
+    pub fn choose(&mut self, now: u64, password: bool) {
+        self.last_input = now;
+        if self.phase == Phase::Choosing {
+            self.ask.password = password;
+            self.wrong_at = None;
+            self.enter(Phase::Asking, now);
+        }
     }
 
     fn enter(&mut self, phase: Phase, now: u64) {
@@ -200,11 +241,11 @@ impl Screen {
     }
 
     /// The user pressed a key or clicked at `now`: a resting screen asks
-    /// for the password.
+    /// for the password, or which account first.
     pub fn input(&mut self, now: u64) {
         self.last_input = now;
         if self.phase == Phase::Resting {
-            self.enter(Phase::Asking, now);
+            self.enter(if self.ask.chooses { Phase::Choosing } else { Phase::Asking }, now);
             self.card_towards(1.0, now);
         }
     }
@@ -216,12 +257,26 @@ impl Screen {
         self.wrong_at = None;
     }
 
-    /// Esc on an empty field at `now`: the screen rests.
+    /// The screen rests at `now`: left alone, or Esc where there is
+    /// nothing to go back to.
     pub fn rest(&mut self, now: u64) {
-        if self.phase == Phase::Asking {
+        if matches!(self.phase, Phase::Asking | Phase::Choosing) {
             self.enter(Phase::Resting, now);
             self.card_towards(0.0, now);
             self.wrong_at = None;
+        }
+    }
+
+    /// Esc on an empty field at `now`: back to the accounts, if it chose
+    /// one, or the screen rests.
+    pub fn back(&mut self, now: u64) {
+        self.last_input = now;
+        match self.phase {
+            Phase::Asking if self.ask.chooses => {
+                self.wrong_at = None;
+                self.enter(Phase::Choosing, now);
+            }
+            _ => self.rest(now),
         }
     }
 
@@ -229,14 +284,7 @@ impl Screen {
     /// `wait_s` seconds left before another password is taken.
     pub fn submit(&mut self, now: u64, typed: bool, wait_s: u64) -> Submit {
         self.last_input = now;
-        if self.phase != Phase::Asking {
-            return Submit::Nothing;
-        }
-        if !self.password {
-            self.enter(Phase::Unlocking, now);
-            return Submit::Unlock;
-        }
-        if wait_s > 0 || !typed {
+        if self.phase != Phase::Asking || wait_s > 0 || (self.ask.password && !typed) {
             return Submit::Nothing;
         }
         self.enter(Phase::Checking, now);
@@ -261,7 +309,7 @@ impl Screen {
     /// Moves on to `now` (the field `empty` or not): what is due.
     pub fn tick(&mut self, now: u64, empty: bool) -> Option<Due> {
         match self.phase {
-            Phase::Asking if empty && now.saturating_sub(self.last_input) >= REST_AFTER_NS => {
+            Phase::Asking | Phase::Choosing if empty && now.saturating_sub(self.last_input) >= REST_AFTER_NS => {
                 self.rest(now);
                 None
             }
@@ -293,7 +341,7 @@ impl Screen {
         if let Some(w) = self.wrong_at {
             at(w + WRONG_SHOWN_NS);
         }
-        if self.phase == Phase::Asking && empty {
+        if matches!(self.phase, Phase::Asking | Phase::Choosing) && empty {
             at(self.last_input + REST_AFTER_NS);
         }
         due
@@ -363,17 +411,22 @@ impl Screen {
 
     /// What the line under the field says at `now`, if anything, with
     /// `wait_s` seconds left before another password is taken and Caps Lock
-    /// on or not: the wait, that the last password was wrong, that Caps
-    /// Lock is on, or that no password is set (in that order).
+    /// on or not: which account to choose, the wait, that the last password
+    /// was wrong, that Caps Lock is on, or that no password is set (in that
+    /// order).
     pub fn message(&self, now: u64, wait_s: u64, caps_lock: bool) -> Option<(Tone, String)> {
+        if self.phase == Phase::Choosing {
+            return Some((Tone::Info, String::from("Choose your account")));
+        }
         if !matches!(self.phase, Phase::Asking | Phase::Checking) {
             return None;
         }
-        if !self.password {
-            return Some((Tone::Info, String::from("No password is set. Press Enter to unlock.")));
-        }
         if wait_s > 0 {
             return Some((Tone::Error, format!("Too many tries. Try again in {}.", duration(wait_s))));
+        }
+        if !self.ask.password {
+            let what = if self.ask.signs_in { "sign in" } else { "unlock" };
+            return Some((Tone::Info, format!("No password is set. Press Enter to {what}.")));
         }
         if self.wrong(now) {
             return Some((Tone::Error, String::from("That password isn't right. Try again.")));
@@ -390,10 +443,12 @@ mod tests {
     use super::*;
 
     const S: u64 = 1_000_000_000;
+    /// One account, with a password, whose session is unlocked.
+    const ONE: Ask = Ask { password: true, chooses: false, signs_in: false };
 
     #[test]
     fn a_key_asks_and_the_right_password_unlocks() {
-        let mut s = Screen::new(0, true);
+        let mut s = Screen::new(0, ONE);
         assert_eq!(s.phase(), Phase::Resting);
         assert!(!s.takes_keys() && s.card(0) == 0.0);
         s.input(S);
@@ -422,7 +477,7 @@ mod tests {
 
     #[test]
     fn a_wrong_password_shakes_and_says_so_until_the_user_types() {
-        let mut s = Screen::new(0, true);
+        let mut s = Screen::new(0, ONE);
         s.input(0);
         assert_eq!(s.submit(S, true, 0), Submit::Check);
         s.checked(2 * S, false);
@@ -442,7 +497,7 @@ mod tests {
 
     #[test]
     fn too_many_wrong_passwords_wait_and_say_how_long() {
-        let mut s = Screen::new(0, true);
+        let mut s = Screen::new(0, ONE);
         s.input(0);
         assert_eq!(s.submit(S, true, 30), Submit::Nothing);
         assert_eq!(s.phase(), Phase::Asking);
@@ -455,18 +510,54 @@ mod tests {
 
     #[test]
     fn without_a_password_enter_unlocks() {
-        let mut s = Screen::new(0, false);
+        let mut s = Screen::new(0, Ask { password: false, ..ONE });
         // Resting, Enter only wakes it.
         assert_eq!(s.submit(0, false, 0), Submit::Nothing);
         s.input(0);
-        assert_eq!(s.message(0, 0, true).map(|m| m.0), Some(Tone::Info));
-        assert_eq!(s.submit(S, false, 0), Submit::Unlock);
+        let (tone, text) = s.message(0, 0, true).unwrap();
+        assert_eq!((tone, text.as_str()), (Tone::Info, "No password is set. Press Enter to unlock."));
+        // The accounts service still says: nothing typed is checked.
+        assert_eq!(s.submit(S, false, 0), Submit::Check);
+        assert_eq!(s.phase(), Phase::Checking);
+        s.checked(2 * S, true);
         assert_eq!(s.phase(), Phase::Unlocking);
+        // Signing in, it says so.
+        let mut s = Screen::new(0, Ask { password: false, chooses: false, signs_in: true });
+        s.input(0);
+        assert_eq!(s.message(0, 0, false).unwrap().1, "No password is set. Press Enter to sign in.");
+    }
+
+    #[test]
+    fn with_several_accounts_one_is_chosen_first() {
+        let several = Ask { password: false, chooses: true, signs_in: true };
+        let mut s = Screen::new(0, several);
+        s.input(S);
+        assert!(s.choosing() && !s.takes_keys());
+        assert_eq!(s.message(S, 0, false).unwrap().1, "Choose your account");
+        // Nothing is checked before an account is chosen.
+        assert_eq!(s.submit(S, true, 0), Submit::Nothing);
+        s.choose(2 * S, true);
+        assert!(s.takes_keys() && s.password());
+        assert_eq!(s.submit(2 * S, false, 0), Submit::Nothing);
+        // Esc goes back to the accounts, then the screen rests.
+        s.back(3 * S);
+        assert!(s.choosing());
+        s.back(3 * S);
+        assert_eq!(s.phase(), Phase::Resting);
+        // Left alone choosing, it rests too.
+        s.input(4 * S);
+        assert_eq!(s.tick(4 * S + REST_AFTER_NS, true), None);
+        assert_eq!(s.phase(), Phase::Resting);
+        // With one account, Esc rests at once.
+        let mut one = Screen::new(0, ONE);
+        one.input(S);
+        one.back(S);
+        assert_eq!(one.phase(), Phase::Resting);
     }
 
     #[test]
     fn left_alone_with_nothing_typed_it_rests() {
-        let mut s = Screen::new(0, true);
+        let mut s = Screen::new(0, ONE);
         s.input(S);
         // Something typed keeps it asking.
         assert_eq!(s.tick(S + REST_AFTER_NS, false), None);
@@ -485,7 +576,7 @@ mod tests {
 
     #[test]
     fn a_resting_screen_wants_no_frames() {
-        let mut s = Screen::new(0, true);
+        let mut s = Screen::new(0, ONE);
         assert_eq!(s.next_frame(APPEAR_NS, true), None);
         s.input(S);
         // The card rising, then nothing but the rest that is due.
@@ -495,19 +586,19 @@ mod tests {
 
     #[test]
     fn it_fades_in_as_it_appears_but_not_when_shown_again() {
-        let s = Screen::new(S, true);
+        let s = Screen::new(S, ONE);
         assert_eq!(s.opacity(S), 0.0);
         assert!(s.opacity(S + APPEAR_NS / 2) > 0.5);
         assert_eq!(s.opacity(S + APPEAR_NS), 1.0);
         assert_eq!(s.next_frame(S, true), Some(S + FRAME_NS));
-        let again = Screen::relocked(S, true);
+        let again = Screen::relocked(S, ONE);
         assert_eq!(again.opacity(S), 1.0);
         assert_eq!(again.next_frame(S, true), None);
     }
 
     #[test]
     fn a_wrong_password_flashes_the_ring() {
-        let mut s = Screen::new(0, true);
+        let mut s = Screen::new(0, ONE);
         assert_eq!(s.flash(0), 0.0);
         s.input(0);
         s.submit(S, true, 0);

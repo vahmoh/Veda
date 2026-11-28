@@ -308,7 +308,7 @@ mod tests {
     }
 
     fn who(name: &str, service: bool) -> ClientIdentity {
-        ClientIdentity { koid: 9, name: String::from(name), service, app: !service, requested: false }
+        ClientIdentity { koid: 9, name: String::from(name), service, app: !service, ..Default::default() }
     }
 
     #[test]

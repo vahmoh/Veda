@@ -215,7 +215,7 @@ pub fn arg_path(args: &Value, name: &str) -> Result<String, String> {
     if p.is_empty() {
         return Err(alloc::format!("'{name}' is empty"));
     }
-    let p = files::path::resolve(files::path::HOME, p);
+    let p = files::path::resolve(files::path::home(), p);
     if files::path::is_within(&p, "/home/.private") {
         return Err("that location is private".into());
     }

@@ -4,7 +4,7 @@
 //! The pictures of one folder, and small helpers for paths and sizes.
 
 use files::kind::is_image;
-use files::path::{HOME, join, natural_cmp};
+use files::path::{home, join, natural_cmp};
 use proto::fs::FsError;
 use proto::vfs;
 
@@ -12,7 +12,7 @@ use crate::loader::{Meta, Thumbs};
 
 /// The default folder: `~/Pictures`.
 pub fn pictures_dir() -> String {
-    join(HOME, "Pictures")
+    join(home(), "Pictures")
 }
 
 /// Thumbnail state of an entry.

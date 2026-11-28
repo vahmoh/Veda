@@ -17,8 +17,6 @@ mod dialogs;
 mod files;
 mod toolbar;
 
-use std::path::Path;
-
 use abi::RawHandle;
 use gfx::{Align, Bitmap, Color, Rect};
 use paint::Document;
@@ -35,8 +33,8 @@ use colors::{ColorDialog, Target};
 use dialogs::{Adjust, AdjustKind, Background, CanvasSize, NewPicture, ResizePicture};
 use files::{Done, Files};
 
-const PICTURES: &str = "/home/user/Pictures";
-const SETTINGS_FILE: &str = "/home/user/.config/paint/settings";
+/// Where Paint keeps its settings (in `~/.config`).
+const SETTINGS_FILE: &str = "paint/settings";
 /// The largest settings file read (bytes).
 const SETTINGS_MAX: usize = 64 * 1024;
 /// How long after a change of the settings they are written (ns).
@@ -133,7 +131,7 @@ struct PaintApp {
 impl PaintApp {
     fn new(path: Option<&str>) -> PaintApp {
         let (budget, max_pixels) = limits();
-        let settings_written = apps_common::store::read(Path::new(SETTINGS_FILE), SETTINGS_MAX)
+        let settings_written = apps_common::store::read(&apps_common::store::config(SETTINGS_FILE), SETTINGS_MAX)
             .map(|b| String::from_utf8_lossy(&b).into_owned())
             .unwrap_or_default();
         let settings = Settings::from_text(&settings_written);
@@ -180,7 +178,7 @@ impl PaintApp {
         if text == self.settings_written {
             return;
         }
-        match apps_common::store::write(Path::new(SETTINGS_FILE), text.as_bytes()) {
+        match apps_common::store::write(&apps_common::store::config(SETTINGS_FILE), text.as_bytes()) {
             Ok(()) => self.settings_written = text,
             Err(e) => eprintln!("could not save the settings: {e}"),
         }
@@ -192,7 +190,7 @@ impl PaintApp {
     }
 
     fn dir(&self) -> String {
-        self.doc.path.as_deref().map_or_else(|| String::from(PICTURES), |p| String::from(::files::path::parent(p)))
+        self.doc.path.as_deref().map_or_else(::files::path::pictures, |p| String::from(::files::path::parent(p)))
     }
 
     // ---- files ---------------------------------------------------------------------
@@ -247,7 +245,7 @@ impl PaintApp {
 
     fn save_as(&mut self, then: Then) {
         let name = codec::file_name(self.doc.path.as_deref(), self.doc.format);
-        let dir = if self.dir().starts_with("/system") { String::from(PICTURES) } else { self.dir() };
+        let dir = if self.dir().starts_with("/system") { ::files::path::pictures() } else { self.dir() };
         let dialog = FileDialog::save("Save picture", &dir, &name);
         self.modal = Some(Modal::SaveAs { dialog, then });
     }

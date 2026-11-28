@@ -39,7 +39,7 @@ use files::fs::{Error, Space};
 use files::kind::{FileKind, default_app, file_kind, kind_name};
 use files::path::{display_path, extension, file_name, is_read_only, join, natural_cmp, normalize, parent, resolve};
 use files::thumbs::Thumbnailer;
-use files::{Fs, HOME, trash};
+use files::{Fs, home, trash};
 use proto::display::modifiers;
 use proto::init::launcher;
 use proto::input::keys;
@@ -283,7 +283,7 @@ impl Files {
         let mut f = Files {
             fs,
             launcher: None,
-            cwd: HOME.to_string(),
+            cwd: home().to_string(),
             back: Vec::new(),
             forward: Vec::new(),
             entries: Vec::new(),
@@ -324,7 +324,7 @@ impl Files {
             trashed: None,
             saved_sort: None,
         };
-        let start = resolve(HOME, start);
+        let start = resolve(home(), start);
         if trash::contains(&start) {
             let _ = trash::ensure(&f.fs);
         }
@@ -345,7 +345,7 @@ impl Files {
         }
         f.sort_for_place();
         f.reload();
-        if f.mode == ViewMode::List && f.cwd.starts_with("/home/user/Pictures") {
+        if f.mode == ViewMode::List && files::path::is_within(&f.cwd, &files::path::pictures()) {
             f.mode = ViewMode::Grid;
         }
         f
@@ -396,7 +396,7 @@ impl Files {
     /// How many items are in the Trash (a look at its folder, whose size is
     /// its number of items).
     fn trash_count(&self) -> usize {
-        self.fs.stat(trash::FILES).map_or(0, |s| s.size as usize)
+        self.fs.stat(trash::files()).map_or(0, |s| s.size as usize)
     }
 
     /// How the folder shown looks now: its time and number of items.
@@ -561,7 +561,7 @@ impl Files {
 
     /// The Trash itself (its items) is shown.
     fn trash_root(&self) -> bool {
-        self.cwd == trash::FILES
+        self.cwd == trash::files()
     }
 
     /// Nothing contains the folder shown that can be gone up to: the
@@ -595,7 +595,7 @@ impl Files {
     /// name for anything else).
     fn original_name(&self, path: &str) -> String {
         let name = file_name(path);
-        if parent(path) != trash::FILES {
+        if parent(path) != trash::files() {
             return name.to_string();
         }
         let listed = self.entries.iter().find(|e| self.trash_root() && e.name == name);
@@ -667,7 +667,7 @@ impl Files {
     /// Shows folder `path`; `record` adds the current folder to the history.
     fn navigate(&mut self, path: &str, record: bool) -> bool {
         let path = normalize(path);
-        if path == trash::FILES {
+        if path == trash::files() {
             // Nothing has been deleted yet: the Trash is made now.
             let _ = trash::ensure(&self.fs);
         }
@@ -1108,7 +1108,7 @@ impl Files {
     /// Moves (or copies) dragged items into folder `target`. Dropped on the
     /// Trash, they go to the Trash.
     fn drop_into(&mut self, paths: Vec<String>, target: &str, copy: bool) {
-        if target == trash::FILES {
+        if target == trash::files() {
             let paths: Vec<String> = paths.into_iter().filter(|p| !trash::contains(p)).collect();
             if !paths.is_empty() {
                 self.move_to_trash(paths);
@@ -1136,11 +1136,11 @@ impl Files {
         let Ok(st) = self.fs.stat(path) else { return };
         let name = match path {
             "/" => "Computer".to_string(),
-            trash::FILES => "Trash".to_string(),
+            _ if path == trash::files() => "Trash".to_string(),
             _ => self.original_name(path),
         };
         let deleted_from = match trash::item_name(path) {
-            Some(item) if parent(path) == trash::FILES => {
+            Some(item) if parent(path) == trash::files() => {
                 trash::info(&self.fs, item).map(|i| (display_path(parent(&i.origin)), friendly_time(i.deleted)))
             }
             _ => None,
@@ -1259,7 +1259,7 @@ impl Files {
                 self.trashed = None;
                 // A folder of the Trash that was shown is gone with it.
                 if self.in_trash() && !self.trash_root() {
-                    self.navigate(trash::FILES, false);
+                    self.navigate(trash::files(), false);
                 }
                 self.after_removal(None);
             }
@@ -1560,9 +1560,9 @@ fn main() {
     let args = runtime::env::args();
     let empty_trash = args.get(1).is_some_and(|a| a == "--empty-trash");
     let start = match args.get(1) {
-        _ if empty_trash => trash::FILES.to_string(),
+        _ if empty_trash => trash::files().to_string(),
         Some(path) => path.clone(),
-        None => HOME.to_string(),
+        None => home().to_string(),
     };
     let mut files = Files::new(&start);
     if empty_trash {

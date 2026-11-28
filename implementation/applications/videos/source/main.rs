@@ -630,7 +630,7 @@ impl App for Videos {
 
 /// The file what Videos remembers is kept in.
 fn state_path() -> String {
-    files::path::join(&files::path::join(files::path::HOME, CONFIG_DIR), STATE_FILE)
+    files::path::join(&files::path::join(files::path::home(), CONFIG_DIR), STATE_FILE)
 }
 
 /// The state saved last time, or a new one.
@@ -651,7 +651,7 @@ fn save_state(vfs: Option<&vfs::Client>, state: &store::State) -> bool {
     let Some(vfs) = vfs else { return false };
     let text = state.to_text();
     let data = text.as_bytes();
-    let mut dir = String::from(files::path::HOME);
+    let mut dir = String::from(files::path::home());
     for part in CONFIG_DIR.split('/').filter(|p| !p.is_empty()) {
         dir = files::path::join(&dir, part);
         let _ = vfs.mkdir(dir.clone());

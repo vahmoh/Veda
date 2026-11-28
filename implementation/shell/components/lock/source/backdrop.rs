@@ -135,6 +135,8 @@ struct Request {
     width: i32,
     height: i32,
     shown: Option<String>,
+    /// The home of the account whose wallpaper it is.
+    home: Option<String>,
 }
 
 struct Shared {
@@ -165,12 +167,14 @@ impl Painter {
         Some(Painter { shared, event })
     }
 
-    /// Paints the backdrop for a `width` x `height` screen, unless the
-    /// wallpaper chosen is still `shown`'s (the one shown was made from).
-    /// A request not yet begun is replaced.
-    pub fn refresh(&self, width: i32, height: i32, shown: Option<&Backdrop>) {
+    /// Paints the backdrop for a `width` x `height` screen of the wallpaper
+    /// the account of home `home` chose (`None`: no one is signed in, the
+    /// system's), unless it is still `shown`'s (the one shown was made
+    /// from). A request not yet begun is replaced.
+    pub fn refresh(&self, width: i32, height: i32, shown: Option<&Backdrop>, home: Option<&str>) {
         let shown = shown.filter(|b| b.size() == (width, height)).and_then(|b| b.source.clone());
-        *self.shared.asked.lock() = Some(Request { width, height, shown });
+        let home = home.map(String::from);
+        *self.shared.asked.lock() = Some(Request { width, height, shown, home });
         self.shared.wake.notify_one();
     }
 
@@ -204,11 +208,12 @@ fn work(shared: &Shared, ready: &Event) {
         };
         // The wallpaper the desktop shows: nothing to do if it is still the
         // one the backdrop shown was made from.
-        let chosen = vfs.as_ref().and_then(wallpaper::remembered);
+        let home = r.home.as_deref();
+        let chosen = vfs.as_ref().and_then(|v| wallpaper::remembered(v, home));
         if chosen.is_some() && chosen == r.shown {
             continue;
         }
-        let wp = wallpaper::chosen(vfs.as_ref(), r.width, r.height);
+        let wp = wallpaper::chosen(vfs.as_ref(), home, r.width, r.height);
         if r.shown.as_deref() == Some(wp.path.as_str()) {
             continue;
         }

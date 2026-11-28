@@ -11,6 +11,7 @@
 
 extern crate alloc;
 
+pub mod accounts;
 pub mod agent;
 pub mod audio;
 pub mod block;

@@ -70,9 +70,11 @@ const VERIFY: u32 = 10;
 const LISTENER_KEY: u64 = u64::MAX;
 const WORKER_KEY: u64 = u64::MAX - 1;
 
-/// Whether `who` may change packages and repositories.
+/// Whether `who` may change packages and repositories: the programs the
+/// kernel command line asks for, and the Terminal and Settings in an
+/// administrator's session, as what is installed is every account's.
 fn manages(who: &ClientIdentity) -> bool {
-    who.requested || (who.app && !who.service && MANAGERS.contains(&who.name.as_str()))
+    who.requested || (who.app && !who.service && who.admin && MANAGERS.contains(&who.name.as_str()))
 }
 
 struct Client {
@@ -212,7 +214,8 @@ impl Service {
     fn may_change(&self, client: &Client) -> Result<(), Failure> {
         if !manages(&client.who) {
             println!("{} may not change the installed software", client.who.name);
-            return Err(failure(PackageError::Denied, ""));
+            let why = if client.who.admin { "" } else { "Only an administrator changes the installed software." };
+            return Err(failure(PackageError::Denied, why));
         }
         if self.busy() {
             return Err(failure(PackageError::Busy, ""));

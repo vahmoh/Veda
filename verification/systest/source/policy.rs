@@ -5,8 +5,9 @@
 //! does with handles that travel on channels, how a server answers a request
 //! it cannot serve, what the launcher, the registry and the scheduler let an
 //! application do, who may change how the network is set up, who may change
-//! Bluetooth, who may lock and unlock the screen, and who reaches the
-//! system services' private directories.
+//! Bluetooth, who may lock and unlock the screen, who may do what with the
+//! accounts, and who reaches each account's home and the system services'
+//! private directories.
 
 use alloc::string::{String, ToString};
 use alloc::vec;
@@ -388,10 +389,10 @@ fn spin(priority: usize, until: u64) {
 }
 
 /// The lock is the system's: a program may neither lock nor unlock the
-/// screen, nor watch the lock, nor set the lock screen's password or when
-/// it locks by itself (Settings alone may), nor keep the screen awake from
-/// a window not its own. On a fresh system no password is set, and the
-/// lock service unlocks the screen the window system starts locked.
+/// screen, nor watch the lock, nor choose when it locks by itself (Settings
+/// alone may), nor keep the screen awake from a window not its own. On a
+/// fresh system the one account has no password, and the lock service signs
+/// it in and unlocks the screen the window system starts locked.
 pub fn test_the_lock() -> TestResult {
     use proto::display::{DisplayError, display};
     use proto::lock::{LockError, lock};
@@ -409,15 +410,13 @@ pub fn test_the_lock() -> TestResult {
     let active = d.user_active();
     check(matches!(active, Ok(Err(DisplayError::Denied))), "a program may not say that the user is there")?;
     let l = lock::Client::new(proto::connect(lock::NAME).map_err(|e| alloc::format!("{e:?}"))?);
-    let set = l.set_password(String::new(), "veda1234".into());
-    check(matches!(set, Ok(Err(LockError::Denied))), "a program may not set the lock screen's password")?;
     check(matches!(l.idle_timeout(), Ok(Err(LockError::Denied))), "a program may not read when the screen locks")?;
     let idle = l.set_idle_timeout(0);
     check(matches!(idle, Ok(Err(LockError::Denied))), "a program may not choose when the screen locks")?;
     let start = runtime::time::Instant::now();
     loop {
         let s = l.status().map_err(|e| e.to_string())?;
-        check(!s.password, "no password is set on a fresh system")?;
+        check(!s.password, "the account signed in has no password on a fresh system")?;
         if !s.locked {
             return Ok(());
         }
@@ -433,13 +432,13 @@ const PRIVATE: &str = "/home/.private";
 
 /// Files in them: the Wi-Fi service's saved networks (passphrases among
 /// them), the Bluetooth service's paired devices (their link keys among
-/// them), the firewall's settings, the lock screen's password and the
-/// agent's Deepgram key.
+/// them), the firewall's settings, the accounts with their passwords'
+/// records and the agent's Deepgram key.
 const PRIVATE_FILES: [&str; 5] = [
     "/home/.private/wlan/networks",
     "/home/.private/bluetooth/devices",
     "/home/.private/network/firewall",
-    "/home/.private/lock/password",
+    "/home/.private/accounts/accounts",
     "/home/.private/agent/deepgram-key",
 ];
 
@@ -501,4 +500,104 @@ pub fn test_private_directories() -> TestResult {
     let round = "/home/user/../.private/wlan/networks";
     refused("read", round, denied(fs.read_file(round.into())))?;
     fs.remove(OWN.into()).map_err(s)?.map_err(f)
+}
+
+/// Whether the accounts service refused a request with `Denied`.
+fn not_allowed<T>(r: Result<Result<T, proto::accounts::AccountError>, IpcError>) -> bool {
+    matches!(r, Ok(Err(proto::accounts::AccountError::Denied)))
+}
+
+/// The accounts are the accounts service's. A program reads its own account
+/// (as init starts systest, the first account's, in the first session), and
+/// runs with its `HOME` and `USER`; it may not list the accounts nor read
+/// the session, sign anyone in or out, unlock the screen, hand over a
+/// password, nor make, change or remove an account: the lock screen, the
+/// shell and Settings may, each what is theirs.
+pub fn test_accounts() -> TestResult {
+    use proto::accounts::{FIRST_UID, Kind, NewAccount, accounts};
+    let a = accounts::Client::new(proto::connect(accounts::NAME).map_err(|e| alloc::format!("{e:?}"))?);
+    let me = a.me().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+    check(me.uid == FIRST_UID && me.name == "user" && me.home == "/home/user", "a program reads its own account")?;
+    check(me.kind == Kind::Administrator && !me.password, "the first account is an administrator without a password")?;
+    let home = runtime::env::var("HOME");
+    check(home.as_deref() == Some("/home/user"), "a program has its account's home as HOME")?;
+    check(runtime::env::var("USER").as_deref() == Some("user"), "a program has its account's login name as USER")?;
+    check(not_allowed(a.list()), "a program may not list the accounts")?;
+    check(not_allowed(a.session()), "a program may not read the session")?;
+    check(not_allowed(a.watch()), "a program may not watch the accounts")?;
+    check(not_allowed(a.sign_in(FIRST_UID, String::new())), "a program may not sign an account in")?;
+    check(not_allowed(a.unlock(String::new())), "a program may not unlock the screen")?;
+    check(not_allowed(a.sign_out()), "a program may not sign the account out")?;
+    check(not_allowed(a.adopt(String::new(), String::new())), "a program may not hand over a password")?;
+    let mallory = NewAccount {
+        full_name: "Mallory".into(),
+        name: "mallory".into(),
+        kind: Kind::Administrator,
+        password: "veda1234".into(),
+    };
+    check(not_allowed(a.create(String::new(), mallory)), "a program may not make an account")?;
+    check(not_allowed(a.set_kind(String::new(), FIRST_UID, Kind::Standard)), "a program may not change a type")?;
+    let set = a.set_password(FIRST_UID, String::new(), "veda1234".into());
+    check(not_allowed(set), "a program may not set a password")?;
+    check(not_allowed(a.set_full_name(FIRST_UID, "Mallory".into())), "a program may not rename an account")?;
+    check(not_allowed(a.set_disabled(String::new(), FIRST_UID, true)), "a program may not disable an account")?;
+    check(not_allowed(a.remove(String::new(), FIRST_UID, false)), "a program may not remove an account")?;
+    // And what it was refused changed nothing.
+    let after = a.me().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+    check(after == me, "what a program was refused changed nothing")
+}
+
+/// Each account's home is its own: a program reaches its account's home
+/// (`HOME`, `/home/<name>`) and the installed packages, and nothing else of
+/// `/home` (another account's home, the first account's for any other, a
+/// home kept after its account went, a place no one has yet), which the
+/// file system refuses before it looks the path up; a listing of `/home`
+/// shows it those two alone. It may not make a home, nor move or remove its
+/// own.
+pub fn test_homes() -> TestResult {
+    let home = runtime::env::var("HOME").ok_or("a program of an account's has a HOME")?;
+    let own = home.strip_prefix("/home/").filter(|n| !n.is_empty() && !n.contains('/'));
+    let own = own.ok_or_else(|| alloc::format!("{home} is not a home of /home"))?;
+    let fs = vfs_client()?;
+    let s = |e: IpcError| e.to_string();
+    let f = |e: FsError| e.to_string();
+    let refused = |what: &str, at: &str, r: bool| check(r, &alloc::format!("a program may not {what} {at}"));
+    let listed = fs.read_dir("/home".into()).map_err(s)?.map_err(f)?;
+    let mut names: Vec<&str> = listed.iter().map(|e| e.name.as_str()).collect();
+    names.sort_unstable();
+    let mut expected = vec![own, "packages"];
+    expected.sort_unstable();
+    check(names == expected, "a listing of /home shows a program its home and the packages alone")?;
+    let mut elsewhere = vec!["/home/someone", "/home/someone/Documents/notes.txt", "/home/linux/bin/sh"];
+    // The first account's, for another account.
+    if own != "user" {
+        elsewhere.extend(["/home/user", "/home/user/Documents"]);
+    }
+    for at in elsewhere {
+        refused("look at", at, denied(fs.stat(at.into())))?;
+        refused("read", at, denied(fs.read_file(at.into())))?;
+        refused("list", at, denied(fs.read_dir(at.into())))?;
+    }
+    refused("make", "/home/someone", denied(fs.mkdir("/home/someone".into())))?;
+    refused("remove", &home, denied(fs.remove(home.clone())))?;
+    refused("move", &home, denied(fs.rename(home.clone(), "/tmp/taken".into())))?;
+    // Its own it reaches, and changes.
+    let file = alloc::format!("{home}/Documents/systest-home.txt");
+    fs.write_file(file.clone(), Vmo::create(4).map_err(|e| e.to_string())?, 4).map_err(s)?.map_err(f)?;
+    fs.remove(file).map_err(s)?.map_err(f)
+}
+
+/// `systest homes`, from a program of any account's (the Terminal's, in a
+/// GUI script): [`test_homes`] for that account, its verdict on the log.
+pub fn homes() -> i32 {
+    match test_homes() {
+        Ok(()) => {
+            println!("homes of {}: PASS", runtime::env::var("USER").unwrap_or_default());
+            0
+        }
+        Err(e) => {
+            println!("homes: FAIL ({e})");
+            1
+        }
+    }
 }

@@ -11,7 +11,7 @@ wait-serial "desktop ready" 90
 wait-serial "started settings" 60
 wait 4
 # "1 minute", beside "Never", under "Lock automatically after".
-click 0.4453 0.7038
+click 0.4453 0.4625
 wait-serial "lock: the screen locks after 1 minute without input" 30
 checkpoint
 wait 2

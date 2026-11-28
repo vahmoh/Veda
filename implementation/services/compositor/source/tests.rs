@@ -173,6 +173,20 @@ fn the_clipboard_is_the_focused_processs() {
 }
 
 #[test]
+fn the_clipboard_goes_with_the_session() {
+    let mut wm = wm();
+    desktop(&mut wm);
+    assert_eq!(wm.set_clipboard(APP, "a password".into()), Ok(()));
+    // Only the lock service says a session ended.
+    for client in [SHELL, AGENT, APP, OTHER, LOCK_IMPOSTOR, SAVER] {
+        assert_eq!(wm.end_session(client), Err(DisplayError::Denied));
+    }
+    assert_eq!(wm.clipboard(APP), Ok(String::from("a password")));
+    assert_eq!(wm.end_session(LOCK), Ok(()));
+    assert_eq!(wm.clipboard(APP), Ok(String::new()));
+}
+
+#[test]
 fn titles_are_cut_and_the_window_list_fits_in_a_message() {
     let mut wm = wm();
     let long = "ü".repeat(10_000);
