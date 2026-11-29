@@ -6,7 +6,8 @@
 //! connection: any program may ask for the status and register its
 //! abilities (through the [`crate::registrar`]); only the desktop shell
 //! attaches the interface, answers approvals, wakes the agent, puts it to
-//! sleep and mutes it. Settings' connections are handed to Settings' own
+//! sleep and mutes it, writes to it, stops it, and says whether it answers
+//! aloud and which mode the screen shows ([`crate::thread`]). Settings' connections are handed to Settings' own
 //! thread ([`crate::admin`]), as it runs as the account the agent serves
 //! (the first): the agent's settings, its memory and its permissions are
 //! that account's, and no other account's Settings sees or changes them.
@@ -101,7 +102,9 @@ impl agent::Server for Client<'_> {
         self.agent.ui = Some(ui);
         println!("interface attached");
         self.agent.publish();
-        // Approvals that were waiting when the shell (re)started.
+        // The conversation as it stands, then the approvals that were
+        // waiting when the shell (re)started.
+        self.agent.replay();
         let requests: Vec<_> = self.agent.approvals.iter().map(|a| a.request()).collect();
         if let Some(ui) = &self.agent.ui {
             for request in requests {
@@ -151,6 +154,29 @@ impl agent::Server for Client<'_> {
         }
         self.agent.update_listening();
         self.agent.publish();
+        Ok(())
+    }
+
+    fn say(&mut self, text: String) -> Result<(), AgentError> {
+        self.shell()?;
+        self.agent.type_line(&text)
+    }
+
+    fn interrupt(&mut self) -> Result<(), AgentError> {
+        self.shell()?;
+        self.agent.interrupt();
+        Ok(())
+    }
+
+    fn set_voice(&mut self, on: bool) -> Result<(), AgentError> {
+        self.shell()?;
+        self.agent.set_voice(on);
+        Ok(())
+    }
+
+    fn set_mode(&mut self, mode: proto::shell::Mode) -> Result<(), AgentError> {
+        self.shell()?;
+        self.agent.set_mode(mode);
         Ok(())
     }
 

@@ -3,10 +3,13 @@
 
 //! The taskbar: start button, the applications kept on it (`taskbar=true`
 //! in their manifests) and running ones in the middle, and the agent,
-//! network, volume and clock buttons on the right.
+//! network, volume and clock buttons on the right. Beside the agent's ring
+//! is the way into Agentic Mode, where the agent has the screen
+//! ([`crate::workspace`]).
 
 use gfx::{Align, Color, Rect};
 use proto::display::WindowState;
+use proto::shell::Mode;
 use ui::{Font, Icon, Ui, status};
 
 use crate::tooltip::Tip;
@@ -75,6 +78,24 @@ fn items(m: &Model) -> Vec<Item> {
         }
     }
     items
+}
+
+/// The glyph of Agentic Mode's button: the agent's ring between the
+/// corners of the screen, which the mode gives it.
+fn draw_mode_glyph(ui: &mut Ui, r: Rect) {
+    let ink = ui.theme().text;
+    let (cx, cy) = (r.center().0 as f32, r.center().1 as f32);
+    let mut ring = gfx::Path::new();
+    ring.circle(cx, cy, 5.0);
+    ring.circle(cx, cy, 3.1);
+    ui.canvas.fill_path(&ring, ink, gfx::FillRule::EvenOdd);
+    // A corner's two strokes, at each corner.
+    let (reach, arm) = (10.0, 4.0);
+    for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        let (x, y) = (cx + sx * reach, cy + sy * (reach - 2.0));
+        ui.canvas.draw_line(x, y, x - sx * arm, y, 1.6, ink);
+        ui.canvas.draw_line(x, y, x, y - sy * arm, 1.6, ink);
+    }
 }
 
 pub struct Taskbar {
@@ -270,6 +291,18 @@ impl Taskbar {
                 });
             }
             tip = Some((label, orb.center().0));
+        }
+
+        // Agentic Mode: the agent's figure with the screen around it.
+        let mode = Rect::new(orb.x - 44, 4, 40, h - 8);
+        let resp = ui.interact(ui.id("agentic"), mode);
+        Self::button_bg(ui, mode, resp.hovered, resp.held, false);
+        draw_mode_glyph(ui, mode);
+        if resp.clicked {
+            m.push(Action::SetMode(Mode::Agentic));
+        }
+        if resp.hovered {
+            tip = Some(("Agentic Mode (Super+A)".into(), mode.center().0));
         }
 
         // "Show desktop" sliver at the far right.

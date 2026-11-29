@@ -26,10 +26,12 @@
 
 use agent::deepgram::{self, Role, ServerMessage};
 use agent::gate::{self, Verdict};
+use agent::given::Kind;
 use agent::notice::Notice;
 use agent::prompt::{self, PromptContext};
 use agent::tools;
 use proto::agent::AgentState;
+use proto::shell::Mode;
 use runtime::println;
 
 use crate::session::{Connector, Incoming, Session};
@@ -40,12 +42,22 @@ use crate::{Agent, listen};
 /// How the last conversation ended, shown to the next one for reference
 /// (not as turns to continue) ...
 const RECAP_CHARS: usize = 800;
+/// ... or, in Agentic Mode, the thread on the user's screen, which the
+/// next conversation carries on: more of it.
+const THREAD_CHARS: usize = 2400;
 /// ... if it was within the last few hours.
 const RECAP_AGE_S: u64 = 6 * 3600;
 /// How long an error is shown before the agent rests and listens again.
 pub const ERROR_SHOWN_NS: u64 = 10_000_000_000;
 /// What the agent shows when the connection failed.
 const LOST: &str = "The connection to Deepgram was lost.";
+/// How long an answer is awaited, thinking, once the user's turn ended or
+/// the language model has the results it asked for: longer than a slow
+/// model takes to start, and no longer, as one may say nothing at all.
+const ANSWER_NS: u64 = 15_000_000_000;
+/// How long after an answer's words its voice is awaited: Deepgram sends
+/// both together.
+const VOICE_NS: u64 = 500_000_000;
 
 impl Agent {
     /// The resting state: asleep, or off without a key.
@@ -166,15 +178,16 @@ impl Agent {
         }
     }
 
-    /// The prompt for a conversation.
+    /// The prompt for a conversation, in the mode the shell shows.
     pub(crate) fn build_prompt(&self) -> String {
-        let installed = worker::installed_apps();
+        let installed = &self.installed;
+        let agentic = self.mode == Mode::Agentic;
         let since = (runtime::time::unix_time_ns() / 1_000_000_000).saturating_sub(RECAP_AGE_S);
         let (memory, recap, infos, name, first) = {
             let s = self.shared.lock();
             let recap: String = s
                 .memory
-                .recent_turns(RECAP_CHARS, since)
+                .recent_turns(if agentic { THREAD_CHARS } else { RECAP_CHARS }, since)
                 .iter()
                 .map(|(role, text)| format!("{}: {}\n", if *role == Role::User { "User" } else { "You" }, text))
                 .collect();
@@ -186,7 +199,7 @@ impl Agent {
                 s.memory.facts.is_empty() && s.memory.turns.is_empty(),
             )
         };
-        let apps = prompt::catalog(&installed, &infos);
+        let apps = prompt::catalog(installed, &infos);
         let screen = worker::screen_summary();
         let now = worker::now_text();
         prompt::system_prompt(&PromptContext {
@@ -197,6 +210,7 @@ impl Agent {
             last_conversation: &recap,
             apps: &apps,
             first_meeting: first,
+            agentic,
         })
     }
 
@@ -211,8 +225,15 @@ impl Agent {
             prompt: self.build_prompt(),
             functions: tools::definitions(),
             voice: c.voice.clone(),
-            speed: c.speed,
+            speed: self.speaking_rate(),
         })
+    }
+
+    /// How fast Deepgram speaks: as set, or as fast as it can while the
+    /// agent answers in writing alone (`crate::thread`), since Deepgram
+    /// gives each sentence as it comes to speak it.
+    pub(crate) fn speaking_rate(&self) -> f32 {
+        if self.voice_on { self.config().speed } else { deepgram::FASTEST }
     }
 
     /// The conversation's connection is open: its settings go out, with
@@ -220,6 +241,8 @@ impl Agent {
     pub(crate) fn connected(&mut self, ws: web::ws::WebSocket<web::Conn>) {
         let now = runtime::time::now_ns();
         let mut s = Session::new(ws, now, core::mem::take(&mut self.attended));
+        self.installed = worker::installed_apps();
+        self.prompt_stale = false;
         let settings = self.settings();
         if let Err(e) = s.send(&settings) {
             println!("cannot configure the conversation: {}", e);
@@ -227,8 +250,8 @@ impl Agent {
             self.end_conversation(Some("The conversation could not be set up."));
             return;
         }
-        for notice in core::mem::take(&mut self.on_wake) {
-            let _ = s.inject(&notice);
+        for (text, kind) in core::mem::take(&mut self.on_wake) {
+            let _ = s.inject(&text, kind);
         }
         let (gc, ga) = {
             let sh = self.shared.lock();
@@ -269,6 +292,7 @@ impl Agent {
         self.connector = None;
         self.attended = false;
         self.calls_in_flight = 0;
+        self.quiet.clear();
         if let Some(v) = &mut self.voice {
             v.close_mic();
             v.close_speaker();
@@ -300,24 +324,61 @@ impl Agent {
     /// the conversation is not attended.
     pub(crate) fn notice(&mut self, notice: &Notice) {
         let text = notice.text();
+        let kind = if matches!(notice, Notice::Stopped { .. }) { Kind::Stop } else { Kind::Notice };
         match &mut self.session {
             Some(s) => {
-                if s.inject(&text).is_err() {
+                if s.inject(&text, kind).is_err() {
                     self.end_conversation(Some(LOST));
                 }
             }
             None => {
-                self.on_wake.push(text);
+                self.on_wake.push((text, kind));
                 self.wake("a notice", false);
             }
         }
     }
 
+    /// An answer is due: the user's turn ended, or the language model has
+    /// the results of all it asked for. The agent thinks until it comes,
+    /// or for [`ANSWER_NS`] if none does; what it said before is heard out
+    /// first.
+    pub(crate) fn expect_answer(&mut self, now: u64) {
+        let Some(s) = &mut self.session else { return };
+        s.answer_due = Some(now + ANSWER_NS);
+        if !self.voice.as_ref().is_some_and(Voice::speaking) {
+            self.set_state(AgentState::Thinking, "");
+        }
+    }
+
+    /// Keeps a turn of the conversation for the next one's context: what
+    /// the user and the agent said, not the computer's notices, which
+    /// Deepgram reports as the user's turns.
+    fn remember(&mut self, role: Role, content: &str, unix: u64) {
+        if role == Role::User && content.trim_start().starts_with(agent::notice::MARKER) {
+            return;
+        }
+        self.shared.lock().memory.add_turn(role, content, unix);
+    }
+
     fn handle_message(&mut self, m: ServerMessage) {
         let now = runtime::time::now_ns();
         let unix = runtime::time::unix_time_ns() / 1_000_000_000;
+        // A turn this side gave Deepgram comes back like one it heard:
+        // that is not the user's voice (`agent::given`).
+        let mut given = None;
+        let mut own = false;
         if let Some(s) = &mut self.session {
-            s.presence.heard(&m);
+            match &m {
+                ServerMessage::UserStartedSpeaking => own = s.given.started(now),
+                ServerMessage::ConversationText { role: Role::User, content } => {
+                    given = s.given.said(content, now);
+                    own = given.is_some();
+                }
+                _ => {}
+            }
+            if !own {
+                s.presence.heard(&m);
+            }
         }
         match m {
             ServerMessage::Welcome { request_id } => println!("connected to Deepgram (request {request_id})"),
@@ -330,15 +391,59 @@ impl Agent {
                 }
                 self.set_state(AgentState::Listening, "");
             }
-            ServerMessage::ConversationText { role, content } => {
-                println!("{}: {}", if role == Role::User { "user" } else { "agent" }, content);
+            ServerMessage::ConversationText { role: Role::User, content } => {
+                println!("user: {content}");
                 if let Some(s) = &mut self.session {
                     s.last_activity_ns = now;
+                    // Words Deepgram heard: someone is there. Not what
+                    // this side gave it, nor anything that reads as the
+                    // computer's.
+                    if !own && !content.trim_start().starts_with(agent::notice::MARKER) {
+                        s.attended = true;
+                    }
                 }
-                self.shared.lock().memory.add_turn(role, &content, unix);
+                match given {
+                    Some(kind) => self.quiet.given(kind == Kind::Stop, now),
+                    None => self.quiet.user_said(),
+                }
+                self.remember(Role::User, &content, unix);
+                self.said(Role::User, &content);
+                if given == Some(Kind::Stop) {
+                    // Stopped: the agent waits for the user.
+                    if let Some(s) = &mut self.session {
+                        s.answer_due = None;
+                    }
+                    self.set_state(AgentState::Listening, "");
+                } else {
+                    // The turn is over: its answer is due.
+                    self.expect_answer(now);
+                }
             }
+            ServerMessage::ConversationText { role: Role::Assistant, content } => {
+                if !self.quiet.line(now) {
+                    // What it answers to being stopped.
+                    println!("agent (held back): {content}");
+                    return;
+                }
+                println!("agent: {content}");
+                if let Some(s) = &mut self.session {
+                    s.last_activity_ns = now;
+                    // The answer came: its voice is all that is due now,
+                    // and comes at once if it comes.
+                    s.answer_due = s.answer_due.map(|_| now + VOICE_NS);
+                }
+                self.remember(Role::Assistant, &content, unix);
+                self.said(Role::Assistant, &content);
+            }
+            // Each turn again, for Deepgram's history: one already taken
+            // is not taken twice (`agent::memory`, `agent::feed`), and one
+            // held back is not taken at all.
             ServerMessage::History { role, content } => {
-                self.shared.lock().memory.add_turn(role, &content, unix);
+                if role == Role::Assistant && self.quiet.waits(now) {
+                    return;
+                }
+                self.remember(role, &content, unix);
+                self.said(role, &content);
             }
             ServerMessage::UserStartedSpeaking => {
                 if let Some(v) = &mut self.voice
@@ -357,16 +462,24 @@ impl Agent {
                 if let Some(s) = &mut self.session {
                     s.last_activity_ns = now;
                     s.agent_turn = false;
-                    // Someone is there.
-                    s.attended = true;
+                    // Someone is there, if it is their voice.
+                    s.attended |= !own;
                     // Talking over the goodbye: the conversation goes on.
                     // (Before it, the user may just be finishing the
                     // sentence the agent answered early.)
                     if s.goodbye_started {
                         s.cancel_end();
                     }
+                    if !own {
+                        s.answer_due = None;
+                    }
                 }
-                self.set_state(AgentState::Listening, "");
+                self.quiet.user_started(own);
+                // A turn given is no listening: the agent goes on thinking
+                // about it, or waits if it was stopped.
+                if !own {
+                    self.set_state(AgentState::Listening, "");
+                }
             }
             ServerMessage::AgentThinking { .. } => self.set_state(AgentState::Thinking, ""),
             ServerMessage::FunctionCallRequest { calls } => {
@@ -388,12 +501,20 @@ impl Agent {
                         continue;
                     }
                     self.calls_in_flight += 1;
+                    self.begin_step(&c.id, &c.name, &args);
                     self.worker.submit(Job { args, id: c.id, name: c.name, approved: false });
+                }
+                if let Some(s) = &mut self.session {
+                    s.answer_due = None;
                 }
                 self.set_state(AgentState::Thinking, "");
             }
             ServerMessage::FunctionCallCancelled { ids } => self.cancel_calls(ids),
             ServerMessage::AgentStartedSpeaking { latency } => {
+                // Not what is held back (`agent::quiet`).
+                if !self.quiet.voice(now) {
+                    return;
+                }
                 if let Some(l) = latency {
                     println!("speaking (latency {:.2} s)", l);
                 }
@@ -410,6 +531,7 @@ impl Agent {
                         s.goodbye_sent = true;
                     }
                 }
+                self.quiet.answer_done();
             }
             ServerMessage::LatencyReport { total, think } => match (total, think) {
                 (Some(t), Some(m)) if m > 0.0 => println!("answered in {:.2} s (language model {:.2} s)", t, m),
@@ -423,6 +545,10 @@ impl Agent {
                 let lower = description.to_lowercase();
                 if code.contains("AUTH") || lower.contains("auth") || lower.contains("credential") {
                     self.end_conversation(Some("Deepgram did not accept the API key. Check it in Settings."));
+                } else if code.contains("THINK") {
+                    // The language model refused the conversation (one
+                    // Deepgram lists but cannot use with functions, say).
+                    self.end_conversation(Some("The language model did not answer. Choose another in Settings."));
                 }
             }
             ServerMessage::Warning { code, description } => println!("Deepgram warning {code}: {description}"),
@@ -456,6 +582,7 @@ impl Agent {
         }
         s.agent_turn = true;
         s.audio_done = false;
+        s.answer_due = None;
         self.set_state(AgentState::Speaking, "");
     }
 
@@ -468,8 +595,17 @@ impl Agent {
                 Ok(None) => return true,
                 Ok(Some(Incoming::Message(m))) => self.handle_message(m),
                 Ok(Some(Incoming::Audio(pcm))) => {
+                    // Not what the user stopped or typed over, nor what
+                    // answers a stop (`agent::quiet`) ...
+                    if !self.quiet.voice(runtime::time::now_ns()) {
+                        continue;
+                    }
                     self.agent_speaks();
-                    if let Some(v) = &mut self.voice {
+                    // ... and without its voice, its words are on the
+                    // screen (`crate::thread`).
+                    if self.voice_on
+                        && let Some(v) = &mut self.voice
+                    {
                         v.speak(&pcm);
                     }
                 }
@@ -632,24 +768,43 @@ impl Agent {
             self.end_conversation(error);
         } else if end {
             self.end_conversation(None);
-        } else if self.session.as_ref().is_some_and(|s| s.ready && !s.agent_turn) && self.state == AgentState::Speaking
+        } else if let Some(s) = &self.session
+            && s.ready
+            && !s.agent_turn
+            && self.state == AgentState::Speaking
         {
-            self.set_state(AgentState::Listening, "");
+            // Its turn is over: it listens, or thinks about what is due.
+            let due = s.answer_due.is_some();
+            self.set_state(if due { AgentState::Thinking } else { AgentState::Listening }, "");
+        } else if let Some(s) = &mut self.session
+            && s.answer_due.is_some_and(|due| now >= due)
+        {
+            // No answer came (a language model may say nothing).
+            s.answer_due = None;
+            if self.state == AgentState::Thinking && self.calls_in_flight == 0 {
+                self.set_state(AgentState::Listening, "");
+            }
         }
         // Settings or applications changed during a conversation.
         let (gc, ga) = {
             let s = self.shared.lock();
             (s.config_generation, s.apps_generation)
         };
+        if ga != self.seen_apps {
+            self.installed = worker::installed_apps();
+        }
         if self.session.as_ref().is_some_and(|s| s.ready) {
             if gc != self.seen_config {
                 let c = self.config();
-                self.send(&deepgram::update_speak(&c.voice, c.speed));
+                self.send(&deepgram::update_speak(&c.voice, self.speaking_rate()));
                 self.send(&deepgram::update_think(&c.think_provider, &c.think_model));
             }
-            if ga != self.seen_apps || gc != self.seen_config {
+            // The applications, the settings or the mode the shell shows
+            // changed: the instructions say so.
+            if ga != self.seen_apps || gc != self.seen_config || self.prompt_stale {
                 let p = self.build_prompt();
                 self.send(&deepgram::update_prompt(&p));
+                self.prompt_stale = false;
             }
         }
         if gc != self.seen_config {

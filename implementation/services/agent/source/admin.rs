@@ -221,6 +221,22 @@ impl agent::Server for Session<'_> {
         Err(AgentError::Denied)
     }
 
+    fn say(&mut self, _text: String) -> Result<(), AgentError> {
+        Err(AgentError::Denied)
+    }
+
+    fn interrupt(&mut self) -> Result<(), AgentError> {
+        Err(AgentError::Denied)
+    }
+
+    fn set_voice(&mut self, _on: bool) -> Result<(), AgentError> {
+        Err(AgentError::Denied)
+    }
+
+    fn set_mode(&mut self, _mode: proto::shell::Mode) -> Result<(), AgentError> {
+        Err(AgentError::Denied)
+    }
+
     fn config(&mut self) -> Result<AgentConfig, AgentError> {
         let s = self.admin.shared.lock();
         Ok(to_message(&s.config, s.key.as_deref()))

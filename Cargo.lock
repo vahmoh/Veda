@@ -2477,6 +2477,7 @@ dependencies = [
  "image",
  "ipc",
  "net",
+ "num-traits",
  "proto",
  "runtime",
  "shell-common",

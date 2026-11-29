@@ -3,7 +3,7 @@
 
 //! The desktop shell's service: lets applications (Settings, Photos, ...)
 //! change the wallpaper and post notifications, and the agent arrange
-//! windows.
+//! windows and switch between the shell's two modes ([`Mode`]).
 //!
 //! [`ShellLink`] calls the service from a background thread, for
 //! applications that must not wait for it (setting a wallpaper decodes and
@@ -29,6 +29,52 @@ enumeration! {
     }
 }
 
+enumeration! {
+    /// The two ways the shell presents the computer. Whichever shows, the
+    /// same programs run and the same agent answers: a mode is a view, and
+    /// switching changes nothing but what the screen shows.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+    pub enum Mode {
+        /// The traditional desktop: wallpaper and icons, the taskbar and
+        /// the start menu, windows the user arranges; the agent assists
+        /// from its window in the corner.
+        #[default]
+        Desktop = 1,
+        /// The agentic workspace: the user talks or types to the agent,
+        /// which does the work; the conversation, what the agent does and
+        /// the applications it works in take the screen, and windows wait
+        /// on the stage's shelf until they are wanted.
+        Agentic = 2,
+    }
+}
+
+impl Mode {
+    /// The other mode.
+    pub fn other(self) -> Mode {
+        match self {
+            Mode::Desktop => Mode::Agentic,
+            Mode::Agentic => Mode::Desktop,
+        }
+    }
+
+    /// How the mode is called, as its setting and the log name it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Desktop => "desktop",
+            Mode::Agentic => "agentic",
+        }
+    }
+
+    /// The mode a name names.
+    pub fn parse(name: &str) -> Option<Mode> {
+        match name {
+            "desktop" => Some(Mode::Desktop),
+            "agentic" => Some(Mode::Agentic),
+            _ => None,
+        }
+    }
+}
+
 protocol! {
     /// The desktop shell.
     pub mod shell = "shell" {
@@ -46,6 +92,12 @@ protocol! {
         /// `"restore"`, `"close"`, `"snap_left"`, `"snap_right"` on a window,
         /// or `"show_desktop"` (the window is ignored).
         5 => fn window_action(window: u32, action: String) -> Result<(), ShellError>;
+        /// The mode the shell shows.
+        6 => fn mode() -> Mode;
+        /// The agent service only (`Unavailable` for others): shows the
+        /// computer in `mode`, as the user asked it to in words. The shell
+        /// remembers the mode for the account signed in.
+        7 => fn set_mode(mode: Mode) -> Result<(), ShellError>;
     }
 }
 

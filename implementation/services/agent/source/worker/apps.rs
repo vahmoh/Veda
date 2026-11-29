@@ -101,12 +101,7 @@ impl Ctx {
 
     /// Finds an installed application by id or name.
     pub(super) fn find_app(&self, query: &str) -> Option<AppInfo> {
-        let q = query.trim().to_lowercase();
-        let apps = self.installed();
-        apps.iter()
-            .find(|a| a.id.to_lowercase() == q || a.name.to_lowercase() == q)
-            .or_else(|| apps.iter().find(|a| a.name.to_lowercase().contains(&q) || q.contains(&a.name.to_lowercase())))
-            .cloned()
+        agent::activity::find_app(&self.installed(), query).cloned()
     }
 
     /// The live link to an application, starting it if needed: on the

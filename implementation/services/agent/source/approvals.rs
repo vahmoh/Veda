@@ -12,11 +12,16 @@
 //! waits for it), and if it may have changed something, what it did is
 //! told. A cancelled call that would have asked the user, or ended the
 //! conversation, does nothing.
+//!
+//! Each call is also a step of the conversation the interface shows
+//! ([`crate::thread`]), which comes further here as the call does: held
+//! while the user is asked, running again once they allow it, and over as
+//! it is done, fails, is declined or is dropped.
 
 use agent::deepgram;
 use agent::notice::Notice;
 use agent::tools::{self, Risk};
-use proto::agent::{AgentError, AgentEvent, AgentState, ApprovalRequest};
+use proto::agent::{AgentError, AgentEvent, AgentState, ApprovalRequest, StepState};
 use runtime::println;
 use serde_json::{Value, json};
 
@@ -32,6 +37,15 @@ pub struct Approval {
     pub id: u64,
     pub pending: Pending,
     pub created: u64,
+    /// Its step of the conversation ([`crate::thread`]), if it has one.
+    pub step: Option<u64>,
+}
+
+/// An action the user allowed, which runs: what it is, as the agent is
+/// told of its outcome, and its step of the conversation.
+pub struct Allowed {
+    pub label: String,
+    pub step: Option<u64>,
 }
 
 impl Approval {
@@ -59,9 +73,13 @@ impl Agent {
     /// is asked for, or an allowed action's outcome is told.
     pub(crate) fn finished(&mut self, done: Done) {
         let Done { id, name, args, outcome } = done;
-        if let Some(label) = self.approved.remove(&id) {
+        if let Some(Allowed { label, step }) = self.approved.remove(&id) {
             // An approved action: tell the agent how it went (a result can
             // be a failure: the file was gone by then, say).
+            match &outcome {
+                Outcome::Result(r) => self.step_ended(step, r),
+                _ => self.step(step, StepState::Failed, Some("It could not be done")),
+            }
             match &outcome {
                 Outcome::Result(r) => {
                     let v = outcome_value(r);
@@ -78,7 +96,14 @@ impl Agent {
             return;
         }
         self.calls_in_flight = self.calls_in_flight.saturating_sub(1);
+        let step = self.take_step(&id);
         if self.session.as_ref().is_some_and(|s| s.cancelled.contains(&id)) {
+            // It ran to its end all the same; what would have asked the
+            // user, or ended the conversation, did nothing.
+            match &outcome {
+                Outcome::Result(r) => self.step_ended(step, r),
+                _ => self.step(step, StepState::Cancelled, None),
+            }
             if let Outcome::Result(r) = &outcome
                 && tools::changes_something(&name, &args)
             {
@@ -88,25 +113,35 @@ impl Agent {
             return;
         }
         let content = match outcome {
-            Outcome::Result(r) => r,
+            Outcome::Result(r) => {
+                self.step_ended(step, &r);
+                r
+            }
             Outcome::End => {
                 if let Some(s) = &mut self.session {
                     s.request_end(runtime::time::now_ns());
                 }
                 tools::ok(Value::Null)
             }
-            Outcome::Approval(p) => self.ask(p),
-            Outcome::Lock => match self.lock_screen() {
-                Ok(()) => tools::ok(serde_json::json!({ "locked": true })),
-                Err(e) => tools::error(e),
-            },
+            Outcome::Approval(p) => self.ask(p, step),
+            Outcome::Lock => {
+                let locked = match self.lock_screen() {
+                    Ok(()) => tools::ok(serde_json::json!({ "locked": true })),
+                    Err(e) => tools::error(e),
+                };
+                self.step_ended(step, &locked);
+                locked
+            }
         };
         println!("result {} {}", name, content.chars().take(200).collect::<String>());
         self.send(&deepgram::function_response(&id, &name, &content));
         if self.calls_in_flight == 0 && self.state == AgentState::Thinking {
-            // What the agent said before the call may still be playing.
-            let speaking = self.voice.as_ref().is_some_and(Voice::speaking);
-            self.set_state(if speaking { AgentState::Speaking } else { AgentState::Listening }, "");
+            // The language model has all it asked for: its answer is due.
+            // What it said before the call may still be playing.
+            if self.voice.as_ref().is_some_and(Voice::speaking) {
+                self.set_state(AgentState::Speaking, "");
+            }
+            self.expect_answer(runtime::time::now_ns());
         }
     }
 
@@ -118,22 +153,29 @@ impl Agent {
             println!("{} call(s) cancelled before they ran", taken.len());
         }
         self.calls_in_flight = self.calls_in_flight.saturating_sub(taken.len());
+        for call in &taken {
+            let step = self.take_step(call);
+            self.step(step, StepState::Cancelled, None);
+        }
         if let Some(s) = &mut self.session {
             s.cancelled.extend(ids.into_iter().filter(|id| !taken.contains(id)));
         }
     }
 
-    /// Asks the user (through the shell) to approve an action; returns the
-    /// function result that tells the agent to wait.
-    fn ask(&mut self, p: Pending) -> String {
+    /// Asks the user (through the shell) to approve an action, whose step
+    /// of the conversation is `step`; returns the function result that
+    /// tells the agent to wait.
+    fn ask(&mut self, p: Pending, step: Option<u64>) -> String {
         if self.ui.is_none() {
+            self.step(step, StepState::Failed, Some("The screen is not available to ask you"));
             return tools::error("this needs the user's approval on screen, but the screen is not available");
         }
+        self.step(step, StepState::Waiting, None);
         let id = self.next_approval;
         self.next_approval += 1;
         let label = p.action.clone();
         println!("approval {} requested: {} ({})", id, label, p.detail);
-        let approval = Approval { id, pending: p, created: runtime::time::now_ns() };
+        let approval = Approval { id, pending: p, created: runtime::time::now_ns(), step };
         let request = approval.request();
         self.approvals.push(approval);
         if let Some(ui) = &self.ui
@@ -163,9 +205,11 @@ impl Agent {
         let label = a.pending.action.clone();
         println!("approval {} {}: {}", id, if allow { "allowed" } else { "declined" }, label);
         if !allow {
+            self.step(a.step, StepState::Declined, None);
             self.notice(&Notice::Declined { action: &label });
             return Ok(());
         }
+        self.step(a.step, StepState::Running, None);
         if always && a.pending.risk == Risk::Sensitive {
             let mut s = self.shared.lock();
             if s.permissions.allow_always(&a.pending.key, &format!("{}: {}", a.pending.app, label), Risk::Sensitive) {
@@ -173,7 +217,7 @@ impl Agent {
             }
         }
         let call_id = format!("approved-{id}");
-        self.approved.insert(call_id.clone(), label);
+        self.approved.insert(call_id.clone(), Allowed { label, step: a.step });
         self.worker.submit(Job { id: call_id, name: a.pending.name, args: a.pending.args, approved: true });
         Ok(())
     }
@@ -188,6 +232,7 @@ impl Agent {
                 if let Some(ui) = &self.ui {
                     let _ = ui.send(AgentEvent::ApprovalDone { id });
                 }
+                self.step(a.step, StepState::Cancelled, Some("Nobody answered in time"));
                 if self.session.is_some() {
                     self.notice(&Notice::Expired { action: &a.pending.action });
                 }

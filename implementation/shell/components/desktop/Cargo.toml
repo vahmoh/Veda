@@ -3,10 +3,17 @@
 
 [package]
 name = "shell"
-description = "The desktop shell: wallpaper, taskbar, start menu and notifications"
+description = "The desktop shell: the desktop with its taskbar and start menu, the agentic workspace, and notifications"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+
+# What the shell decides without its windows, tested on the host: Agentic
+# Mode's conversation thread, where everything goes on a screen of any
+# size, which windows wait and which take the stage, and what is kept of
+# the user's choices.
+[lib]
+path = "source/lib.rs"
 
 [[bin]]
 name = "shell"
@@ -15,7 +22,6 @@ test = false
 bench = false
 
 [dependencies]
-runtime = { workspace = true }
 abi = { workspace = true }
 ipc = { workspace = true }
 proto = { workspace = true }
@@ -25,8 +31,16 @@ files = { workspace = true }
 ui = { workspace = true }
 net = { workspace = true }
 audio = { workspace = true }
+num-traits = { workspace = true }
 apps-common = { path = "../../../applications/common" }
 shell-common = { path = "../../libraries" }
+
+# `runtime` on Veda's targets alone: its `runtime` feature (the program's
+# entry point, allocator and panic handler) would clash with std's in the
+# library's tests on the host ("Library crates" in
+# documentation/CODING.md).
+[target.'cfg(any(target_os = "veda", target_env = "musl"))'.dependencies]
+runtime = { workspace = true }
 
 [lints]
 workspace = true

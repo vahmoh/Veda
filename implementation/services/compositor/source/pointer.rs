@@ -274,6 +274,9 @@ impl<M> Wm<M> {
             WindowKind::Popup => self.focus(Some(id)),
             // A lock screen keeps the keyboard it has.
             WindowKind::Lock => self.focus(Some(id)),
+            // The workspace takes the keyboard (popups close as it does):
+            // the user writes to the agent there.
+            WindowKind::Workspace => self.focus(Some(id)),
             // Pressing the desktop, a panel or a notification closes popups.
             WindowKind::Desktop | WindowKind::Panel | WindowKind::Notification => self.close_popups(),
             // Never under the pointer: the screensaver takes no input.

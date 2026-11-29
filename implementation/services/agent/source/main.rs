@@ -28,6 +28,10 @@
 //!   connection ([`server`]): any program may register its abilities
 //!   ([`registrar`]); only the shell attaches the interface and answers
 //!   approvals; only Settings changes the configuration ([`admin`]).
+//! * **On the screen** ([`thread`]): the interface is told the conversation
+//!   as it goes, what is said and each thing done, which the shell's
+//!   Agentic Mode shows; there the user also writes to the agent, stops
+//!   it, and chooses whether it answers aloud.
 //! * **State** ([`shared`]): settings, the key, memory, permissions and
 //!   timers live in the agent's private directory ([`store`]).
 
@@ -41,6 +45,7 @@ mod server;
 mod session;
 mod shared;
 mod store;
+mod thread;
 mod timers;
 mod ui;
 mod voice;
@@ -50,9 +55,14 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use ::agent::deepgram;
+use ::agent::feed::Feed;
 use ::agent::gate::EchoGate;
+use ::agent::given::Kind;
+use ::agent::quiet::Quiet;
 use abi::{WaitItem, signals};
 use proto::agent::{AgentEvent, AgentState, AgentStatus, agent};
+use proto::init::AppInfo;
+use proto::shell::Mode;
 use runtime::object::Channel;
 use runtime::println;
 use runtime::sync::Mutex;
@@ -94,8 +104,24 @@ struct Agent {
     approvals: Vec<Approval>,
     next_approval: u64,
     /// Results of approved actions go back to the conversation as a notice
-    /// (the function call that asked has long been answered).
-    approved: BTreeMap<String, String>,
+    /// (the function call that asked has long been answered): what each
+    /// was, and its step of the conversation.
+    approved: BTreeMap<String, approvals::Allowed>,
+    /// The conversation as the interface is told it (see [`thread`]), and
+    /// the steps' numbers of the calls that are not over, by call.
+    feed: Feed,
+    steps: BTreeMap<String, u64>,
+    /// The agent answers aloud; and what of it is held back once the user
+    /// stopped it or typed over it.
+    voice_on: bool,
+    quiet: Quiet,
+    /// The mode the shell shows, which the instructions follow; they are
+    /// to be given anew once it changed.
+    mode: Mode,
+    prompt_stale: bool,
+    /// The installed applications, as last asked of the launcher: for the
+    /// instructions, and for naming the application a step works in.
+    installed: Vec<AppInfo>,
     /// Calls the language model is waiting on.
     calls_in_flight: usize,
     mic_buf: Vec<i16>,
@@ -112,8 +138,9 @@ struct Agent {
     /// Packets the gate held back, the newest last (sent if the user turns
     /// out to be talking).
     preroll: VecDeque<Vec<i16>>,
-    /// Notices to give the agent when the next conversation starts.
-    on_wake: Vec<String>,
+    /// What to give the agent as the user's turn when the next conversation
+    /// starts: what woke it (said with its name, typed), notices.
+    on_wake: Vec<(String, Kind)>,
     seen_config: u64,
     seen_apps: u64,
     last_live_ns: u64,
@@ -154,6 +181,7 @@ impl Agent {
             configured: s.key.is_some(),
             detail: self.detail.clone(),
             pending: self.approvals.len() as u32,
+            voice: self.voice_on,
         }
     }
 
@@ -315,7 +343,7 @@ impl Agent {
                 && let Some(said) = l.poll(runtime::time::now_ns())
             {
                 // What woke it is the first thing the user said.
-                self.on_wake.push(said);
+                self.on_wake.push((said, Kind::Users));
                 self.wake("its name", true);
             }
             for k in closed {
@@ -405,6 +433,7 @@ fn run() -> i32 {
         configured: false,
         detail: String::new(),
         pending: 0,
+        voice: true,
     }));
     let Some(settings) = SettingsServer::start(shared.clone(), published.clone(), registrar.clone()) else {
         println!("cannot serve Settings");
@@ -434,6 +463,15 @@ fn run() -> i32 {
         approvals: Vec::new(),
         next_approval: 1,
         approved: BTreeMap::new(),
+        // Numbered from the clock (microseconds): later than any feed
+        // before this one.
+        feed: Feed::new(runtime::time::unix_time_ns() / 1000),
+        steps: BTreeMap::new(),
+        voice_on: true,
+        quiet: Quiet::default(),
+        mode: Mode::Desktop,
+        prompt_stale: false,
+        installed: Vec::new(),
         calls_in_flight: 0,
         mic_buf: Vec::new(),
         playing_buf: Vec::new(),

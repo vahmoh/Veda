@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 use abi::RawHandle;
 use agent::deepgram::{self, ServerMessage};
+use agent::given::{Given, Kind};
 use agent::presence::Presence;
 use net::NetError;
 use runtime::object::Event;
@@ -185,8 +186,14 @@ pub struct Session {
     /// What it has shown of the user, for the window system's idle lock
     /// (see `agent::presence`).
     pub presence: Presence,
+    /// The turns given to Deepgram as the user's that it has not reported
+    /// yet: its report of one is not the user's voice (`agent::given`).
+    pub given: Given,
+    /// An answer is awaited, until then at most: the user's turn ended, or
+    /// the results of what the language model asked for went back to it.
+    pub answer_due: Option<u64>,
     pending_mic: VecDeque<i16>,
-    pending_inject: Vec<String>,
+    pending_inject: Vec<(String, Kind)>,
     last_sent_ns: u64,
     /// A byte of voice left over from an odd-sized message.
     carry: Option<u8>,
@@ -227,6 +234,8 @@ impl Session {
             cancelled: BTreeSet::new(),
             attended,
             presence: Presence::new(attended),
+            given: Given::default(),
+            answer_due: None,
             pending_mic: VecDeque::new(),
             pending_inject: Vec::new(),
             last_sent_ns: now,
@@ -270,13 +279,15 @@ impl Session {
         self.ws.send_binary(&bytes)
     }
 
-    /// Asks the agent to respond to a notice from the system (sent once the
-    /// conversation is ready).
-    pub fn inject(&mut self, text: &str) -> Result<(), WebError> {
+    /// Gives Deepgram `text` as the user's turn, `kind` saying what it is
+    /// (sent once the conversation is ready). Deepgram reports it like a
+    /// turn it heard, which `given` tells apart.
+    pub fn inject(&mut self, text: &str, kind: Kind) -> Result<(), WebError> {
         if self.ready {
+            self.given.gave(text, kind, runtime::time::now_ns());
             self.send(&deepgram::inject_user_message(text))
         } else {
-            self.pending_inject.push(text.to_string());
+            self.pending_inject.push((text.to_string(), kind));
             Ok(())
         }
     }
@@ -288,8 +299,8 @@ impl Session {
         for chunk in held.chunks(crate::voice::MIC_PACKET * 5) {
             self.send_mic(chunk)?;
         }
-        for text in core::mem::take(&mut self.pending_inject) {
-            self.send(&deepgram::inject_user_message(&text))?;
+        for (text, kind) in core::mem::take(&mut self.pending_inject) {
+            self.inject(&text, kind)?;
         }
         Ok(())
     }

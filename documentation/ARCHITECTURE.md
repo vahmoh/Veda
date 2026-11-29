@@ -783,6 +783,18 @@ tested on the host.
   and one a second at most otherwise. The shell never reads the pixels it shows so, as the
   processor makes the pictures, which both the processor and the GPU
   compose.
+- **The workspace** (`compositor::workspace`). The shell may put a
+  workspace under the applications' windows (`WindowKind::Workspace`): the
+  whole screen, over the desktop, which it hides. It is what
+  [Agentic Mode](AGENTIC.md) shows. Unlike the desktop it takes the
+  keyboard, when it is pressed and whenever no application's window has
+  it, so that what the user types with nothing in front goes to the agent;
+  and the shell names a part of it as its stage (`set_stage`), which is the
+  work area while the workspace is on the screen: where windows open, what
+  they fill maximised, whose halves they snap to. The windows the window
+  system placed, maximised or snapped move as the stage is set, and back
+  as the workspace goes. The shell hears its keys there, as its taskbar
+  hears them on the desktop.
 - **Composition** is damage driven, at most once per display frame. Where
   a display flips and the GPU can draw into its pictures, the GPU composes
   every frame with OpenGL ES straight into the next picture (`gpu.rs`):
@@ -954,6 +966,19 @@ it through actions the main loop performs. Windows come from the compositor
 (`list_windows`, refreshed on `WindowsChanged`), installed applications
 from the launcher (taken again when it says they changed, as packages add
 or remove some).
+
+- **Two modes** (`proto::shell::Mode`). The shell shows the computer as the
+  traditional desktop described here, or in [Agentic Mode](AGENTIC.md),
+  where its workspace (`workspace`) takes the desktop's and the taskbar's
+  place: the conversation with the agent, what the agent does, and the
+  applications it works in. Super+A switches, as do a button on the
+  taskbar and one in the workspace, and the agent when asked
+  (`shell::set_mode`, the agent's alone). A mode is a view: the same
+  applications run and the same popups, notifications and questions show
+  in both. The windows on the screen are set aside as Agentic Mode comes
+  and return as they were when it goes, and each account's mode is kept
+  (`~/.config/shell-mode`). What all of that decides without a window is
+  the shell's library (`shell::agentic`), tested on the host.
 
 - **The `shell` protocol** lets applications change the wallpaper and post
   notifications, which show the application's own tile and name, at most
@@ -1410,10 +1435,17 @@ the actions every `ui` application offers over the `agentapp` protocol
   live in `/home/.private/agent`. The worker reaches the user's files
   through a connection of its own, which has given up private access, and
   checks every path.
+- **On the screen.** The agent tells the shell the conversation as it
+  goes (`proto::agent`): what was said, in words, and each function it
+  calls as a step in plain words (`agent::activity`, `agent::feed`), from
+  when it starts to how it ends. The shell may write to it for the user
+  (`agent::say`), stop it, and turn its voice off; its instructions follow
+  the mode the shell shows. [Agentic Mode](AGENTIC.md) is made of these.
 - **The agent's library** (`implementation/services/agent/source/lib.rs`)
   holds the decisions that need no I/O (the protocol, the tools and their
   risks, the paths file actions may reach, the prompt, memory, the approval
-  policy, the wake word), tested on the host.
+  policy, the wake word, how each call reads as a step, the conversation
+  as the interface is told it), tested on the host.
 
 ## Testing
 

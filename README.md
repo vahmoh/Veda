@@ -7,17 +7,22 @@
 
 **The Agentic-Native Operating System**
 
-An operating system written in Rust, with a voice agent built into the system.
+An operating system written in Rust, with an agent built into the system: use it as a desktop, or hand it the screen.
 
 [![License: GPL-3.0-only](https://img.shields.io/badge/license-GPL--3.0--only-blue)](LICENSE)
 [![Written in Rust](https://img.shields.io/badge/written%20in-Rust-b7410e?logo=rust&logoColor=white)](documentation/RUST.md)
 [![Runs on x86-64 PCs and QEMU, and on ARM64 in QEMU](https://img.shields.io/badge/runs%20on-x86--64%20PCs%20%26%20QEMU%2C%20ARM64%20in%20QEMU-555)](#quick-start)
 
-[Screenshots](#screenshots) · [Quick start](#quick-start) · [Make an app agentic](#make-an-app-agentic) · [Architecture](#architecture) · [Documentation](#documentation)
+[Two modes](#two-modes) · [Screenshots](#screenshots) · [Quick start](#quick-start) · [Make an app agentic](#make-an-app-agentic) · [Architecture](#architecture) · [Documentation](#documentation)
 
 </div>
 
-[![Veda in one minute, on YouTube: a Deepgram key entered, the voice agent waking, and the agent at work in Photos, Music, the Text Editor and Interceptor](documentation/images/demo.jpg)](https://www.youtube.com/watch?v=gXIS-6cVNAk)
+<table>
+  <tr>
+    <td width="50%"><p align="center"><b>Desktop Mode</b><br>You work in windows; the agent assists from its corner.</p><img src="documentation/images/desktop.png" alt="Veda in Desktop Mode: the wallpaper, desktop icons and the taskbar, with the agent's window open and thinking over live previews of the Text Editor, where it wrote a Rust program, and Photos, both working in the background"></td>
+    <td width="50%"><p align="center"><b>Agentic Mode</b><br>You say or type what you want; the agent has the screen.</p><img src="documentation/images/agentic.png" alt="Veda in Agentic Mode, with the same request: at the left the agent's ring, the request typed to it, each thing it did as a ticked step and its answer, over the field to write in; at the right the stage, with the Text Editor live and large, showing the Rust program it wrote, and Photos under it; a shelf of both at the foot, and the time, network, sound, power and the way back to the desktop at the top right"></td>
+  </tr>
+</table>
 
 Say *"Hey Veda, switch my wallpaper to the dunes"* and it is done. The agent
 works in every application through the same code as your keyboard and
@@ -38,12 +43,28 @@ and the applications.
   </tr>
 </table>
 
+## Two modes
+
+The two pictures above are the same request, *"Write a Rust program that
+counts the words in a text file, and tell me which of my photos you like
+best"*, on the same system. **Super+A** switches between them, and so does
+asking; nothing closes, and your windows come back as you left them.
+
+| | Desktop Mode | Agentic Mode |
+|---|---|---|
+| **You** | open, arrange and use applications | talk, or type: whatever you type is written to the agent |
+| **The agent** | answers from its window when called, and works in applications in the background | has the screen: what you both said, each thing it does as a step, and the applications it does it in, live |
+| **Applications** | windows you arrange | one in front on a stage, filling it; the rest wait on a shelf or work for the agent |
+| **Stopping it** | talk over it | talk over it, press Escape, or type |
+| **Consent** | asked in its window, or a notification | asked in the conversation, where the step waits |
+
+In either mode the agent asks before anything that is hard to undo, and
+only the shell's own buttons answer. [Agentic Mode](documentation/AGENTIC.md)
+describes the workspace and how it is built.
+
 ## Screenshots
 
 <table>
-  <tr>
-    <td colspan="2"><p align="center"><b>Desktop</b></p><img src="documentation/images/desktop.png" alt="The Veda desktop, with the agent's window open and listening, and live previews of the Text Editor, showing a Rust program, and Photos, both working in the background"></td>
-  </tr>
   <tr>
     <td width="50%"><p align="center"><b>Browser</b></p><img src="documentation/images/browser.png" alt="The Browser showing Veda's website, www.vedaos.org: the ring glowing over its starry sky, an aurora flowing below the name and what Veda is"></td>
     <td width="50%"><p align="center"><b>Text Editor</b></p><img src="documentation/images/editor.png" alt="The Text Editor showing a Rust program with syntax highlighting"></td>
@@ -69,6 +90,10 @@ and the applications.
     <td><p align="center"><b>Unlocking</b></p><img src="documentation/images/lock-password.png" alt="The lock screen asking for the password over the wallpaper blurred: the user's picture in Veda's ring, the password half typed"></td>
   </tr>
 </table>
+
+Veda in one minute, on video (recorded in Desktop Mode):
+
+[![Veda in one minute, on YouTube: a Deepgram key entered, the voice agent waking, and the agent at work in Photos, Music, the Text Editor and Interceptor](documentation/images/demo.jpg)](https://www.youtube.com/watch?v=gXIS-6cVNAk)
 
 ## Quick start
 
@@ -102,7 +127,8 @@ cargo automation run         # build Veda and boot it in QEMU
 Add a [Deepgram](https://deepgram.com) API key in **Settings → Agent**, then
 say **"Hey Veda"**, click the ring on the taskbar or press **Super+Space**.
 Try *"Play Neon Horizon"*, *"Show me the lighthouse photo, full screen"* or
-*"Delete the City Lights photo"* (it asks you first).
+*"Delete the City Lights photo"* (it asks you first). Press **Super+A** for
+Agentic Mode, and just start typing or talking.
 
 **On a PC:** `cargo automation iso` writes a live system for a USB stick.
 Start it in UEFI mode, with VT-x and VT-d on and Secure Boot off, and choose
@@ -174,6 +200,7 @@ covers the rest.
 | **Services** | Drivers, the file system, the accounts, the window system, audio, networking and the agent, in user space; `init` restarts them if they fail |
 | **Drivers** | Veda drives its own disks; Linux drives the rest in the [driver VM](documentation/DRIVERVM.md), on Veda's hypervisor |
 | **Graphics** | A compositing window system, the immediate-mode `ui` toolkit, and OpenGL ES 3.0 on the GPU through Mesa or in software |
+| **Shell** | The desktop with its taskbar and start menu, and Agentic Mode's workspace: two views of the same running system |
 | **Programs** | Rust's standard library, and C with GCC 16 and musl, over `posix`, a POSIX layer in Rust; static or dynamically linked, loading shared libraries at run time; and Linux's programs as they were built, on glibc or musl, through Linux compatibility |
 | **Network** | IPv4 and IPv6, TLS 1.3, WPA3 Wi-Fi, and a firewall in stealth mode by default |
 | **Bluetooth** | Pairing, and headphones and speakers that play the computer's sound (A2DP), on Linux's drivers |
@@ -198,6 +225,7 @@ a stand-in for Deepgram, so they are offline, deterministic and free.
 | Guide | Covers |
 |-------|--------|
 | [The agent](documentation/AGENT.md) | How the agent works, consent, memory, and agent-compatible applications |
+| [Agentic Mode](documentation/AGENTIC.md) | The workspace where you work by talking or typing to the agent: the conversation, its steps, the stage, and how it is built |
 | [Accounts](documentation/ACCOUNTS.md) | Several people on one computer: accounts, passwords, signing in and out, homes, and who may do what |
 | [Architecture](documentation/ARCHITECTURE.md) | How the system fits together |
 | [The driver VM](documentation/DRIVERVM.md) | The hypervisor, the IOMMU and Linux's drivers |

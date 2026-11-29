@@ -75,6 +75,19 @@
 //! at most. The shell never reads the pixels: the window system draws
 //! them.
 //!
+//! **The workspace.** The shell may put a workspace under the applications'
+//! windows (`WindowKind::Workspace`): the whole screen, over the desktop,
+//! which it hides. It is what the shell's Agentic Mode shows (`proto::shell`):
+//! the conversation with the agent and what the agent does. Unlike the
+//! desktop it takes the keyboard, when it is pressed and whenever no
+//! application's window has it, so that the user can write to the agent
+//! from anywhere. The shell says which part of it is its stage
+//! (`set_stage`): while a workspace is on the screen, the stage is where
+//! applications' windows open, and what they fill when maximised or
+//! snapped, as the screen between the panels is otherwise. The shell hears
+//! its keys there (Super, Super+Space, Super+A, the volume keys) as its
+//! taskbar hears them on the desktop.
+//!
 //! **Media.** A window whose client plays media (music, a video) says so
 //! (`set_media`: playing or paused, from the moment it has something to
 //! play), and the media keys (Play/Pause, Play, Pause, Stop, Next,
@@ -87,9 +100,9 @@
 //! they are keys like any other, the focused window's (but for the lock
 //! screen's, which hears nothing of them).
 //!
-//! Who a client is decides what it may do: the desktop, panels and
-//! notifications, managing other windows, mirrors and hearing the shell's
-//! keys are the shell's (the system service `shell`), listing the windows
+//! Who a client is decides what it may do: the desktop, the workspace,
+//! panels and notifications, managing other windows, mirrors and hearing
+//! the shell's keys are the shell's (the system service `shell`), listing the windows
 //! the shell's and the agent's, headless tokens the agent's, the clipboard
 //! the focused window's process's (it goes as the session ends, which the
 //! lock service says).
@@ -157,10 +170,10 @@ impl Rect {
 enumeration! {
     /// What kind of surface a window is (determines layering and decoration).
     ///
-    /// Normal, desktop and screensaver windows are opaque: the compositor
-    /// copies their pixels and ignores alpha, and does not draw what they
-    /// cover. The other kinds are blended (premultiplied alpha), so they may
-    /// be translucent or have rounded corners.
+    /// Normal, desktop, workspace and screensaver windows are opaque: the
+    /// compositor copies their pixels and ignores alpha, and does not draw
+    /// what they cover. The other kinds are blended (premultiplied alpha),
+    /// so they may be translucent or have rounded corners.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum WindowKind {
         /// An ordinary application window with a title bar.
@@ -188,6 +201,12 @@ enumeration! {
         /// on. Its pixels are opaque: the window system fades it in and out.
         /// It takes neither the focus nor input.
         Saver = 8,
+        /// The workspace (shell only): the whole screen, above the desktop
+        /// and below every application's window. It takes the keyboard when
+        /// it is pressed and whenever no application's window has it, and
+        /// has a stage where applications' windows go (see the module's
+        /// documentation).
+        Workspace = 9,
     }
 }
 
@@ -412,6 +431,9 @@ union! {
         /// plays ([`display::Client::set_media`]), whichever window has the
         /// focus: pressed, which neither a release nor a repeat follows.
         15 => MediaKey { code: u16 },
+        /// (Shell) the user pressed Super+A: the other of the shell's two
+        /// modes (`proto::shell::Mode`).
+        16 => ModeKey {},
     }
 }
 
@@ -663,6 +685,16 @@ protocol! {
         /// left with the window system goes with it (the clipboard), so
         /// that the next account's programs find none of it.
         46 => fn end_session() -> Result<(), DisplayError>;
+        /// The shell only (`Denied` for others): `stage`, a part of the
+        /// screen, is workspace `id`'s stage (`Invalid` for a window of
+        /// another kind, and for a stage too small to hold a window or not
+        /// on the screen). While the workspace is on the screen,
+        /// applications' windows open in the stage, and fill it when
+        /// maximised and its halves when snapped; those maximised, snapped
+        /// or placed by the window system take their new places as it is
+        /// set, and their old ones once the workspace goes. A workspace
+        /// without a stage leaves windows the screen between the panels.
+        47 => fn set_stage(id: u32, stage: Rect) -> Result<(), DisplayError>;
     }
 }
 
@@ -681,6 +713,15 @@ mod tests {
         let out = T::decode(&mut d).unwrap();
         d.finish().unwrap();
         out
+    }
+
+    #[test]
+    fn the_workspace_says_what_it_is_on_the_wire() {
+        assert_eq!(roundtrip(WindowKind::Workspace), WindowKind::Workspace);
+        let mut spec = WindowSpec::new("Workspace", 1280, 800);
+        spec.kind = WindowKind::Workspace;
+        assert_eq!(roundtrip(spec.clone()), spec);
+        assert_eq!(roundtrip(WindowEvent::ModeKey {}), WindowEvent::ModeKey {});
     }
 
     #[test]

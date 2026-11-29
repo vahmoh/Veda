@@ -124,11 +124,7 @@ pub fn settings(s: &SessionSettings) -> Value {
     let agent = json!({
         "listen": { "provider": listen },
         "think": {
-            "provider": {
-                "type": s.think_provider.as_str(),
-                "model": s.think_model.as_str(),
-                "temperature": 0.7,
-            },
+            "provider": think_provider(&s.think_provider, &s.think_model),
             "prompt": s.prompt.as_str(),
             "functions": s.functions,
         },
@@ -174,16 +170,38 @@ pub fn update_speak(voice: &str, rate: f32) -> Value {
     json!({ "type": "UpdateSpeak", "speak": { "provider": provider } })
 }
 
-/// A speaking rate (0.7 to 1.5) as Deepgram is sent it: the decimal it was
-/// set with (1.2), not the `f64` an `f32` widens to (1.2000000476837158).
+/// The slowest and the fastest rates Deepgram speaks at.
+pub const SLOWEST: f32 = 0.7;
+pub const FASTEST: f32 = 1.5;
+
+/// A speaking rate as Deepgram is sent it: the decimal it was set with
+/// (1.2), not the `f64` an `f32` widens to (1.2000000476837158).
 fn speed(rate: f32) -> Value {
-    let rate = rate.clamp(0.7, 1.5);
+    let rate = rate.clamp(SLOWEST, FASTEST);
     alloc::format!("{rate}").parse::<f64>().map_or(Value::Null, Value::from)
 }
 
 /// Changes the language model.
 pub fn update_think(provider: &str, model: &str) -> Value {
-    json!({ "type": "UpdateThink", "think": { "provider": { "type": provider, "model": model } } })
+    json!({ "type": "UpdateThink", "think": { "provider": think_provider(provider, model) } })
+}
+
+/// A language model as Deepgram is asked for it, at the temperature that
+/// suits it.
+fn think_provider(provider: &str, model: &str) -> Value {
+    let mut v = json!({ "type": provider, "model": model });
+    if let Some(t) = temperature(provider, model) {
+        v["temperature"] = json!(t);
+    }
+    v
+}
+
+/// The temperature a language model is asked to answer at, if not its
+/// own. OpenAI's GPT-4 family calls functions more steadily somewhat below
+/// its own. Every other answers at its own: the newer models refuse any
+/// other, and with it every request of the conversation.
+fn temperature(provider: &str, model: &str) -> Option<f64> {
+    (provider == "open_ai" && model.starts_with("gpt-4")).then_some(0.7)
 }
 
 /// Keeps a conversation open while no audio goes out.
@@ -562,6 +580,28 @@ mod tests {
             functions: vec![json!({ "name": "open_app", "description": "Opens an app", "parameters": {} })],
             voice: "aura-2-helena-en".into(),
             speed: 1.0,
+        }
+    }
+
+    #[test]
+    fn the_temperature_suits_the_language_model() {
+        // The GPT-4 family is steadier a little below its own temperature.
+        let mut s = sample();
+        let v = settings(&s);
+        assert_eq!(v.pointer("/agent/think/provider/temperature").and_then(Value::as_f64), Some(0.7));
+        assert!(update_think("open_ai", "gpt-4.1").to_string().contains(r#""temperature":0.7"#));
+        // The newer models take only their own: none is asked of them, as
+        // a conversation starts or as its model changes.
+        for (provider, model) in
+            [("open_ai", "gpt-5.5"), ("anthropic", "claude-sonnet-5-5"), ("google", "gemini-3.8-flash")]
+        {
+            s.think_provider = provider.into();
+            s.think_model = model.into();
+            let v = settings(&s);
+            assert_eq!(v.pointer("/agent/think/provider/type").and_then(Value::as_str), Some(provider));
+            assert_eq!(v.pointer("/agent/think/provider/model").and_then(Value::as_str), Some(model));
+            assert!(v.pointer("/agent/think/provider/temperature").is_none(), "{model}");
+            assert!(!update_think(provider, model).to_string().contains("temperature"), "{model}");
         }
     }
 

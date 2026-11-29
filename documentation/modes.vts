@@ -1,0 +1,96 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# The two pictures the README opens with (1280x800): the same request, a
+# Rust program that counts words and a look at the photos, in Veda's two
+# modes. Regenerate them with
+#
+#   cargo automation script documentation/modes.vts
+#
+# which writes documentation/images/agentic.png and
+# documentation/images/desktop.png. The machine is on QEMU's wired network,
+# and the agent talks to the stand-in for Deepgram, which calls the
+# functions a language model would for the request. Only the agent's ring
+# is clicked by position, in the workspace and on the taskbar.
+agent-asleep
+fail-on "PANIC"
+wait-serial "desktop ready" 90
+wait-serial "Routable via eth0" 120
+wait 6
+
+# Agentic Mode (Super+A): the request typed to the agent, which wakes for
+# it; what it does about it, step by step, in the conversation; and the two
+# applications it works in on the stage, live: the Text Editor in front,
+# with the program it wrote and saved (as a .rs file, which the editor
+# colours as Rust), and Photos, whose library it read, under it.
+key meta_l-a
+wait-serial "the shell shows the agentic mode" 20
+wait 2
+type "Write a Rust program that counts the words in a text file, and tell me which of my photos you like best."
+key ret
+agent-connected 60
+wait-serial "state: Listening" 30
+agent-call app_actions '{"app":"photos"}' 60
+wait-serial "photos starts in the background" 10
+agent-call read_app '{"app":"photos"}' 30
+agent-result Lighthouse
+agent-call use_app '{"app":"editor","action":"new_document","arguments":{"text":"//! Counts the words in a text file and prints the ten most common.\n\nuse std::collections::HashMap;\nuse std::{env, fs, io};\n\n/// How many words to print.\nconst TOP: usize = 10;\n\n/// A word, and how many times the text has it.\n#[derive(Debug, Clone, PartialEq, Eq)]\nstruct Count {\n    word: String,\n    times: usize,\n}\n\n/// The words of `text`, ignoring case: the most common first, and words\n/// as common as each other in alphabetical order.\nfn most_common(text: &str) -> Vec<Count> {\n    let mut counts: HashMap<String, usize> = HashMap::new();\n    for word in text.split(|c: char| !c.is_alphanumeric()) {\n        if !word.is_empty() {\n            *counts.entry(word.to_lowercase()).or_default() += 1;\n        }\n    }\n    let mut all: Vec<Count> = counts\n        .into_iter()\n        .map(|(word, times)| Count { word, times })\n        .collect();\n    all.sort_by(|a, b| b.times.cmp(&a.times).then_with(|| a.word.cmp(&b.word)));\n    all\n}\n\nfn main() -> io::Result<()> {\n    let path = env::args().nth(1).unwrap_or_else(|| \"notes.txt\".into());\n    let text = fs::read_to_string(&path)?;\n    for Count { word, times } in most_common(&text).into_iter().take(TOP) {\n        println!(\"{times:>6}  {word}\");\n    }\n    Ok(())\n}\n"}}' 60
+wait-serial "editor starts in the background" 10
+agent-call use_app '{"app":"editor","action":"save","arguments":{"path":"~/Documents/word_count.rs"}}' 60
+agent-result word_count.rs
+agent-call use_app '{"app":"editor","action":"go_to_line","arguments":{"line":1}}' 60
+agent-text agent "It's written and saved as word_count.rs in your Documents. And of your eight photos, the lighthouse at dusk is my favourite."
+wait-serial "the stage shows editor at work in the background" 15
+move 0.97 0.42
+wait 6
+shot documentation/images/agentic.png now
+# The applications closed, the agent asleep (its ring in the workspace),
+# and the desktop back (Super+A), where the Terminal removes the program:
+# the desktop's picture has it written anew.
+agent-call window '{"operation":"close","window":"editor"}' 30
+wait-serial "editor exited" 20
+agent-call window '{"operation":"close","window":"photos"}' 30
+wait-serial "photos exited" 20
+wait 2
+checkpoint
+click 0.5 0.0875
+wait-serial "state: Asleep" 20
+key meta_l-a
+wait-serial "the shell shows the desktop mode" 20
+wait 2
+key meta_l
+wait 2
+type "terminal"
+key ret
+wait-serial "started terminal" 30
+wait 4
+type "rm Documents/word_count.rs && exit"
+key ret
+wait-serial "terminal exited" 20
+wait 2
+checkpoint
+
+# Desktop Mode: the desktop with the agent's window open (the ring on the
+# taskbar opens it and wakes the agent), thinking while the agent works
+# in the same two applications in the background, which its window
+# previews: in the Text Editor, the program it writes and saves, and in
+# Photos, the library it reads.
+click 0.825 0.97
+wait-serial "state: Listening" 30
+agent-connected 30
+agent-call use_app '{"app":"editor","action":"new_document","arguments":{"text":"//! Counts the words in a text file and prints the ten most common.\n\nuse std::collections::HashMap;\nuse std::{env, fs, io};\n\n/// How many words to print.\nconst TOP: usize = 10;\n\n"}}' 60
+wait-serial "editor starts in the background" 10
+agent-call use_app '{"app":"editor","action":"write","arguments":{"where":"end","text":"/// A word, and how many times the text has it.\n#[derive(Debug, Clone, PartialEq, Eq)]\nstruct Count {\n    word: String,\n    times: usize,\n}\n\n"}}' 60
+agent-call use_app '{"app":"editor","action":"write","arguments":{"where":"end","text":"/// The words of `text`, ignoring case: the most common first, and words\n/// as common as each other in alphabetical order.\nfn most_common(text: &str) -> Vec<Count> {\n    let mut counts: HashMap<String, usize> = HashMap::new();\n    for word in text.split(|c: char| !c.is_alphanumeric()) {\n        if !word.is_empty() {\n            *counts.entry(word.to_lowercase()).or_default() += 1;\n        }\n    }\n    let mut all: Vec<Count> = counts\n        .into_iter()\n        .map(|(word, times)| Count { word, times })\n        .collect();\n    all.sort_by(|a, b| b.times.cmp(&a.times).then_with(|| a.word.cmp(&b.word)));\n    all\n}\n\n"}}' 60
+agent-call use_app '{"app":"editor","action":"write","arguments":{"where":"end","text":"fn main() -> io::Result<()> {\n    let path = env::args().nth(1).unwrap_or_else(|| \"notes.txt\".into());\n    let text = fs::read_to_string(&path)?;\n    for Count { word, times } in most_common(&text).into_iter().take(TOP) {\n        println!(\"{times:>6}  {word}\");\n    }\n    Ok(())\n}\n\n"}}' 60
+agent-call use_app '{"app":"editor","action":"write","arguments":{"where":"end","text":"#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn words_are_counted_whatever_their_case() {\n        let counts = most_common(\"The cat sat on the mat.\");\n        assert_eq!(counts[0].word, \"the\");\n        assert_eq!(counts[0].times, 2);\n        assert_eq!(counts.len(), 5);\n    }\n}\n"}}' 60
+agent-call use_app '{"app":"editor","action":"save","arguments":{"path":"~/Documents/word_count.rs"}}' 60
+agent-result word_count.rs
+agent-call use_app '{"app":"editor","action":"go_to_line","arguments":{"line":1}}' 60
+agent-call app_actions '{"app":"photos"}' 60
+wait-serial "photos starts in the background" 10
+agent-call read_app '{"app":"photos"}' 30
+agent-result Lighthouse
+move 0.97 0.08
+wait 6
+shot documentation/images/desktop.png now

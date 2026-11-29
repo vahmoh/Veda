@@ -113,6 +113,16 @@ pub mod names {
 pub fn definitions() -> Vec<Value> {
     use names::*;
     alloc::vec![
+        // First, where a small language model finds it: listed last, the
+        // default one asked the memory function to "end_conversation"
+        // instead, every time, so that the conversation went on.
+        function(
+            END_CONVERSATION,
+            "Ends the conversation after your reply, when the user says goodbye or clearly has finished. You stay \
+             available: the user wakes you by saying your name.",
+            &[],
+            false,
+        ),
         function(
             GET_STATUS,
             "The current date and time, the open windows and which one is in front, volume, network/Wi-Fi status, and \
@@ -311,8 +321,15 @@ pub fn definitions() -> Vec<Value> {
         ),
         function(
             SYSTEM,
-            "System information, locking the screen (you stop listening until it is unlocked), restarting or shutting down the computer.",
-            &[choice("operation", "What to do", true, &["info", "lock", "restart", "shutdown"])],
+            "System information, locking the screen (you stop listening until it is unlocked), restarting or shutting \
+             down the computer, and switching between Agentic Mode (the screen is your conversation with the user \
+             and what you do) and Desktop Mode (the traditional desktop, where you assist from your window).",
+            &[choice(
+                "operation",
+                "What to do",
+                true,
+                &["info", "lock", "restart", "shutdown", "agentic_mode", "desktop_mode"]
+            )],
             true,
         ),
         function(
@@ -324,12 +341,6 @@ pub fn definitions() -> Vec<Value> {
                 opt("id", "integer", "For end: the program's id from list, when several have the name")
             ],
             true,
-        ),
-        function(
-            END_CONVERSATION,
-            "Ends the conversation after your reply, when the user says goodbye or clearly has finished. You stay available: the user wakes you by saying your name.",
-            &[],
-            false,
         ),
     ]
 }
@@ -403,6 +414,7 @@ pub fn changes_something(name: &str, args: &Value) -> bool {
         names::WALLPAPER => op != "list",
         names::TIMER => op != "list",
         names::MEMORY => op != "search",
+        // Switching modes changes what the screen shows, and nothing else.
         names::SYSTEM => op != "info",
         names::TASKS => op != "list",
         _ => true,
@@ -707,6 +719,9 @@ mod tests {
         assert_eq!(r("system", json!({ "operation": "info" })), Risk::Routine);
         // Locking keeps everything as it is, and the user unlocks it.
         assert_eq!(r("system", json!({ "operation": "lock" })), Risk::Routine);
+        // A mode is a view: switching loses nothing, and the user switches back.
+        assert_eq!(r("system", json!({ "operation": "agentic_mode" })), Risk::Routine);
+        assert_eq!(r("system", json!({ "operation": "desktop_mode" })), Risk::Routine);
         assert_eq!(r("wifi", json!({ "operation": "off" })), Risk::Sensitive);
         // Pairing lets a device in for good; connecting a paired one does not.
         assert_eq!(r("bluetooth", json!({ "operation": "pair", "device": "WH-1000XM4" })), Risk::Sensitive);
@@ -769,6 +784,19 @@ mod tests {
         ] {
             assert!(!may_always_allow(name, op), "{name}.{op}");
         }
+    }
+
+    #[test]
+    fn ending_the_conversation_is_offered_first() {
+        // See `definitions`: where the default language model finds it.
+        let all = definitions();
+        assert_eq!(all[0]["name"], names::END_CONVERSATION);
+        // Each function is offered once.
+        let mut names: Vec<&str> = all.iter().filter_map(|f| f["name"].as_str()).collect();
+        let offered = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), offered);
     }
 
     #[test]

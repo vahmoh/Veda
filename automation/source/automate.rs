@@ -688,6 +688,11 @@ fn run_step(s: &mut Session, x: &mut Extras, step: &Step, disk: &Path) -> Result
         }
         Step::AgentSpeak(secs) => x.agent()?.speak(*secs)?,
         Step::AgentInterrupt => x.agent()?.send_json(r#"{"type":"UserStartedSpeaking"}"#)?,
+        Step::AgentText { agent, text } => {
+            let role = if *agent { "assistant" } else { "user" };
+            let said = serde_json::json!({ "type": "ConversationText", "role": role, "content": text });
+            x.agent()?.send_json(&said.to_string())?
+        }
         Step::AgentHear { text, timeout } => x.agent()?.hear(text, *timeout)?,
         Step::AgentListens(n) => {
             let opened = x.agent()?.listen_connections();

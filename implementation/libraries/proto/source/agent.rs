@@ -22,6 +22,18 @@
 //! an action with a risk above [`Risk::Routine`] does not run until the
 //! user allows it in the shell's interface.
 //!
+//! **The conversation, for the screen.** The interface also hears the
+//! conversation as it goes ([`AgentEvent::Said`]: what the user and the
+//! agent say, in words) and what the agent does about it
+//! ([`AgentEvent::Step`]: each function call, in plain words, from when it
+//! starts to how it ends). Agentic Mode (`proto::shell::Mode`) is made of
+//! these: its thread shows them, and the user may answer in writing
+//! ([`agent::Client::say`]), stop the agent ([`agent::Client::interrupt`])
+//! and choose whether it answers aloud ([`agent::Client::set_voice`]).
+//! Lines and steps are numbered from the clock as the agent starts, so that
+//! an interface that outlives an agent (or the other way round) can tell
+//! what it has shown from what is new.
+//!
 //! An action also says whether it is for the user to see
 //! ([`Presentation`]): the agent starts an application that is not open
 //! in the background for one that is not, and brings it to the front for
@@ -231,6 +243,8 @@ message! {
         pub detail: String,
         /// Waiting approvals.
         pub pending: u32,
+        /// The agent answers aloud ([`agent::Client::set_voice`]).
+        pub voice: bool,
     }
 }
 
@@ -251,6 +265,75 @@ message! {
     }
 }
 
+enumeration! {
+    /// Who said a line of the conversation.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Speaker {
+        User = 1,
+        Agent = 2,
+    }
+}
+
+message! {
+    /// Something said in the conversation, in words: the user's as speech
+    /// recognition heard them (or as they typed them), the agent's as it
+    /// speaks them.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Line {
+        /// Its number: later lines and steps have greater ones.
+        pub id: u64,
+        pub speaker: Speaker,
+        pub text: String,
+        /// The user typed it rather than said it.
+        pub typed: bool,
+    }
+}
+
+enumeration! {
+    /// How far a [`Step`] has come.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum StepState {
+        /// Being done.
+        Running = 1,
+        Done = 2,
+        /// It did not work: the step's detail says why.
+        Failed = 3,
+        /// Held until the user allows it (an [`ApprovalRequest`] asks).
+        Waiting = 4,
+        /// The user did not allow it.
+        Declined = 5,
+        /// Dropped before it was done: the user moved on or stopped the
+        /// agent, or nobody answered its request in time.
+        Cancelled = 6,
+    }
+}
+
+impl StepState {
+    /// Whether the step is over, however it ended.
+    pub fn settled(self) -> bool {
+        !matches!(self, StepState::Running | StepState::Waiting)
+    }
+}
+
+message! {
+    /// One thing the agent does for the user (a function it calls), as the
+    /// interface shows it. It is told when it starts and again whenever its
+    /// state changes, under the same number.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Step {
+        /// Its number: later lines and steps have greater ones.
+        pub id: u64,
+        /// What it does, in a few plain words ("Write word_count.rs").
+        pub title: String,
+        /// What it acts on ("~/Documents/word_count.rs"), or why it failed.
+        pub detail: String,
+        /// The application it works in (its id), or empty for the system's
+        /// own.
+        pub app: String,
+        pub state: StepState,
+    }
+}
+
 union! {
     /// News for the agent's user interface (one-way, on [`UiLink::events`]).
     #[derive(Debug, Clone, PartialEq)]
@@ -260,11 +343,21 @@ union! {
         /// The request was decided (here or elsewhere), cancelled or
         /// expired: stop showing it.
         3 => ApprovalDone { id: u64 },
+        /// Something was said. A line the interface has (by its number) is
+        /// told again as the interface attaches: the conversation so far.
+        4 => Said { line: Line },
+        /// The agent started doing something, or a step it told of before
+        /// (by its number) came further.
+        5 => Step { step: Step },
     }
 }
 
 /// Event ordinal of [`AgentEvent`]s.
 pub const AGENT_EVENT: u32 = 1;
+
+/// The longest line the user types to the agent ([`agent::Client::say`]),
+/// in bytes: a long paragraph, and well within a message.
+pub const SAY_MAX: usize = 4000;
 
 message! {
     /// What the shell gets when it attaches the agent's interface.
@@ -435,6 +528,22 @@ protocol! {
         14 => fn set_window_open(open: bool) -> Result<(), AgentError>;
         /// Stops (or resumes) listening to the microphone.
         15 => fn set_muted(muted: bool) -> Result<(), AgentError>;
+        /// The user's turn, typed: the agent takes `text` (a line of at most
+        /// [`SAY_MAX`] bytes, `BadConfig` for more or for none) as it takes
+        /// what it hears, waking for it if it sleeps, and stops speaking if
+        /// it was.
+        16 => fn say(text: String) -> Result<(), AgentError>;
+        /// Stops the agent in what it says and does: its voice at once, and
+        /// the calls it has not started. What it had started runs to its
+        /// end, as when the user talks over it. The conversation goes on.
+        17 => fn interrupt() -> Result<(), AgentError>;
+        /// Whether the agent answers aloud. Without its voice it answers in
+        /// writing alone ([`AgentEvent::Said`]); it still listens.
+        18 => fn set_voice(on: bool) -> Result<(), AgentError>;
+        /// The mode the shell shows (`proto::shell`), which the agent's
+        /// instructions follow: in Agentic Mode its words and what it does
+        /// are on the screen, and the conversation is one thread.
+        19 => fn set_mode(mode: crate::shell::Mode) -> Result<(), AgentError>;
 
         /// Settings: the configuration.
         20 => fn config() -> Result<AgentConfig, AgentError>;
@@ -500,6 +609,32 @@ mod tests {
         let mut e = Encoder::new();
         3u32.encode(&mut e);
         assert!(Presentation::decode(&mut Decoder::new(&e.bytes, Vec::new())).is_err());
+    }
+
+    #[test]
+    fn the_conversation_travels_as_lines_and_steps() {
+        let line = Line { id: 7, speaker: Speaker::User, text: "Play some music".into(), typed: true };
+        assert_eq!(roundtrip(AgentEvent::Said { line: line.clone() }), AgentEvent::Said { line });
+        for state in [
+            StepState::Running,
+            StepState::Done,
+            StepState::Failed,
+            StepState::Waiting,
+            StepState::Declined,
+            StepState::Cancelled,
+        ] {
+            let step = Step {
+                id: 8,
+                title: "Write word_count.rs".into(),
+                detail: "~/Documents/word_count.rs".into(),
+                app: "editor".into(),
+                state,
+            };
+            assert_eq!(roundtrip(AgentEvent::Step { step: step.clone() }), AgentEvent::Step { step });
+            // Only a step that is being done, or held for the user, is not over.
+            assert_eq!(state.settled(), !matches!(state, StepState::Running | StepState::Waiting));
+        }
+        assert_eq!(roundtrip(crate::shell::Mode::Agentic), crate::shell::Mode::Agentic);
     }
 
     ipc::message! {

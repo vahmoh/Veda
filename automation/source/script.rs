@@ -53,6 +53,7 @@
 //! agent-expect "InjectUserMessage" 30  # wait until the agent sends a message containing the text
 //! agent-speak 3                    # the simulated agent talks for 3 s (a voice-like buzz)
 //! agent-interrupt                  # the simulated recogniser hears the user start speaking
+//! agent-text user "Play some music"  # the simulated service reports what the user (or `agent`) said, in words
 //! agent-audio 3200                 # fail unless the agent streamed at least this many bytes of microphone audio
 //! agent-hear "Hey Veda, hello" 30  # the simulated recogniser hears this, once the agent streams speech to it
 //! agent-hear "Hey Veda. | Hi" 30   # " | " splits it into final transcripts 0.3 s apart (the last ends the utterance)
@@ -361,6 +362,11 @@ pub enum Step {
     },
     AgentSpeak(f64),
     AgentInterrupt,
+    /// What was said, in words: by the agent (`true`) or the user.
+    AgentText {
+        agent: bool,
+        text: String,
+    },
     AgentHear {
         text: String,
         timeout: Duration,
@@ -445,6 +451,7 @@ impl Script {
                         | Step::AgentExpect { .. }
                         | Step::AgentSpeak(_)
                         | Step::AgentInterrupt
+                        | Step::AgentText { .. }
                         | Step::AgentHear { .. }
                         | Step::AgentListens(_)
                         | Step::AgentListensAtMost(_)
@@ -759,6 +766,14 @@ impl Line {
             "agent-expect" => Step::AgentExpect { text: self.text("text")?, timeout: self.seconds(Some(60.0))? },
             "agent-speak" => Step::AgentSpeak(self.seconds(None)?.as_secs_f64()),
             "agent-interrupt" => Step::AgentInterrupt,
+            "agent-text" => {
+                let agent = match self.text("who said it (user or agent)")?.as_str() {
+                    "agent" => true,
+                    "user" => false,
+                    other => return Err(format!("{other} said nothing: user or agent")),
+                };
+                Step::AgentText { agent, text: self.text("what was said")? }
+            }
             "agent-hear" => Step::AgentHear { text: self.text("text")?, timeout: self.seconds(Some(30.0))? },
             "agent-listens" => Step::AgentListens(self.count("a number of streams")?),
             "agent-listens-at-most" => Step::AgentListensAtMost(self.count("a number of streams")?),

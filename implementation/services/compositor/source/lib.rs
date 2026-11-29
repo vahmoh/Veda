@@ -15,6 +15,9 @@
 //!   whose windows the screen does not show until they come out of it;
 //!   [`mirrors`]: live pictures of windows in the shell's (what those
 //!   applications do, in the agent's window), scaled by the window system.
+//! * [`workspace`]: the shell's workspace under the applications'
+//!   windows, which takes the keyboard when no window has it, and whose
+//!   stage is where windows go while it is on the screen.
 //! * [`pointer`] and [`keys`]: the pointer and the keyboard, and the window
 //!   system's shortcuts; [`input`]: input drivers' events, and what each
 //!   holds down; [`keymap`]: the keyboard's layout, modifiers and repeat;
@@ -51,6 +54,7 @@ pub mod subsurfaces;
 pub mod switcher;
 pub mod window;
 pub mod wm;
+pub mod workspace;
 
 pub use wm::Wm;
 

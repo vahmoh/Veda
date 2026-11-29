@@ -2,17 +2,35 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! `system` and `tasks`: what the computer is, restarting and shutting it
-//! down, and the running programs (of which the agent may end only
-//! applications). Locking the screen is the main loop's
-//! ([`super::Outcome::Lock`]).
+//! down, switching between the shell's two modes, and the running programs
+//! (of which the agent may end only applications). Locking the screen is
+//! the main loop's ([`super::Outcome::Lock`]).
 
 use serde_json::{Value, json};
 
-use super::{Ctx, launcher};
+use proto::shell::Mode;
+
+use super::{Ctx, desktop, launcher};
+
+/// Has the shell show the computer in `mode`, as the user asked in words.
+fn switch_mode(mode: Mode) -> Result<Value, String> {
+    let shell = desktop().ok_or("the desktop shell is not available")?;
+    match shell.set_mode(mode) {
+        Ok(Ok(())) => Ok(json!({ "mode": mode.name() })),
+        Ok(Err(_)) => Err("the desktop shell would not switch modes".into()),
+        Err(_) => Err("the desktop shell did not answer".into()),
+    }
+}
 
 impl Ctx {
-    /// `system`: information, restarting and shutting down.
+    /// `system`: information, restarting and shutting down, and the
+    /// shell's modes.
     pub(super) fn system(&self, args: &Value) -> Result<Value, String> {
+        match args["operation"].as_str().unwrap_or("info") {
+            "agentic_mode" => return switch_mode(Mode::Agentic),
+            "desktop_mode" => return switch_mode(Mode::Desktop),
+            _ => {}
+        }
         let launcher = launcher().ok_or("the launcher is not available")?;
         match args["operation"].as_str().unwrap_or("info") {
             "info" => {

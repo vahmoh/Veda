@@ -3,6 +3,23 @@
 
 //! The Veda desktop shell.
 //!
+//! The shell shows the computer in one of two modes (`proto::shell::Mode`),
+//! between which the user switches with Super+A, from the taskbar or the
+//! workspace, or by asking the agent ([`Shell::set_mode`]):
+//!
+//! * **Desktop Mode**, the traditional desktop described below, where the
+//!   user works in windows and the agent assists from its window;
+//! * **Agentic Mode**, where the user works by talking (or writing) to the
+//!   agent: its workspace ([`workspace`]) takes the desktop's and the
+//!   taskbar's place, with the conversation, what the agent does and the
+//!   applications it works in. The windows on the screen are set aside as
+//!   it comes, and return as they were when it goes
+//!   (`shell::agentic::staging`).
+//!
+//! A mode is a view: the same applications run, the same agent answers and
+//! the same popups, notifications and questions show in both. The shell
+//! remembers each account's (`shell::agentic::prefs`).
+//!
 //! The shell owns the compositor's shell surfaces:
 //!
 //! * the **desktop** ([`desktop`]): wallpaper and desktop icons, the Trash
@@ -55,6 +72,7 @@ mod taskbar;
 mod tooltip;
 mod volume;
 mod wifi;
+mod workspace;
 
 use abi::{WaitItem, signals};
 use gfx::Rect;
@@ -62,10 +80,13 @@ use ipc::{Decode, Encode};
 use proto::audio::{AudioStatus, audio};
 use proto::display::{WindowEvent, WindowInfo, WindowKind, WindowSpec, WindowState};
 use proto::init::{AppInfo, ClientIdentity, TaskEvent, launcher};
-use proto::shell::{ShellError, shell};
+use proto::shell::{Mode, ShellError, shell as protocol};
 use proto::vfs;
 use runtime::object::{Channel, Message, Vmo};
 use runtime::println;
+use shell::agentic::layout::Layout;
+use shell::agentic::prefs::{self, Prefs};
+use shell::agentic::staging::Staging;
 use shell_common::wallpaper::{self, Loader, Wallpaper};
 use ui::window::Display;
 use ui::{Host, Icon, Ui};
@@ -107,7 +128,8 @@ const NOTES_PER_PERIOD: u32 = 5;
 const NOTE_PERIOD_NS: u64 = 10_000_000_000;
 
 /// `shell::set_wallpaper`'s method number: the shell answers it once the
-/// picture is loaded, rather than as `shell::dispatch` would, at once.
+/// picture is loaded, rather than as the protocol's `dispatch` would, at
+/// once.
 const SET_WALLPAPER: u32 = 1;
 
 /// The taskbar's popups (one is open at a time).
@@ -117,6 +139,8 @@ pub enum PopupKind {
     Calendar,
     Volume,
     Wifi,
+    /// The workspace's power menu (Agentic Mode).
+    Power,
 }
 
 /// A request from a shell surface, performed by the main loop.
@@ -165,6 +189,14 @@ pub enum Action {
     },
     /// Turns the agent's microphone off (or on).
     AgentMute(bool),
+    /// The user's turn in the conversation with the agent, typed.
+    AgentSay(String),
+    /// Stops the agent in what it says and does.
+    AgentInterrupt,
+    /// Whether the agent answers aloud.
+    AgentVoice(bool),
+    /// Shows the computer in a mode (see the module's documentation).
+    SetMode(Mode),
     /// The user's answer to the firewall's question about an application:
     /// where it may accept connections from (`None`: nowhere).
     FirewallAnswer {
@@ -195,6 +227,8 @@ pub enum Action {
 /// State shared by all shell surfaces.
 pub struct Model {
     pub screen: Rect,
+    /// The mode the shell shows.
+    pub mode: Mode,
     pub apps: Vec<AppInfo>,
     /// Application windows (normal and borderless) on the screen, bottom
     /// to top.
@@ -273,6 +307,7 @@ enum PopupUi {
     Calendar(calendar::Calendar),
     Volume(volume::VolumeFlyout),
     Wifi(wifi::WifiFlyout),
+    Power(workspace::power::PowerMenu),
 }
 
 impl PopupUi {
@@ -282,6 +317,7 @@ impl PopupUi {
             PopupUi::Calendar(p) => p.update(ui, m),
             PopupUi::Volume(p) => p.update(ui, m),
             PopupUi::Wifi(p) => p.update(ui, m),
+            PopupUi::Power(p) => p.update(ui, m),
         }
     }
 }
@@ -297,6 +333,12 @@ struct Popup {
 struct AgentWin {
     host: Host,
     ui: agent::AgentWindow,
+}
+
+/// Agentic Mode's workspace.
+struct WorkspaceWin {
+    host: Host,
+    ui: workspace::Workspace,
 }
 
 /// A connection to the shell's service.
@@ -320,8 +362,16 @@ struct Shell {
     desktop: desktop::Desktop,
     /// When to next look whether the desktop's icons are out of date.
     next_desktop_poll: u64,
-    taskbar_host: Host,
+    /// The taskbar, in Desktop Mode; Agentic Mode's workspace takes its
+    /// place.
+    taskbar_host: Option<Host>,
     taskbar: taskbar::Taskbar,
+    workspace: Option<WorkspaceWin>,
+    /// What became of the user's windows as Agentic Mode came.
+    staging: Staging,
+    /// The choices kept for the account signed in: its mode, and whether
+    /// the agent answers aloud.
+    prefs: Prefs,
     audio: Option<audio::Client>,
     /// When to next look at the audio system's state.
     next_audio_poll: u64,
@@ -473,9 +523,20 @@ impl Shell {
         }
     }
 
+    /// Draws again what stands for the taskbar: the taskbar itself, or
+    /// Agentic Mode's workspace, which shows what its tray does.
+    fn invalidate_bar(&mut self) {
+        if let Some(h) = &mut self.taskbar_host {
+            h.invalidate();
+        }
+        if let Some(w) = &mut self.workspace {
+            w.host.invalidate();
+        }
+    }
+
     fn invalidate_all(&mut self) {
         self.desktop_host.invalidate();
-        self.taskbar_host.invalidate();
+        self.invalidate_bar();
         if let Some(p) = &mut self.popup {
             p.host.invalidate();
         }
@@ -512,7 +573,7 @@ impl Shell {
 
     /// Draws again what shows the volume: the taskbar, the volume control.
     fn invalidate_volume(&mut self) {
-        self.taskbar_host.invalidate();
+        self.invalidate_bar();
         if let Some(p) = &mut self.popup
             && p.kind == PopupKind::Volume
         {
@@ -564,7 +625,14 @@ impl Shell {
                 }
             }
         }
-        self.taskbar_host.invalidate();
+        // In Agentic Mode, a window that came on the screen fills the
+        // stage (once: `shell::agentic::staging`).
+        if self.model.mode == Mode::Agentic {
+            for id in self.staging.arrived(&self.model.windows) {
+                let _ = self.display.arrange_window(id, proto::display::arrangement::MAXIMIZE);
+            }
+        }
+        self.invalidate_bar();
         if let Some(p) = &mut self.power {
             p.invalidate();
         }
@@ -650,6 +718,15 @@ impl Shell {
                 let _ = net::wifi::scan();
                 (wifi::placement(screen), "Network", "the network flyout")
             }
+            PopupKind::Power => (workspace::power::size(), "Power", "the power menu"),
+        };
+        // Without a taskbar to stand over, the tray's flyouts hang from
+        // the workspace's status.
+        let r = match (self.model.mode, kind) {
+            (Mode::Agentic, PopupKind::Calendar | PopupKind::Volume | PopupKind::Wifi) | (_, PopupKind::Power) => {
+                workspace::flyout_placement(screen, r)
+            }
+            _ => r,
         };
         let origin = (r.x, r.y);
         let ui = match kind {
@@ -657,12 +734,13 @@ impl Shell {
             PopupKind::Calendar => PopupUi::Calendar(calendar::Calendar::new(origin)),
             PopupKind::Volume => PopupUi::Volume(volume::VolumeFlyout::new(origin)),
             PopupKind::Wifi => PopupUi::Wifi(wifi::WifiFlyout::new(origin)),
+            PopupKind::Power => PopupUi::Power(workspace::power::PowerMenu::new(origin)),
         };
         match Host::new(&self.display, Self::popup_spec(title, r)) {
             Ok(host) => {
                 self.popup = Some(Popup { kind, host, ui });
                 self.model.popup = Some(kind);
-                self.taskbar_host.invalidate();
+                self.invalidate_bar();
             }
             Err(e) => println!("cannot open {what}: {:?}", e),
         }
@@ -672,7 +750,7 @@ impl Shell {
     fn close_popup(&mut self) {
         if self.popup.take().is_some() {
             self.model.popup = None;
-            self.taskbar_host.invalidate();
+            self.invalidate_bar();
         }
     }
 
@@ -680,6 +758,156 @@ impl Shell {
     fn close_popup_of(&mut self, kind: PopupKind) {
         if self.model.popup == Some(kind) {
             self.close_popup();
+        }
+    }
+
+    /// Whether approvals show where the conversation is (the agent's
+    /// window, or Agentic Mode's workspace) rather than as notifications.
+    fn approvals_in_place(&self) -> bool {
+        self.agent_win.is_some() || self.workspace.is_some()
+    }
+
+    /// The shell's own surfaces as a window of `kind`, the whole screen
+    /// wide and `height` high from `y` down.
+    fn surface_spec(&self, title: &str, kind: WindowKind, y: i32, height: i32) -> WindowSpec {
+        let mut spec = WindowSpec::new(title, self.model.screen.w as u32, height as u32);
+        spec.kind = kind;
+        spec.x = 0;
+        spec.y = y;
+        spec.resizable = false;
+        spec.app_id = "shell".into();
+        spec
+    }
+
+    /// Makes the taskbar. Whether there is one.
+    fn open_taskbar(&mut self) -> bool {
+        if self.taskbar_host.is_some() {
+            return true;
+        }
+        let screen = self.model.screen;
+        let spec = self.surface_spec("Taskbar", WindowKind::Panel, screen.h - taskbar::HEIGHT, taskbar::HEIGHT);
+        match Host::new(&self.display, spec) {
+            Ok(host) => self.taskbar_host = Some(host),
+            Err(e) => println!("cannot create the taskbar: {:?}", e),
+        }
+        self.taskbar_host.is_some()
+    }
+
+    /// Makes Agentic Mode's workspace, and tells the window system its
+    /// stage. Whether there is one.
+    fn open_workspace(&mut self) -> bool {
+        let screen = self.model.screen;
+        let spec = self.surface_spec("Workspace", WindowKind::Workspace, 0, screen.h);
+        let mut host = match Host::new(&self.display, spec) {
+            Ok(host) => host,
+            Err(e) => {
+                println!("cannot create the workspace: {:?}", e);
+                return false;
+            }
+        };
+        // It paints every pixel itself: its backdrop.
+        host.clear = false;
+        let stage = Layout::window_stage(screen);
+        let area = proto::display::Rect::new(stage.x, stage.y, stage.w.max(0) as u32, stage.h.max(0) as u32);
+        if !matches!(self.display.set_stage(host.window.id, area), Ok(Ok(()))) {
+            println!("the window system gave the workspace no stage: windows have the screen");
+        }
+        self.workspace = Some(WorkspaceWin { host, ui: workspace::Workspace::new() });
+        true
+    }
+
+    /// Shows the computer in `mode` (see the module's documentation), and
+    /// remembers it for the account signed in.
+    fn set_mode(&mut self, mode: Mode) {
+        if self.model.mode == mode {
+            return;
+        }
+        self.show_mode(mode);
+        if self.model.mode == mode {
+            self.prefs.mode = mode;
+            self.save_prefs();
+        }
+    }
+
+    /// Shows the computer in `mode`, without remembering it.
+    fn show_mode(&mut self, mode: Mode) {
+        if self.model.mode == mode {
+            return;
+        }
+        self.close_popup();
+        self.tooltip = None;
+        self.model.tip = None;
+        match mode {
+            Mode::Agentic => self.enter_agentic(),
+            Mode::Desktop => self.leave_agentic(),
+        }
+        if self.model.mode != mode {
+            return;
+        }
+        println!("the shell shows the {} mode", mode.name());
+        if let Some(a) = &self.agent {
+            a.set_mode(mode);
+            a.set_window_open(self.approvals_in_place());
+        }
+        self.invalidate_all();
+    }
+
+    /// Agentic Mode comes: the windows on the screen are set aside, and
+    /// the workspace takes the taskbar's place. Should the window system
+    /// make no workspace, the desktop stays.
+    fn enter_agentic(&mut self) {
+        self.close_agent();
+        if !self.open_workspace() {
+            return;
+        }
+        self.refresh_windows();
+        for id in self.staging.enter(&self.model.windows) {
+            let _ = self.display.minimize_window(id);
+        }
+        self.hidden_by_show_desktop.clear();
+        self.taskbar_host = None;
+        self.model.mode = Mode::Agentic;
+        // Approvals show in the conversation there.
+        self.notes.remove_approvals(self.model.screen);
+        self.refresh_windows();
+    }
+
+    /// The desktop returns: the taskbar takes the workspace's place, and
+    /// the windows come back as they were.
+    fn leave_agentic(&mut self) {
+        // The taskbar before the workspace goes: windows are then fitted
+        // once, to the desktop's work area.
+        self.open_taskbar();
+        self.workspace = None;
+        self.model.mode = Mode::Desktop;
+        self.refresh_windows();
+        let back = self.staging.leave(&self.model.windows);
+        for id in back.restore {
+            let _ = self.display.arrange_window(id, proto::display::arrangement::RESTORE);
+        }
+        for id in back.activate {
+            let _ = self.display.activate_window(id);
+        }
+        // What waits for the user's consent shows as notifications again.
+        for req in self.model.agent.approvals.clone() {
+            self.notes.post_approval(&self.display, &self.model, &req);
+        }
+        self.refresh_windows();
+    }
+
+    /// Keeps the choices of the account signed in.
+    fn save_prefs(&self) {
+        if let (Some(vfs), Some(a)) = (&self.vfs, &self.model.account) {
+            write_file(vfs, &prefs::path(&a.home), self.prefs.format().as_bytes());
+        }
+    }
+
+    /// The choices kept for the account whose home is `home` (a new
+    /// account's, with none signed in).
+    fn read_prefs(vfs: Option<&vfs::Client>, home: Option<&str>) -> Prefs {
+        match (vfs, home) {
+            (Some(v), Some(h)) => read_small(v, &prefs::path(h)).map_or_else(Prefs::default, |t| Prefs::parse(&t)),
+            _ => Prefs::default(),
         }
     }
 
@@ -732,7 +960,9 @@ impl Shell {
             self.next_agent_try = now + 2_000_000_000;
             self.agent = agent::AgentLink::connect();
             if let Some(a) = &self.agent {
-                a.set_window_open(self.agent_win.is_some());
+                a.set_window_open(self.approvals_in_place());
+                a.set_mode(self.model.mode);
+                a.set_voice(self.prefs.voice);
             }
         }
         let Some(link) = &self.agent else { return };
@@ -741,12 +971,14 @@ impl Shell {
         let smooth = |old: f32, new: f32| if new > old { new } else { old * 0.75 + new * 0.25 };
         self.model.agent.levels = (smooth(v0, voice), smooth(m0, mic));
         let Some(events) = link.take_events() else {
-            // The agent service went away; it will be restarted.
+            // The agent service went away; it will be restarted. What it
+            // was doing is over.
             self.agent = None;
             self.model.agent.status = None;
             self.model.agent.approvals.clear();
+            self.model.agent.thread.agent_gone();
             self.notes.remove_approvals(self.model.screen);
-            self.taskbar_host.invalidate();
+            self.invalidate_bar();
             return;
         };
         let changed = !events.is_empty();
@@ -755,11 +987,17 @@ impl Shell {
                 proto::agent::AgentEvent::Status { status } => self.model.agent.set_status(status, now),
                 proto::agent::AgentEvent::Approval { request } => {
                     if !self.model.agent.approvals.iter().any(|r| r.id == request.id) {
-                        if self.agent_win.is_none() {
+                        if !self.approvals_in_place() {
                             self.notes.post_approval(&self.display, &self.model, &request);
                         }
                         self.model.agent.approvals.push(request);
                     }
+                }
+                proto::agent::AgentEvent::Said { line } => {
+                    self.model.agent.thread.said(line);
+                }
+                proto::agent::AgentEvent::Step { step } => {
+                    self.model.agent.thread.step(step);
                 }
                 proto::agent::AgentEvent::ApprovalDone { id } => {
                     self.model.agent.approvals.retain(|r| r.id != id);
@@ -770,7 +1008,7 @@ impl Shell {
         // The orb is redrawn when something changed, and keeps moving
         // while the agent talks or listens (the wait wakes us for that).
         if changed || self.model.agent.active() {
-            self.taskbar_host.invalidate();
+            self.invalidate_bar();
         }
         if changed && let Some(p) = &mut self.agent_win {
             p.host.invalidate();
@@ -778,7 +1016,7 @@ impl Shell {
     }
 
     fn invalidate_network(&mut self) {
-        self.taskbar_host.invalidate();
+        self.invalidate_bar();
         if let Some(p) = &mut self.popup
             && p.kind == PopupKind::Wifi
         {
@@ -992,11 +1230,22 @@ impl Shell {
         let desktop_events = desktop_host.pump(|ui| desktop.update(ui, model));
         let appearing = desktop_events.iter().any(|e| matches!(e, WindowEvent::Appearing {}));
         let mut windows_changed = false;
-        for ev in taskbar_host.pump(|ui| taskbar.update(ui, model)) {
+        // What the window system tells the shell comes to its taskbar, or
+        // to its workspace while that has the screen.
+        let mut told = Vec::new();
+        if let Some(host) = taskbar_host {
+            told.extend(host.pump(|ui| taskbar.update(ui, model)));
+        }
+        if let Some(w) = &mut self.workspace {
+            w.ui.sync(&w.host.window.display, w.host.window.id, model, now);
+            told.extend(w.host.pump(|ui| w.ui.update(ui, model)));
+        }
+        for ev in told {
             match ev {
                 WindowEvent::WindowsChanged {} => windows_changed = true,
                 WindowEvent::StartMenuKey {} => model.push(Action::TogglePopup(PopupKind::Start)),
                 WindowEvent::AgentKey {} => model.push(Action::ToggleAgent),
+                WindowEvent::ModeKey {} => model.push(Action::SetMode(model.mode.other())),
                 WindowEvent::VolumeKey { code, modifiers, .. } => {
                     if let Some(key) = shell_common::volume::Key::of(code) {
                         model.push(Action::VolumeKey(key, shell_common::volume::step(modifiers)));
@@ -1086,6 +1335,13 @@ impl Shell {
                     let _ = net::wifi::disconnect();
                     self.refresh_wifi();
                 }
+                // In Agentic Mode the agent has the screen: its key wakes
+                // it, or puts it to sleep.
+                Action::ToggleAgent if self.model.mode == Mode::Agentic => {
+                    if let Some(a) = &self.agent {
+                        if self.model.agent.active() { a.sleep() } else { a.wake() }
+                    }
+                }
                 Action::ToggleAgent => {
                     if self.agent_win.is_some() {
                         self.close_agent();
@@ -1110,13 +1366,31 @@ impl Shell {
                     }
                     self.model.agent.approvals.retain(|r| r.id != id);
                     self.notes.remove_approval(id, self.model.screen);
-                    self.taskbar_host.invalidate();
+                    self.invalidate_bar();
                 }
                 Action::AgentMute(muted) => {
                     if let Some(a) = &self.agent {
                         a.set_muted(muted);
                     }
                 }
+                Action::AgentSay(text) => match self.agent.as_ref().map(|a| a.say(&text)) {
+                    Some(Ok(())) => {}
+                    Some(Err(why)) => println!("the agent did not take what was typed: {why}"),
+                    None => println!("nothing to say it to: the agent is not running"),
+                },
+                Action::AgentInterrupt => {
+                    if let Some(a) = &self.agent {
+                        a.interrupt();
+                    }
+                }
+                Action::AgentVoice(on) => {
+                    if let Some(a) = &self.agent {
+                        a.set_voice(on);
+                    }
+                    self.prefs.voice = on;
+                    self.save_prefs();
+                }
+                Action::SetMode(mode) => self.set_mode(mode),
                 Action::FirewallAnswer { app, from } => {
                     if let Err(e) = net::answer_firewall(&app, from) {
                         // Watched again, the service says which questions
@@ -1234,7 +1508,7 @@ impl Shell {
         if ipc::Header::parse(&msg.bytes).is_ok_and(|h| h.ordinal == SET_WALLPAPER) {
             return self.wallpaper_request(client, msg);
         }
-        match shell::dispatch(self, msg) {
+        match protocol::dispatch(self, msg) {
             Ok(reply) => {
                 let _ = reply.send(&client.channel);
             }
@@ -1370,6 +1644,14 @@ impl Shell {
             (Some(v), Some(h)) => read_small(v, &background::config(h)).is_none_or(|t| background::previews_from(&t)),
             _ => true,
         };
+        // Its mode, and whether the agent answers it aloud. The
+        // conversation on the screen was the last account's.
+        self.prefs = Self::read_prefs(self.vfs.as_ref(), home.as_deref());
+        self.model.agent.thread.clear();
+        if let Some(a) = &self.agent {
+            a.set_voice(self.prefs.voice);
+        }
+        self.show_mode(self.prefs.mode);
         let remembered = self.vfs.as_ref().and_then(|v| wallpaper::remembered(v, home.as_deref()));
         let path =
             remembered.or_else(|| self.wallpapers().into_iter().next()).unwrap_or_else(|| wallpaper::PROCEDURAL.into());
@@ -1459,7 +1741,7 @@ impl Shell {
         apps::sort(&mut apps);
         self.model.apps = apps;
         println!("the applications changed ({} apps)", self.model.apps.len());
-        self.taskbar_host.invalidate();
+        self.invalidate_bar();
         if let Some(p) = &mut self.popup {
             p.host.invalidate();
         }
@@ -1474,7 +1756,12 @@ impl Shell {
             deadline = deadline.min(h.deadline());
         };
         add_host(&self.desktop_host, &mut items);
-        add_host(&self.taskbar_host, &mut items);
+        if let Some(h) = &self.taskbar_host {
+            add_host(h, &mut items);
+        }
+        if let Some(w) = &self.workspace {
+            add_host(&w.host, &mut items);
+        }
         if let Some(p) = &self.popup {
             add_host(&p.host, &mut items);
         }
@@ -1562,7 +1849,11 @@ impl Shell {
         loop {
             self.pump();
             self.update_tooltip();
-            if self.desktop_host.window.closed || self.taskbar_host.window.closed {
+            let lost = |h: Option<&Host>| h.is_some_and(|h| h.window.closed);
+            if self.desktop_host.window.closed
+                || lost(self.taskbar_host.as_ref())
+                || lost(self.workspace.as_ref().map(|w| &w.host))
+            {
                 println!("lost the display; exiting");
                 return 2;
             }
@@ -1620,7 +1911,7 @@ fn answer_wallpaper(channel: &Channel, txid: u32, result: Result<(), ShellError>
     let _ = e.send(channel);
 }
 
-impl shell::Server for Shell {
+impl protocol::Server for Shell {
     /// Not reached: `Shell::wallpaper_request` answers these once the
     /// picture is loaded.
     fn set_wallpaper(&mut self, _path: String) -> Result<(), ShellError> {
@@ -1683,6 +1974,20 @@ impl shell::Server for Shell {
             _ => Err(ShellError::NotFound),
         }
     }
+
+    fn mode(&mut self) -> Mode {
+        self.model.mode
+    }
+
+    /// The agent's alone: the user asked it for the other mode. The shell
+    /// switches once this request is answered, as its own buttons do.
+    fn set_mode(&mut self, mode: Mode) -> Result<(), ShellError> {
+        if !(self.caller.service && self.caller.name == "agent") {
+            return Err(ShellError::Unavailable);
+        }
+        self.model.push(Action::SetMode(mode));
+        Ok(())
+    }
 }
 
 fn main() {
@@ -1744,21 +2049,7 @@ fn run() -> i32 {
             return 1;
         }
     };
-    let mut spec = WindowSpec::new("Taskbar", screen.w as u32, taskbar::HEIGHT as u32);
-    spec.kind = WindowKind::Panel;
-    spec.x = 0;
-    spec.y = screen.h - taskbar::HEIGHT;
-    spec.resizable = false;
-    spec.app_id = "shell".into();
-    let taskbar_host = match Host::new(&display, spec) {
-        Ok(h) => h,
-        Err(e) => {
-            println!("cannot create the taskbar: {:?}", e);
-            return 1;
-        }
-    };
-
-    let listener = proto::register(shell::NAME).ok();
+    let listener = proto::register(protocol::NAME).ok();
     if listener.is_none() {
         println!("cannot register the shell service");
     }
@@ -1770,6 +2061,7 @@ fn run() -> i32 {
     };
     let model = Model {
         screen,
+        mode: Mode::Desktop,
         apps,
         windows: Vec::new(),
         background: Vec::new(),
@@ -1791,6 +2083,9 @@ fn run() -> i32 {
         account: signed,
         actions: Vec::new(),
     };
+    // The mode the account showed last, and whether the agent answers it
+    // aloud.
+    let prefs = Shell::read_prefs(vfs.as_ref(), home.as_deref());
     let fs = files::Fs::connect();
     if let Some(c) = fs.client() {
         c.set_timeout(SERVICE_TIMEOUT_NS);
@@ -1806,8 +2101,11 @@ fn run() -> i32 {
         desktop_host,
         desktop,
         next_desktop_poll: 0,
-        taskbar_host,
+        taskbar_host: None,
         taskbar: taskbar::Taskbar::new(),
+        workspace: None,
+        staging: Staging::default(),
+        prefs,
         audio,
         next_audio_poll: 0,
         indicator: volume::Indicator::new(),
@@ -1841,8 +2139,14 @@ fn run() -> i32 {
         accounts,
         next_accounts_try: 0,
     };
+    // The desktop's taskbar first, so that there is always a way back; then
+    // the mode the account left.
+    if !shell.open_taskbar() {
+        return 1;
+    }
     shell.refresh_windows();
     shell.refresh_audio();
+    shell.show_mode(shell.prefs.mode);
     // Nothing comes with the desktop but the startup sound.
     if shell.startup.is_none() {
         shell.desktop_may_appear();

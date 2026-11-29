@@ -4,8 +4,9 @@
 //! The keyboard: keys go to the focused window, but for the window
 //! system's own shortcuts: Alt+Tab (the switcher), Alt+F4 (close),
 //! Super+arrows (snap, maximise, restore, minimise), Super+D (the desktop),
-//! Super+L (the lock), Super alone (the start menu) and Super+Space (the
-//! agent), the last two told to the shell; for the volume keys (Mute,
+//! Super+L (the lock), Super alone (the start menu), Super+Space (the
+//! agent) and Super+A (the shell's other mode), the last three told to the
+//! shell; for the volume keys (Mute,
 //! Volume Down and Up), which are the sound's whatever has the focus, as on
 //! other systems: the shell hears them (a press, and the repeats of Volume
 //! Down or Up held), and no window does; and for the media keys, which are
@@ -87,6 +88,10 @@ impl<M> Wm<M> {
         }
         if pressed && super_ && code == keys::SPACE {
             self.send_to_shell(WindowEvent::AgentKey {});
+            return;
+        }
+        if pressed && super_ && code == keys::A {
+            self.send_to_shell(WindowEvent::ModeKey {});
             return;
         }
         if pressed && super_ && matches!(code, keys::LEFT | keys::RIGHT | keys::UP | keys::DOWN | keys::D) {

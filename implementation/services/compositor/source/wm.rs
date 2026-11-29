@@ -154,6 +154,9 @@ fn onto(screen: Rect, r: Rect) -> Rect {
 pub struct Wm<M> {
     pub(crate) limits: Limits,
     pub(crate) work_area: Rect,
+    /// The shell's workspace whose stage was set last, and that stage (see
+    /// [`crate::workspace`]).
+    pub(crate) stage: Option<(u32, Rect)>,
     pub(crate) windows: BTreeMap<u32, Window<M>>,
     /// Paint order, bottom to top: by layer (see [`Wm::layer`]), and within
     /// a layer most recently raised last.
@@ -261,6 +264,7 @@ impl<M> Wm<M> {
         Wm {
             limits: Limits::new(screen),
             work_area: screen,
+            stage: None,
             windows: BTreeMap::new(),
             order: Vec::new(),
             focused: None,
@@ -509,10 +513,12 @@ impl<M> Wm<M> {
         let caller = self.clients.get(&client).ok_or(DisplayError::Denied)?;
         let (role, koid) = (caller.role, caller.identity.koid);
         let kind = spec.kind;
-        // The desktop, panels and notifications are the shell's; lock
-        // screens the lock service's, the screensaver's windows its
-        // service's.
-        if matches!(kind, WindowKind::Desktop | WindowKind::Panel | WindowKind::Notification) && role != Role::Shell {
+        // The desktop, the workspace, panels and notifications are the
+        // shell's; lock screens the lock service's, the screensaver's
+        // windows its service's.
+        let shells =
+            matches!(kind, WindowKind::Desktop | WindowKind::Workspace | WindowKind::Panel | WindowKind::Notification);
+        if shells && role != Role::Shell {
             return Err(DisplayError::Denied);
         }
         if kind == WindowKind::Lock && role != Role::Lock {
@@ -584,6 +590,10 @@ impl<M> Wm<M> {
         } else {
             self.restack();
         }
+        if kind == WindowKind::Workspace {
+            // The keyboard is the workspace's unless a window has it.
+            self.workspace_came();
+        }
         if kind == WindowKind::Panel {
             self.update_work_area();
         }
@@ -623,7 +633,9 @@ impl<M> Wm<M> {
     fn place(&self, kind: WindowKind, w: i32, h: i32, at: Option<(i32, i32)>) -> (Rect, bool) {
         let tb = if kind == WindowKind::Normal { TITLE_HEIGHT } else { 0 };
         match (kind, at) {
-            (WindowKind::Desktop | WindowKind::Lock | WindowKind::Saver, _) => (self.screen(), false),
+            (WindowKind::Desktop | WindowKind::Workspace | WindowKind::Lock | WindowKind::Saver, _) => {
+                (self.screen(), false)
+            }
             (WindowKind::Popup, Some((x, y))) => (onto(self.screen(), Rect::new(x, y, w, h)), false),
             (_, Some((x, y))) => (Rect::new(x, y + tb, w, h), false),
             (_, None) => (auto_rect(self.work_area, w, h, tb), true),
@@ -1132,7 +1144,10 @@ impl<M> Wm<M> {
                 None => self.focus_top(),
             }
         }
-        if kind == WindowKind::Panel {
+        if self.stage.is_some_and(|(w, _)| w == id) {
+            self.stage = None;
+        }
+        if matches!(kind, WindowKind::Panel | WindowKind::Workspace) {
             self.update_work_area();
         }
         self.notify_shell();
@@ -1187,15 +1202,17 @@ impl<M> Wm<M> {
     fn layer(w: &Window<M>, root: Option<u32>) -> u8 {
         match w.kind {
             WindowKind::Desktop => 0,
+            // Over the desktop, under every application's window.
+            WindowKind::Workspace => 1,
             WindowKind::Normal | WindowKind::Borderless if root == Some(w.id) && w.state == WindowState::Fullscreen => {
-                3
+                4
             }
-            WindowKind::Normal | WindowKind::Borderless => 1,
-            WindowKind::Panel => 2,
-            WindowKind::Popup => 4,
-            WindowKind::Notification => 5,
-            WindowKind::Lock => 6,
-            WindowKind::Saver => 7,
+            WindowKind::Normal | WindowKind::Borderless => 2,
+            WindowKind::Panel => 3,
+            WindowKind::Popup => 5,
+            WindowKind::Notification => 6,
+            WindowKind::Lock => 7,
+            WindowKind::Saver => 8,
         }
     }
 
@@ -1277,8 +1294,9 @@ impl<M> Wm<M> {
         self.notify_shell();
     }
 
-    /// Focuses the topmost normal window that can be seen (while the
-    /// screen is locked, the topmost lock screen).
+    /// Focuses the topmost normal window that can be seen, or the shell's
+    /// workspace if there is none and it is there (while the screen is
+    /// locked, the topmost lock screen).
     pub(crate) fn focus_top(&mut self) {
         if self.locked {
             let top = self.top_lock();
@@ -1290,7 +1308,7 @@ impl<M> Wm<M> {
             .rev()
             .copied()
             .find(|id| self.windows.get(id).is_some_and(|w| w.kind == WindowKind::Normal && w.interactive()));
-        self.focus(top);
+        self.focus(top.or_else(|| self.workspace()));
     }
 
     /// The pointer pressed outside the popups: they close, the focus going
@@ -1440,11 +1458,19 @@ impl<M> Wm<M> {
         self.configure(id);
     }
 
-    /// Recomputes the work area (the screen minus the panels) and fits the
+    /// Recomputes the work area (the screen minus the panels, or the stage
+    /// of the shell's workspace while it is on the screen) and fits the
     /// windows to it if it changed.
     pub(crate) fn update_work_area(&mut self) {
         let s = self.screen();
         let old = self.work_area;
+        if let Some(stage) = self.shown_stage() {
+            self.work_area = stage;
+            if stage != old {
+                self.fit_to_work_area();
+            }
+            return;
+        }
         let mut area = s;
         for w in self.windows.values() {
             if w.kind == WindowKind::Panel && w.state != WindowState::Minimized && !w.dismissed {
@@ -1596,23 +1622,26 @@ impl<M> Wm<M> {
         }
     }
 
-    /// Tells the shell the windows changed.
+    /// Tells the shell the windows changed: its panels, and its workspace.
     pub(crate) fn notify_shell(&mut self) {
-        let panels: Vec<u32> = self
+        let hearing: Vec<u32> = self
             .windows
             .values()
-            .filter(|w| w.kind == WindowKind::Panel && self.is_shell(w.client))
+            .filter(|w| matches!(w.kind, WindowKind::Panel | WindowKind::Workspace) && self.is_shell(w.client))
             .map(|w| w.id)
             .collect();
-        for id in panels {
+        for id in hearing {
             self.send(id, WindowEvent::WindowsChanged {});
         }
     }
 
-    /// Sends `ev` to the shell (its first panel, the taskbar).
+    /// Sends `ev` to the shell: to its workspace while it has one, which
+    /// takes the screen then, and otherwise to its first panel, the
+    /// taskbar.
     pub(crate) fn send_to_shell(&mut self, ev: WindowEvent) {
-        let taskbar = self.windows.values().find(|w| w.kind == WindowKind::Panel && self.is_shell(w.client));
-        if let Some(id) = taskbar.map(|w| w.id) {
+        let of_kind =
+            |kind: WindowKind| self.windows.values().find(|w| w.kind == kind && self.is_shell(w.client)).map(|w| w.id);
+        if let Some(id) = of_kind(WindowKind::Workspace).or_else(|| of_kind(WindowKind::Panel)) {
             self.send(id, ev);
         }
     }

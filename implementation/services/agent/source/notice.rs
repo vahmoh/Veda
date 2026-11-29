@@ -3,7 +3,7 @@
 
 //! What the computer tells the agent in a conversation: an approval's
 //! outcome, a timer that is due, a call that ran although the user had
-//! moved on.
+//! moved on, that the user stopped it.
 //!
 //! A notice goes to the language model as a turn of the user's
 //! (`InjectUserMessage`) that starts with [`MARKER`], which the agent's
@@ -42,6 +42,9 @@ pub enum Notice<'a> {
     /// started, and ended with this outcome (`{"ok": …, "result"/"error":
     /// …}`).
     RanAnyway { function: &'a str, outcome: &'a Value },
+    /// The user stopped the agent (`crate::quiet`): `dropped` of the calls
+    /// it had asked for had not started, and were not run.
+    Stopped { dropped: usize },
 }
 
 impl Notice<'_> {
@@ -68,6 +71,11 @@ impl Notice<'_> {
             Notice::RanAnyway { function, outcome } => (
                 "A function you called had already started when the user spoke again, and it ran to the end.",
                 json!({ "function": function, "outcome": outcome }),
+            ),
+            Notice::Stopped { dropped } => (
+                "The user pressed Stop. They heard only what you had said until then, and nothing you had asked for \
+                 that had not started was done. They want quiet: say nothing at all now, and wait for them.",
+                json!({ "calls_not_started": dropped }),
             ),
         };
         let mut data = data;
@@ -159,6 +167,12 @@ mod tests {
         assert!(Notice::Failed { action: "Move", error: "gone" }.text().contains("but it failed"));
         assert!(Notice::Declined { action: "Move" }.text().contains("declined"));
         assert!(Notice::Expired { action: "Move" }.text().contains("expired"));
+        let stopped = Notice::Stopped { dropped: 2 }.text();
+        assert!(stopped.starts_with("[System] The user pressed Stop."), "{stopped}");
+        assert!(
+            stopped.contains("say nothing at all now") && stopped.ends_with("{\"calls_not_started\":2}"),
+            "{stopped}"
+        );
     }
 
     #[test]

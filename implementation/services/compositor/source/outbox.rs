@@ -150,6 +150,7 @@ impl Outbox {
             | WindowEvent::WindowsChanged {}
             | WindowEvent::StartMenuKey {}
             | WindowEvent::AgentKey {}
+            | WindowEvent::ModeKey {}
             | WindowEvent::Appearing {} => {
                 if !self.queue.contains(&ev) {
                     self.queue.push_back(ev);

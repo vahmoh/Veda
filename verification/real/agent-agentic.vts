@@ -1,0 +1,104 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# Agentic Mode with the real Deepgram Voice Agent API, on the real
+# Internet: the API key is typed into Settings → Agent, then the mode is
+# switched to (Super+A) and a conversation held in it, in writing and
+# aloud: a typed question, which wakes the agent and is answered; a typed
+# request the agent does in an application, which shows as a step and on
+# the stage; a spoken turn (the user's voice is synthesised by Deepgram on
+# the host and fed to the test microphone); Escape while the agent speaks,
+# which stops Deepgram too, and leaves the language model knowing it; an
+# answer in writing alone; and the desktop asked for in words. Uses (and is
+# billed to) the key in
+# $DEEPGRAM_API_KEY, so it is not part of `cargo automation test`:
+#
+#   cargo automation script verification/real/agent-agentic.vts
+fail-on "PANIC"
+boot-cmdline "run=settings:agent"
+mic-silence 1
+wait-serial "desktop ready" 120
+wait-serial "started settings" 60
+wait 4
+key meta_l-up
+wait 4
+# The key goes in the key field; Settings checks it with Deepgram.
+click 0.38 0.29
+type-env DEEPGRAM_API_KEY
+key ret
+wait-serial "Deepgram key stored" 20
+wait 10
+reject-serial "cannot reach Deepgram"
+# Agentic Mode: Settings waits on the shelf, and the workspace is quiet.
+key meta_l-a
+wait-serial "the shell shows the agentic mode" 20
+wait 3
+shot target/veda/real-agentic-1-quiet.png
+# A typed question wakes the agent, which is told it once and answers.
+type "Hi! In one sentence, what can you do for me here?"
+key ret
+wait-serial "user (typed): Hi! In one sentence, what can you do for me here?" 20
+wait-serial "state: Listening" 60
+wait-serial "agent: agent: " 60
+wait 10
+shot target/veda/real-agentic-2-answer.png
+# A typed request it does in an application: a step, and the stage.
+checkpoint
+type "Please work out 6 times 7 in the calculator."
+key ret
+wait-serial "call use_app" 60
+wait-serial "agent: agent: " 60
+wait 8
+shot target/veda/real-agentic-3-working.png
+# A spoken turn in the same conversation.
+checkpoint
+say "And what is that number divided by two?"
+wait-serial "agent: user: " 60
+wait-serial "agent: agent: " 60
+wait 6
+shot target/veda/real-agentic-4-spoken.png
+# Escape stops it while it answers at length: its voice here, and the
+# answer at Deepgram, of which nothing more comes. The agent waits, and
+# what the language model says to being stopped, if anything, is held back.
+checkpoint
+type "Tell me a story about a lighthouse, in about ten sentences."
+key ret
+wait-serial "state: Speaking" 60
+wait 3
+key esc
+wait-serial "the user stops the agent: voice stopped" 10
+wait-serial "stopped by the user" 10
+wait-serial "user: [System] The user pressed Stop." 10
+wait-serial "state: Listening" 10
+checkpoint
+wait 12
+reject-serial "agent: agent: "
+reject-serial "state: Speaking"
+shot target/veda/real-agentic-5-stopped.png
+# It knows that it was stopped, and how far it had come.
+type "How many sentences of the story did you get to say before I stopped you?"
+key ret
+wait-serial "state: Thinking" 10
+wait-serial "agent: agent: " 60
+wait 8
+# In writing alone: Deepgram speaks as fast as it can, unheard.
+checkpoint
+click 0.239 0.936
+wait-serial "voice off: answers in writing" 10
+wait-serial "SpeakUpdated" 20
+type "In two sentences, why is the sea salty?"
+key ret
+wait-serial "agent: agent: " 60
+wait 10
+shot target/veda/real-agentic-6-written.png
+click 0.239 0.936
+wait-serial "voice on" 10
+# The desktop, asked for in words.
+checkpoint
+type "Give me the desktop back, please."
+key ret
+wait-serial "the shell shows the desktop mode" 60
+wait 4
+shot target/veda/real-agentic-7-desktop.png
+reject-serial "connection to Deepgram lost"
+reject-serial "malformed message"

@@ -187,6 +187,10 @@ impl display::Server for Session<'_> {
         self.comp.wm.create_mirror(self.client, window, source)
     }
 
+    fn set_stage(&mut self, id: u32, stage: dp::Rect) -> Result<(), DisplayError> {
+        self.comp.wm.set_stage(self.client, id, stage)
+    }
+
     fn create_subsurface(&mut self, window: u32, events: Channel) -> Result<u32, DisplayError> {
         let id = self.comp.wm.create_subsurface(self.client, window)?;
         self.comp.subsurface_events.insert(id, events);

@@ -9,7 +9,10 @@
 //! Deepgram: it answers the `Settings` message with `Welcome` and
 //! `SettingsApplied`, and then does what the script says — send a function
 //! call and collect its result, play voice, report that the user started
-//! speaking — while recording everything the agent sends.
+//! speaking — while recording everything the agent sends. A turn the
+//! agent gives it as the user's (`InjectUserMessage`) it reports as
+//! Deepgram does, like one it heard: the user started speaking, then the
+//! turn's words. What answers the turn is the script's to say.
 //!
 //! It also stands in for Deepgram's streaming speech recognition, which
 //! the agent uses to hear its name while asleep: the script decides what
@@ -341,6 +344,13 @@ fn receive(socket: &Socket) -> Result<Option<Message>> {
     }
 }
 
+/// The turn a message from the agent gives as the user's
+/// (`InjectUserMessage`), if it is one.
+fn given_turn(message: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(message).ok()?;
+    (v["type"] == "InjectUserMessage").then(|| v["content"].as_str().map(str::to_string))?
+}
+
 /// One connection from the agent: the upgrade (with Deepgram's token
 /// authentication), then the conversation or speech recognition its path
 /// asks for.
@@ -379,6 +389,11 @@ fn serve(stream: TcpStream, shared: &Shared) -> Result {
                 if settings {
                     send(&socket, Message::text(r#"{"type":"SettingsApplied"}"#))?;
                     conversation.configured.store(true, Ordering::SeqCst);
+                }
+                if let Some(turn) = given_turn(&text) {
+                    send(&socket, Message::text(r#"{"type":"UserStartedSpeaking"}"#))?;
+                    let said = json!({ "type": "ConversationText", "role": "user", "content": turn });
+                    send(&socket, Message::text(said.to_string()))?;
                 }
             }
             Message::Binary(audio) => {
@@ -501,6 +516,11 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!((sim.mic_peak_since(0) - 0.0).abs() < 0.01);
+        // A turn given as the user's comes back like one that was heard.
+        agent.send(Message::text(r#"{"type":"InjectUserMessage","content":"[System] A timer is due now."}"#)).unwrap();
+        assert!(text(&mut agent).contains("UserStartedSpeaking"));
+        let said: Value = serde_json::from_str(&text(&mut agent)).unwrap();
+        assert_eq!((&said["role"], &said["content"]), (&json!("user"), &json!("[System] A timer is due now.")));
         agent.close(None).unwrap();
         while agent.read().is_ok() {}
     }

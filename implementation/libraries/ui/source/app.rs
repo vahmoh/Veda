@@ -296,6 +296,7 @@ impl Host {
                 | WindowEvent::WindowsChanged {}
                 | WindowEvent::StartMenuKey {}
                 | WindowEvent::AgentKey {}
+                | WindowEvent::ModeKey {}
                 | WindowEvent::VolumeKey { .. }
                 | WindowEvent::MediaKey { .. }
                 | WindowEvent::Appearing {} => unhandled.push(ev.clone()),

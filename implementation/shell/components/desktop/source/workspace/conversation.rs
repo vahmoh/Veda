@@ -1,0 +1,334 @@
+// SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The conversation on the workspace: the agent's presence at its head,
+//! and under it the thread (`shell::agentic::thread`).
+//!
+//! * **The presence** is the agent's ring, which a click wakes or puts to
+//!   sleep as in its window on the desktop; with it a greeting while
+//!   nothing has been said, the agent's name after that, and a quieter
+//!   line saying what it is doing.
+//! * **The thread** is typography, not bubbles: what the user said in a
+//!   dimmer voice, what the agent answered in a brighter and larger one,
+//!   and between them what the agent did, a line a step, each with how it
+//!   stands (a spinner while it runs; done, failed, waiting for the user,
+//!   declined, dropped) and the application it works in. It starts under
+//!   the presence and follows its end as it grows; the wheel reads back.
+//! * **Consent** is asked at the thread's end ([`crate::approval`]), where
+//!   the step that waits for it is.
+//!
+//! What a block of the thread takes is measured once for a thread and a
+//! width, so that drawing costs what is seen of it.
+
+use gfx::{Align, Color, Rect};
+use proto::agent::{AgentState, Speaker, Step, StepState};
+use shell::agentic::greeting;
+use shell::agentic::layout::Layout;
+use shell::agentic::thread::Block;
+use ui::{Cursor, Font, Icon, Ui};
+
+use super::white;
+use crate::approval::{self, Choice, Look};
+use crate::{Action, Model, agent, apps};
+
+/// Sizes of the thread's parts, in units (pixels on a screen 800 high).
+const LABEL_SIZE: f32 = 11.5;
+const LABEL_H: f32 = 20.0;
+const USER_SIZE: f32 = 15.0;
+const AGENT_SIZE: f32 = 16.5;
+const STEP_SIZE: f32 = 13.5;
+const STEP_H: f32 = 28.0;
+/// The space under what was said, and under a list of steps.
+const SAID_GAP: f32 = 18.0;
+const STEPS_GAP: f32 = 14.0;
+/// The approval card, and the space the scroll bar keeps at the right.
+const CARD_H: f32 = 150.0;
+const BAR: i32 = 14;
+
+/// What the thread was measured for.
+#[derive(Clone, Copy, PartialEq)]
+struct Measured {
+    revision: u64,
+    width: i32,
+    unit: f32,
+}
+
+/// The conversation's view.
+#[derive(Default)]
+pub struct Conversation {
+    /// "Always allow" as ticked on the approval shown.
+    choice: Choice,
+    /// How high each block of the thread is, and what that was measured
+    /// for.
+    heights: Vec<i32>,
+    measured: Option<Measured>,
+    /// What the view last followed to its end: the thread, and the
+    /// approval asked.
+    followed: (u64, Option<u64>),
+}
+
+/// The line under the agent's name: what it is doing.
+fn caption(m: &Model) -> String {
+    let Some(s) = &m.agent.status else { return "The agent is not running".into() };
+    match s.state {
+        AgentState::Off | AgentState::Error => s.detail.clone(),
+        AgentState::Asleep => greeting::invitation(&s.name, !s.muted),
+        AgentState::Waking => "One moment\u{2026}".into(),
+        AgentState::Listening if s.muted => "Microphone off \u{00b7} type to talk".into(),
+        AgentState::Listening => "Listening".into(),
+        AgentState::Thinking if m.agent.thread.working() => "Working\u{2026}".into(),
+        AgentState::Thinking => "Thinking\u{2026}".into(),
+        AgentState::Speaking if s.voice => "Speaking".into(),
+        AgentState::Speaking => "Answering".into(),
+    }
+}
+
+/// The colour and the glyph of a step's state (none while it runs: a
+/// spinner shows then).
+fn state_mark(ui: &Ui, state: StepState) -> (Option<Icon>, Color) {
+    let th = ui.theme();
+    match state {
+        StepState::Running => (None, th.accent),
+        StepState::Done => (Some(Icon::Check), th.success),
+        StepState::Failed => (Some(Icon::Close), th.danger),
+        StepState::Waiting => (Some(Icon::Lock), th.warning),
+        StepState::Declined | StepState::Cancelled => (Some(Icon::Minus), th.text_faint),
+    }
+}
+
+/// What a settled step says of how it ended, beside its title.
+fn state_note(step: &Step) -> &str {
+    match step.state {
+        StepState::Waiting => "needs your OK",
+        StepState::Declined => "not allowed",
+        StepState::Cancelled => "stopped",
+        StepState::Failed | StepState::Running | StepState::Done => "",
+    }
+}
+
+impl Conversation {
+    /// Measures the thread's blocks for a view `width` wide, unless they
+    /// are measured for it already.
+    fn measure(&mut self, ui: &Ui, m: &Model, width: i32, unit: f32) {
+        let now = Measured { revision: m.agent.thread.revision(), width, unit };
+        if self.measured == Some(now) {
+            return;
+        }
+        let px = |units: f32| (units * unit).round() as i32;
+        let regular = ui.ctx.font(Font::Regular);
+        let lines = |text: &str, size: f32| {
+            let n = ui.ctx.text.wrap(regular, size * unit, text, width as f32).len().max(1) as f32;
+            (n * ui.ctx.text.metrics(regular, size * unit).line_height).ceil() as i32
+        };
+        self.heights = m
+            .agent
+            .thread
+            .blocks()
+            .iter()
+            .map(|block| match block {
+                Block::Said { speaker: Speaker::User, text, .. } => px(LABEL_H) + lines(text, USER_SIZE) + px(SAID_GAP),
+                Block::Said { speaker: Speaker::Agent, text, .. } => {
+                    px(LABEL_H) + lines(text, AGENT_SIZE) + px(SAID_GAP)
+                }
+                Block::Steps(steps) => steps.len() as i32 * px(STEP_H) + px(STEPS_GAP),
+            })
+            .collect();
+        self.measured = Some(now);
+    }
+
+    /// Draws the presence and the thread. `settled` is how much the
+    /// conversation is the middle of the screen's alone (the greeting has
+    /// gone, the stage has not come).
+    pub fn draw(&mut self, ui: &mut Ui, m: &mut Model, l: &Layout, settled: f32) {
+        self.presence(ui, m, l);
+        // The thread has room once the workspace is past its quiet
+        // composition.
+        if l.thread.h > l.px(60.0) {
+            self.thread(ui, m, l, settled.max(l.stage_shown));
+        }
+    }
+
+    /// The ring, the line with it and the line under that.
+    fn presence(&mut self, ui: &mut Ui, m: &mut Model, l: &Layout) {
+        let now = ui.now();
+        let (cx, cy) = l.ring;
+        let reach = l.ring_radius as i32 + l.px(10.0);
+        let ring = Rect::new(cx - reach, cy - reach, 2 * reach, 2 * reach);
+        let resp = ui.interact(ui.id("ring"), ring);
+        if resp.hovered {
+            ui.set_cursor(Cursor::Hand);
+            let tip = if m.agent.active() { "Put it to sleep" } else { "Talk (Super+Space)" };
+            ui.tooltip(ui.id("ring"), ring, tip);
+        }
+        agent::draw_presence(&mut ui.canvas, cx as f32, cy as f32, l.ring_radius, &m.agent, now);
+        if resp.clicked {
+            m.push(if m.agent.active() { Action::AgentSleep } else { Action::AgentWake });
+        }
+
+        // A greeting while nothing has been said; the agent's name after.
+        let quiet = l.chips_shown;
+        let align = if l.centred > 0.5 { Align::Center } else { Align::Left };
+        // The lines fade out and in as they change sides.
+        let turn = (2.0 * l.centred - 1.0).abs();
+        if quiet > 0.02 {
+            let hour = runtime::time::DateTime::now().hour as u32;
+            let text = greeting::greeting(hour, m.account.as_ref().map(|a| a.full_name.as_str()));
+            ui.label(l.heading, &text, Font::Regular, l.heading_size, white(quiet * turn), align);
+        }
+        if quiet < 0.98 {
+            let name = m.agent.name().to_string();
+            ui.label(l.heading, &name, Font::Bold, l.heading_size, white((1.0 - quiet) * turn), align);
+        }
+        let caption = caption(m);
+        let font = ui.ctx.font(Font::Regular);
+        let line = ui.ctx.text.ellipsize(font, l.caption_size, &caption, l.caption.w as f32);
+        ui.label(l.caption, &line, Font::Regular, l.caption_size, white(0.58 * turn), align);
+    }
+
+    /// The thread, in `l.thread`, `shown` of it (0 to 1).
+    fn thread(&mut self, ui: &mut Ui, m: &mut Model, l: &Layout, shown: f32) {
+        let view = l.thread;
+        let width = view.w - BAR;
+        self.measure(ui, m, width, l.unit);
+        let approval = m.agent.approvals.first().cloned();
+        let thinking = m.agent.state() == Some(AgentState::Thinking) && !m.agent.thread.working();
+        let card = if approval.is_some() { l.px(CARD_H) + l.px(10.0) } else { 0 };
+        let dots = if thinking { l.px(STEP_H) } else { 0 };
+        let content: i32 = self.heights.iter().sum::<i32>() + card + dots;
+        // New at its end: the view follows.
+        let following = (m.agent.thread.revision(), approval.as_ref().map(|a| a.id));
+        if following != self.followed {
+            self.followed = following;
+            ui.scroll_by("thread", i32::MAX / 2);
+        }
+        if m.agent.thread.is_empty() && approval.is_none() {
+            let hint = "Ask for anything. It happens here, where you can watch.";
+            let at = Rect::new(view.x, view.y + l.px(8.0), width, l.px(60.0));
+            ui.paragraph(at, hint, 14.0 * l.unit, white(0.42 * shown));
+            return;
+        }
+        let blocks = m.agent.thread.blocks();
+        let agent_name = m.agent.name().to_string();
+        let heights = &self.heights;
+        let mut asked = None;
+        ui.scroll_area(view, "thread", content, |ui, offset| {
+            let mut y = view.y - offset;
+            for (block, &h) in blocks.iter().zip(heights) {
+                // Only what is seen is drawn.
+                if y + h >= view.y && y <= view.bottom() {
+                    draw_block(ui, m, l, block, Rect::new(view.x, y, width, h), &agent_name, shown);
+                }
+                y += h;
+            }
+            if thinking {
+                draw_dots(ui, l, Rect::new(view.x, y, width, dots), shown);
+                y += dots;
+            }
+            if approval.is_some() {
+                asked = Some(Rect::new(view.x, y, width, l.px(CARD_H)));
+            }
+        });
+        // The card is drawn outside the scrolling view's closure, which
+        // holds the thread: its buttons act on the model.
+        if let (Some(req), Some(at)) = (approval, asked)
+            && at.y >= view.y - 4
+            && at.bottom() <= view.bottom() + 4
+        {
+            approval::card(ui, m, &req, at, &mut self.choice, Look::Window);
+        }
+    }
+}
+
+/// Draws one block of the thread in `r`.
+fn draw_block(ui: &mut Ui, m: &Model, l: &Layout, block: &Block, r: Rect, agent_name: &str, shown: f32) {
+    let px = |units: f32| l.px(units);
+    match block {
+        Block::Said { speaker, text, .. } => {
+            let (label, size, ink) = match speaker {
+                Speaker::User => ("You", USER_SIZE, 0.66),
+                Speaker::Agent => (agent_name, AGENT_SIZE, 0.96),
+            };
+            let head = Rect::new(r.x, r.y, r.w, px(LABEL_H));
+            ui.label(head, label, Font::Bold, LABEL_SIZE * l.unit, white(0.38 * shown), Align::Left);
+            let body = Rect::new(r.x, r.y + px(LABEL_H), r.w, r.h - px(LABEL_H));
+            ui.paragraph(body, text, size * l.unit, white(ink * shown));
+        }
+        Block::Steps(steps) => {
+            // A hairline joins the steps: one piece of work.
+            let rail = r.x + px(8.0);
+            if steps.len() > 1 {
+                let (top, bottom) =
+                    (r.y + px(STEP_H) / 2, r.y + (steps.len() as i32 - 1) * px(STEP_H) + px(STEP_H) / 2);
+                ui.canvas.fill_rect(Rect::new(rail, top, 1, bottom - top), white(0.12 * shown));
+            }
+            for (i, step) in steps.iter().enumerate() {
+                draw_step(ui, m, l, step, Rect::new(r.x, r.y + i as i32 * px(STEP_H), r.w, px(STEP_H)), shown);
+            }
+        }
+    }
+}
+
+/// Draws one step in the row `r`: how it stands, the application it works
+/// in, what it does and what it acts on.
+fn draw_step(ui: &mut Ui, m: &Model, l: &Layout, step: &Step, r: Rect, shown: f32) {
+    let px = |units: f32| l.px(units);
+    let (glyph, color) = state_mark(ui, step.state);
+    let mark = Rect::new(r.x, r.y + (r.h - px(17.0)) / 2, px(17.0), px(17.0));
+    // The mark hides the rail behind it.
+    match glyph {
+        Some(icon) => {
+            ui.canvas.fill_circle(mark.center().0 as f32, mark.center().1 as f32, px(8.5) as f32, Color::hex(0x16161C));
+            icon.draw(&mut ui.canvas, mark, 12.0 * l.unit, color.fade(shown));
+        }
+        None => {
+            ui.canvas.fill_circle(mark.center().0 as f32, mark.center().1 as f32, px(8.5) as f32, Color::hex(0x16161C));
+            ui.spinner(mark.center().0, mark.center().1, 6.0 * l.unit);
+        }
+    }
+    let mut x = r.x + px(28.0);
+    // The application it works in, as its tile and its name.
+    let app = m.app(&step.app);
+    if let Some(app) = app {
+        let tile = Rect::new(x, r.y + (r.h - px(18.0)) / 2, px(18.0), px(18.0));
+        apps::draw_tile(&mut ui.canvas, tile, &app.id, apps::icon_for(app));
+        x += px(26.0);
+    }
+    let over = step.state.settled() && step.state != StepState::Done;
+    let ink = if over && step.state != StepState::Failed { 0.5 } else { 0.86 };
+    let size = STEP_SIZE * l.unit;
+    let title = match app {
+        Some(app) => format!("{} \u{00b7} {}", app.name, step.title),
+        None => step.title.clone(),
+    };
+    let room = (r.right() - x) as f32;
+    let regular = ui.ctx.font(Font::Regular);
+    let title = ui.ctx.text.ellipsize(regular, size, &title, room);
+    let used = ui.measure(&title, Font::Regular, size) as i32;
+    ui.label(Rect::new(x, r.y, used + 2, r.h), &title, Font::Regular, size, white(ink * shown), Align::Left);
+    // Beside it, more faintly: how it ended, or what it acts on.
+    let note = match (state_note(step), step.detail.as_str()) {
+        ("", detail) => detail.to_string(),
+        (note, "") => note.to_string(),
+        (note, detail) => format!("{note} \u{00b7} {detail}"),
+    };
+    let rest = r.right() - x - used - px(10.0);
+    if !note.is_empty() && rest > px(40.0) {
+        let note = ui.ctx.text.ellipsize(regular, size, &note, rest as f32);
+        let color =
+            if step.state == StepState::Failed { ui.theme().danger.fade(0.9 * shown) } else { white(0.36 * shown) };
+        ui.label(Rect::new(x + used + px(10.0), r.y, rest, r.h), &note, Font::Regular, size, color, Align::Left);
+    }
+}
+
+/// Three dots that swell in turn: the agent is thinking, with nothing to
+/// show for it yet.
+fn draw_dots(ui: &mut Ui, l: &Layout, r: Rect, shown: f32) {
+    let t = (ui.now() % 1_200_000_000) as f32 / 1_200_000_000.0;
+    for i in 0..3 {
+        let phase = (t - i as f32 * 0.18).rem_euclid(1.0);
+        let swell = if phase < 0.5 { 1.0 - (phase * 4.0 - 1.0).abs().min(1.0) } else { 0.0 };
+        let cx = r.x as f32 + l.unit * (9.0 + 13.0 * i as f32);
+        let cy = r.y as f32 + r.h as f32 / 2.0;
+        ui.canvas.fill_circle(cx, cy, l.unit * (2.6 + 1.2 * swell), white((0.3 + 0.5 * swell) * shown));
+    }
+}

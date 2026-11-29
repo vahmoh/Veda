@@ -24,7 +24,9 @@
 //! Deepgram key, memory and permissions: the first account's, the one Veda
 //! had before it had accounts. In another account's session it neither
 //! listens nor talks, as while the screen is locked, so that nothing of the
-//! first account's (what it remembers, its files) reaches another. It asks
+//! first account's (what it remembers, its files, the conversation its
+//! interface shows: `crate::thread`) reaches another, and nothing of
+//! another's is written to it. It asks
 //! `init` whose session it is as the screen unlocks ([`serves_session`]):
 //! a session begins and ends only while the screen is locked.
 
@@ -176,6 +178,10 @@ impl Agent {
             return;
         }
         println!("the screen is unlocked");
+        // The account the agent serves is at the screen again: its
+        // interface is told the conversation as it stands, which was kept
+        // from whoever was there meanwhile.
+        self.replay();
         self.update_listening();
         // What would have woken it meanwhile.
         let asked = core::mem::take(&mut self.wake_on_unlock);

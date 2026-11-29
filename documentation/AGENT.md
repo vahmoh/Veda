@@ -7,7 +7,9 @@ Veda's voice agent is a system service, not an application: it sleeps until
 called, talks through [Deepgram](https://deepgram.com), and works in
 applications through the same code as the keyboard and mouse, asking before
 anything that is hard to undo. This document covers how it works, consent,
-memory, settings, agent-compatible applications and testing.
+memory, settings, agent-compatible applications and testing. On the
+desktop it assists from its window; in [Agentic Mode](AGENTIC.md) it has
+the screen, and the user may write to it as well as talk.
 
 **Contents:** [How a conversation works](#how-a-conversation-works) · [The voice pipeline](#the-voice-pipeline) · [What it can do](#what-it-can-do) · [Applications in the background](#applications-in-the-background) · [Consent and safety](#consent-and-safety) · [Memory](#memory) · [Settings](#settings) · [Making an application agent-compatible](#making-an-application-agent-compatible) · [Testing](#testing) · [Limitations](#limitations)
 
@@ -32,13 +34,43 @@ I/O is its library (`source/lib.rs`), tested on the host.
   conversation starts afresh). `mip_opt_out`, here and on the name
   listener's recognition alike, keeps the audio out of Deepgram's model
   improvement. Deepgram must confirm within ten seconds,
-  or the conversation ends.
+  or the conversation ends. The language model answers at its own
+  temperature, but for OpenAI's GPT-4 family, which calls functions more
+  steadily a little below it (the newer models refuse any but their own);
+  one that Deepgram lists but that refuses the conversation ends it, with
+  a message that says to choose another. The function that ends the
+  conversation is offered first: listed last, the default model asked the
+  memory function for it instead.
 * **Doing.** The language model calls functions, which a worker thread
   runs, answering with JSON. One that needs consent answers "waiting for
   approval", and its outcome comes later as a notice
   (`agent::notice`). A call you cancel by speaking again is dropped,
   unless it had started: it then runs to the end, and if it may have
   changed something, the agent is told what it did.
+* **Turns it is given.** What you type, what you said with its name, and
+  the computer's notices go to Deepgram as the user's turn
+  (`InjectUserMessage`). Deepgram takes such a turn as one it heard: it
+  drops the answer it was giving and the calls it waited for, and reports
+  that "the user started speaking", then the turn's words. The agent
+  remembers what it gave (`agent::given`), so that such a report is not
+  taken for your voice: it shows nobody to be there, and a notice is
+  neither a line of the conversation nor kept for the next one.
+* **Thinking.** Once a turn has ended, or the language model has the
+  results of all it asked for, its answer is due: the agent shows that it
+  thinks until the answer starts, or for fifteen seconds if none comes.
+* **On the screen.** The agent tells the shell the conversation as it
+  goes: what was said (Deepgram's `ConversationText`), and each function
+  called, in plain words, from when it starts to how it ends
+  (`agent::activity`, `agent::feed`). [Agentic Mode](AGENTIC.md) shows them
+  as a thread, in which the user may also write: a typed line is their
+  turn as what they say is, and wakes the agent if it sleeps; and may stop
+  the agent, which Deepgram is told with a notice whose answer is held
+  back (`agent::quiet`, [Talking, typing and stopping](AGENTIC.md#talking-typing-and-stopping)).
+  There the conversation is one thread: the instructions of a new
+  conversation hold more of the last turns, to carry on from, where on the
+  desktop they hold how the last one ended for reference only. The
+  instructions say which mode the shell shows, and are given anew when it
+  changes.
 * **Errors** (the network, Deepgram, the key) are shown for ten seconds;
   then the agent sleeps and listens for its name again.
 
@@ -98,7 +130,7 @@ The agent's own functions (`agent::tools`):
 | `volume`, `wifi`, `bluetooth`, `wallpaper` | Sound, Wi-Fi networks, Bluetooth devices (pair, connect, switch), the wallpaper |
 | `notify`, `timer` | A notification; timers and reminders (they wake the agent) |
 | `memory` | Remember, search and forget what it knows about you |
-| `system`, `tasks` | System details, lock the screen, restart and shut down; running programs |
+| `system`, `tasks` | System details, lock the screen, restart and shut down, switch between Desktop Mode and [Agentic Mode](AGENTIC.md); running programs |
 | `end_conversation` | Go back to sleep once its goodbye has played (unless you talk over it or ask for more) |
 
 Applications' own actions run through `use_app`: "open the shopping list
@@ -176,9 +208,10 @@ needs it is held, and runs only after you click Allow.
   only that account's Settings reads or changes its settings, memory and
   permissions ([Accounts](ACCOUNTS.md)).
 * **Requests** appear in the agent's window
-  (`implementation/shell/components/desktop/source/agent.rs`), or as
-  notifications while it is closed, show what will happen and on what, and
-  expire after three minutes. *Always allow* is offered for sensitive
+  (`implementation/shell/components/desktop/source/agent.rs`), in the
+  conversation in [Agentic Mode](AGENTIC.md), or as notifications while
+  neither shows, say what will happen and on what, and expire after three
+  minutes. *Always allow* is offered for sensitive
   actions only, and Settings can take it back. Stored permissions are
   checked when read back: only a sensitive action of the agent's own
   functions, or of an application's description, stays allowed.
@@ -207,7 +240,9 @@ needs it is held, and runs only after you click Allow.
   agent's private store's.
 * **Reminders.** Until you speak, a conversation that a due reminder (or
   another notice) started cannot set timers, so a reminder cannot keep
-  waking the agent.
+  waking the agent. Deepgram reports the notice itself as a turn of the
+  user's; that is not you speaking (`agent::given`), only what it heard
+  is.
 * **Not while the screen is locked.** The agent watches the lock
   (`display::watch_lock`, `implementation/services/agent/source/lock.rs`):
   as the screen locks, a conversation ends and the agent stops listening
@@ -223,7 +258,8 @@ needs it is held, and runs only after you click Allow.
   (`display::user_active`, which only the agent may call;
   `agent::presence`): in a conversation you asked for (a click,
   Super+Space, its name), whenever Deepgram hears you start to speak and
-  gives your words, and while its voice answers. Nothing it hears while it
+  gives your words (not the turns the agent gave it, which it reports
+  alike), and while its voice answers. Nothing it hears while it
   only listens for its name counts, its name included, nor anything in a
   conversation that a reminder (or another notice) started, whoever speaks
   in it: the microphone hears whatever is said near the computer (a
@@ -365,7 +401,7 @@ Any program may register, so the agent bounds what one says about itself
 | Tests | What they check | Run by |
 |-------|-----------------|--------|
 | Host unit tests | The agent's library, and the `audio` library's echo canceller and voice detector | `cargo automation test` |
-| `verification/agent/` | The agent in Veda, with a stand-in for Deepgram: offline, free, deterministic | `cargo automation test --ui` |
+| `verification/agent/` | The agent in Veda, with a stand-in for Deepgram: offline, free, deterministic ([Agentic Mode](AGENTIC.md#testing)'s among them, `agentic.vts`) | `cargo automation test --ui` |
 | `verification/real/agent-*.vts` | The agent with the real Deepgram, which bills them | By hand |
 
 Scripts shorten how long applications in the background are kept with
@@ -374,8 +410,9 @@ Scripts shorten how long applications in the background are kept with
 
 The stand-in, `automation/source/agentsim.rs`, speaks the Voice Agent and
 streaming recognition protocols: it answers `Settings`, records what the
-agent sends, and sends function calls, voice and interruptions. Scripts
-drive it with `agent-*` commands, and the agent's microphone (`testmic`)
+agent sends, and sends function calls, what was said in words, voice and
+interruptions. A turn the agent gives it as the user's it reports as
+Deepgram does (the user started speaking, then the turn's words). Scripts drive it with `agent-*` commands, and the agent's microphone (`testmic`)
 with `mic-*` commands and `say` (Deepgram's text to speech, on the host),
 all listed in `automation/source/script.rs`. Scripts with `mic-echo` (the
 machine's output fed back into the microphone) run alone, after the others.

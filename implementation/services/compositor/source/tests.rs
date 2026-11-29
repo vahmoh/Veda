@@ -2477,3 +2477,182 @@ fn a_headless_window_draws_as_its_mirror_is_seen() {
     wm.frames_done(30, 16);
     assert!(!sent_to(&mut wm, id).iter().any(|e| matches!(e, WindowEvent::FrameDone { .. })));
 }
+
+// ---- the workspace (the shell's Agentic Mode) -----------------------------------------
+
+/// The part of the screen the tests' workspace gives windows.
+const STAGE: Rect = Rect::new(440, 16, 824, 712);
+
+/// The shell's desktop and its workspace over it, with [`STAGE`] for its
+/// stage: the workspace's id.
+fn workspace(wm: &mut Wm<()>) -> u32 {
+    wm.create_window(SHELL, spec(WindowKind::Desktop, 1280, 800), 0).unwrap();
+    let id = wm.create_window(SHELL, spec(WindowKind::Workspace, 1280, 800), 0).unwrap();
+    let stage = dp::Rect::new(STAGE.x, STAGE.y, STAGE.w as u32, STAGE.h as u32);
+    wm.set_stage(SHELL, id, stage).unwrap();
+    sent(wm);
+    id
+}
+
+#[test]
+fn the_workspace_is_the_shells_alone_and_fills_the_screen() {
+    let mut wm = wm();
+    for client in [APP, IMPOSTOR, AGENT] {
+        assert_eq!(wm.create_window(client, spec(WindowKind::Workspace, 100, 100), 0), Err(DisplayError::Denied));
+    }
+    // Wherever and however large the shell asks for it.
+    let id = wm.create_window(SHELL, spec_at(WindowKind::Workspace, Rect::new(40, 40, 300, 200)), 0).unwrap();
+    assert_eq!(wm.window(id).map(|w| (w.client_rect, w.opaque())), Some((SCREEN, true)));
+}
+
+#[test]
+fn the_workspace_lies_over_the_desktop_and_under_every_window() {
+    let mut wm = wm();
+    let desktop = wm.create_window(SHELL, spec(WindowKind::Desktop, 1280, 800), 0).unwrap();
+    let app = wm.create_window(APP, spec(WindowKind::Normal, 600, 400), 0).unwrap();
+    let panel = wm.create_window(SHELL, spec_at(WindowKind::Panel, Rect::new(0, 752, 1280, 48)), 0).unwrap();
+    // Made last, it still goes under what applications show.
+    let ws = wm.create_window(SHELL, spec(WindowKind::Workspace, 1280, 800), 0).unwrap();
+    assert_eq!(wm.paint_order(), [desktop, ws, app, panel]);
+    // A window raised stays over it, and it hides the desktop.
+    wm.activate(SHELL, app, 1).unwrap();
+    assert_eq!(wm.paint_order(), [desktop, ws, app, panel]);
+    draw(&mut wm, SHELL, ws, 1280, 800);
+    assert_eq!(wm.covering(SCREEN), wm.paint_order().iter().position(|&id| id == ws));
+}
+
+#[test]
+fn the_workspace_takes_the_keyboard_when_no_window_has_it() {
+    let mut wm = wm();
+    let ws = workspace(&mut wm);
+    // Nothing else could: it has it as it comes.
+    assert_eq!(wm.focused(), Some(ws));
+    wm.key(keys::H, true, 1);
+    assert!(sent_to(&mut wm, ws).iter().any(|e| matches!(e, WindowEvent::Key { code: keys::H, pressed: true, .. })));
+    // A window that opens takes it, and gives it back as it goes.
+    let app = wm.create_window(APP, spec(WindowKind::Normal, 600, 400), 2).unwrap();
+    assert_eq!(wm.focused(), Some(app));
+    wm.minimize(SHELL, app, 3).unwrap();
+    assert_eq!(wm.focused(), Some(ws));
+    wm.activate(SHELL, app, 4).unwrap();
+    assert_eq!(wm.focused(), Some(app));
+    // Pressed beside the window, the workspace has it again; the window
+    // stays where it is, over it.
+    wm.pointer_moved(100, 400);
+    wm.pointer_button(0, true, 5);
+    wm.pointer_button(0, false, 6);
+    assert_eq!(wm.focused(), Some(ws));
+    assert_eq!(wm.paint_order().last(), Some(&app));
+    wm.destroy_window(app);
+    assert_eq!(wm.focused(), Some(ws));
+}
+
+#[test]
+fn a_workspace_made_while_a_window_has_the_keyboard_leaves_it_there() {
+    let mut wm = wm();
+    let app = desktop(&mut wm);
+    let ws = wm.create_window(SHELL, spec(WindowKind::Workspace, 1280, 800), 0).unwrap();
+    assert_eq!(wm.focused(), Some(app));
+    // Not behind the lock either, whatever is pressed.
+    wm.create_window(LOCK, spec(WindowKind::Lock, 1280, 800), 0).unwrap();
+    wm.lock_now();
+    wm.destroy_window(app);
+    assert_ne!(wm.focused(), Some(ws));
+}
+
+#[test]
+fn pressing_the_workspace_closes_the_shells_popup() {
+    let mut wm = wm();
+    let ws = workspace(&mut wm);
+    let menu = wm.create_window(SHELL, spec_at(WindowKind::Popup, Rect::new(900, 40, 300, 300)), 0).unwrap();
+    assert_eq!(wm.focused(), Some(menu));
+    wm.pointer_moved(200, 600);
+    wm.pointer_button(0, true, 1);
+    assert!(wm.window(menu).unwrap().dismissed);
+    assert_eq!(wm.focused(), Some(ws));
+}
+
+#[test]
+fn windows_go_on_the_workspaces_stage() {
+    let mut wm = wm();
+    let ws = workspace(&mut wm);
+    assert_eq!(wm.work_area(), STAGE);
+    // A window opens in the middle of the stage, and fills it maximised.
+    let app = wm.create_window(APP, spec(WindowKind::Normal, 600, 400), 0).unwrap();
+    let frame = wm.window(app).unwrap().frame();
+    assert_eq!(frame.center(), STAGE.center());
+    wm.arrange(SHELL, app, dp::arrangement::MAXIMIZE, 1).unwrap();
+    assert_eq!(wm.window(app).unwrap().frame(), STAGE);
+    wm.arrange(SHELL, app, dp::arrangement::SNAP_LEFT, 2).unwrap();
+    assert!(STAGE.contains_rect(&wm.window(app).unwrap().frame()));
+    assert_eq!(wm.window(app).unwrap().frame().x, STAGE.x);
+    // Without the workspace, windows have the screen again.
+    wm.arrange(SHELL, app, dp::arrangement::MAXIMIZE, 3).unwrap();
+    wm.destroy(SHELL, ws, 4).unwrap();
+    assert_eq!(wm.work_area(), SCREEN);
+    assert_eq!(wm.window(app).unwrap().frame(), SCREEN);
+}
+
+#[test]
+fn a_stage_is_set_by_the_shell_for_its_workspace_alone() {
+    let mut wm = wm();
+    let app = desktop(&mut wm);
+    let ws = wm.create_window(SHELL, spec(WindowKind::Workspace, 1280, 800), 0).unwrap();
+    let desktop_area = wm.work_area();
+    let stage = dp::Rect::new(STAGE.x, STAGE.y, STAGE.w as u32, STAGE.h as u32);
+    assert_eq!(wm.set_stage(APP, ws, stage), Err(DisplayError::Denied));
+    assert_eq!(wm.set_stage(AGENT, ws, stage), Err(DisplayError::Denied));
+    assert_eq!(wm.set_stage(SHELL, app, stage), Err(DisplayError::NoSuchWindow));
+    let panel = wm.windows().find(|w| w.kind == WindowKind::Panel).map(|w| w.id).unwrap();
+    assert_eq!(wm.set_stage(SHELL, panel, stage), Err(DisplayError::Invalid));
+    // Too small for a window, or not on the screen.
+    for bad in [
+        dp::Rect::new(0, 0, 100, 600),
+        dp::Rect::new(0, 0, 600, 100),
+        dp::Rect::new(900, 16, 824, 712),
+        dp::Rect::new(-10, 16, 824, 712),
+        dp::Rect::new(0, 0, u32::MAX, 712),
+    ] {
+        assert_eq!(wm.set_stage(SHELL, ws, bad), Err(DisplayError::Invalid), "{bad:?}");
+    }
+    assert_eq!(wm.work_area(), desktop_area);
+    // Set, it is the work area, over the taskbar's; a window placed by the
+    // window system moves into it.
+    assert_eq!(wm.set_stage(SHELL, ws, stage), Ok(()));
+    assert_eq!(wm.work_area(), STAGE);
+    assert_eq!(wm.window(app).unwrap().frame().center(), STAGE.center());
+    // The lock leaves it as it is.
+    wm.create_window(LOCK, spec(WindowKind::Lock, 1280, 800), 0).unwrap();
+    wm.lock_now();
+    assert_eq!(wm.work_area(), STAGE);
+}
+
+#[test]
+fn the_shell_hears_its_keys_on_its_workspace() {
+    let mut wm = wm();
+    let app = desktop(&mut wm);
+    let taskbar = wm.windows().find(|w| w.kind == WindowKind::Panel).map(|w| w.id).unwrap();
+    // Super+A on the desktop: the taskbar hears it, and no window does.
+    wm.key(keys::LEFTMETA, true, 1);
+    wm.key(keys::A, true, 1);
+    wm.key(keys::A, false, 1);
+    wm.key(keys::LEFTMETA, false, 2);
+    let events = sent(&mut wm);
+    assert!(events.contains(&(taskbar, WindowEvent::ModeKey {})));
+    let typed = |e: &WindowEvent| matches!(e, WindowEvent::Key { code: keys::A, pressed: true, .. });
+    assert!(!events.iter().any(|(to, e)| *to == app && typed(e)));
+    // With a workspace, it does: the taskbar is gone then.
+    let ws = wm.create_window(SHELL, spec(WindowKind::Workspace, 1280, 800), 3).unwrap();
+    sent(&mut wm);
+    wm.key(keys::LEFTMETA, true, 4);
+    wm.key(keys::A, true, 4);
+    wm.key(keys::A, false, 4);
+    wm.key(keys::SPACE, true, 5);
+    wm.key(keys::SPACE, false, 5);
+    wm.key(keys::LEFTMETA, false, 6);
+    let heard = sent_to(&mut wm, ws);
+    assert!(heard.contains(&WindowEvent::ModeKey {}) && heard.contains(&WindowEvent::AgentKey {}));
+    // And of the windows, as the taskbar does.
+    wm.create_window(OTHER, spec(WindowKind::Normal, 300, 200), 7).unwrap();
+    assert!(sent_to(&mut wm, ws).contains(&WindowEvent::WindowsChanged {}));
+}

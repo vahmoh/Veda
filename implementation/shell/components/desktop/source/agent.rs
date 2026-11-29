@@ -20,12 +20,19 @@
 //!   the background, the ring makes room for them below it, live previews
 //!   the user can bring to the front: [`crate::background`].
 //! * [`draw_orb`]: the agent's tray item, a small ring that does the same.
+//!
+//! In Agentic Mode the agent has the screen instead of a window
+//! ([`crate::workspace`]): the same link, the same ring ([`draw_presence`]),
+//! and the conversation the link tells of ([`AgentModel::thread`]), which
+//! the user also writes in ([`AgentLink::say`]).
 
 use gfx::{Align, Canvas, Color, Rect};
 use proto::agent::{AGENT_EVENT, AgentEvent, AgentState, AgentStatus, ApprovalRequest, Live, agent};
 use proto::display::WindowInfo;
+use proto::shell::Mode;
 use runtime::object::Channel;
 use runtime::vm::Mapping;
+use shell::agentic::thread::Thread;
 use shell_common::presence::{self, RING_WIDTH};
 use ui::window::Display;
 use ui::{Font, Icon, Ui, status};
@@ -120,6 +127,31 @@ impl AgentLink {
     pub fn set_muted(&self, muted: bool) {
         let _ = self.client.set_muted(muted);
     }
+
+    /// The user's turn, typed. Why the agent did not take it, if it did
+    /// not.
+    pub fn say(&self, text: &str) -> Result<(), String> {
+        match self.client.say(text.into()) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(e)) => Err(e.to_string()),
+            Err(_) => Err("the agent is not answering".into()),
+        }
+    }
+
+    /// Stops the agent in what it says and does.
+    pub fn interrupt(&self) {
+        let _ = self.client.interrupt();
+    }
+
+    /// Whether the agent answers aloud.
+    pub fn set_voice(&self, on: bool) {
+        let _ = self.client.set_voice(on);
+    }
+
+    /// The mode the shell shows, which the agent's instructions follow.
+    pub fn set_mode(&self, mode: Mode) {
+        let _ = self.client.set_mode(mode);
+    }
 }
 
 /// The agent's state as the shell knows it.
@@ -127,6 +159,9 @@ impl AgentLink {
 pub struct AgentModel {
     pub status: Option<AgentStatus>,
     pub approvals: Vec<ApprovalRequest>,
+    /// The conversation as the agent tells it: what was said, and what it
+    /// did. Agentic Mode's workspace shows it.
+    pub thread: Thread,
     /// Voice levels (agent, microphone), smoothed for drawing.
     pub levels: (f32, f32),
     pub window_open: bool,
