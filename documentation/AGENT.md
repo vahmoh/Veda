@@ -110,6 +110,27 @@ The gate opens only when both the cleaned microphone and the microphone as
 recorded are louder than their echo: a canceller that loses track for a
 moment raises the first, but only someone talking raises the second.
 
+How loud the echo gets, the gate learns while the agent talks, and only
+from echo. If you are still talking as the agent starts to answer (the
+recogniser can take a pause in a sentence for its end), what the microphone
+holds is you, as it was before the voice: nothing is learnt until you have
+been quiet for a moment, or for three seconds at most. Otherwise your voice
+would be taken for a loud echo, and you could not talk over the agent for
+the rest of the conversation.
+
+The first time the agent talks after it has started, the gate does not know
+yet how loud its echo is on this machine, and assumes a loud one: talking
+over those first seconds takes a voice far louder than the agent's. What
+the microphone holds then is learnt as echo only once it has shown to be
+one. An echo follows the agent's voice, a fixed moment later, and is there
+whenever the voice is loud; you pause between words whatever plays. So if
+the sound follows the voice, it is learnt; if it is far louder than an echo
+can be in this room, or stops while the agent goes on, it was you: nothing
+is learnt from it, and from then on (a second or two into the answer, more
+if you hardly pause) you are heard. A short word on its own, in those first
+seconds, cannot be told from the burst of echo some laptops let through as
+a sentence starts, and is taken for one.
+
 ### Ducking and playback
 
 During a conversation, the audio service ducks every other sound by 20 dB
