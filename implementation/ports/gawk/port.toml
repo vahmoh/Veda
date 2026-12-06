@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# GNU awk, for the build machine: glibc's build runs it, and takes no other
+# awk. It is built for the build alone (implementation/ports/linux/build.sh),
+# so that a machine needs none, and no image has it.
+name = "gawk"
+version = "5.4.2"
+url = "https://ftp.gnu.org/gnu/gawk/gawk-5.4.2.tar.xz"
+sha256 = "b95e4909533b5f988c6b5e5539b3b3ddf76e7d7df02ca2e5b5b7d6f62db78e6a"
+license = "GPL-3.0-or-later"

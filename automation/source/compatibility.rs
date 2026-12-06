@@ -12,6 +12,8 @@
 //! | `checks-glibc-static` | this machine's GCC and glibc, where they are the architecture's | statically |
 //! | `checks-glibc` | the same | dynamically, its root `glibc`: this machine's dynamic linker and C library |
 //! | `checks-rust` | Rust, for Linux on musl as Rust ships it | statically |
+//! | `gpujob` | the same | statically |
+//! | `gpudynamic` | the GPU VM's toolchain (GCC, glibc), where it is built | dynamically, against the C library and GCC's libraries the GPU VM has |
 //!
 //! A dynamically linked one runs with the Linux root beside it
 //! (`VEDA_LINUX_ROOT`), which holds its dynamic linker and C library where
@@ -46,6 +48,12 @@ fn musl_gcc() -> PathBuf {
     crate::linux::root().join("toolchain").join("bin").join(format!("{}-gcc", architecture::current().guest_c_target))
 }
 
+/// The same, where it is built: for what else is made for Linux on musl
+/// (the libraries of the stand-in for NVIDIA's installer).
+pub fn musl_compiler() -> Option<PathBuf> {
+    Some(musl_gcc()).filter(|gcc| gcc.exists())
+}
+
 /// Files for the image: each one's path and bytes.
 type Files = Vec<(String, Vec<u8>)>;
 
@@ -75,8 +83,53 @@ pub fn image_files() -> Result<Files> {
             ),
         ),
     }
-    files.extend(rust(&out, &source.join("checks.rs"))?);
+    files.extend(rust(&out, &source.join("checks.rs"), "checks-rust")?);
+    // What a program started with `gpu run` finds in the GPU VM, which the
+    // script copies into a home (documentation/NVIDIA.md).
+    files.push(("gpujob".to_string(), gpujob()?));
+    match gpudynamic()? {
+        Some(program) => files.push(("gpudynamic".to_string(), program)),
+        None if architecture::current().gpu_c_target.is_some() => util::status(
+            "Note",
+            "no dynamically linked program for the GPU VM in the tests: its toolchain is not built (`cargo \
+             automation linux` builds it)",
+        ),
+        None => {}
+    }
     Ok(files.into_iter().map(|(name, data)| (format!("tests/linux/{name}"), data)).collect())
+}
+
+/// The program that checks what a program finds in the GPU VM
+/// (`verification/linux/gpujob.rs`), built as `checks-rust` is.
+pub fn gpujob() -> Result<Vec<u8>> {
+    let out = out();
+    util::create_dir_all(&out)?;
+    let source = util::workspace_root().join("verification").join("linux").join("gpujob.rs");
+    let mut files = rust(&out, &source, "gpujob")?;
+    files.pop().map(|(_, data)| data).ok_or_else(|| "gpujob was not built".to_string())
+}
+
+/// The program that checks what a dynamically linked program finds in the
+/// GPU VM (`verification/linux/gpudynamic.cc`): built by the GPU VM's own
+/// toolchain, against the C library and GCC's libraries its image has.
+/// None where the architecture has no GPU VM, or that toolchain is not
+/// built.
+fn gpudynamic() -> Result<Option<Vec<u8>>> {
+    let Some(target) = architecture::current().gpu_c_target else { return Ok(None) };
+    let gxx = crate::linux::root().join("gpu-toolchain").join("bin").join(format!("{target}-g++"));
+    if !gxx.exists() {
+        return Ok(None);
+    }
+    let out = out();
+    util::create_dir_all(&out)?;
+    let source = util::workspace_root().join("verification").join("linux").join("gpudynamic.cc");
+    let mut cc = Command::new(&gxx);
+    cc.args(["-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-g0", "-s", "-pthread", "-fopenmp"]);
+    cc.arg(util::c_path_remap());
+    // The release its C library must say it is: the port's.
+    cc.arg(format!("-DEXPECT_GLIBC=\"{}\"", crate::ports::Port::named("glibc")?.version));
+    cc.arg(&source);
+    compile(cc, &out.join("gpudynamic"), &[&source, &gxx]).map(Some)
 }
 
 /// Compiles `cc` into `exe` from `inputs`, unless it is made already.
@@ -181,12 +234,13 @@ fn glibc(out: &Path, source: &Path) -> Result<Option<Files>> {
     Ok(Some(files))
 }
 
-/// The program on Rust's standard library, for Linux on musl as Rust ships
-/// it (linked statically, with the C library Rust ships): by this
+/// A program on Rust's standard library (`source`, as `name`), for Linux on
+/// musl as Rust ships it (linked statically, with the C library Rust
+/// ships): by this
 /// machine's C compiler, or for another machine's processor by LLVM's
 /// linker, which Rust ships too.
-fn rust(out: &Path, source: &Path) -> Result<Files> {
-    let exe = out.join("checks-rust");
+fn rust(out: &Path, source: &Path, name: &str) -> Result<Files> {
+    let exe = out.join(name);
     let mut rustc = Command::new("rustc");
     let target = format!("{}-unknown-linux-musl", machine());
     rustc.args(["--edition", "2024", "-O", "--target", &target, "-C", "strip=symbols"]);
@@ -196,5 +250,5 @@ fn rust(out: &Path, source: &Path) -> Result<Files> {
     // No path of this machine's in what panics say.
     rustc.arg(format!("--remap-path-prefix={}=/veda", util::workspace_root().display()));
     rustc.arg(source);
-    Ok(vec![("checks-rust".to_string(), compile(rustc, &exe, &[source])?)])
+    Ok(vec![(name.to_string(), compile(rustc, &exe, &[source])?)])
 }

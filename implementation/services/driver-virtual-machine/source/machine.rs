@@ -4,22 +4,26 @@
 //! The virtual machine: its memory, its processors, its devices and its
 //! hypercalls.
 //!
-//! Guest-physical memory is one VMO, mapped at 0 in the guest and here,
-//! which Linux is loaded into as the architecture boots it
-//! (`architecture::boot`, which also says what of it stays reserved).
+//! Guest-physical memory is one VMO, mapped here and in the guest: at 0,
+//! and what does not fit below the machine's devices above 4 GiB
+//! (`driver_virtual_machine::ram`). Linux is loaded into it as the
+//! architecture boots it (`architecture::boot`, which also says what of it
+//! stays reserved).
 //!
-//! The rest of the guest-physical address space:
+//! The guest-physical address space:
 //!
 //! | Where | What |
 //! |-------|------|
+//! | from 0, up to where the BARs' window starts | RAM |
 //! | below 4 GiB, where the architecture's machine has room (`architecture::PCI_LOW`) | BARs of the guest's PCI functions |
+//! | from 4 GiB, where the architecture's machine has room (`architecture::HIGH_RAM`) | the RAM that does not fit below |
 //! | 64 GiB to 128 GiB | the bridge's window: VMOs guest programs map |
 //! | 128 GiB to 256 GiB | BARs that do not fit below 4 GiB |
 //!
 //! Memory the firmware keeps for a function (a GPU's stolen memory) is
-//! where the PC has it, in what is free of that: from the end of RAM to
-//! the BARs' window below 4 GiB, from 4 GiB to 64 GiB, from 256 GiB; the
-//! memory map says it is reserved.
+//! where the PC has it, in what is free of that: from the end of the RAM
+//! below 4 GiB to the BARs' window there, from the end of the RAM above
+//! 4 GiB to 64 GiB, from 256 GiB; the memory map says it is reserved.
 
 use alloc::format;
 use alloc::string::String;
@@ -34,7 +38,10 @@ use runtime::println;
 use runtime::sync::Mutex;
 use runtime::vm::Mapping;
 
-use crate::architecture::{self, PCI_LOW, platform::Platform};
+use driver_virtual_machine::ram::Ram;
+use driver_virtual_machine::role::Role;
+
+use crate::architecture::{self, HIGH_RAM, PCI_LOW, platform::Platform};
 use crate::bridge::{self, Bridge};
 use crate::lines::Lines;
 use crate::memory::GuestMemory;
@@ -51,15 +58,20 @@ const PROCESSOR_PRIORITY: usize = abi::priority::HIGH;
 
 /// How the machine is made.
 pub struct Config {
+    /// Which of Veda's virtual machines this is.
+    pub role: Role,
     pub memory_mib: u32,
     pub cpus: u32,
     /// Added to the kernel's command line (each option after a space).
     pub cmdline: String,
+    /// The firmware's picture, where the device manager says the screen
+    /// is on a card the guest gets (the address is the computer's).
+    pub picture: Option<Picture>,
 }
 
 impl Default for Config {
     fn default() -> Config {
-        Config { memory_mib: 256, cpus: 2, cmdline: String::new() }
+        Config { role: Role::Drivers, memory_mib: 256, cpus: 2, cmdline: String::new(), picture: None }
     }
 }
 
@@ -74,6 +86,7 @@ const CMDLINE: &str = "earlycon=veda console=hvc0 panic=-1 rdinit=/init log_buf_
 /// (`architecture::PCI_LOW`): above the bridge's window.
 pub const PCI_HIGH: core::ops::Range<u64> = (128 << 30)..(256 << 30);
 
+use proto::startup::driver_virtual_machine::Picture;
 /// How the process ends, for the device manager, which started it.
 pub use proto::startup::driver_virtual_machine::exit_code;
 
@@ -124,22 +137,29 @@ impl Machine {
     ) -> Result<Arc<Machine>, String> {
         let Pc { devices, platform, mut lines, variables } = pc;
         let size = config.memory_mib as u64 * MIB;
-        if size > PCI_LOW.start {
-            return Err(format!("the guest can have at most {} MiB", PCI_LOW.start / MIB));
-        }
+        let ram = Ram::new(size, PCI_LOW.start, HIGH_RAM).ok_or_else(|| {
+            let most = (PCI_LOW.start + (HIGH_RAM.end - HIGH_RAM.start)) / MIB;
+            format!("the guest cannot have {} MiB: 1 MiB at least, {most} MiB at most", config.memory_mib)
+        })?;
         let image = architecture::boot::parse(kernel)?;
         let vmo = Vmo::create_committed(size as usize).map_err(|e| format!("no memory for the guest: {e}"))?;
         let memory = Mapping::new(vmo, size as usize, map_flags::READ | map_flags::WRITE)
             .map_err(|e| format!("cannot map the guest's memory: {e}"))?;
-        let memory = GuestMemory::new(memory);
+        let memory = GuestMemory::new(memory, ram.clone());
         let guest = Guest::create(hypervisor, config.cpus).map_err(|e| format!("no virtual machine: {e}"))?;
-        guest
-            .map(memory.vmo(), 0, size as usize, 0, map_flags::READ | map_flags::WRITE | map_flags::EXECUTE)
-            .map_err(|e| format!("cannot give the guest its memory: {e}"))?;
+        for part in ram.parts() {
+            let access = map_flags::READ | map_flags::WRITE | map_flags::EXECUTE;
+            guest
+                .map(memory.vmo(), part.offset as usize, part.len as usize, part.address, access)
+                .map_err(|e| format!("cannot give the guest its memory: {e}"))?;
+        }
         let devices = if devices.is_empty() {
             Devices::none()
         } else {
-            let free = alloc::vec![size..PCI_LOW.start, (4 << 30)..bridge::WINDOW_BASE, PCI_HIGH.end..u64::MAX];
+            // What is free for the memory the firmware keeps for functions:
+            // past each part of the RAM, and past the BARs above.
+            let above = ram.high().end.max(HIGH_RAM.start.max(4 << 30));
+            let free = alloc::vec![ram.low_end()..PCI_LOW.start, above..bridge::WINDOW_BASE, PCI_HIGH.end..u64::MAX];
             Devices::attach(&guest, devices, &mut Windows { low: PCI_LOW, high: PCI_HIGH, free }, &mut lines)
         };
         let functions = devices.functions();
@@ -160,12 +180,25 @@ impl Machine {
         }
 
         let mut cmdline = String::from(CMDLINE);
+        cmdline.push_str(config.role.option());
         cmdline.push_str(&devices.host_options());
         cmdline.push_str(config.cmdline.trim_end());
         let devfns: Vec<u8> = functions.iter().map(|f| f.devfn).collect();
+        // The firmware's picture, where the guest has the memory it is in:
+        // its card's driver is told of it, and leaves it be.
+        let picture = config.picture.and_then(|host| match devices.in_guest(host.at, host.size()) {
+            Some(at) => {
+                println!("the firmware's picture is on a card of the guest's, which has it at {at:#x}");
+                Some(Picture { at, ..host })
+            }
+            None => {
+                println!("the firmware's picture at {:#x} is in no memory the guest has: it is told of none", host.at);
+                None
+            }
+        });
         let load = architecture::boot::Load {
             memory: &memory,
-            size,
+            ram: &ram,
             reserved: devices.reserved(),
             kernel: &image,
             initramfs,
@@ -173,6 +206,7 @@ impl Machine {
             acpi_tables: &acpi_tables,
             opregion: devices.opregion(),
             functions: &devfns,
+            picture,
         };
         let state = architecture::boot::load(&load, config.cpus)?;
         let vcpu = guest.create_vcpu(0, &state).map_err(|e| format!("no virtual processor: {e}"))?;
@@ -183,7 +217,7 @@ impl Machine {
         let machine = Arc::new(Machine {
             guest,
             memory,
-            bridge: Bridge::new().map_err(|e| format!("no bridge: {e}"))?,
+            bridge: Bridge::new(config.role).map_err(|e| format!("no bridge: {e}"))?,
             devices,
             platform,
             lines,

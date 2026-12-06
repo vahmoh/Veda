@@ -1,0 +1,38 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+[package]
+name = "gpu"
+description = "The gpu command: the graphics cards NVIDIA's driver drives, fetching that driver, and running Linux programs that compute on the cards (CUDA's), through the compute service"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# What the command decides without the service, tested on the host: what
+# its arguments ask for, and what a program is started with.
+[lib]
+path = "source/lib.rs"
+
+[[bin]]
+name = "gpu"
+path = "source/main.rs"
+test = false
+bench = false
+
+[dependencies]
+abi = { workspace = true }
+ipc = { workspace = true }
+proto = { workspace = true }
+
+# The command's alone. `runtime` on Veda's targets only: its `runtime`
+# feature (the program's entry point, allocator and panic handler) would
+# clash with std's in the library's tests on the host ("Library crates" in
+# documentation/CODING.md).
+[target.'cfg(any(target_os = "veda", target_env = "musl"))'.dependencies]
+runtime = { workspace = true }
+web = { workspace = true }
+# The signals the command is sent (Control-C), which it hands on.
+libc = { workspace = true }
+
+[lints]
+workspace = true

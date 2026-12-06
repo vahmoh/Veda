@@ -4,6 +4,9 @@
 //! QEMU's PC: the q35 machine (its ICH9 chipset), with EDK II's OVMF for
 //! its firmware.
 
+use std::path::Path;
+
+use crate::architecture::Iommu;
 use crate::qemu::Screen;
 
 /// QEMU's emulator of the PC.
@@ -81,25 +84,49 @@ pub fn display_args(id: &str, screen: Screen) -> Vec<String> {
 
 /// The machine's own arguments: the PC (q35), with its keyboard controller
 /// (PS/2's, the i8042) if `keyboard`, and without it as on many PCs, keys
-/// then only coming through USB; with an IOMMU if `iommu`: Intel's VT-d,
-/// remapping interrupts, which needs the I/O APIC in QEMU, not in KVM, and
-/// comes before the devices it translates; KVM when the host offers it, or
-/// otherwise the TCG emulator (multi-threaded, one host thread per vCPU);
-/// and QEMU's most capable processor.
-pub fn machine_args(keyboard: bool, iommu: bool) -> Vec<String> {
+/// then only coming through USB; with an IOMMU if `iommu` says so: Intel's
+/// VT-d, remapping interrupts, which needs the I/O APIC in QEMU, not in
+/// KVM, and comes before the devices it translates; KVM when the host
+/// offers it, or otherwise the TCG emulator (multi-threaded, one host
+/// thread per vCPU); and QEMU's most capable processor.
+///
+/// With devices of this computer's behind it ([`Iommu::Shadowed`]) the
+/// IOMMU is in caching mode, in which a guest tells it of every mapping it
+/// makes, not only of those it takes away (Veda's driver does:
+/// `implementation/kernel/source/architectures/amd64/iommu`), and
+/// translates addresses as wide as this computer's does: 48 bits (four
+/// levels of tables) where that one does, else 39 (three levels).
+pub fn machine_args(keyboard: bool, iommu: Iommu) -> Vec<String> {
     let mut machine = String::from("q35");
     if !keyboard {
         machine.push_str(",i8042=off");
     }
-    if iommu {
+    if iommu != Iommu::None {
         machine.push_str(",kernel-irqchip=split");
     }
     let mut args = vec!["-machine".to_string(), machine];
-    if iommu {
-        args.extend(["-device", "intel-iommu,intremap=on,eim=on"].map(String::from));
+    match iommu {
+        Iommu::None => {}
+        Iommu::Emulated => args.extend(["-device", "intel-iommu,intremap=on,eim=on"].map(String::from)),
+        Iommu::Shadowed { bits } => {
+            let width = if bits >= 48 { 48 } else { 39 };
+            args.push(String::from("-device"));
+            args.push(format!("intel-iommu,intremap=on,eim=on,caching-mode=on,aw-bits={width}"));
+        }
     }
     args.extend(["-accel", "kvm", "-accel", "tcg,thread=multi", "-cpu", "max"].map(String::from));
     args
+}
+
+/// How wide the addresses are that this computer's IOMMU `unit` (its
+/// directory in sysfs, Intel's VT-d) translates: its capability register's
+/// maximum guest address width (MGAW, bits 21:16, less one). `None`: not a
+/// VT-d unit, or one too narrow for the machine's (below 39 bits).
+pub fn host_iommu_bits(unit: &Path) -> Option<u8> {
+    let cap = std::fs::read_to_string(unit.join("intel-iommu/cap")).ok()?;
+    let cap = u64::from_str_radix(cap.trim().trim_start_matches("0x"), 16).ok()?;
+    let bits = ((cap >> 16) & 0x3F) as u8 + 1;
+    (bits >= 39).then_some(bits)
 }
 
 /// The machine's HD Audio controller: the ICH9's.
@@ -176,11 +203,11 @@ mod tests {
     #[test]
     fn the_machine_has_what_it_is_asked_for() {
         assert_eq!(
-            machine_args(true, false),
+            machine_args(true, Iommu::None),
             ["-machine", "q35", "-accel", "kvm", "-accel", "tcg,thread=multi", "-cpu", "max"]
         );
         assert_eq!(
-            machine_args(false, true),
+            machine_args(false, Iommu::Emulated),
             [
                 "-machine",
                 "q35,i8042=off,kernel-irqchip=split",
@@ -194,6 +221,29 @@ mod tests {
                 "max"
             ]
         );
+    }
+
+    /// With this computer's devices behind it, the IOMMU is told of every
+    /// mapping, and is as wide as this computer's: an Alder Lake laptop's
+    /// translates 39 bits (its capability register, as sysfs has it).
+    #[test]
+    fn an_iommu_with_this_computers_devices_is_as_wide_as_its_own() {
+        let device = |iommu| machine_args(true, iommu)[3].clone();
+        assert_eq!(device(Iommu::Shadowed { bits: 39 }), "intel-iommu,intremap=on,eim=on,caching-mode=on,aw-bits=39");
+        assert_eq!(device(Iommu::Shadowed { bits: 46 }), "intel-iommu,intremap=on,eim=on,caching-mode=on,aw-bits=39");
+        assert_eq!(device(Iommu::Shadowed { bits: 48 }), "intel-iommu,intremap=on,eim=on,caching-mode=on,aw-bits=48");
+        let unit = std::env::temp_dir().join(format!("automation-iommu-{}", std::process::id()));
+        std::fs::create_dir_all(unit.join("intel-iommu")).unwrap();
+        let bits = |cap: &str| {
+            std::fs::write(unit.join("intel-iommu/cap"), cap).unwrap();
+            host_iommu_bits(&unit)
+        };
+        assert_eq!(bits("d2008c40660462\n"), Some(39));
+        assert_eq!(bits("0x8d2008c406f0466\n"), Some(48));
+        assert_eq!(bits("d2008c40250462\n"), None);
+        assert_eq!(bits("no register"), None);
+        let _ = std::fs::remove_dir_all(&unit);
+        assert_eq!(host_iommu_bits(&unit), None);
     }
 
     #[test]

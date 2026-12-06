@@ -47,6 +47,8 @@ pub const ARCHITECTURE: Architecture = Architecture {
     port_tools: &["nasm"],
     check_port_tools,
     intel_gpus: true,
+    nvidia_gpus: true,
+    gpu_c_target: Some("x86_64-gpuvm-linux-gnu"),
     machine: elf::amd64::MACHINE,
     // The boot program UEFI starts from a disk of its own on x64.
     uefi_boot_path: "EFI/BOOT/BOOTX64.EFI",
@@ -59,6 +61,7 @@ pub const ARCHITECTURE: Architecture = Architecture {
         blank_at_reset: qemu::blank_at_reset,
         has_keyboard: true,
         machine_args: qemu::machine_args,
+        host_iommu_bits: Some(qemu::host_iommu_bits),
         display_args: qemu::display_args,
         fixed_screen: None,
         hda_controller: qemu::HDA_CONTROLLER,

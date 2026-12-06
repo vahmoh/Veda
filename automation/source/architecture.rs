@@ -15,6 +15,7 @@
 //! Code in `source/architectures/<architecture>/` may use the rest of
 //! `automation`; the rest of `automation` uses nothing of it but this.
 
+use std::path::Path;
 use std::sync::OnceLock;
 
 use crate::qemu::Screen;
@@ -71,6 +72,13 @@ pub struct Architecture {
     /// Whether its Mesa has iris, the driver of Intel's GPUs
     /// (`implementation/ports/architectures/<architecture>/settings.sh`).
     pub intel_gpus: bool,
+    /// Whether NVIDIA's kernel modules are built for the guest's Linux, for
+    /// the GPU VM (the same settings: `NVIDIA_MODULES`).
+    pub nvidia_gpus: bool,
+    /// What the GPU VM's Linux programs on glibc are built for, by the
+    /// toolchain that makes their C library (the ports' `GPU_GUEST`), where
+    /// the architecture has a GPU VM.
+    pub gpu_c_target: Option<&'static str>,
     /// The machine of Veda's executables (the kernel's and the programs').
     pub machine: elf::Machine,
     /// Where the loader goes on the boot partition.
@@ -102,9 +110,15 @@ pub struct Qemu {
     /// The machine has a keyboard of its own (on a PC, PS/2's), which it
     /// can do without.
     pub has_keyboard: bool,
-    /// The machine's own arguments, with its keyboard if `keyboard` and an
-    /// IOMMU if `iommu`, its processors and how they run.
-    pub machine_args: fn(keyboard: bool, iommu: bool) -> Vec<String>,
+    /// The machine's own arguments, with its keyboard if `keyboard` and
+    /// the IOMMU `iommu` says, its processors and how they run.
+    pub machine_args: fn(keyboard: bool, iommu: Iommu) -> Vec<String>,
+    /// How wide the addresses are that this computer's IOMMU `unit` (its
+    /// directory in sysfs) translates, in bits, for an IOMMU of the
+    /// machine's that devices of this computer's are behind
+    /// ([`Iommu::Shadowed`]); `None` where the machine's IOMMU cannot have
+    /// them behind it.
+    pub host_iommu_bits: Option<fn(unit: &Path) -> Option<u8>>,
     /// The display the firmware shows its framebuffer on, as `id`, with
     /// `screen` for its own size if it takes one.
     pub display_args: fn(id: &str, screen: Screen) -> Vec<String>,
@@ -118,6 +132,21 @@ pub struct Qemu {
     pub debug_exit: Option<&'static str>,
     /// Where each processor is, from QEMU's `info registers -a`.
     pub processors: fn(&str) -> String,
+}
+
+/// How the DMA of the machine's devices is translated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Iommu {
+    /// Not at all: the machine has no IOMMU.
+    None,
+    /// By an IOMMU of QEMU's, for QEMU's own devices.
+    Emulated,
+    /// By one that devices of this computer's are behind too
+    /// (`--pci-host`). QEMU makes in this computer's IOMMU every mapping
+    /// the guest makes in the machine's, so the machine's must have the
+    /// guest tell it of each, and its addresses can be no wider than this
+    /// computer's translates (`bits`).
+    Shadowed { bits: u8 },
 }
 
 /// ACPI tables that tests add to the machine's.

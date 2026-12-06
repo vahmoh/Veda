@@ -137,6 +137,8 @@ pub const PROGRAMS: &[Program] = &[
     Program::std("screensaver"),
     Program::std("package-manager"),
     Program::std("pkg"),
+    Program::std("compute"),
+    Program::std("gpu"),
     Program::web("browser"),
 ];
 

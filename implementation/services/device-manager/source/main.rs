@@ -51,6 +51,7 @@ mod architecture;
 #[path = "architectures/arm64/mod.rs"]
 mod architecture;
 mod gpio;
+mod gpu;
 mod pci;
 mod placement;
 
@@ -69,12 +70,16 @@ use ::acpi::value::Value;
 use abi::{cache_policy, irq_flags, signals};
 use ipc::WaitSet;
 use proto::audio::audiodev;
+use proto::compute::{Card, VmState, gpuvm};
 use proto::displaydev::displaydev;
 use proto::pci::{
     AcpiDevice, AcpiResource, DeviceInfo, HostBridge, InterruptLine, IntxLine, MsiAddress, OpRegion, PciError,
     ReservedMemory, pcidev,
 };
-use proto::startup::{self, device_manager as roles, driver_virtual_machine::exit_code};
+use proto::startup::{
+    self, device_manager as roles,
+    driver_virtual_machine::{Picture, exit_code},
+};
 use runtime::object::{Channel, Interrupt, Process, Resource, Vmo};
 use runtime::println;
 
@@ -159,8 +164,8 @@ struct Bound {
     /// it.
     companion: Option<Path>,
     acpi: Vec<::acpi::device::Described>,
-    /// The driver VM has it.
-    guest: bool,
+    /// The virtual machine that has it, if one does.
+    guest: Option<Kind>,
     /// How many MSIs it can raise (`ConfigSpace::msi_vectors`): its driver
     /// has no more at once.
     msi_vectors: u32,
@@ -260,7 +265,7 @@ fn intel_gpu(info: &DeviceInfo) -> bool {
 impl DeviceSession<'_> {
     /// That the function is an Intel integrated GPU the driver VM has.
     fn guests_intel_gpu(&self) -> Result<(), PciError> {
-        if !self.dev.guest {
+        if self.dev.guest.is_none() {
             Err(PciError::Denied)
         } else if !intel_gpu(&self.dev.info) {
             Err(PciError::Unsupported)
@@ -377,7 +382,7 @@ impl pcidev::Server for DeviceSession<'_> {
     }
 
     fn device_resource(&mut self) -> Result<Resource, PciError> {
-        if !self.dev.guest {
+        if self.dev.guest.is_none() {
             return Err(PciError::Denied);
         }
         let sid = self.dev.address.requester_id() as u64;
@@ -385,7 +390,7 @@ impl pcidev::Server for DeviceSession<'_> {
     }
 
     fn reserved_memory(&mut self) -> Result<Vec<ReservedMemory>, PciError> {
-        if !self.dev.guest {
+        if self.dev.guest.is_none() {
             return Err(PciError::Denied);
         }
         let Some(acpi) = self.mgr.acpi.as_ref() else { return Ok(Vec::new()) };
@@ -560,7 +565,7 @@ impl DeviceSession<'_> {
 /// system, which may itself be waiting for a disk driver).
 fn start_driver(boot: &initrd::Archive<'static>, image: &Vmo, driver: &str, info: &DeviceInfo) -> Option<Channel> {
     let (ours, theirs) = Channel::create().ok()?;
-    start_program(boot, image, driver, &[], alloc::vec![(startup::driver::PCIDEV, theirs.into_handle())])?;
+    start_program(boot, image, driver, driver, &[], alloc::vec![(startup::driver::PCIDEV, theirs.into_handle())])?;
     println!(
         "started {} for {:04x}:{:04x} at {:02x}:{:02x}.{}",
         driver, info.vendor, info.device, info.bus, info.slot, info.function
@@ -568,16 +573,18 @@ fn start_driver(boot: &initrd::Archive<'static>, image: &Vmo, driver: &str, info
     Some(ours)
 }
 
-/// Starts `bin/NAME` from the system image (`boot`, in `image`) with the
-/// registry and `handles` (by role): the process, if it started.
+/// Starts `bin/FILE` from the system image (`boot`, in `image`) as the
+/// process `name`, with the registry and `handles` (by role): the process,
+/// if it started.
 fn start_program(
     boot: &initrd::Archive<'static>,
     image: &Vmo,
+    file: &str,
     name: &str,
     args: &[String],
     handles: Vec<(u32, runtime::object::Handle)>,
 ) -> Option<Process> {
-    let path = alloc::format!("bin/{name}");
+    let path = alloc::format!("bin/{file}");
     let Some(file) = boot.find(&path) else {
         println!("{} is not installed", name);
         return None;
@@ -679,10 +686,7 @@ impl Coming {
                 d.address.function
             )
         };
-        let holds_framebuffer = |d: &GuestDevice| {
-            framebuffer != 0
-                && d.info.bars.iter().any(|b| !b.io && framebuffer >= b.address && framebuffer - b.address < b.size)
-        };
+        let holds_framebuffer = |d: &GuestDevice| holds_framebuffer(&d.info, framebuffer);
         // Audio devices and HD Audio controllers, with a DSP or not.
         let sound = |d: &GuestDevice| d.info.class == 0x04 && matches!(d.info.subclass, 0x01 | 0x03);
         Coming {
@@ -845,9 +849,53 @@ fn vm_memory(guest: &[GuestDevice], acpi: Option<&Acpi>) -> Option<u64> {
     Some(kept.unwrap_or(GPU_VM_MIB).clamp(VM_MIB, GPU_VM_MIB))
 }
 
-/// The driver VM: the devices it gets, and its process, which is started
-/// again when it ends without Linux having powered the machine off.
-struct DriverVm {
+/// Which of Veda's virtual machines one is: the driver VM, with the
+/// drivers Veda takes from Linux, which runs from the system's start; or
+/// the GPU VM, with NVIDIA's driver and the programs that compute on
+/// NVIDIA's cards, which runs while the compute service asks for it
+/// (documentation/NVIDIA.md). Both are the same monitor
+/// (`driver-virtual-machine`), told which it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Drivers,
+    Gpu,
+}
+
+impl Kind {
+    /// What people call it.
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Drivers => "driver VM",
+            Kind::Gpu => "GPU VM",
+        }
+    }
+
+    /// Its monitor's process, which its options are named after too
+    /// (`gpu-virtual-machine.memory=4096`).
+    fn process(self) -> &'static str {
+        match self {
+            Kind::Drivers => "driver-virtual-machine",
+            Kind::Gpu => "gpu-virtual-machine",
+        }
+    }
+
+    /// What its monitor waits on in the main loop.
+    fn key(self) -> u64 {
+        match self {
+            Kind::Drivers => DRIVER_VM,
+            Kind::Gpu => GPU_VM,
+        }
+    }
+}
+
+/// The virtual machines' processes, among what the main loop waits on.
+const DRIVER_VM: u64 = u64::MAX;
+const GPU_VM: u64 = u64::MAX - 3;
+
+/// A virtual machine: the devices it gets, and its process, which is
+/// started again when it ends without Linux having powered the machine off.
+struct Vm {
+    kind: Kind,
     /// Its options: `driver-virtual-machine.NAME=VALUE`
     /// (`driver-virtual-machine.memory=512`) but `devices`, which is the
     /// device manager's.
@@ -859,6 +907,14 @@ struct DriverVm {
     variables: Option<Vmo>,
     hypervisor: Resource,
     process: Option<Process>,
+    /// It was stopped on purpose ([`Self::stop`]): its end is no failure,
+    /// and it is not started again.
+    stopped: bool,
+    /// It was asked for again while it was being stopped: it starts again
+    /// once it is gone and its devices are reset.
+    again_wanted: bool,
+    /// The options [`Self::ask`] added, which the next asking replaces.
+    asked: Vec<String>,
     /// How many times it started, when it last did, the failures in a row
     /// (runs that ended soon), and when to start it next.
     starts: u32,
@@ -867,20 +923,24 @@ struct DriverVm {
     next_start_ns: Option<u64>,
 }
 
-impl DriverVm {
-    /// The driver VM of `devices`, with `options` (and `memory` MiB, where
-    /// its devices need more than its default and the options say nothing).
+impl Vm {
+    /// The `kind` machine of `devices`, with those of `options` that are
+    /// its own (and `memory` MiB, where its devices need more than its
+    /// default and the options say nothing). The driver VM starts at once;
+    /// the GPU VM when it is asked for ([`Self::ask`]).
     fn new(
+        kind: Kind,
         options: &[String],
         memory: Option<u64>,
         devices: Vec<GuestDevice>,
         platform: Platform,
         variables: Option<Vmo>,
         hypervisor: Resource,
-    ) -> DriverVm {
+    ) -> Vm {
+        let prefix = alloc::format!("{}.", kind.process());
         let mut args: Vec<String> = options
             .iter()
-            .filter_map(|a| a.strip_prefix("driver-virtual-machine."))
+            .filter_map(|a| a.strip_prefix(prefix.as_str()))
             .filter(|a| !a.starts_with("devices="))
             .map(Into::into)
             .collect();
@@ -890,17 +950,76 @@ impl DriverVm {
             println!("the driver VM gets {mib} MiB: its integrated GPU's memory is the VM's");
             args.push(alloc::format!("memory={mib}"));
         }
-        DriverVm {
+        if kind == Kind::Gpu {
+            args.push("role=gpu".into());
+        }
+        Vm {
+            kind,
             args,
             devices,
             platform,
             variables,
             hypervisor,
             process: None,
+            stopped: false,
+            again_wanted: false,
+            asked: Vec::new(),
             starts: 0,
             started_ns: 0,
             failures: 0,
-            next_start_ns: Some(0),
+            next_start_ns: (kind == Kind::Drivers).then_some(0),
+        }
+    }
+
+    /// Has it start now, if it neither runs nor is about to, with `memory`
+    /// MiB and `processors` processors where its options name neither: what
+    /// the compute service asks of the GPU VM. One that was stopped and is
+    /// not gone yet starts again once it is.
+    fn ask(&mut self, memory: u64, processors: u32) {
+        let going = self.process.is_some() && self.stopped;
+        if (self.process.is_some() && !going) || self.next_start_ns.is_some() {
+            return;
+        }
+        for (name, value) in [("memory=", memory), ("cpus=", u64::from(processors))] {
+            // What was asked for last time gives way; a boot option stays.
+            self.args.retain(|a| !a.starts_with(name) || !self.asked.contains(a));
+            if value != 0 && !self.args.iter().any(|a| a.starts_with(name)) {
+                let arg = alloc::format!("{name}{value}");
+                self.asked.push(arg.clone());
+                self.args.push(arg);
+            }
+        }
+        self.failures = 0;
+        if going {
+            self.again_wanted = true;
+        } else {
+            self.next_start_ns = Some(0);
+        }
+    }
+
+    /// Stops it and keeps it stopped: its monitor is ended, which ends its
+    /// Linux; its devices are reset when the main loop sees the process
+    /// gone ([`Self::ended`]).
+    fn stop(&mut self) {
+        self.next_start_ns = None;
+        self.stopped = true;
+        self.again_wanted = false;
+        if let Some(process) = &self.process {
+            let _ = process.kill();
+        }
+    }
+
+    /// Where it stands, for the compute service.
+    fn state(&self) -> (VmState, String) {
+        if self.process.is_some() || self.next_start_ns.is_some() {
+            (VmState::Running, String::new())
+        } else if self.failures > DRIVER_VM_MAX_FAILURES {
+            (
+                VmState::Failed,
+                alloc::format!("the {} ended {} times soon after it started", self.kind.name(), self.failures),
+            )
+        } else {
+            (VmState::Off, String::new())
         }
     }
 
@@ -916,8 +1035,9 @@ impl DriverVm {
         next: &mut u64,
     ) {
         self.next_start_ns = None;
+        self.stopped = false;
         let (Ok(h), Ok(i)) = (self.hypervisor.duplicate(), image.0.duplicate(None)) else {
-            println!("cannot start driver-virtual-machine: no handles for it");
+            println!("cannot start {}: no handles for it", self.kind.process());
             self.failures += 1;
             self.again();
             return;
@@ -940,7 +1060,7 @@ impl DriverVm {
                 channel: ours,
                 companion: d.companion.clone(),
                 acpi: d.acpi.clone(),
-                guest: true,
+                guest: Some(self.kind),
                 msi_vectors: d.msi_vectors,
             };
             bound.insert(*next, device);
@@ -950,7 +1070,7 @@ impl DriverVm {
         // (`driver-virtual-machine.crash=SECONDS`) is the first run's.
         let args: Vec<String> =
             self.args.iter().filter(|a| self.starts == 0 || !a.starts_with("crash=")).cloned().collect();
-        self.process = start_program(boot, image, "driver-virtual-machine", &args, handles);
+        self.process = start_program(boot, image, "driver-virtual-machine", self.kind.process(), &args, handles);
         if self.process.is_none() {
             // Its devices' channels went with the handles it did not get.
             self.failures += 1;
@@ -959,7 +1079,7 @@ impl DriverVm {
         }
         self.starts += 1;
         self.started_ns = runtime::time::now_ns();
-        let mut what = String::from("started driver-virtual-machine");
+        let mut what = alloc::format!("started {}", self.kind.process());
         if self.starts > 1 {
             what.push_str(" again");
         }
@@ -977,7 +1097,7 @@ impl DriverVm {
     /// failed, or not at all once too many have.
     fn again(&mut self) {
         if self.failures > DRIVER_VM_MAX_FAILURES {
-            println!("the driver VM keeps failing: its devices stay off");
+            println!("the {} keeps failing: its devices stay off", self.kind.name());
             return;
         }
         // At once the first time, then 1, 2, 4... seconds.
@@ -1012,13 +1132,17 @@ impl DriverVm {
     }
 
     /// Its process ended: unless Linux powered it off, its devices are
-    /// reset and it starts again (later, the sooner it failed).
-    fn ended(&mut self, config: &ConfigSpace) {
+    /// reset and it starts again (later, the sooner it failed), unless it
+    /// was stopped on purpose. `functions` are all the computer's, and the
+    /// firmware's picture is at `framebuffer` (0: none).
+    fn ended(&mut self, config: &ConfigSpace, functions: &[Address], framebuffer: u64) {
         let Some(process) = self.process.take() else { return };
         let info = process.info().ok();
+        let name = self.kind.name();
         let why = match info.map(|i| (i.state, i.exit_code)) {
+            _ if self.stopped => String::from("it was stopped"),
             Some((abi::process_state::EXITED, code)) if code == exit_code::POWER_OFF as i64 => {
-                println!("Linux powered the driver VM off");
+                println!("Linux powered the {name} off");
                 return;
             }
             Some((abi::process_state::EXITED, code)) if code == exit_code::RESTART as i64 => {
@@ -1033,18 +1157,94 @@ impl DriverVm {
             _ => String::from("the monitor crashed"),
         };
         let ran_ns = runtime::time::now_ns().saturating_sub(self.started_ns);
-        self.failures = if ran_ns < DRIVER_VM_STABLE_NS { self.failures + 1 } else { 0 };
-        let mut resets = Vec::new();
-        for d in &self.devices {
-            let how = config.reset(d.address).unwrap_or("no reset");
-            resets.push(alloc::format!("{:04x}:{:04x} {}", d.info.vendor, d.info.device, how));
-        }
+        self.failures = if !self.stopped && ran_ns < DRIVER_VM_STABLE_NS { self.failures + 1 } else { 0 };
+        let resets = self.reset(config, functions, framebuffer);
         if resets.is_empty() {
-            println!("the driver VM ended: {}", why);
+            println!("the {name} ended: {why}");
         } else {
-            println!("the driver VM ended: {}; its devices: {}", why, resets.join(", "));
+            println!("the {name} ended: {why}; its devices: {}", resets.join(", "));
         }
-        self.again();
+        if !self.stopped {
+            self.again();
+        } else if core::mem::take(&mut self.again_wanted) {
+            self.next_start_ns = Some(0);
+        }
+    }
+
+    /// Resets its devices, and says how each was. The driver VM's are reset
+    /// one by one, each as it can be. The GPU VM's cards are reset by the
+    /// bus they are on, where everything on that bus is theirs and a
+    /// bridge leads to it: a card whose own processor NVIDIA's driver
+    /// started is reset no other way, and starts no driver again until it
+    /// is. A card the firmware's picture is on is left as it is, picture
+    /// and all: its reset would turn the screen off, and only a driver
+    /// turns it on again.
+    fn reset(&self, config: &ConfigSpace, functions: &[Address], framebuffer: u64) -> Vec<String> {
+        let says = |d: &GuestDevice, how: &str| alloc::format!("{:04x}:{:04x} {}", d.info.vendor, d.info.device, how);
+        if self.kind == Kind::Drivers {
+            return self.devices.iter().map(|d| says(d, config.reset(d.address).unwrap_or("no reset"))).collect();
+        }
+        let mut resets = Vec::new();
+        let mut buses: Vec<u8> = self.devices.iter().map(|d| d.address.bus).collect();
+        buses.sort_unstable();
+        buses.dedup();
+        for bus in buses {
+            let ours = |a: &Address| self.devices.iter().any(|d| d.address == *a);
+            let on_bus: Vec<Address> = functions.iter().copied().filter(|a| a.bus == bus).collect();
+            let devices = self.devices.iter().filter(|d| d.address.bus == bus);
+            if devices.clone().any(|d| holds_framebuffer(&d.info, framebuffer)) {
+                resets.extend(devices.map(|d| says(d, "left as it is (the screen is on it)")));
+                continue;
+            }
+            match config.bridge_to(bus, functions).filter(|_| on_bus.iter().all(ours)) {
+                Some(bridge) => {
+                    config.reset_behind(bridge, &on_bus);
+                    resets.extend(devices.map(|d| says(d, "reset with its bus")));
+                }
+                None => resets.extend(devices.map(|d| says(d, config.reset(d.address).unwrap_or("no reset")))),
+            }
+        }
+        resets
+    }
+}
+
+/// Whether the firmware's picture, at `framebuffer` (0: none), is in the
+/// function's memory: the screen the computer started with is on it.
+fn holds_framebuffer(info: &DeviceInfo, framebuffer: u64) -> bool {
+    framebuffer != 0 && info.bars.iter().any(|b| !b.io && framebuffer >= b.address && framebuffer - b.address < b.size)
+}
+
+/// What the compute service asks of the GPU VM, answered: the cards, and
+/// the machine if one can run here (`why` not, otherwise).
+struct GpuVm<'a> {
+    cards: &'a [Card],
+    vm: &'a mut Option<Vm>,
+    why: &'a str,
+}
+
+impl gpuvm::Server for GpuVm<'_> {
+    fn cards(&mut self) -> Vec<Card> {
+        self.cards.to_vec()
+    }
+
+    fn state(&mut self) -> (VmState, String) {
+        match self.vm {
+            Some(vm) => vm.state(),
+            None => gpu::unavailable(self.why),
+        }
+    }
+
+    fn start(&mut self, memory: u64, processors: u32) -> (VmState, String) {
+        if let Some(vm) = self.vm {
+            vm.ask(memory, processors);
+        }
+        self.state()
+    }
+
+    fn stop(&mut self) {
+        if let Some(vm) = self.vm {
+            vm.stop();
+        }
     }
 }
 
@@ -1133,6 +1333,33 @@ fn main() -> i32 {
     }
     let listed = listed_devices(&vm_options, "driver-virtual-machine.devices=");
     let mut guest = Vec::new();
+    // The GPU VM's options, as the driver VM's: `gpu-virtual-machine`
+    // (there is one even on a computer with no card, for tests),
+    // `gpu-virtual-machine=off`, and its own as
+    // `gpu-virtual-machine.NAME=VALUE`. It starts when the compute service
+    // asks for it. NVIDIA's cards are kept for it where it can run and an
+    // IOMMU confines them to its memory; elsewhere they go the way of any
+    // display controller.
+    let gpu_options: Vec<String> =
+        args.iter().filter(|a| a.split(['.', '=']).next() == Some(Kind::Gpu.process())).cloned().collect();
+    let gpu_can = if let Err(why) = runs {
+        Err(why)
+    } else if gpu_options.iter().any(|a| a == "gpu-virtual-machine=off") {
+        Err("gpu-virtual-machine=off")
+    } else if boot.find("linux/gpu/initramfs.cpio").is_none() {
+        Err("the system image has no Linux for it")
+    } else {
+        Ok(())
+    };
+    let gpu_runs = gpu_can.and(if gives { Ok(()) } else { Err("no IOMMU confines the cards to it") });
+    // A card the firmware's picture is on stays as it is, for the picture:
+    // the GPU VM gets it only where the boot options say so
+    // (`gpu-virtual-machine.screen`), and is then told where the picture
+    // is, which NVIDIA's driver leaves be.
+    let gpu_screen = gpu_options.iter().any(|a| a == "gpu-virtual-machine.screen");
+    let mut gpu_options = gpu_options;
+    let mut gpu_guest = Vec::new();
+    let mut gpu_given = Vec::new();
 
     let functions = mgr.config.scan();
     // Tests: these functions' BARs are taken as a firmware that leaves them
@@ -1164,6 +1391,7 @@ fn main() -> i32 {
 
     let mut bound: BTreeMap<u64, Bound> = BTreeMap::new();
     let mut next = 1u64;
+    let all = infos.clone();
     for (a, info) in infos {
         let info = pci::own_pages(a, info, &decoded);
         let companion = mgr.acpi.as_ref().and_then(|acpi| acpi.pci_companion(a.bus, a.slot, a.function));
@@ -1177,16 +1405,27 @@ fn main() -> i32 {
             class_name(&info),
             companion.map(|c| alloc::format!(" ({})", c)).unwrap_or_default()
         );
-        if gives && (!veda_keeps(&info) || listed.contains(&(info.vendor, info.device))) {
+        // A card of NVIDIA's goes whole to the GPU VM, where that can run:
+        // not the card the screen is on, unless the boot options give it.
+        let card = gpu_runs.is_ok()
+            && gpu::of_a_card(a, &all)
+            && (gpu_screen || !gpu::shows_the_picture(a, &all, framebuffer));
+        if card || (gives && (!veda_keeps(&info) || listed.contains(&(info.vendor, info.device)))) {
+            let kind = if card { Kind::Gpu } else { Kind::Drivers };
             // An endpoint only: a bridge would give the guest what is
             // behind it. (Its I/O BARs the guest does not get.)
             if mgr.config.read(a, 0x0E, 1) & 0x7F != 0 {
-                println!("{:04x}:{:04x} cannot go to the driver VM: not an endpoint", info.vendor, info.device);
+                println!("{:04x}:{:04x} cannot go to the {}: not an endpoint", info.vendor, info.device, kind.name());
                 continue;
             }
             println!(
-                "{:04x}:{:04x} at {:02x}:{:02x}.{} goes to the driver VM",
-                info.vendor, info.device, a.bus, a.slot, a.function
+                "{:04x}:{:04x} at {:02x}:{:02x}.{} goes to the {}",
+                info.vendor,
+                info.device,
+                a.bus,
+                a.slot,
+                a.function,
+                kind.name()
             );
             if let Some(state) = mgr.config.power_state(a).filter(|&s| s != 0) {
                 println!("{:02x}:{:02x}.{} is in D{}: the guest wakes it", a.bus, a.slot, a.function, state);
@@ -1194,7 +1433,12 @@ fn main() -> i32 {
             let (companion, acpi) = described_below(mgr.acpi.as_ref(), a);
             let placement = mgr.config.placement(a);
             let msi_vectors = mgr.config.msi_vectors(a);
-            guest.push(GuestDevice { address: a, info, placement, companion, acpi, msi_vectors });
+            if card {
+                gpu_given.push((a, info.clone()));
+                gpu_guest.push(GuestDevice { address: a, info, placement, companion, acpi, msi_vectors });
+            } else {
+                guest.push(GuestDevice { address: a, info, placement, companion, acpi, msi_vectors });
+            }
             continue;
         }
         let Some(driver) = driver_for(&info) else { continue };
@@ -1210,7 +1454,7 @@ fn main() -> i32 {
             let placement = mgr.config.placement(a);
             let msi_vectors = mgr.config.msi_vectors(a);
             let device =
-                Bound { address: a, info, placement, channel: ch, companion, acpi: below, guest: false, msi_vectors };
+                Bound { address: a, info, placement, channel: ch, companion, acpi: below, guest: None, msi_vectors };
             bound.insert(next, device);
             next += 1;
         }
@@ -1226,27 +1470,60 @@ fn main() -> i32 {
     // The PC's own devices go too (`architecture::platform`: the keyboard
     // controller).
     let platform = if runs.is_ok() { Platform::claim(&mgr.io, &mgr.irq) } else { Platform::none() };
-    // It starts for its devices, or because the boot options ask for it.
+    // What each of NVIDIA's cards says it is, for the compute service:
+    // every card the computer has, whether the GPU VM gets it or not, so
+    // that a person is told of a card that cannot be used here, and why.
+    let gpu_has: Vec<Address> = gpu_given.iter().map(|(a, _)| *a).collect();
+    let cards = gpu::cards(&mgr.mmio, &mgr.config, &all, framebuffer, &gpu_has);
+    // The GPU VM is told of the firmware's picture, if its card is there.
+    if let Some(m) = machine.as_ref().filter(|_| gpu_given.iter().any(|(_, info)| holds_framebuffer(info, framebuffer)))
+    {
+        let picture = Picture {
+            at: m.framebuffer_phys,
+            width: m.framebuffer_width,
+            height: m.framebuffer_height,
+            pitch: m.framebuffer_pitch,
+            format: m.framebuffer_format,
+        };
+        println!("the screen is on a card the GPU VM gets: its Linux is told where the firmware's picture is");
+        gpu_options.push(alloc::format!("{}.{}={picture}", Kind::Gpu.process(), Picture::OPTION));
+    }
+    // The driver VM starts for its devices, or because the boot options ask
+    // for it; the GPU VM is there for its cards, or because the boot
+    // options ask for it, and starts when it is asked for.
     let mut vm = None;
+    let mut gpu_vm = None;
     let asked = vm_options.iter().any(|a| a == "driver-virtual-machine");
-    if runs.is_ok() && (!guest.is_empty() || !platform.is_empty() || asked) {
-        match take(roles::HYPERVISOR_RESOURCE) {
-            Some(hypervisor) => {
-                let variables = runtime::env::take_handle(abi::startup::role::FIRMWARE_VARIABLES).map(Vmo::from_handle);
-                let memory = vm_memory(&guest, mgr.acpi.as_ref());
-                vm = Some(DriverVm::new(&vm_options, memory, guest, platform, variables, hypervisor));
-            }
-            None => println!("no hypervisor resource for the driver VM"),
+    let gpu_asked = gpu_options.iter().any(|a| a == "gpu-virtual-machine");
+    let drivers = runs.is_ok() && (!guest.is_empty() || !platform.is_empty() || asked);
+    let gpus = (gpu_runs.is_ok() && !gpu_given.is_empty()) || (gpu_can.is_ok() && gpu_asked);
+    let mut gpu_why = match gpu_runs {
+        Err(why) => why,
+        Ok(()) if cards.iter().any(|c| c.screen && !c.given) => gpu::ON_THE_SCREEN,
+        Ok(()) => "the computer has no card of NVIDIA's",
+    };
+    if drivers || gpus {
+        let hypervisor = take(roles::HYPERVISOR_RESOURCE);
+        if hypervisor.is_none() {
+            println!("no hypervisor resource for the virtual machines");
+            gpu_why = "the device manager has no say over virtual machines";
+        }
+        if gpus && let Some(hypervisor) = hypervisor.as_ref().and_then(|h| h.duplicate().ok()) {
+            gpu_vm = Some(Vm::new(Kind::Gpu, &gpu_options, None, gpu_guest, Platform::none(), None, hypervisor));
+        }
+        if drivers && let Some(hypervisor) = hypervisor {
+            let variables = runtime::env::take_handle(abi::startup::role::FIRMWARE_VARIABLES).map(Vmo::from_handle);
+            let memory = vm_memory(&guest, mgr.acpi.as_ref());
+            vm = Some(Vm::new(Kind::Drivers, &vm_options, memory, guest, platform, variables, hypervisor));
         }
     }
+    let mut compute = gpu::Service::offer();
 
     // The window system and the audio service wait for what it brings.
     let mut told = Told::new();
-    let coming = |vm: &Option<DriverVm>| vm.as_ref().map(|vm| vm.coming(framebuffer)).unwrap_or_default();
+    let coming = |vm: &Option<Vm>| vm.as_ref().map(|vm| vm.coming(framebuffer)).unwrap_or_default();
     told.say(&coming(&vm));
 
-    /// The driver VM's process, among the channels.
-    const DRIVER_VM: u64 = u64::MAX;
     loop {
         if let Some(v) = vm.as_mut()
             && v.next_start_ns.is_some_and(|at| runtime::time::now_ns() >= at)
@@ -1254,6 +1531,11 @@ fn main() -> i32 {
             v.start(&boot, &image, &mut bound, &mut next);
             // A start that failed for good brings nothing.
             told.say(&coming(&vm));
+        }
+        if let Some(v) = gpu_vm.as_mut()
+            && v.next_start_ns.is_some_and(|at| runtime::time::now_ns() >= at)
+        {
+            v.start(&boot, &image, &mut bound, &mut next);
         }
         let mut ws = WaitSet::new();
         for (&k, b) in &bound {
@@ -1265,10 +1547,11 @@ fn main() -> i32 {
         for (handle, k) in told.channels() {
             ws.add(handle, signals::PEER_CLOSED, k);
         }
+        compute.wait(&mut ws);
         let mut deadline = told.again_at.unwrap_or(abi::DEADLINE_INFINITE);
-        if let Some(vm) = &vm {
+        for vm in [&vm, &gpu_vm].into_iter().flatten() {
             if let Some(p) = &vm.process {
-                ws.add(p.raw(), signals::TERMINATED, DRIVER_VM);
+                ws.add(p.raw(), signals::TERMINATED, vm.kind.key());
             }
             if let Some(at) = vm.next_start_ns {
                 deadline = deadline.min(at);
@@ -1291,9 +1574,23 @@ fn main() -> i32 {
             }
             if k == DRIVER_VM {
                 if let Some(vm) = vm.as_mut() {
-                    vm.ended(&mgr.config);
+                    vm.ended(&mgr.config, &functions, framebuffer);
                 }
                 told.say(&coming(&vm));
+                continue;
+            }
+            if k == GPU_VM {
+                if let Some(vm) = gpu_vm.as_mut() {
+                    vm.ended(&mgr.config, &functions, framebuffer);
+                }
+                continue;
+            }
+            if k == gpu::LISTENER {
+                compute.accept();
+                continue;
+            }
+            if k == gpu::CLIENT {
+                compute.serve(&mut GpuVm { cards: &cards, vm: &mut gpu_vm, why: gpu_why }, observed);
                 continue;
             }
             if k & gpio::KEYS != 0 {
@@ -1315,19 +1612,26 @@ fn main() -> i32 {
         for k in closed {
             mgr.gpio.borrow_mut().release(k);
             if let Some(b) = bound.remove(&k) {
-                if b.guest {
-                    match vm.as_mut() {
+                if let Some(kind) = b.guest {
+                    let machine = if kind == Kind::Gpu { &mut gpu_vm } else { &mut vm };
+                    match machine.as_mut() {
                         Some(v) if v.running() => {
                             v.turned_down(b.address);
                             println!(
-                                "the driver VM did not take {:04x}:{:04x}; it stays the host's",
-                                b.info.vendor, b.info.device
+                                "the {} did not take {:04x}:{:04x}; it stays the host's",
+                                kind.name(),
+                                b.info.vendor,
+                                b.info.device
                             );
-                            told.say(&coming(&vm));
+                            if kind == Kind::Drivers {
+                                told.say(&coming(&vm));
+                            }
                         }
                         _ => println!(
-                            "the driver VM let go of {:04x}:{:04x}; it reaches nothing",
-                            b.info.vendor, b.info.device
+                            "the {} let go of {:04x}:{:04x}; it reaches nothing",
+                            kind.name(),
+                            b.info.vendor,
+                            b.info.device
                         ),
                     }
                 } else {

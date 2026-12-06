@@ -7,6 +7,7 @@
 use std::path::PathBuf;
 
 use crate::components::Profile;
+use crate::hostpci;
 use crate::qemu;
 use crate::util::{self, Result};
 
@@ -65,6 +66,12 @@ COMMANDS:
                 (sudo cp -r /sys/firmware/acpi/tables DIR); the firmware's variables
                 read as zeros but those given with --set NAME=VALUE; PCI configuration
                 space comes from DIR/pci, or from this machine
+    nvidia FILE What Veda makes of NVIDIA's installer, worked out on the host: FILE is
+                the installer as NVIDIA publishes it, fetched by a person who agreed to
+                NVIDIA's licence. It is read, never run: whether it is the file Veda
+                fetches by, what the compute service keeps of it and what it leaves, and
+                what the kept libraries need (--all lists every file not kept; see
+                documentation/NVIDIA.md, Testing)
     clean       Remove build outputs
     doctor      Check that the required tools are installed
     help        Show this message
@@ -111,6 +118,12 @@ RUN OPTIONS:
     --usb-host VID:PID  Give the guest this computer's USB device of these numbers (as lsusb
                         shows them, such as a Bluetooth adapter's: QEMU emulates none),
                         which this user must be able to open (repeatable)
+    --pci-host BB:DD.F  Give the guest this computer's PCI function at this address (as lspci
+                        shows it, such as a GPU's: QEMU emulates none of NVIDIA's), behind
+                        the machine's IOMMU. Linux's vfio-pci driver must have it, and every
+                        function of its IOMMU group, and this user must be able to open the
+                        group and to lock the machine's memory (repeatable; see
+                        documentation/DEVELOPING.md, Running in QEMU)
     --live              Boot the live system from a USB stick, as a PC would (the stick's
                         image is target/veda/stick.iso, not iso's)
 
@@ -247,6 +260,12 @@ pub fn parse_options(args: &[String]) -> Result<Options> {
                     "--usb-host expects a device's VID:PID in hexadecimal, as lsusb shows it, not '{v}'"
                 ))?);
             }
+            "--pci-host" => {
+                let v = value(arg)?;
+                o.vm.pci_host.push(hostpci::PciAddress::parse(&v).ok_or(format!(
+                    "--pci-host expects a PCI function's address, BB:DD.F in hexadecimal as lspci shows it, not '{v}'"
+                ))?);
+            }
             other => return Err(format!("unknown option '{other}' (see `cargo automation help`)")),
         }
     }
@@ -297,6 +316,8 @@ mod tests {
         );
         assert_eq!(o.vm.usb_host, [qemu::UsbId { vendor: 0x8087, product: 0x0033 }]);
         assert_eq!(o.vm.usb_host[0].to_string(), "8087:0033");
+        let o = parse_options(&args("--pci-host 01:00.0 --pci-host 0000:01:00.1")).unwrap();
+        assert_eq!(o.vm.pci_host.iter().map(|a| a.to_string()).collect::<Vec<_>>(), ["0000:01:00.0", "0000:01:00.1"]);
         for bad in [
             "--jobs 0",
             "--jobs",
@@ -309,6 +330,8 @@ mod tests {
             "--usb-host 8087:+33",
             "--usb-host 8087:00033",
             "--usb-host :0033",
+            "--pci-host 01:00",
+            "--pci-host 10de:2520",
             "--frob",
         ] {
             assert!(parse_options(&args(bad)).is_err(), "{bad}");

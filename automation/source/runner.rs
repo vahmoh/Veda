@@ -60,6 +60,8 @@ const HOST_TESTED: &[(&str, &[&str])] = &[
     ("tls", &[]),
     ("web", &[]),
     ("agent", &[]),
+    ("compute", &[]),
+    ("gpu", &[]),
     ("wlan", &[]),
     ("bluetooth", &[]),
     ("bluetoothd", &[]),
@@ -72,6 +74,7 @@ const HOST_TESTED: &[(&str, &[&str])] = &[
     ("hv", &[]),
     ("driver-virtual-machine", &[]),
     ("iommu", &[]),
+    ("nvidia", &["installer"]),
     ("packages", &["std"]),
     ("interceptor", &[]),
     ("videos", &[]),
@@ -114,6 +117,8 @@ const GUEST_TESTED: &[&str] = &[
     "guest-sys",
     "guest-wifi",
     "guest-bluetooth",
+    "guest-files",
+    "guest-compute",
 ];
 
 /// Crates with tests that `test` does not run, each with the reason: one
@@ -419,8 +424,9 @@ fn run_scripts(o: &Options, scripts: Vec<(PathBuf, Script)>) -> Result {
     let name_of = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let install = QemuInstall::locate()?;
     let mut runnable = Vec::new();
-    // A device of this computer's (`--usb-host`) is one QEMU's at a time.
-    let shares_a_device = !o.vm.usb_host.is_empty();
+    // A device of this computer's (`--usb-host`, `--pci-host`) is one
+    // QEMU's at a time.
+    let shares_a_device = !o.vm.usb_host.is_empty() || !o.vm.pci_host.is_empty();
     for (path, script) in scripts {
         match unrunnable(&script, || install.has_gl_gpu()) {
             Some(why) => util::status("Skipping", format!("GUI script {} ({why})", name_of(&path))),
@@ -550,6 +556,12 @@ fn script_on(o: &Options, script: &Script, prebuilt: Option<&Path>) -> Result {
         && script.boot.web_server
     {
         script.put_web(&w.address());
+    }
+    if script.uses_driver() {
+        let Some(w) = web.as_ref().filter(|_| script.boot.web_server) else {
+            return Err("the script cannot run: {driver} needs `web-server`".into());
+        };
+        script.put_driver(&crate::drivertest::options(&w.address())?);
     }
     let script = &script;
     let boot = &script.boot;
@@ -795,7 +807,7 @@ mod tests {
         assert_eq!(&args[..2], ["test", "--quiet"]);
         assert_eq!(args.iter().filter(|a| *a == "--package").count(), HOST_TESTED.len());
         let features = &args[args.iter().position(|a| a == "--features").unwrap() + 1];
-        assert_eq!(features, "initrd/std,image/encode,files/thumbnails,packages/std");
+        assert_eq!(features, "initrd/std,image/encode,files/thumbnails,nvidia/installer,packages/std");
     }
 
     #[test]

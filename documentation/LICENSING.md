@@ -36,7 +36,16 @@ Other parts keep their own licences:
 | The certificate authorities curl, the web engine and Python trust (`/system/etc/ssl/cert.pem`) | Mozilla's list, under the Mozilla Public License 2.0 | The release `implementation/ports/ca-certificates` names, unmodified |
 | The services the C library knows by name (`/system/etc/services`) | IANA's registry of service names and port numbers, which IANA and the IETF dedicate to the public domain (CC0 1.0) | The release `implementation/ports/iana-etc` names, unmodified |
 | The C library of the Linux programs that test Linux compatibility (`/system/tests/linux/glibc`): glibc's dynamic linker and C library, as the build machine's Linux has them, where it has them | The LGPL version 2.1 or later | The build machine's distribution's glibc, unmodified, whose source that distribution offers |
+| NVIDIA's kernel modules, in the GPU VM's Linux, where an image has them | The MIT licence or the GPL version 2, as NVIDIA publishes their source (each file names its own) | The release `implementation/ports/nvidia-modules` names, unmodified |
+| The C library of the Linux programs in the GPU VM, where an image has one (`/lib64` and `/usr/lib/locale` in the GPU VM's own image): glibc's dynamic linker, libraries and locales, and beside them GCC's runtime libraries (`libgcc_s`, `libstdc++`, `libgomp`, `libatomic`) | glibc: the LGPL version 2.1 or later, and for the code of others in it the terms its `LICENSES` gives. GCC's libraries: the GPL version 3 or later with the GCC Runtime Library Exception, as in every C program | The releases `implementation/ports/glibc` and `implementation/ports/gcc` name, unmodified |
 | The other ports: the driver VM's Linux kernel, Mesa, and the crates ported to Veda's target | Their own licences, which [the ports' README](../implementation/ports/README.md) lists for each (the Linux kernel: the GPL version 2 only; Mesa: the MIT licence, for the parts the renderer uses) | The releases their `port.toml` files name, with the patches beside them |
+
+The rest of NVIDIA's driver (the firmware its cards run, CUDA's driver
+library, `nvidia-smi`) is NVIDIA's own software, under NVIDIA's licence.
+It is no part of Veda and no image contains it: a computer's
+administrator has Veda fetch it from NVIDIA, after agreeing to NVIDIA's
+licence themself, and it runs in a virtual machine of its own
+([NVIDIA's graphics cards and CUDA](NVIDIA.md#the-driver)).
 
 Some formats the video decoder decodes (H.264, HEVC, AAC) are covered by
 patents in some countries; whoever distributes Veda there is responsible
@@ -55,7 +64,7 @@ chosen there, Veda's own licence (`/system/LICENSE.txt`) and the fonts'
 | In `/system/licences` | The texts of | Gathered by |
 |-----------------------|--------------|-------------|
 | `musl`, `gcc`, `binutils`, `gmp`, `mpfr`, `mpc`, `ffmpeg`, `dav1d`, `rust` | The C library and GCC's runtime libraries, in every C program and every program on Rust's standard library, or their shared objects in `/system/lib`; the C toolchain; the video decoder's libraries; Rust's standard library, with LLVM's unwinder and the crates it is built from | The `licences` stage of `implementation/ports/build.sh` (`cargo automation toolchain`) |
-| `linux`, `mesa` | The driver VM's kernel (its `COPYING` and the licences its files name) and its renderer | The `licences` stage of `implementation/ports/linux/build.sh` (`cargo automation linux`) |
+| `linux`, `mesa`, `nvidia-modules`, `glibc` | The driver VM's kernel (its `COPYING` and the licences its files name) and its renderer; NVIDIA's kernel modules for the GPU VM (their `COPYING`); the GPU VM's C library (its `COPYING.LESSERv2`, the GPLs beside it, and `LICENSES`, the terms of the code of others in it) | The `licences` stage of `implementation/ports/linux/build.sh` (`cargo automation linux`) |
 | `firmware` | The firmware: each source's licences and linux-firmware's `WHENCE`, and `README`, which says which file comes from where under which | The firmware lists' `licence` lines, which pin each text as they pin the files |
 | `crates` | The crates of every program the image has: each one's in `<crate>-<version>`, and `README`, the list of them with their licences and homes | The image build: what Cargo links into each program for its target (`cargo tree`: its normal dependencies, without procedural macros, which run on the build machine), each crate's texts as its package has them |
 | `web` | The web engine and the libraries it stands on | The `licences` stage of `implementation/ports/wpewebkit/build.sh` (`cargo automation web`) |

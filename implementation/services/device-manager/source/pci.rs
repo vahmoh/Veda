@@ -34,6 +34,12 @@ const PMCSR_D3HOT: u32 = 0b11;
 const PMCSR_NO_SOFT_RESET: u32 = 1 << 3;
 const COMMAND_DECODE: u32 = 0b11;
 const COMMAND_BUS_MASTER: u32 = 1 << 2;
+/// A bridge's control register, and the bit that holds its other side's
+/// reset.
+const BRIDGE_CONTROL: u16 = 0x3E;
+const BRIDGE_SECONDARY_RESET: u32 = 1 << 6;
+/// A bridge's secondary bus number: the bus on its other side.
+const BRIDGE_SECONDARY_BUS: u16 = 0x19;
 
 /// A memory BAR, as sized; address 0 where the firmware placed it nowhere.
 #[derive(Debug, Clone, Copy)]
@@ -53,6 +59,13 @@ pub struct Placement {
     /// Its PCI Express capability, if it can be reset alone (a
     /// function-level reset).
     flr: Option<u16>,
+}
+
+/// What [`ConfigSpace::keep`] keeps of a function across its reset.
+struct Kept {
+    header: [u32; 16],
+    express: Option<u16>,
+    devctl: Option<u32>,
 }
 
 pub struct ConfigSpace {
@@ -313,6 +326,32 @@ impl ConfigSpace {
         }
     }
 
+    /// What a reset makes a function forget and Veda puts back: its header
+    /// (cache line size and latency timer, BARs, expansion ROM, interrupt
+    /// line), where the firmware placed it, and its PCI Express device
+    /// control.
+    fn keep(&self, a: Address) -> Kept {
+        let express = self.capability(a, CAP_PCI_EXPRESS);
+        Kept {
+            header: core::array::from_fn(|i| self.read32(a, i as u16 * 4)),
+            express,
+            devctl: express.map(|at| self.read(a, at + DEVCTL, 2)),
+        }
+    }
+
+    /// Puts back what [`Self::keep`] kept, once the function answers again
+    /// (up to a second after its reset): its decoding enabled, its DMA not.
+    fn put_back(&self, a: Address, kept: &Kept) {
+        self.wait_until_it_answers(a);
+        for i in [3usize, 4, 5, 6, 7, 8, 9, 12, 15] {
+            self.write32(a, i as u16 * 4, kept.header[i]);
+        }
+        if let (Some(at), Some(ctl)) = (kept.express, kept.devctl) {
+            self.write(a, at + DEVCTL, 2, ctl & !DEVCTL_FLR);
+        }
+        self.write(a, 0x04, 2, kept.header[1] & 0xFFFF & COMMAND_DECODE);
+    }
+
     /// Resets the function to what it was at power-on, but where the
     /// firmware placed it: a function-level reset if it has one (PCI
     /// Express), else going through D3hot if that resets it. Its header
@@ -320,13 +359,11 @@ impl ConfigSpace {
     /// control are put back, its decoding enabled and its DMA not. Says how,
     /// or `None` if it cannot be reset.
     pub fn reset(&self, a: Address) -> Option<&'static str> {
-        let header: Vec<u32> = (0..16).map(|i| self.read32(a, i * 4)).collect();
-        let command = header[1] & 0xFFFF;
-        let express = self.capability(a, CAP_PCI_EXPRESS);
-        let devctl = express.map(|at| self.read(a, at + DEVCTL, 2));
+        let kept = self.keep(a);
+        let command = kept.header[1] & 0xFFFF;
         // Its DMA stops first.
         self.write(a, 0x04, 2, command & !COMMAND_BUS_MASTER);
-        let how = if let Some(at) = express.filter(|&at| self.read32(a, at + DEVCAP) & DEVCAP_FLR != 0) {
+        let how = if let Some(at) = kept.express.filter(|&at| self.read32(a, at + DEVCAP) & DEVCAP_FLR != 0) {
             // What it has started finishes (up to 100 ms) before the reset,
             // which takes up to 100 ms.
             for _ in 0..10 {
@@ -335,7 +372,7 @@ impl ConfigSpace {
                 }
                 sleep(Duration::from_millis(10));
             }
-            self.write(a, at + DEVCTL, 2, devctl.unwrap_or(0) | DEVCTL_FLR);
+            self.write(a, at + DEVCTL, 2, kept.devctl.unwrap_or(0) | DEVCTL_FLR);
             sleep(Duration::from_millis(100));
             "function-level reset"
         } else if let Some(at) = self
@@ -352,17 +389,62 @@ impl ConfigSpace {
             self.write(a, 0x04, 2, command & COMMAND_DECODE);
             return None;
         };
-        self.wait_until_it_answers(a);
-        // Cache line size and latency timer, the BARs, the expansion ROM,
-        // the interrupt line; then the command.
-        for i in [3usize, 4, 5, 6, 7, 8, 9, 12, 15] {
-            self.write32(a, i as u16 * 4, header[i]);
-        }
-        if let (Some(at), Some(ctl)) = (express, devctl) {
-            self.write(a, at + DEVCTL, 2, ctl & !DEVCTL_FLR);
-        }
-        self.write(a, 0x04, 2, command & COMMAND_DECODE);
+        self.put_back(a, &kept);
         Some(how)
+    }
+
+    /// Does `read` with the function awake (in D0) and decoding memory,
+    /// then leaves both as they were: for reading a register of a function
+    /// no driver has yet.
+    pub fn awake<T>(&self, a: Address, read: impl FnOnce() -> T) -> T {
+        let command = self.read(a, 0x04, 2);
+        let power = self.capability(a, CAP_POWER_MANAGEMENT).map(|at| (at, self.read(a, at + PMCSR, 2)));
+        if let Some((at, pmcsr)) = power.filter(|(_, pmcsr)| pmcsr & PMCSR_STATE != 0) {
+            // Out of D3hot takes up to 10 ms.
+            self.write(a, at + PMCSR, 2, pmcsr & !PMCSR_STATE);
+            sleep(Duration::from_millis(20));
+        }
+        self.write(a, 0x04, 2, command | 0b10);
+        let value = read();
+        self.write(a, 0x04, 2, command);
+        if let Some((at, pmcsr)) = power.filter(|(_, pmcsr)| pmcsr & PMCSR_STATE != 0) {
+            self.write(a, at + PMCSR, 2, pmcsr);
+        }
+        value
+    }
+
+    /// The bridge whose other side is bus `bus`, among `functions`.
+    pub fn bridge_to(&self, bus: u8, functions: &[Address]) -> Option<Address> {
+        functions
+            .iter()
+            .copied()
+            .find(|&a| self.is_bridge(a) && self.read(a, BRIDGE_SECONDARY_BUS, 1) == u32::from(bus))
+    }
+
+    /// Resets every function behind `bridge` at once, by the reset of the
+    /// bus itself, which the bridge holds for a moment: each is then what
+    /// it was at power-on, whatever its own registers were left as. A
+    /// graphics processor is reset no other way (it has no function-level
+    /// reset, and keeps its state through D3hot), and one that was left
+    /// with its firmware running starts no driver again until it is.
+    /// `behind` are the functions there, all of them: they are put back
+    /// where the firmware placed them, their decoding enabled and their DMA
+    /// not.
+    pub fn reset_behind(&self, bridge: Address, behind: &[Address]) {
+        let kept: Vec<(Address, Kept)> = behind.iter().map(|&a| (a, self.keep(a))).collect();
+        for (a, kept) in &kept {
+            self.write(*a, 0x04, 2, kept.header[1] & 0xFFFF & !COMMAND_BUS_MASTER);
+        }
+        let control = self.read(bridge, BRIDGE_CONTROL, 2);
+        self.write(bridge, BRIDGE_CONTROL, 2, control | BRIDGE_SECONDARY_RESET);
+        sleep(Duration::from_millis(2));
+        self.write(bridge, BRIDGE_CONTROL, 2, control & !BRIDGE_SECONDARY_RESET);
+        // A function is left alone for 100 ms after its bus's reset (PCI
+        // Express: the link trains), and may take longer to answer.
+        sleep(Duration::from_millis(100));
+        for (a, kept) in &kept {
+            self.put_back(*a, kept);
+        }
     }
 
     /// Enumerates every function on every bus reachable from bus 0.

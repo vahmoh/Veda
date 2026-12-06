@@ -55,6 +55,11 @@ const GUEST_PROGRAMS: &[(&str, &str, &str)] = &[
     ("guest-input", "input", "bin/input"),
 ];
 
+/// The GPU VM's programs, the same way: its first program is the driver
+/// VM's, which the kernel's command line tells which machine it is in.
+const GPU_PROGRAMS: &[(&str, &str, &str)] =
+    &[("guest-init", "init", "init"), ("guest-compute", "compute", "bin/compute")];
+
 /// Rust's target of the driver VM's programs.
 fn guest_target() -> &'static str {
     architecture::current().guest_target
@@ -79,9 +84,13 @@ fn guest_target_dir() -> PathBuf {
 }
 
 /// Tools the build runs: the kernel's, beyond a C compiler; GCC's (m4, and
-/// the GMP, MPFR and MPC it links with); meson and ninja for Mesa.
-const BUILD_TOOLS: [&str; 14] =
-    ["gcc", "g++", "make", "m4", "flex", "bison", "bc", "perl", "tar", "xz", "patch", "curl", "meson", "ninja"];
+/// the GMP, MPFR and MPC it links with); meson and ninja for Mesa; and
+/// Python, which glibc's build runs too (the GNU awk it runs is built
+/// here).
+const BUILD_TOOLS: [&str; 15] = [
+    "gcc", "g++", "make", "m4", "flex", "bison", "bc", "perl", "tar", "xz", "patch", "curl", "meson", "ninja",
+    "python3",
+];
 
 /// Where the guest's kernel is built (`$VEDA_LINUX` overrides it).
 pub fn root() -> PathBuf {
@@ -101,8 +110,26 @@ fn ports_fingerprint() -> Result<String> {
     let dir = ports::dir();
     let mut extra = vec![dir.join("common.sh"), ports::settings()];
     extra.extend(["binutils", "gcc", "musl"].map(|name| dir.join(name).join("port.toml")));
-    ports::fingerprint(&["zlib", "elfutils", "linux", "mesa"], &extra)
+    ports::fingerprint(&built_ports(), &extra)
 }
+
+/// The ports the Linux build makes with Veda's patches, for this
+/// architecture.
+fn built_ports() -> Vec<&'static str> {
+    let mut ports = vec!["zlib", "elfutils", "linux", "mesa"];
+    if architecture::current().nvidia_gpus {
+        ports.extend([NVIDIA_MODULES, GAWK, GLIBC]);
+    }
+    ports
+}
+
+/// The port of NVIDIA's kernel modules, built against the guest's Linux
+/// where the architecture has them (`Architecture::nvidia_gpus`).
+const NVIDIA_MODULES: &str = "nvidia-modules";
+/// The C library of the GPU VM's programs, and GNU awk, which its build
+/// runs on the build machine.
+const GLIBC: &str = "glibc";
+const GAWK: &str = "gawk";
 
 fn ports_note() -> PathBuf {
     root().join("build").join("ports-fingerprint")
@@ -288,7 +315,7 @@ pub fn command(args: &[String]) -> Result {
     let _machine = util::heavy_build_lock("the driver VM's Linux")?;
     let _lock = lock()?;
     let downloads = root().join("downloads");
-    for name in ["zlib", "elfutils", "linux", "binutils", "gcc", "musl", "mesa"] {
+    for name in built_ports().into_iter().chain(["binutils", "gcc", "musl"]) {
         ports::fetch(&Port::named(name)?, &downloads)?;
     }
     firmware()?;
@@ -359,6 +386,116 @@ pub struct Guest {
     /// The packages of its programs, whose crates the image's licences
     /// list too.
     pub packages: Vec<&'static str>,
+    /// The GPU VM's initial RAM file system, where the architecture has
+    /// NVIDIA's kernel modules: its programs and those modules. Its kernel
+    /// is the driver VM's.
+    pub gpu_initramfs: Option<Vec<u8>>,
+}
+
+/// NVIDIA's kernel modules as the Linux build left them: each one's name
+/// and where it is.
+fn nvidia_modules() -> Result<Vec<(String, PathBuf)>> {
+    let dir = root().join("nvidia");
+    let mut modules = Vec::new();
+    for path in util::files_under(&dir)? {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        if name.ends_with(".ko") {
+            modules.push((name, path));
+        }
+    }
+    if modules.is_empty() {
+        return Err(format!(
+            "{} has none of NVIDIA's kernel modules: `cargo automation linux` builds them",
+            dir.display()
+        ));
+    }
+    modules.sort();
+    Ok(modules)
+}
+
+/// What the GPU VM's image has for its Linux programs, as the Linux build
+/// left it (`gpu/`, laid out as the image has it): the C library and GCC's
+/// runtime libraries (`lib64/`) and the C library's locales
+/// (`usr/lib/locale/`). Each file's path in the image, and where it is.
+fn gpu_userland() -> Result<Vec<(String, PathBuf)>> {
+    let dir = root().join("gpu");
+    let mut files: Vec<(String, PathBuf)> = util::files_under(&dir)?
+        .into_iter()
+        .map(|path| (path.strip_prefix(&dir).unwrap_or(&path).to_string_lossy().replace('\\', "/"), path))
+        .collect();
+    if !files.iter().any(|(path, _)| path.starts_with(GPU_LIBRARIES)) {
+        return Err(format!(
+            "{} has no C library for the GPU VM's programs: `cargo automation linux` builds it",
+            dir.display()
+        ));
+    }
+    files.sort();
+    Ok(files)
+}
+
+/// Where the GPU VM's image has the libraries of its programs: what is
+/// there is run (the dynamic linker) or mapped to be.
+const GPU_LIBRARIES: &str = "lib64/";
+
+/// What a Linux program's C library reads of the system it runs on, in
+/// the GPU VM's `/etc`: where names are looked up (in files, nowhere
+/// else), this computer's own name, and the accounts, which the GPU VM's
+/// `compute` adds the person's to when it runs their programs.
+const GPU_ETC: [(&str, &str); 4] = [
+    (
+        "etc/nsswitch.conf",
+        "passwd: files\ngroup: files\nhosts: files\nnetworks: files\nprotocols: files\nservices: files\n",
+    ),
+    ("etc/hosts", "127.0.0.1 localhost\n::1 localhost\n"),
+    ("etc/passwd", "root:x:0:0:root:/:/bin/false\n"),
+    ("etc/group", "root:x:0:\n"),
+];
+
+/// The directories of the GPU VM's image: its own, and those above each of
+/// `files` (paths in the image). Each once, and one before what is in it,
+/// as an archive has to name them.
+fn gpu_directories<'a>(files: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut directories: std::collections::BTreeSet<&str> =
+        ["dev", "bin", "lib", "lib/modules", "lib/firmware", "etc", "home"].into();
+    for file in files {
+        let mut path = file;
+        while let Some((directory, _)) = path.rsplit_once('/') {
+            directories.insert(directory);
+            path = directory;
+        }
+    }
+    // A directory's path sorts before the paths in it.
+    directories.into_iter().map(String::from).collect()
+}
+
+/// The GPU VM's initial RAM file system: its programs from `bin`, NVIDIA's
+/// kernel modules where its `compute` loads them from
+/// (`/lib/modules/NAME.ko`), and what the Linux programs that run there
+/// are linked against, where they look for it (`/lib64`: glibc's dynamic
+/// linker and libraries, GCC's runtime libraries), with glibc's locales
+/// (`/usr/lib/locale`). What else NVIDIA's driver needs is no part of the
+/// image: the compute service fetches it from NVIDIA.
+fn gpu_initramfs(bin: &Path) -> Result<Vec<u8>> {
+    let userland = gpu_userland()?;
+    let mut archive = cpio::Archive::new();
+    for directory in gpu_directories(userland.iter().map(|(path, _)| path.as_str())) {
+        archive.directory(&directory);
+    }
+    archive.device("dev/console", 5, 1);
+    for (_, binary, path) in GPU_PROGRAMS {
+        archive.file(path, 0o755, &util::read(&bin.join(binary))?);
+    }
+    for (name, at) in nvidia_modules()? {
+        archive.file(&format!("lib/modules/{name}"), 0o644, &util::read(&at)?);
+    }
+    for (path, at) in userland {
+        let permissions = if path.starts_with(GPU_LIBRARIES) { 0o755 } else { 0o644 };
+        archive.file(&path, permissions, &util::read(&at)?);
+    }
+    for (path, text) in GPU_ETC {
+        archive.file(path, 0o644, text.as_bytes());
+    }
+    Ok(archive.finish())
 }
 
 /// The guest for the system image, if its kernel has been built.
@@ -369,15 +506,29 @@ pub fn guest() -> Result<Option<Guest>> {
     check_ports();
     util::status("Building", format!("the driver VM's programs ({})", guest_target()));
     let mut cmd = guest_cargo(&["build", "--release", "--target", guest_target(), "--package", "guest-renderer"]);
-    for (package, ..) in GUEST_PROGRAMS {
-        cmd.args(["--package", package]);
+    let gpu = architecture::current().nvidia_gpus;
+    let programs = GUEST_PROGRAMS.iter().chain(GPU_PROGRAMS.iter().filter(|_| gpu));
+    let mut packages: Vec<&'static str> = Vec::new();
+    for (package, ..) in programs {
+        if !packages.contains(package) {
+            cmd.args(["--package", package]);
+            packages.push(package);
+        }
     }
     util::run(&mut cmd)?;
-    let mut packages: Vec<&'static str> = GUEST_PROGRAMS.iter().map(|(package, ..)| *package).collect();
-    // Its kernel's licence texts (linux/build.sh's `licences` stage).
+    // Its kernel's licence texts (linux/build.sh's `licences` stage), and
+    // those of NVIDIA's kernel modules, which the GPU VM loads, and of
+    // the C library its programs are linked against.
     let gathered = root().join("licences");
     let mut licences = notices::port_texts(&gathered, "linux", "`cargo automation linux`")?;
     let bin = guest_target_dir().join(guest_target()).join("release");
+    let gpu_initramfs = if gpu {
+        licences.extend(notices::port_texts(&gathered, NVIDIA_MODULES, "`cargo automation linux`")?);
+        licences.extend(notices::port_texts(&gathered, GLIBC, "`cargo automation linux`")?);
+        Some(gpu_initramfs(&bin)?)
+    } else {
+        None
+    };
     let mut archive = cpio::Archive::new();
     archive.directory("dev");
     archive.directory("bin");
@@ -418,7 +569,7 @@ pub fn guest() -> Result<Option<Guest>> {
         archive.file(&path, 0o644, &util::read(&file.at)?);
     }
     licences.extend(firmware.licence_files()?);
-    Ok(Some(Guest { kernel: util::read(&image())?, initramfs: archive.finish(), licences, packages }))
+    Ok(Some(Guest { kernel: util::read(&image())?, initramfs: archive.finish(), licences, packages, gpu_initramfs }))
 }
 
 /// The firmware the guest's Linux loads ([`firmware`]): its files, and
@@ -668,6 +819,43 @@ pub mod cpio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gpu_vm_s_image_names_a_directory_before_what_is_in_it() {
+        let files =
+            ["lib64/libc.so.6", "usr/lib/locale/C.utf8/LC_CTYPE", "usr/lib/locale/C.utf8/LC_MESSAGES/SYS_LC_MESSAGES"];
+        let directories = gpu_directories(files.into_iter());
+        assert_eq!(
+            directories,
+            [
+                "bin",
+                "dev",
+                "etc",
+                "home",
+                "lib",
+                "lib/firmware",
+                "lib/modules",
+                "lib64",
+                "usr",
+                "usr/lib",
+                "usr/lib/locale",
+                "usr/lib/locale/C.utf8",
+                "usr/lib/locale/C.utf8/LC_MESSAGES",
+            ]
+        );
+        // Every file of the image's own, and every directory but the
+        // first of a path, has the directory above it named earlier.
+        let own = GPU_PROGRAMS.iter().map(|(_, _, path)| *path).chain(GPU_ETC.iter().map(|(path, _)| *path));
+        for path in own.chain(files).chain(directories.iter().map(String::as_str)) {
+            if let Some((above, _)) = path.rsplit_once('/') {
+                let at = directories.iter().position(|directory| directory == above);
+                assert!(at.is_some(), "{path}: {above} is not made");
+                if let Some(this) = directories.iter().position(|directory| directory == path) {
+                    assert!(at < Some(this), "{above} comes after {path}");
+                }
+            }
+        }
+    }
 
     /// Meson's description of a build's options, as `intro-buildoptions.json`
     /// has it.

@@ -15,6 +15,9 @@ use abi::VcpuState;
 use hv::arm64::fdt;
 use hv::arm64::linux::{self, ALIGNMENT, Image};
 
+use driver_virtual_machine::ram::Ram;
+use proto::startup::driver_virtual_machine::Picture;
+
 use super::PCI_LOW;
 use crate::machine::PCI_HIGH;
 use crate::memory::GuestMemory;
@@ -35,14 +38,14 @@ pub fn parse(file: &[u8]) -> Result<Kernel<'_>, String> {
     Ok(Kernel { file, image })
 }
 
-/// What the guest boots: its memory (`size` bytes, the reserved ranges in
-/// it), the kernel, its initial RAM file system and command line, and the
+/// What the guest boots: its memory (`ram`, one part from 0, and the
+/// reserved ranges in it), the kernel, its initial RAM file system and command line, and the
 /// PCI functions it has (where each is on bus 0), which its device tree
 /// describes. What the other architecture's machine puts below 1 MiB, and
 /// its ACPI tables, are not for this one.
 pub struct Load<'a> {
     pub memory: &'a GuestMemory,
-    pub size: u64,
+    pub ram: &'a Ram,
     pub reserved: &'a [Range<u64>],
     pub kernel: &'a Kernel<'a>,
     pub initramfs: &'a [u8],
@@ -50,21 +53,27 @@ pub struct Load<'a> {
     pub acpi_tables: &'a [u8],
     pub opregion: Option<&'a [u8]>,
     pub functions: &'a [u8],
+    /// The firmware's picture: nothing the device tree says here (the
+    /// driver that reads it, NVIDIA's, is on AMD64 only).
+    pub picture: Option<Picture>,
 }
 
 /// Loads Linux into the guest's memory: the state its first processor
 /// starts in. `cpus` is how many it has, which its device tree says.
 pub fn load(l: &Load, cpus: u32) -> Result<VcpuState, String> {
-    let too_little = || format!("{} MiB is too little memory for the guest", l.size / MIB);
+    // All of it is below the BARs (`HIGH_RAM` is empty).
+    let size = l.ram.low_end();
+    let too_little = || format!("{} MiB is too little memory for the guest", size / MIB);
     if !l.reserved.is_empty() || l.opregion.is_some() {
         return Err(String::from("the guest has no room for what a PC's firmware keeps"));
     }
     let _ = l.acpi_tables;
+    let _ = l.picture;
     let kernel_at = ALIGNMENT + l.kernel.image.text_offset;
-    let initrd_at = l.size.checked_sub(l.initramfs.len() as u64).ok_or_else(too_little)? & !0xFFF;
+    let initrd_at = size.checked_sub(l.initramfs.len() as u64).ok_or_else(too_little)? & !0xFFF;
     let tree = fdt::describe(&fdt::Machine {
         cpus,
-        memory: l.size,
+        memory: size,
         cmdline: l.cmdline,
         initramfs: (initrd_at, initrd_at + l.initramfs.len() as u64),
         pci_low: (PCI_LOW.start, PCI_LOW.end),

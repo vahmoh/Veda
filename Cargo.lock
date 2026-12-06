@@ -231,14 +231,17 @@ dependencies = [
  "audio",
  "bootinfo",
  "build",
+ "compute",
  "crc32fast",
  "elf",
  "gencommon",
  "getrandom 0.4.3",
+ "guest-compute",
  "hv",
  "image",
  "initrd",
  "libc",
+ "nvidia",
  "packages",
  "serde_json",
  "sha2",
@@ -535,6 +538,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "compute"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "ipc",
+ "nvidia",
+ "proto",
+ "runtime",
+ "sha2",
+ "web",
+]
+
+[[package]]
 name = "const-oid"
 version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -738,6 +754,7 @@ dependencies = [
  "initrd",
  "iommu",
  "ipc",
+ "nvidia",
  "proto",
  "runtime",
 ]
@@ -1112,6 +1129,18 @@ name = "gpio"
 version = "0.1.0"
 
 [[package]]
+name = "gpu"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "ipc",
+ "libc",
+ "proto",
+ "runtime",
+ "web",
+]
+
+[[package]]
 name = "group"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1157,11 +1186,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "guest-compute"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "guest-files",
+ "guest-sys",
+ "ipc",
+ "libc",
+ "nvidia",
+ "proto",
+ "runtime",
+ "rustix",
+]
+
+[[package]]
 name = "guest-efivartest"
 version = "0.1.0"
 dependencies = [
  "guest-sys",
  "rustix",
+]
+
+[[package]]
+name = "guest-files"
+version = "0.1.0"
+dependencies = [
+ "ipc",
+ "proto",
+ "runtime",
+ "rustix",
+]
+
+[[package]]
+name = "guest-filestest"
+version = "0.1.0"
+dependencies = [
+ "guest-sys",
+ "rustix",
+ "sha2",
 ]
 
 [[package]]
@@ -1795,6 +1858,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nvidia"
+version = "0.1.0"
+dependencies = [
+ "ruzstd",
+]
+
+[[package]]
 name = "nvme"
 version = "0.1.0"
 dependencies = [
@@ -2335,6 +2405,12 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "ruzstd"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
 
 [[package]]
 name = "screensaver"

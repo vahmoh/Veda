@@ -36,7 +36,9 @@
 //! restarts it, crashes or does something the platform does not allow,
 //! the process ends, and whoever started it decides what comes next.
 //!
-//! Arguments: `memory=MIB` (default 256), `cpus=N` (default 2),
+//! Arguments: `role=gpu` (the machine is the GPU VM, not the driver VM:
+//! `driver_virtual_machine::role`), `memory=MIB` (default 256), `cpus=N`
+//! (default 2),
 //! `cmdline=...` (added to the kernel's command line, commas for spaces),
 //! and for tests `run=PROGRAM,...` (programs of the guest's `/bin` its
 //! `init` runs), `poweroff` (once they are done) and `crash=SECONDS`
@@ -67,7 +69,9 @@ mod variables;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use driver_virtual_machine::role::Role;
 use proto::startup::driver_virtual_machine as roles;
+use proto::startup::driver_virtual_machine::Picture;
 use runtime::object::{Channel, Resource, Vmo};
 use runtime::println;
 
@@ -91,8 +95,10 @@ fn config() -> Config {
     let mut c = Config::default();
     for arg in runtime::env::args() {
         match arg.split_once('=') {
+            Some(("role", v)) => c.role = Role::named(v).unwrap_or(c.role),
             Some(("memory", v)) => c.memory_mib = v.parse().unwrap_or(c.memory_mib),
             Some(("cpus", v)) => c.cpus = v.parse().unwrap_or(c.cpus),
+            Some((Picture::OPTION, v)) => c.picture = Picture::named(v),
             Some(("cmdline", v)) => c.cmdline.push_str(&alloc::format!(" {}", v.replace(',', " "))),
             Some(("run", v)) => c.cmdline.push_str(&alloc::format!(" veda.run={v}")),
             Some(("crash", v)) => c.cmdline.push_str(&alloc::format!(" veda.crash={v}")),
@@ -113,11 +119,11 @@ fn main() -> i32 {
         println!("no system image");
         return 1;
     };
-    let (Some(kernel), Some(initramfs)) = (image.find("linux/kernel"), image.find("linux/initramfs.cpio")) else {
+    let config = config();
+    let (Some(kernel), Some(initramfs)) = (image.find("linux/kernel"), image.find(config.role.initramfs())) else {
         println!("the system image has no Linux guest");
         return 1;
     };
-    let config = config();
     let devices: Vec<Channel> =
         core::iter::from_fn(|| runtime::env::take_handle(roles::DEVICE)).map(Channel::from_handle).collect();
     let mut lines = Lines::default();

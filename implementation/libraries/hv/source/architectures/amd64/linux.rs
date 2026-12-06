@@ -115,6 +115,29 @@ pub struct MemoryRange {
     pub kind: u32,
 }
 
+/// The picture the firmware left on a display the guest has: what Linux
+/// calls its screen information, of the kind UEFI's firmware leaves. No
+/// driver of the guest's draws on it by this alone; the driver of the
+/// display's card learns from it which of the card's memory to leave be
+/// (NVIDIA's keeps the picture so while the card computes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Screen {
+    /// Where the picture is in the guest's memory.
+    pub at: u64,
+    pub width: u16,
+    pub height: u16,
+    /// Bytes in a line.
+    pub pitch: u16,
+    /// A pixel's first byte is its red (RGBX), not its blue (BGRX).
+    pub red_first: bool,
+}
+
+/// `VIDEO_TYPE_EFI`: a framebuffer UEFI's firmware set up.
+const VIDEO_TYPE_EFI: u8 = 0x70;
+/// `VIDEO_CAPABILITY_64BIT_BASE`: the framebuffer's address has a high
+/// half too.
+const VIDEO_CAPABILITY_64BIT_BASE: u32 = 1 << 1;
+
 /// Where everything is for a boot.
 #[derive(Debug, Clone, Copy)]
 pub struct Boot<'a> {
@@ -128,6 +151,8 @@ pub struct Boot<'a> {
     pub memory: &'a [MemoryRange],
     /// Where the ACPI tables' RSDP is.
     pub rsdp: Option<u64>,
+    /// The firmware's picture, if a display the guest has shows it.
+    pub screen: Option<Screen>,
 }
 
 /// The boot parameters (the zero page) for `boot`.
@@ -148,6 +173,24 @@ pub fn boot_params(boot: &Boot) -> [u8; 4096] {
     }
     if let Some(at) = boot.rsdp {
         p[0x070..0x078].copy_from_slice(&at.to_le_bytes());
+    }
+    // The screen information is the page's first 64 bytes: 32-bit pixels
+    // in a framebuffer of UEFI's kind.
+    if let Some(screen) = boot.screen {
+        let put16 = |p: &mut [u8; 4096], at: usize, v: u16| p[at..at + 2].copy_from_slice(&v.to_le_bytes());
+        p[0x0F] = VIDEO_TYPE_EFI;
+        put16(&mut p, 0x12, screen.width);
+        put16(&mut p, 0x14, screen.height);
+        put16(&mut p, 0x16, 32);
+        put32(&mut p, 0x18, screen.at as u32);
+        put32(&mut p, 0x1C, u32::from(screen.pitch) * u32::from(screen.height));
+        put16(&mut p, 0x24, screen.pitch);
+        // Each colour's size and place in a pixel: red, green, blue, and
+        // the byte that is none of them.
+        let (red, blue) = if screen.red_first { (0, 16) } else { (16, 0) };
+        p[0x26..0x2E].copy_from_slice(&[8, red, 8, 8, 8, blue, 8, 24]);
+        put32(&mut p, 0x36, VIDEO_CAPABILITY_64BIT_BASE);
+        put32(&mut p, 0x3A, (screen.at >> 32) as u32);
     }
     let ranges = &boot.memory[..boot.memory.len().min(128)];
     p[0x1E8] = ranges.len() as u8;
@@ -283,8 +326,11 @@ mod tests {
             initrd: Some((0x3F00_0000, 0x12_3456)),
             memory: &memory,
             rsdp: Some(0xE_0000),
+            screen: None,
         };
         let p = boot_params(&boot);
+        // No screen: the guest has no picture of the firmware's.
+        assert!(p[..0x40].iter().all(|&b| b == 0));
         assert_eq!(u64_at(&p, 0x070), 0xE_0000);
         assert_eq!(&p[0x202..0x206], b"HdrS");
         assert_eq!(p[0x210], 0xFF);
@@ -295,6 +341,39 @@ mod tests {
         assert_eq!(u64_at(&p, 0x2D0 + 20), 0x10_0000);
         assert_eq!(u64_at(&p, 0x2D0 + 28), 0x3FF0_0000);
         assert_eq!(u32_at(&p, 0x2D0 + 36), E820_RAM);
+    }
+
+    #[test]
+    fn boot_parameters_say_where_the_firmwares_picture_is() {
+        let img = image();
+        let k = parse(&img).unwrap();
+        let screen = Screen { at: 0x20_C100_0000, width: 1920, height: 1080, pitch: 7680, red_first: false };
+        let boot = Boot {
+            kernel: &k,
+            kernel_at: 0x100_0000,
+            cmdline_at: 0x9000,
+            initrd: None,
+            memory: &[],
+            rsdp: None,
+            screen: Some(screen),
+        };
+        let p = boot_params(&boot);
+        let u16_at = |at: usize| u16::from_le_bytes([p[at], p[at + 1]]);
+        // `struct screen_info`: a framebuffer of UEFI's, 32 bits a pixel.
+        assert_eq!(p[0x0F], 0x70);
+        assert_eq!((u16_at(0x12), u16_at(0x14), u16_at(0x16)), (1920, 1080, 32));
+        assert_eq!(u32_at(&p, 0x18), 0xC100_0000);
+        assert_eq!(u32_at(&p, 0x1C), 7680 * 1080);
+        assert_eq!(u16_at(0x24), 7680);
+        // BGRX: blue in the first byte, red in the third.
+        assert_eq!(&p[0x26..0x2E], &[8, 16, 8, 8, 8, 0, 8, 24]);
+        // The address has a high half, and the capabilities say so.
+        assert_eq!(u32_at(&p, 0x36), 1 << 1);
+        assert_eq!(u32_at(&p, 0x3A), 0x20);
+        // The header is where it was.
+        assert_eq!(&p[0x202..0x206], b"HdrS");
+        let rgbx = Boot { screen: Some(Screen { red_first: true, ..screen }), ..boot };
+        assert_eq!(&boot_params(&rgbx)[0x26..0x2E], &[8, 0, 8, 8, 8, 16, 8, 24]);
     }
 
     #[test]

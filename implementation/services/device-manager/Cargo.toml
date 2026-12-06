@@ -25,6 +25,7 @@ acpi = { workspace = true }
 gpio = { workspace = true }
 iommu = { workspace = true }
 hv = { workspace = true }
+nvidia = { workspace = true }
 
 [build-dependencies]
 build = { workspace = true }

@@ -19,9 +19,9 @@ use crate::{Init, Origin, RunsAs};
 /// in through them), the network, Wi-Fi and Bluetooth services (drivers
 /// attach to them as they start), device management and drivers, the
 /// window system and the lock screen (which unlocks it), audio, the voice
-/// agent, the desktop shell, and last the screensaver and the package
-/// manager, which nothing of the desktop's start waits for.
-const SERVICES: [&str; 13] = [
+/// agent, the desktop shell, and last the screensaver, the package manager
+/// and the compute service, which nothing of the desktop's start waits for.
+const SERVICES: [&str; 14] = [
     "filesystem",
     "accounts",
     "network",
@@ -35,6 +35,7 @@ const SERVICES: [&str; 13] = [
     "shell",
     "screensaver",
     "package-manager",
+    "compute",
 ];
 
 /// Services that are started again if they exit. They hold no state other
@@ -43,11 +44,13 @@ const SERVICES: [&str; 13] = [
 /// the disk), the accounts service keeps its accounts on the disk and asks
 /// init for the session, the shell rebuilds its windows, the lock screen
 /// shows itself again on the screen the window system kept locked, the
-/// screensaver tells the window system again when to start it, and the
-/// package manager recovers the change it was making from its journal.
+/// screensaver tells the window system again when to start it, the
+/// package manager recovers the change it was making from its journal, and
+/// the compute service finds the driver it fetched in its store and stops
+/// a GPU VM whose programs it no longer knows.
 /// (The file system and the device manager are not restarted: one holds
 /// the user's files, the other owns the running drivers.)
-pub const RESTARTABLE: [&str; 11] = [
+pub const RESTARTABLE: [&str; 12] = [
     "accounts",
     "compositor",
     "lock",
@@ -59,6 +62,7 @@ pub const RESTARTABLE: [&str; 11] = [
     "agent",
     "screensaver",
     "package-manager",
+    "compute",
 ];
 
 fn dup(h: &Option<runtime::Vmo>) -> Option<Handle> {
@@ -138,6 +142,7 @@ pub fn start_service(init: &mut Init, name: &str, at_boot: bool) {
     let has = |option: &str| cmdline.split_whitespace().any(|a| a == option);
     let args: Vec<alloc::string::String> = match name {
         "agent" => cmdline.split_whitespace().filter(|a| a.starts_with("agent.")).map(Into::into).collect(),
+        "compute" => cmdline.split_whitespace().filter(|a| a.starts_with("compute.")).map(Into::into).collect(),
         "device-manager" => cmdline
             .split_whitespace()
             .filter(|a| {
@@ -145,6 +150,9 @@ pub fn start_service(init: &mut Init, name: &str, at_boot: bool) {
                     || *a == "driver-virtual-machine"
                     || a.starts_with("driver-virtual-machine.")
                     || a.starts_with("driver-virtual-machine=")
+                    || *a == "gpu-virtual-machine"
+                    || a.starts_with("gpu-virtual-machine.")
+                    || a.starts_with("gpu-virtual-machine=")
                     || a.starts_with("device-manager.")
             })
             .map(Into::into)

@@ -27,6 +27,10 @@ pub use hv::amd64::platform::msi_result;
 /// to where a PC has its I/O APIC and local APICs.
 pub const PCI_LOW: Range<u64> = 0xC000_0000..0xFEC0_0000;
 
+/// Where the guest has the RAM that does not fit below its BARs: from
+/// 4 GiB, as a PC has it, up to the bridge's window.
+pub const HIGH_RAM: Range<u64> = (4 << 30)..crate::bridge::WINDOW_BASE;
+
 /// Whether `vector` is one a processor takes interrupts at (32 to 255;
 /// those below are its exceptions).
 pub fn is_interrupt_vector(vector: u32) -> bool {

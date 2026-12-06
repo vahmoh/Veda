@@ -44,7 +44,7 @@ In Veda's terms:
 | Networking | `smoltcp` (a port), `httparse`, `percent-encoding`, `base64ct` | TCP/IP; HTTP/1.x heads and chunk sizes; URL components; WebSocket keys |
 | TLS | `rustls`, `rustls-webpki`, `webpki-roots` | HTTPS and secure WebSockets, with `tls`'s `CryptoProvider` on RustCrypto |
 | Cryptography | RustCrypto: `sha1`, `sha2`, `hmac`, `pbkdf2`, `hkdf`, `aes`, `aes-gcm`, `ccm`, `cmac`, `aes-kw`, `chacha20`, `chacha20poly1305`, `blake2`, `p256`, `p384`, `crypto-bigint`, `base16ct`, `argon2` (with `password-hash`, `phc`); `x25519-dalek`, `ed25519-dalek`; `subtle`, `zeroize` | Wi-Fi security, TLS, the kernel's random numbers, Wi-Fi keys typed as hex; the accounts' passwords (Argon2id in the PHC string format); packages' SHA-256s and repositories' signatures (Ed25519) |
-| Data | `serde`, `serde_json`, `crc32fast` | The agent's protocols, applications' agent actions, saved settings, packages' manifests and repositories' indexes; checksums of home snapshots, GPT headers and PNG chunks |
+| Data | `serde`, `serde_json`, `crc32fast`, `ruzstd` | The agent's protocols, applications' agent actions, saved settings, packages' manifests and repositories' indexes; checksums of home snapshots, GPT headers and PNG chunks; the zstd stream in NVIDIA's driver installer |
 | Text | `ttf-parser`, `unicode-segmentation`, `unicode-width`, `vte` | Font files; grapheme boundaries and character widths; terminal escape sequences |
 | Numbers | `libm`, `num-traits`, `num-rational`, `num-integer`, `glam`, `rand`, `rand_pcg`, `rand_distr`, `fastnoise-lite` | Float functions; the Calculator's exact fractions; 3D maths; seeded random numbers, the same everywhere; noise |
 | Images | `zune-jpeg` (a port), `zune-png`, `zune-bmp`, `zune-inflate`, `qoi`, `fast_image_resize`, `bytemuck`, `jpeg-encoder`, `miniz_oxide` | Decoding and scaling pictures; encoding them (JPEG, and PNG's deflate); packages' and indexes' deflate |
@@ -123,6 +123,7 @@ libpsl and libidn2 ([curl on Veda](CURL.md)).
 | `iommu`, `gpio`, `hv`'s devices, `initrd`, `bootinfo`, `abi` | No crate drives VT-d or Intel's GPIO pads; linux-loader: needs `std`; cpio, tar: the initrd's files are page-aligned for mapping in place; the rest is Veda's ABI |
 | The kernel's heap (`slabs`), frame allocator, locks and x86 structures | buddy_system_allocator, bitmap-allocator: the frame allocator works before the heap and keeps DMA's address limits; slabmalloc 0.11: blocks over 256 bytes come from 2 MiB of contiguous memory, which memory fragmented by use may not have, and empty pages go back only when asked; spin 0.12: the locks detect recursion per processor and serve TLB shootdowns while spinning; x86_64 0.15: no EPT, VT-d or VMX |
 | Calendar arithmetic (`runtime::time`, the kernel's own) | time 0.3: two short functions (Howard Hinnant's) do |
+| The reader of NVIDIA's driver installer (`nvidia::installer`): makeself's script and tar's headers | tar 0.4: reads an archive and unpacks it too, its links, owners and times with it, where this reader can only hand out regular files' names and bytes, and brings `filetime` and `libc`; no crate reads makeself's script; zstd 0.13: bindings to the C library, where `ruzstd` decodes in Rust |
 
 ### Networking
 

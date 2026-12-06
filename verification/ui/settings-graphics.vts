@@ -1,0 +1,77 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# Settings → Graphics cards (1280x800 with the taskbar;
+# documentation/NVIDIA.md), on a machine with no card of NVIDIA's: the
+# compute service is told to do without one (`compute.without-card`) and to
+# fetch a stand-in for NVIDIA's installer from the host's web server
+# ({driver}). The page says that the driver is not here. Its button asks for
+# the agreement to NVIDIA's licence before anything is fetched, with the
+# keyboard on Cancel: Enter alone agrees to nothing. With the agreement (Tab,
+# then Enter) the driver is fetched, and the page says that it is here.
+# Removing it asks first too, in the same way. The machine has the memory of
+# a computer a GPU VM can run on: the service fetches no driver for one that
+# could not use it.
+requires linux-programs
+web-server
+memory 6144
+boot-cmdline "run=settings:graphics gpu-virtual-machine compute.without-card {driver}"
+fail-on "PANIC"
+wait-serial "desktop ready" 90
+wait-serial "compute: ready" 60
+wait-serial "started settings" 60
+wait-serial "settings: graphics cards: NVIDIA's driver 620.73.04 is not here" 30
+wait 3
+# Maximise the window (Super+Up).
+key meta_l-up
+wait 3
+shot target/veda/settings-graphics-1-absent.png
+# Enter is the page's button, which asks; Enter again is Cancel.
+key ret
+wait-serial "settings: graphics cards: asking for the agreement to NVIDIA's licence" 20
+wait-serial "settings: graphics cards: NVIDIA's licence is at " 20
+wait 2
+shot target/veda/settings-graphics-2-agreement.png
+key ret
+wait-serial "settings: graphics cards: NVIDIA's licence was not agreed to" 20
+reject-serial "NVIDIA's licence is agreed to"
+wait 1
+# Asked again: Tab moves the keyboard to "I agree, fetch it", and Enter
+# presses it.
+checkpoint
+key ret
+wait-serial "settings: graphics cards: asking for the agreement to NVIDIA's licence" 20
+wait 2
+key tab
+wait 1
+key ret
+wait-serial "settings: graphics cards: NVIDIA's licence is agreed to: fetching NVIDIA's driver" 20
+wait-serial "compute: NVIDIA's driver 620.73.04 is fetched" 120
+wait-serial "settings: graphics cards: NVIDIA's driver is fetched" 30
+wait-serial "settings: graphics cards: NVIDIA's driver 620.73.04 is here" 30
+wait 2
+shot target/veda/settings-graphics-3-here.png
+# Removing it asks first: Enter is Cancel, and the driver stays.
+key ret
+wait-serial "settings: graphics cards: asking whether to remove NVIDIA's driver" 20
+wait 2
+shot target/veda/settings-graphics-4-removal.png
+key ret
+wait-serial "settings: graphics cards: NVIDIA's driver stays" 20
+wait 1
+# Asked again, and removed.
+checkpoint
+key ret
+wait-serial "settings: graphics cards: asking whether to remove NVIDIA's driver" 20
+wait 2
+key tab
+wait 1
+key ret
+wait-serial "settings: graphics cards: removing NVIDIA's driver" 20
+wait-serial "compute: NVIDIA's driver is removed" 60
+wait-serial "settings: graphics cards: NVIDIA's driver is removed" 30
+wait-serial "settings: graphics cards: NVIDIA's driver 620.73.04 is not here" 30
+wait 2
+shot target/veda/settings-graphics-5-removed.png
+reject-serial "graphics cards: NVIDIA's driver was not"
+reject-serial "graphics cards: the compute service is not available"

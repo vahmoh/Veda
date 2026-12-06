@@ -487,6 +487,13 @@ gives every other device to Linux in [the driver VM](DRIVERVM.md).
   an IOMMU confines devices and the system image has its Linux. When it ends
   without Linux powering it off, `device-manager` resets its devices and
   starts it again, later after each failure in a row, and not after a few.
+- **The GPU VM.** NVIDIA's graphics cards go to a second virtual machine,
+  whose Linux has NVIDIA's driver and the C library programs for Linux are
+  built against (glibc): programs that compute on a card (CUDA's) run
+  there, started from Veda with the person's files and terminal. The
+  `compute` service starts it for the first program and stops it when
+  nothing runs; the driver's files come from NVIDIA when an administrator
+  asks. See [NVIDIA's graphics cards and CUDA](NVIDIA.md).
 - **USB** is Linux's: input devices reach the window system through `input`
   (`implementation/guests/linux/input`), network adapters reach `network`
   through `net`, Bluetooth adapters reach the Bluetooth service through
@@ -516,7 +523,8 @@ gives every other device to Linux in [the driver VM](DRIVERVM.md).
   a time is copied about eight times its size in all rather than whole at
   every piece, and one cut well short gives memory back. With a disk whose
   serial is `veda-home`, `/home` is restored at boot and saved half a
-  second after changes stop, into
+  second after changes to it stop (a change elsewhere, in `/tmp`, saves
+  nothing), into
   whichever of two checksummed slots does not hold the newest snapshot,
   header last, so an interrupted save never damages the previous one; boot
   restores the newest snapshot that reads back whole. Unchanged sample
@@ -529,9 +537,15 @@ gives every other device to Linux in [the driver VM](DRIVERVM.md).
   directories of services renamed since the home was made (`netd`,
   `packages`) to their new names, where nothing would be lost
   (`filesystem::renamed`). A connection can give up that access for
-  good (`renounce_private`), as the agent's worker does. The root, `/home`,
-  `/tmp`, `/home/.private` and `/home/packages` cannot be removed, moved or
-  replaced.
+  good (`renounce_private`), as the agent's worker does.
+  `/tmp/.private/<service>` is the same service's in the same way, for
+  what it does not keep: it is in memory like all of `/tmp`, never on the
+  home disk, and gone at the next start. What is large and can be had
+  again goes there, since the home disk keeps `/home` as one snapshot,
+  written whole at every save: the compute service's copy of NVIDIA's
+  driver ([NVIDIA](NVIDIA.md#the-driver)). The root, `/home`, `/tmp`,
+  `/home/.private`, `/tmp/.private` and `/home/packages` cannot be
+  removed, moved or replaced.
 - **Homes.** Each account's home, `/home/<name>`, is its own
   (`filesystem::access`): a program that runs as an account (as its
   identity says) reaches that home and the installed packages, and nothing

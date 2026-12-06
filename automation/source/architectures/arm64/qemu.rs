@@ -5,6 +5,7 @@
 //! standards have one (UEFI, ACPI, GICv3, PSCI, SMMUv3), with EDK II's
 //! AAVMF for its firmware.
 
+use crate::architecture::Iommu;
 use crate::qemu::Screen;
 
 /// QEMU's emulator of ARM64 machines.
@@ -30,15 +31,17 @@ pub const FIRMWARE_PACKAGES: &str = "the qemu-efi-aarch64 or edk2-aarch64 packag
 
 /// The machine's own arguments: the `virt` machine, with GICv3 and its ITS
 /// (Veda's devices' MSIs), and ACPI tables rather than a device tree; with
-/// an IOMMU if `iommu`, an SMMUv3 in front of its PCI Express root, which
-/// the ITS sees devices through. It has no keyboard of its own, whatever
-/// `keyboard` says.
+/// an IOMMU if `iommu` says so, an SMMUv3 in front of its PCI Express root,
+/// which the ITS sees devices through (QEMU's own devices alone: its SMMUv3
+/// cannot have this computer's behind it). It has no keyboard of its own,
+/// whatever `keyboard` says.
 ///
 /// On an ARM64 build machine, KVM runs its processors as they are, without
 /// EL2 of their own. Elsewhere QEMU's emulator runs its most capable
 /// processor, with EL2 (Veda's hypervisor): its pointer authentication
 /// keeps to QEMU's quick algorithm, which only QEMU has to agree with.
-pub fn machine_args(_keyboard: bool, iommu: bool) -> Vec<String> {
+pub fn machine_args(_keyboard: bool, iommu: Iommu) -> Vec<String> {
+    let iommu = iommu != Iommu::None;
     let mut machine = String::from("virt,gic-version=3,its=on,acpi=on");
     if iommu {
         machine.push_str(",iommu=smmuv3");
@@ -99,11 +102,11 @@ mod tests {
 
     #[test]
     fn the_machine_has_what_it_is_asked_for() {
-        let args = machine_args(true, false);
+        let args = machine_args(true, Iommu::None);
         assert_eq!(args[0], "-machine");
         assert!(args[1].starts_with("virt,gic-version=3,its=on,acpi=on"));
         assert!(!args[1].contains("smmuv3"));
-        assert!(machine_args(false, true)[1].contains(",iommu=smmuv3"));
+        assert!(machine_args(false, Iommu::Emulated)[1].contains(",iommu=smmuv3"));
     }
 
     #[test]

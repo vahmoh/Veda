@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+[package]
+name = "guest-compute"
+description = "The GPU VM's own program: it starts NVIDIA's driver from the files Veda's compute service fetched, and runs people's programs on the cards"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# What it decides that touches neither Linux nor Veda, tested on the host:
+# what the driver says of its cards, and what a program is started with.
+[lib]
+path = "source/lib.rs"
+
+[[bin]]
+name = "compute"
+path = "source/main.rs"
+test = false
+bench = false
+
+[dependencies]
+abi = { workspace = true }
+ipc = { workspace = true }
+proto = { workspace = true }
+nvidia = { workspace = true }
+
+# The program's alone: Veda's calls through the bridge, the files, Linux's.
+[target.'cfg(target_env = "musl")'.dependencies]
+runtime = { workspace = true, default-features = false }
+guest-sys = { workspace = true }
+guest-files = { workspace = true }
+rustix = { workspace = true }
+libc = { workspace = true }
+
+[lints]
+workspace = true

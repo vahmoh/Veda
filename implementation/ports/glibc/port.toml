@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# The GNU C Library, for the GPU VM: the C library of the Linux programs
+# that compute on a card (NVIDIA's own, CUDA's, and whatever is built for
+# Linux as distributions have it), which are linked against it and no
+# other. Built as its authors released it (documentation/NVIDIA.md).
+name = "glibc"
+version = "2.44"
+url = "https://ftp.gnu.org/gnu/glibc/glibc-2.44.tar.xz"
+sha256 = "37f600f2bef3c5e8300147059568b2a2e40a7ad6ccc65ce942556d49429cc667"
+license = "LGPL-2.1-or-later"

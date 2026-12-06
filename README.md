@@ -120,7 +120,7 @@ Then build Veda and boot it:
 ```bash
 cargo automation doctor      # check the tools
 cargo automation toolchain   # once, about half an hour: GCC, musl, Rust and curl for Veda
-cargo automation linux       # once: the driver VM's Linux and Mesa
+cargo automation linux       # once: the driver VM's Linux and Mesa, the GPU VM's C library
 cargo automation web         # once, an hour or more (optional): WebKit, for the browser
 cargo automation python      # once, a few minutes (optional): Python, its standard library
 cargo automation run         # build Veda and boot it in QEMU
@@ -231,6 +231,7 @@ a stand-in for Deepgram, so they are offline, deterministic and free.
 | [Accounts](documentation/ACCOUNTS.md) | Several people on one computer: accounts, passwords, signing in and out, homes, and who may do what |
 | [Architecture](documentation/ARCHITECTURE.md) | How the system fits together |
 | [The driver VM](documentation/DRIVERVM.md) | The hypervisor, the IOMMU and Linux's drivers |
+| [NVIDIA's cards and CUDA](documentation/NVIDIA.md) | NVIDIA's driver in a virtual machine of its own, fetching it, and running programs on a card; what works and what is still to come |
 | [Networking](documentation/NETWORKING.md) | The network and Wi-Fi services, the firewall and TLS |
 | [Bluetooth](documentation/BLUETOOTH.md) | The Bluetooth service, pairing, headphones' audio, and Linux's drivers below them |
 | [The web browser](documentation/BROWSER.md) | The browser, WebKit's port to Veda, and how pages are drawn |

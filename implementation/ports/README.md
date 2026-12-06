@@ -183,8 +183,9 @@ What the patches change:
 ## Driver VM
 
 `cargo automation linux` builds these with `linux/build.sh`, in
-`target/linux`, for the [driver VM](../../documentation/DRIVERVM.md), and
-gathers the kernel's and Mesa's licence texts ([Licences](#licences)).
+`target/linux`, for the [driver VM](../../documentation/DRIVERVM.md) and
+the [GPU VM](../../documentation/NVIDIA.md), and gathers the licence
+texts of those an image has ([Licences](#licences)).
 
 | Port | Version | Licence | What Veda uses it for |
 |------|---------|---------|-----------------------|
@@ -192,6 +193,9 @@ gathers the kernel's and Mesa's licence texts ([Licences](#licences)).
 | `mesa` | 26.2.4 | MIT (the parts the renderer uses) | OpenGL ES in the renderer: Gallium, NIR, Intel's shader compiler |
 | `zlib` | 1.3.2 | Zlib | Compression, for libelf |
 | `elfutils` | 0.196 | LGPL-3.0-or-later OR GPL-2.0-or-later | libelf for objtool, the kernel's build tool, so the build machine needs none |
+| `nvidia-modules` | 620.73.04 | MIT OR GPL-2.0-only | NVIDIA's open kernel modules, built against this kernel for the [GPU VM](../../documentation/NVIDIA.md) (AMD64); the rest of NVIDIA's driver is NVIDIA's own and is not a port |
+| `glibc` | 2.44 | LGPL-2.1-or-later | The C library and dynamic linker of the Linux programs in the GPU VM (AMD64), as released, with its locales `C.UTF-8` and `en_US.UTF-8`; a second toolchain, for Linux on glibc, builds it and GCC's runtime libraries beside it (`libgcc_s`, `libstdc++`, `libgomp`, `libatomic`) from the same binutils and GCC as the first |
+| `gawk` | 5.4.2 | GPL-3.0-or-later | GNU awk, which glibc's build runs: built for the build alone, so the build machine needs none; in no image |
 
 What the patches change:
 

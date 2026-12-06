@@ -31,6 +31,7 @@ use core::mem::ManuallyDrop;
 
 use abi::{Error, RawHandle, Rights, WaitItem, map_flags, signals, vmo_flags};
 use driver_virtual_machine::ledger::Ledger;
+use driver_virtual_machine::role::Role;
 use driver_virtual_machine::waits::{self, Pending, Round, Wait};
 use driver_virtual_machine::window::Window;
 use hv::bridge::{self as b, op};
@@ -177,7 +178,7 @@ fn budget() -> u64 {
 }
 
 impl Bridge {
-    pub fn new() -> Result<Bridge, Error> {
+    pub fn new(role: Role) -> Result<Bridge, Error> {
         let budget = budget();
         println!("the guest may keep {} MiB of Veda's memory through the bridge", budget >> 20);
         Ok(Bridge {
@@ -185,7 +186,7 @@ impl Bridge {
             waits: Mutex::new(Waits { pending: Pending::default(), done: VecDeque::new(), ring: None, head: 0 }),
             wake: Event::create()?,
             windows: Mutex::new(Window::new(WINDOW_BASE..WINDOW_BASE + WINDOW_SIZE)),
-            registry: Registry::new()?,
+            registry: Registry::new(role)?,
         })
     }
 

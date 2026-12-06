@@ -6,7 +6,10 @@
 //! agent's own voice, speaking rate, name and language model, and the
 //! screensaver — so the user can say "talk a little slower" or "use the
 //! nebula screensaver" and the change is made where it belongs, in the
-//! system settings. The Deepgram key is never offered.
+//! system settings. The Deepgram key is never offered. The Graphics cards
+//! page is shown like any page, and that is all: no action fetches
+//! NVIDIA's driver or removes it, and none opens or answers the agreement
+//! to NVIDIA's licence, which is the act of the person at the computer.
 //!
 //! The agent's settings change through the agent service like the Agent
 //! page's do (only Settings may change them), one field at a time over
@@ -32,8 +35,19 @@ use crate::{SECTIONS, Section, Settings};
 const CALL_TIMEOUT_NS: u64 = 3_000_000_000;
 const CATALOG_TIMEOUT_NS: u64 = 20_000_000_000;
 
-const PAGES: [&str; 10] =
-    ["personalization", "screensaver", "users", "lock", "agent", "network", "bluetooth", "display", "system", "about"];
+const PAGES: [&str; 11] = [
+    "personalization",
+    "screensaver",
+    "users",
+    "lock",
+    "agent",
+    "network",
+    "bluetooth",
+    "display",
+    "graphics",
+    "system",
+    "about",
+];
 
 /// The screensavers the agent may choose, by name, and shuffle.
 const SAVERS: [&str; screensavers::KINDS.len() + 1] = {
@@ -50,8 +64,9 @@ pub fn info() -> AppAgentInfo {
     api::info(
         "System settings: the wallpaper, the screensaver, the accounts and their passwords (which only the user \
          changes), when the screen locks, \
-         the agent's voice, name and language model, network, Bluetooth, display, system details, and the version \
-         and the licences of the system's parts.",
+         the agent's voice, name and language model, network, Bluetooth, display, the graphics cards and NVIDIA's \
+         driver for them (which only the user fetches or removes, agreeing to NVIDIA's licence), system details, \
+         and the version and the licences of the system's parts.",
         vec![
             Action::new("show_page", "Shows a page of Settings")
                 .choice("page", "The page", true, &PAGES)
@@ -118,6 +133,7 @@ fn section_name(s: Section) -> &'static str {
         Section::Network => "network",
         Section::Bluetooth => "bluetooth",
         Section::Display => "display",
+        Section::Graphics => "graphics",
         Section::System => "system",
         Section::About => "about",
     }

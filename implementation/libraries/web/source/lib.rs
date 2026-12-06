@@ -9,7 +9,9 @@
 //! * [`http`]: HTTP/1.1 requests and responses over any [`Connection`]
 //!   (`Content-Length`, chunked and read-to-close bodies), [`http::fetch`]
 //!   which connects, sends and reads in one call, and [`http::get`] which
-//!   follows redirects, each within one time limit as a whole.
+//!   follows redirects, each within one time limit as a whole; and
+//!   [`http::open`], which reads a large download as it arrives, from any
+//!   byte on.
 //! * [`ws`]: a WebSocket client (RFC 6455): the opening handshake, masked
 //!   frames, fragmented messages, pings answered automatically, the
 //!   closing handshake, and a non-blocking [`ws::WebSocket::poll`] for

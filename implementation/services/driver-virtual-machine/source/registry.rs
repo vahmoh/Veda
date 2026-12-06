@@ -8,7 +8,9 @@
 //! so it gets no more than its drivers need: it may connect to the
 //! services drivers attach to (sound, displays, network cards, Wi-Fi radios,
 //! Bluetooth controllers, input; and provide the one it serves, `gpu`); it
-//! cannot reach the files, the agent, or anything else. It has at most
+//! cannot reach the files, the agent, or anything else. The GPU VM's Linux
+//! connects to nothing and provides one service, its own
+//! (`driver_virtual_machine::role`). The guest has at most
 //! [`MAX_CHANNELS`] channels to the registry at a time (each of its
 //! programs takes one), which a thread of their own serves.
 //!
@@ -30,6 +32,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use abi::{DEADLINE_INFINITE, Error, signals};
+use driver_virtual_machine::role::Role;
 use ipc::WaitSet;
 use proto::init::RegistryError;
 use proto::registry;
@@ -37,17 +40,6 @@ use runtime::object::{Channel, Event};
 use runtime::println;
 use runtime::sync::Mutex;
 
-/// The services the guest may connect to: those drivers attach to.
-const CONNECT: &[&str] = &[
-    proto::audio::audiodev::NAME,
-    proto::displaydev::displaydev::NAME,
-    proto::net::netdev::NAME,
-    proto::wlan::wlanphy::NAME,
-    proto::bluetooth::bluetoothdev::NAME,
-    proto::input::NAME,
-];
-/// The services it may provide.
-const REGISTER: &[&str] = &[proto::gpu::gpu::NAME];
 /// The most registry channels the guest has at a time: one for each of its
 /// programs, and some to spare.
 pub const MAX_CHANNELS: usize = 32;
@@ -61,14 +53,17 @@ struct Channels {
 }
 
 pub struct Registry {
+    /// Which machine the guest is: what it may connect to and provide.
+    role: Role,
     channels: Mutex<Channels>,
     /// Signalled when a channel is added.
     added: Event,
 }
 
 impl Registry {
-    pub fn new() -> Result<Registry, Error> {
+    pub fn new(role: Role) -> Result<Registry, Error> {
         Ok(Registry {
+            role,
             channels: Mutex::new(Channels { by_key: BTreeMap::new(), next: 0, added: Vec::new() }),
             added: Event::create()?,
         })
@@ -147,7 +142,7 @@ struct Narrowed<'a>(&'a Registry);
 
 impl registry::Server for Narrowed<'_> {
     fn connect(&mut self, name: String, server_end: Channel) -> Result<(), RegistryError> {
-        if !CONNECT.contains(&name.as_str()) {
+        if !self.0.role.connects().contains(&name.as_str()) {
             return Err(RegistryError::Denied);
         }
         match proto::with_registry(|r| r.connect(name, server_end)) {
@@ -157,7 +152,7 @@ impl registry::Server for Narrowed<'_> {
     }
 
     fn register(&mut self, name: String, listener: Channel) -> Result<(), RegistryError> {
-        if !REGISTER.contains(&name.as_str()) {
+        if !self.0.role.provides().contains(&name.as_str()) {
             return Err(RegistryError::Denied);
         }
         match proto::with_registry(|r| r.register(name, listener)) {
@@ -171,7 +166,10 @@ impl registry::Server for Narrowed<'_> {
             Ok(Ok(names)) => names,
             _ => Vec::new(),
         };
-        all.into_iter().filter(|n| CONNECT.contains(&n.as_str()) || REGISTER.contains(&n.as_str())).collect()
+        let role = self.0.role;
+        all.into_iter()
+            .filter(|n| role.connects().contains(&n.as_str()) || role.provides().contains(&n.as_str()))
+            .collect()
     }
 
     fn clone_registry(&mut self) -> Result<Channel, RegistryError> {

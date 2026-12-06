@@ -34,6 +34,13 @@ getrandom = { workspace = true }
 zeroize = { workspace = true, features = ["alloc"] }
 # The generators' manifests, which the image is packed from.
 gencommon = { path = "../implementation/generation/libraries" }
+# What Veda makes of NVIDIA's installer, worked out on the host (`nvidia
+# FILE`), by the code that reads it on Veda: the installer's reader, the
+# compute service's list of what is kept, and the GPU VM's reading of the
+# libraries' own names.
+nvidia = { workspace = true, features = ["installer"] }
+compute = { path = "../implementation/services/compute" }
+guest-compute = { path = "../implementation/guests/linux/compute" }
 
 [dev-dependencies]
 # The checks of screenshots are tested on pictures the tests make.

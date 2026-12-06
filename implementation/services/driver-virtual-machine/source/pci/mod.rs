@@ -76,6 +76,9 @@ struct Device {
     /// Where the guest has it on bus 0: device << 3 | function.
     devfn: u8,
     info: DeviceInfo,
+    /// Where the guest has each of its memory BARs when it starts: the
+    /// BAR's index, and its address.
+    placed: Vec<(u8, u64)>,
     /// What the guest's ACPI tables say about it (its INTx among it).
     description: Function,
     /// How many MSIs it can send (their indices are below).
@@ -191,6 +194,7 @@ impl Devices {
                     devices.firmware_tables.push(table);
                 }
             }
+            let placed = bars.iter().map(|b| (b.index, b.address)).collect();
             let mut config = ConfigSpace::new(bars, multifunction, pci_express, intx.map(|l| (l.pin, l.gsi as u8)));
             // The first Intel GPU's OpRegion and host bridge are the guest's.
             if is_intel_gpu(&info) {
@@ -202,15 +206,24 @@ impl Devices {
                 intel_gpus += 1;
             }
             let state = Mutex::new(State { pci, config, msis: BTreeMap::new() });
-            devices.list.push(Device { devfn, info, description, msis, refused: AtomicBool::new(false), state });
+            devices.list.push(Device {
+                devfn,
+                info,
+                placed,
+                description,
+                msis,
+                refused: AtomicBool::new(false),
+                state,
+            });
         }
         devices
     }
 
-    /// The kernel command line's options that say where the functions'
-    /// memory BARs are on the host: ` veda.device=00:01.0,0:0x80000000,...`
-    /// for each, its place in the guest then each BAR's index and host
-    /// address.
+    /// The kernel command line's options that say where the functions are
+    /// on the host: ` veda.device=00:01.0,0:0x80000000,...` for each, its
+    /// place in the guest then each memory BAR's index and host address;
+    /// and ` veda.host=00:01.0=01:00.0`, its place in the guest then its
+    /// place on the computer's own PCI bus, by which people know it.
     pub fn host_options(&self) -> String {
         let mut options = String::new();
         for d in &self.list {
@@ -218,8 +231,26 @@ impl Devices {
             for b in d.info.bars.iter().filter(|b| !b.io) {
                 options.push_str(&format!(",{}:{:#x}", b.index, b.address));
             }
+            options.push_str(&format!(
+                " veda.host=00:{:02x}.{}={:02x}:{:02x}.{}",
+                d.devfn >> 3,
+                d.devfn & 7,
+                d.info.bus,
+                d.info.slot,
+                d.info.function
+            ));
         }
         options
+    }
+
+    /// Where the guest has `size` bytes of a function's memory that the
+    /// computer has at `host`, when it starts: in one of the functions'
+    /// memory BARs, whole. `None`: the memory is none of theirs.
+    pub fn in_guest(&self, host: u64, size: u64) -> Option<u64> {
+        self.list.iter().find_map(|d| {
+            let bars = d.info.bars.iter().filter(|b| !b.io).map(|b| (b.index, b.address, b.size));
+            driver_virtual_machine::functions::in_guest(bars, &d.placed, host, size)
+        })
     }
 
     /// The functions, as the ACPI tables describe them.

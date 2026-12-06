@@ -8,7 +8,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::architecture;
+use crate::architecture::{self, Iommu};
+use crate::hostpci::{self, PciAddress};
 use crate::util::{self, Result};
 
 /// KVM, with which QEMU runs the machine's processors on the build
@@ -319,6 +320,11 @@ pub struct VmConfig {
     /// (QEMU's `usb-host`), such as a Bluetooth adapter, which QEMU does not
     /// emulate: this computer's driver lets go of each while QEMU has it.
     pub usb_host: Vec<UsbId>,
+    /// PCI functions of this computer's given to the guest (QEMU's
+    /// `vfio-pci`), such as a GPU QEMU emulates none of, behind the
+    /// machine's IOMMU (see `hostpci`): Linux's `vfio-pci` driver has each
+    /// in place of its own while it is QEMU's to give.
+    pub pci_host: Vec<PciAddress>,
     /// Extra raw QEMU arguments.
     pub extra: Vec<String>,
 }
@@ -355,6 +361,7 @@ impl Default for VmConfig {
             iommu: true,
             usb_net: false,
             usb_host: Vec::new(),
+            pci_host: Vec::new(),
             extra: Vec::new(),
         }
     }
@@ -365,6 +372,40 @@ pub const WIRED_NIC_ID: &str = "nic0";
 
 /// QEMU id of the display device.
 const DISPLAY_ID: &str = "video0";
+
+/// QEMU id of the machine's PCI Express root bus (the PC's and ARM64's
+/// `virt` machine's alike).
+const ROOT_BUS: &str = "pcie.0";
+
+/// The machine's IOMMU, as `cfg` asks: none, QEMU's own, or one that this
+/// computer's PCI functions are behind (`--pci-host`), once this computer
+/// is checked to be ready to give them ([`hostpci::check`]) and as wide
+/// as the narrowest of its IOMMU units they are behind.
+fn iommu(cfg: &VmConfig) -> Result<Iommu> {
+    if cfg.pci_host.is_empty() {
+        return Ok(if cfg.iommu { Iommu::Emulated } else { Iommu::None });
+    }
+    if !cfg.iommu {
+        return Err(String::from(
+            "--pci-host needs the machine's IOMMU (not --no-iommu): Veda gives a device away only behind one",
+        ));
+    }
+    let Some(host_bits) = architecture::current().qemu.host_iommu_bits else {
+        return Err(format!(
+            "--pci-host: QEMU's machine of {} cannot have this computer's devices behind its IOMMU",
+            architecture::current().name
+        ));
+    };
+    let units = hostpci::check(&hostpci::Host::real(), &cfg.pci_host, cfg.memory_mib, hostpci::locked_memory_limit())?;
+    let mut bits = u8::MAX;
+    for unit in &units {
+        bits = bits.min(host_bits(unit).ok_or(format!(
+            "--pci-host: this computer's IOMMU ({}) is not one QEMU's can follow (VT-d, translating 39 bits or more)",
+            unit.display()
+        ))?);
+    }
+    Ok(Iommu::Shadowed { bits })
+}
 
 /// Size of a new home disk: the VFS keeps two snapshots of `/home` on it,
 /// so half of it is the home directory's room, enough for a web game's
@@ -401,7 +442,7 @@ pub fn command(install: &QemuInstall, disk: &Path, vars: &Path, cfg: &VmConfig) 
     cmd.args(["-name", "Veda"]);
     // The machine, with its own keyboard unless input is USB's; its IOMMU,
     // before the devices it translates; and its processors.
-    cmd.args((machine.machine_args)(cfg.input == InputDevices::Standard, cfg.iommu));
+    cmd.args((machine.machine_args)(cfg.input == InputDevices::Standard, iommu(cfg)?));
     for t in &cfg.acpi_tables {
         cmd.args(["-acpitable", &format!("file={}", option_path(t))]);
     }
@@ -487,6 +528,9 @@ pub fn command(install: &QemuInstall, disk: &Path, vars: &Path, cfg: &VmConfig) 
             &format!("usb-host,bus=xhci.0,vendorid=0x{:04x},productid=0x{:04x}", id.vendor, id.product),
         ]);
     }
+    // This computer's PCI functions, after QEMU's own devices, which are
+    // where they are with them or without them.
+    cmd.args(hostpci::device_args(ROOT_BUS, &cfg.pci_host)?);
     // Host entropy for the firmware's EFI_RNG_PROTOCOL, which seeds the
     // kernel's random number generator.
     cmd.args(["-device", &virtio(cfg, "virtio-rng-pci")]);

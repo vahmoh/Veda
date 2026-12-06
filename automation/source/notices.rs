@@ -57,7 +57,8 @@ const PARTS: &[(&str, &str, &str)] = &[
         "GCC",
         "The C compiler of the system's C toolchain, and GCC's runtime libraries (libgcc, libstdc++, libatomic) in \
          every C program and every program on Rust's standard library, or beside them in /system/lib, which its \
-         Runtime Library Exception leaves under their own licences",
+         Runtime Library Exception leaves under their own licences; the same libraries and libgomp, built from \
+         the same release, of the Linux programs in the GPU VM, where an image has one",
     ),
     ("binutils", "GNU Binutils", "The C toolchain's assembler, linker and tools for object files"),
     ("gmp", "GMP", "Arithmetic in any precision, in the C compiler"),
@@ -74,6 +75,12 @@ const PARTS: &[(&str, &str, &str)] = &[
     ("crates", "Rust crates", "The crates Veda's programs are built with, each under its own licence"),
     ("linux", "Linux", "The kernel of the driver VM, which drives Veda's devices"),
     ("mesa", "Mesa", "The driver VM's renderer: OpenGL ES on Gallium's drivers"),
+    (
+        "nvidia-modules",
+        "NVIDIA's kernel modules",
+        "The GPU VM's driver of NVIDIA's graphics processors: the half of NVIDIA's driver whose source NVIDIA \
+         publishes",
+    ),
     (
         "firmware",
         "Device firmware",
@@ -103,8 +110,9 @@ const PARTS: &[(&str, &str, &str)] = &[
     (
         "glibc",
         "GNU C Library",
-        "The C library and dynamic linker of the Linux programs that test Linux compatibility \
-         (/system/tests/linux/glibc), as the build machine's Linux has them",
+        "The C library and dynamic linker of the Linux programs that compute on a graphics card, in the GPU VM, \
+         built from its release as released (the Linux compatibility tests' own, as the build machine's Linux \
+         has it, is beside them with its terms, in /system/tests/linux)",
     ),
     (
         "python",
@@ -478,7 +486,6 @@ pub fn readme(parts: &BTreeSet<String>, crates: &[Crate], noto: bool) -> Result<
                 part(name, "", &format!("each crate's: {licences}"), &what, &texts);
             }
             "firmware" => part(name, "", "redistributable: each maker's terms", what, &texts),
-            "glibc" => part(name, "", "LGPL-2.1-or-later", what, &texts),
             "web" => {
                 let webkit = Port::named("wpewebkit")?;
                 part(name, &webkit.version, &format!("{}, and each library's own", webkit.licence), what, &texts);

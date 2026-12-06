@@ -24,8 +24,18 @@
 #                    ($GUEST-gcc, -g++ ...), with their sysroot
 #   build/mesa/      Mesa built with it for the guest's renderer
 #                    (src/gallium/targets/veda/libvrenderer.a)
-#   licences/        the kernel's and Mesa's licence texts, which the image
-#                    installs in /system/licences
+#   nvidia/          NVIDIA's kernel modules for the GPU VM (NAME.ko), where
+#                    the architecture has them (NVIDIA_MODULES), and
+#                    `version`, their release
+#   gpu-toolchain/   a cross toolchain for Linux programs on glibc
+#                    ($GPU_GUEST-gcc, -g++ ...), with their sysroot, where
+#                    the architecture has a GPU VM (GPU_GUEST)
+#   gpu/             what the GPU VM's image has of it, where the image
+#                    has it: glibc's dynamic linker and libraries and
+#                    GCC's runtime libraries (lib64/), and glibc's locales
+#                    (usr/lib/locale/)
+#   licences/        the kernel's, Mesa's, those modules' and glibc's licence
+#                    texts, which the image installs in /system/licences
 #
 # The kernel's build tool objtool needs libelf, which few machines have the
 # headers of: zlib and elfutils' libelf are built for it first, static,
@@ -264,6 +274,200 @@ stage_mesa() {
 stage mesa src_mesa libstdcxx linux_headers @MESA_OPTIONS @MESA_GALLIUM_DRIVERS @RENDERER @RENDERER_LIB \
 	@MESON_CPU_FAMILY @MESON_CPU
 
+# --- the GPU VM's C library and GCC's runtime -------------------------------------
+
+# Programs that compute on a card are Linux programs as others built them
+# (NVIDIA's own, CUDA's, Python and its packages): linked against glibc and
+# GCC's runtime libraries, by the names every Linux distribution has them
+# under. The GPU VM has them, built here from their releases. A second
+# cross toolchain makes them, for Linux on glibc (GPU_GUEST), from the same
+# binutils and GCC as the first and the same Linux's headers, in the order
+# a toolchain for glibc is made: binutils, the compiler, glibc's headers
+# and start files, libgcc, glibc, then the rest of GCC's libraries. The
+# sources are as their authors released them.
+GPU_GUEST=${GPU_GUEST:-}
+GPU_TOOLS=$ROOT/gpu-toolchain
+GPU_SYSROOT=$GPU_TOOLS/sysroot
+GPU_ROOT=$ROOT/gpu
+# GNU awk, which glibc's build runs and takes no other awk for: built for
+# the build, so that the build machine needs none.
+GAWK=$BUILD/gawk
+
+stage_src_gawk() { unpack gawk; }
+stage_src_glibc() { unpack glibc; }
+
+stage_gawk() {
+	local b=$BUILD/gawk-build
+	rm -rf "$b" "$GAWK" && mkdir -p "$b" && cd "$b"
+	quiet configure.log "$SRC/gawk/configure" --prefix="$GAWK" --disable-nls --disable-extensions \
+		--disable-lint --disable-mpfr --disable-pma --without-readline MAKEINFO=true
+	quiet make.log make -j"$JOBS" MAKEINFO=true
+	quiet install.log make install MAKEINFO=true
+}
+
+# The toolchain's first part, which starts it from nothing: what an earlier
+# one left there would stand in for what a later stage has yet to make.
+stage_gpu_binutils() {
+	local b=$BUILD/gpu-binutils
+	rm -rf "$b" "$GPU_TOOLS" && mkdir -p "$b" && cd "$b"
+	quiet configure.log "$SRC/binutils/configure" --target=$GPU_GUEST --prefix="$GPU_TOOLS" \
+		--with-sysroot="$GPU_SYSROOT" \
+		--disable-nls --disable-werror --disable-gdb --disable-gdbserver --disable-sim --disable-readline \
+		--disable-libdecnumber --disable-gprofng --disable-plugins --disable-libctf --disable-multilib \
+		--enable-deterministic-archives MAKEINFO=true
+	quiet make.log make -j"$JOBS" MAKEINFO=true
+	quiet install.log make install MAKEINFO=true
+}
+
+# Linux's interface for programs, from the kernel the GPU VM runs. GCC's
+# limits.h wraps the C library's only if it sees one as it is built, and
+# glibc's headers need the compiler first: an empty limits.h holds the
+# place of glibc's, which replaces it.
+stage_gpu_linux_headers() {
+	rm -rf "$GPU_SYSROOT"
+	quiet "$BUILD/gpu-headers.log" make -C "$SRC/linux" O="$BUILD/gpu-linux-headers" ARCH="$LINUX_ARCH" \
+		INSTALL_HDR_PATH="$GPU_SYSROOT/usr" headers_install
+	: > "$GPU_SYSROOT/usr/include/limits.h"
+}
+
+# The compiler makes shared libraries of GCC's runtime (libgcc_s,
+# libstdc++, and the OpenMP and atomic libraries programs built for Linux
+# ask for), which the GPU VM's image has.
+GPU_GCC_OPTIONS=(
+	--disable-nls --disable-multilib --enable-shared
+	--enable-threads=posix --enable-tls --enable-initfini-array --enable-default-pie
+	--enable-__cxa_atexit --enable-gnu-unique-object --enable-linker-build-id
+	--disable-libssp --disable-libquadmath --disable-libsanitizer --disable-libvtv --disable-libitm
+	--disable-lto --disable-plugin --disable-libcc1 --disable-libstdcxx-pch --without-isl --without-zstd
+	--disable-bootstrap
+)
+
+stage_gpu_gcc() {
+	local b=$BUILD/gpu-gcc
+	rm -rf "$b" && mkdir -p "$b" && cd "$b"
+	quiet configure.log "$SRC/gcc/configure" --target=$GPU_GUEST --prefix="$GPU_TOOLS" \
+		--with-sysroot="$GPU_SYSROOT" --with-glibc-version="$(port glibc version)" \
+		--enable-languages=c,c++ "${GPU_GCC_OPTIONS[@]}" MAKEINFO=true
+	quiet make-gcc.log make -j"$JOBS" all-gcc MAKEINFO=true
+	quiet install-gcc.log make install-gcc MAKEINFO=true
+}
+
+# glibc as distributions build it: hardened (its own code checked for
+# overflowing its stack, programs' symbols bound as they start), for the
+# kernels the GPU VM may run and none older, without the daemons and tools
+# a distribution has around it.
+GLIBC_OPTIONS=(
+	--prefix=/usr --disable-werror --disable-nscd --disable-timezone-tools --disable-profile
+	--enable-stack-protector=strong --enable-bind-now --enable-kernel=5.15 --without-selinux
+)
+
+# Runs glibc's build tool with GNU awk first on the path.
+glibc_make() {
+	env PATH="$GAWK/bin:$PATH" make "$@"
+}
+
+# glibc's headers, and what a shared libgcc is linked against before there
+# is a C library: the start files, and a libc.so with nothing in it, which
+# glibc's own replaces. GCC looks for the start files by way of usr/lib
+# (usr/lib/../lib64), which has to be there for it to find them. This GCC
+# links every program with libatomic where it uses it, a library that is
+# built on the C library and so after it: glibc is linked without.
+stage_glibc_headers() {
+	local b=$BUILD/glibc lib=$GPU_SYSROOT/usr/lib64
+	rm -rf "$b" && mkdir -p "$b" && cd "$b"
+	quiet configure.log env PATH="$GAWK/bin:$PATH" "$SRC/glibc/configure" --host=$GPU_GUEST \
+		--build="$("$SRC/glibc/scripts/config.guess")" --with-headers="$GPU_SYSROOT/usr/include" \
+		CC="$GPU_GUEST-gcc -fno-link-libatomic" CXX="$GPU_GUEST-g++ -fno-link-libatomic" \
+		"${GLIBC_OPTIONS[@]}"
+	quiet headers.log glibc_make install-bootstrap-headers=yes DESTDIR="$GPU_SYSROOT" install-headers
+	quiet csu.log glibc_make -j"$JOBS" csu/subdir_lib
+	mkdir -p "$lib" "$GPU_SYSROOT/usr/lib"
+	cp csu/crt1.o csu/crti.o csu/crtn.o "$lib/"
+	$GPU_GUEST-gcc -nostdlib -nostartfiles -shared -x c /dev/null -o "$lib/libc.so"
+	touch "$GPU_SYSROOT/usr/include/gnu/stubs.h"
+}
+
+stage_gpu_libgcc() {
+	cd "$BUILD/gpu-gcc"
+	quiet make-libgcc.log make -j"$JOBS" all-target-libgcc MAKEINFO=true
+	quiet install-libgcc.log make install-target-libgcc MAKEINFO=true
+}
+
+stage_glibc() {
+	cd "$BUILD/glibc"
+	quiet make.log glibc_make -j"$JOBS"
+	quiet install.log glibc_make DESTDIR="$GPU_SYSROOT" install
+}
+
+# The rest of GCC: its C++ library and the others, which check the C
+# library by linking programs with it.
+stage_gpu_gcc_libraries() {
+	cd "$BUILD/gpu-gcc"
+	quiet make-all.log make -j"$JOBS" all MAKEINFO=true
+	quiet install-all.log make install MAKEINFO=true
+}
+
+# What the GPU VM's image has of them, as the image has it. In /lib64,
+# where glibc's dynamic linker is and looks: the dynamic linker, the C
+# library and its companions, and GCC's runtime libraries, each under the
+# name programs ask for and without what only a debugger reads.
+GPU_LIBRARIES=(
+	"${GPU_LOADER:-}" libc.so.6 libm.so.6 libmvec.so.1 libdl.so.2 libpthread.so.0 librt.so.1 libutil.so.1
+	libresolv.so.2 libanl.so.1 libgcc_s.so.1 libstdc++.so.6 libgomp.so.1 libatomic.so.1
+)
+# In /usr/lib/locale, where glibc looks for them: the locales, with UTF-8.
+# glibc has none but C's own (ASCII) without its files. C is the one
+# programs get (C.UTF-8); en_US is the one programs and scripts for Linux
+# name themselves.
+GPU_LOCALES=(C en_US)
+
+# The locales are written by the localedef glibc's build made, run with
+# the dynamic linker and C library it made: it is the one that writes them
+# as that C library reads them. They are the GPU VM's programs, which the
+# build machine runs where it is of the GPU VM's architecture; character
+# maps and locales are read from glibc's source, as they are, and nothing
+# from the machine.
+stage_gpu_userland() {
+	local out=$GPU_ROOT/lib64 locales=$GPU_ROOT/usr/lib/locale lib from locale
+	local localedef=(
+		env -i I18NPATH="$SRC/glibc/localedata" LC_ALL=C "$GPU_SYSROOT/lib64/$GPU_LOADER"
+		--library-path "$GPU_SYSROOT/lib64" "$GPU_SYSROOT/usr/bin/localedef"
+	)
+	rm -rf "$GPU_ROOT" && mkdir -p "$out" "$locales"
+	for lib in "${GPU_LIBRARIES[@]}"; do
+		from=$GPU_SYSROOT/lib64/$lib
+		if [ ! -e "$from" ]; then from=$GPU_TOOLS/$GPU_GUEST/lib64/$lib; fi
+		if [ ! -e "$from" ]; then
+			echo "$lib is in neither glibc's nor GCC's libraries" >&2
+			exit 1
+		fi
+		$GPU_GUEST-strip --strip-unneeded -o "$out/$lib" "$from"
+	done
+	if ! "${localedef[@]}" --version > /dev/null 2>&1; then
+		echo "this machine does not run the GPU VM's programs ($GPU_GUEST): its locales cannot be made here" >&2
+		exit 1
+	fi
+	for locale in "${GPU_LOCALES[@]}"; do
+		quiet "$BUILD/gpu-locale-$locale.log" "${localedef[@]}" --no-archive -i "$locale" -f UTF-8 \
+			"$locales/$locale.utf8"
+	done
+}
+
+if [ -n "$GPU_GUEST" ]; then
+	export PATH="$GPU_TOOLS/bin:$PATH"
+	stage src_gawk +gawk
+	stage gawk src_gawk @GAWK
+	stage src_glibc +glibc
+	stage gpu_binutils src_binutils @GPU_TOOLS @GPU_GUEST
+	stage gpu_linux_headers src_linux gpu_binutils @GPU_TOOLS @LINUX_ARCH
+	stage gpu_gcc src_gcc gpu_binutils gpu_linux_headers +glibc @GPU_GCC_OPTIONS @GPU_TOOLS @GPU_GUEST
+	stage glibc_headers src_glibc gawk gpu_gcc @GLIBC_OPTIONS @GPU_GUEST @GAWK
+	stage gpu_libgcc gpu_gcc glibc_headers
+	stage glibc glibc_headers gpu_libgcc
+	stage gpu_gcc_libraries gpu_gcc glibc
+	stage gpu_userland glibc gpu_gcc_libraries @GPU_LIBRARIES @GPU_LOCALES @GPU_ROOT @GPU_GUEST
+fi
+
 # --- the licences ----------------------------------------------------------------
 
 # The licence texts of what the driver VM has of the ports, as their
@@ -271,12 +475,32 @@ stage mesa src_mesa libstdcxx linux_headers @MESA_OPTIONS @MESA_GALLIUM_DRIVERS 
 # /system/licences/PORT): the kernel's (its COPYING, and the licences its
 # files name, in LICENSES), and Mesa's (in the renderer). Its programs' C
 # library and GCC's runtime are the toolchain's releases, whose texts the
-# toolchain's build gathers; zlib, elfutils and binutils are only built for
-# the build. A port added to the guest without its texts here fails the
-# build.
+# toolchain's build gathers, as it does for GCC's runtime libraries in the
+# GPU VM; zlib, elfutils, binutils and gawk are only built for the build. A
+# port added to the guest without its texts here fails the build.
 LICENCES=$ROOT/licences
 LICENCE_FILES=(linux:COPYING linux:LICENSES mesa:docs/license.rst mesa:licenses)
 LICENCE_PORTS=(linux mesa)
+LICENCE_SOURCES=(src_linux src_mesa)
+# NVIDIA's kernel modules, where the architecture has them: their source is
+# under the MIT licence, and a module made of it under that or the GPL
+# version 2 (COPYING says both).
+NVIDIA_MODULES=${NVIDIA_MODULES:-}
+if [ -n "$NVIDIA_MODULES" ]; then
+	stage_src_nvidia_modules() { unpack nvidia-modules; }
+	stage src_nvidia_modules +nvidia-modules
+	LICENCE_FILES+=(nvidia-modules:COPYING)
+	LICENCE_PORTS+=(nvidia-modules)
+	LICENCE_SOURCES+=(src_nvidia_modules)
+fi
+# The GPU VM's C library: the LGPL, the GPLs its release has beside it
+# (which the LGPL refers to), and the terms of the code of others in it
+# (LICENSES).
+if [ -n "$GPU_GUEST" ]; then
+	LICENCE_FILES+=(glibc:COPYING.LESSERv2 glibc:COPYINGv2 glibc:COPYINGv3 glibc:LICENSES)
+	LICENCE_PORTS+=(glibc)
+	LICENCE_SOURCES+=(src_glibc)
+fi
 
 stage_licences() {
 	local entry port file
@@ -293,11 +517,43 @@ stage_licences() {
 		cp -r "$SRC/$port/$file" "$LICENCES/$port/$file"
 	done
 }
-stage licences src_linux src_mesa @LICENCE_FILES @LICENCE_PORTS @ROOT
+stage licences "${LICENCE_SOURCES[@]}" @LICENCE_FILES @LICENCE_PORTS @ROOT
 
-# make knows what changed.
+# make knows what changed. Where modules are built against the kernel, its
+# build also lists what it exports to them (Module.symvers).
+LINUX_TARGETS=("$LINUX_IMAGE")
+if [ -n "$NVIDIA_MODULES" ]; then
+	LINUX_TARGETS+=(modules)
+fi
 log Building linux
 quiet "$BUILD/linux.log" make -C "$SRC/linux" O="$BUILD/linux" ARCH="$LINUX_ARCH" \
-	CROSS_COMPILE="$LINUX_CROSS_COMPILE" HOSTPKG_CONFIG="$DEPS/bin/pkg-config" -j"$JOBS" "$LINUX_IMAGE"
+	CROSS_COMPILE="$LINUX_CROSS_COMPILE" HOSTPKG_CONFIG="$DEPS/bin/pkg-config" -j"$JOBS" "${LINUX_TARGETS[@]}"
 cp "$BUILD/linux/$LINUX_IMAGE_PATH" "$ROOT/kernel"
+
+# --- NVIDIA's kernel modules ---------------------------------------------------
+
+# Built against the kernel just built, as it is configured: Linux loads no
+# module built against another. The driver's own code, which knows nothing
+# of Linux, makes one object (nv-kernel.o) that the `nvidia` module links;
+# Linux's build then makes the modules. They are compiled as the kernel is,
+# by the same compiler, and kept without what only a debugger reads.
+stage_nvidia_modules() {
+	local src=$SRC/nvidia-modules out=$ROOT/nvidia module
+	local tools=(CC="${LINUX_CROSS_COMPILE}gcc" LD="${LINUX_CROSS_COMPILE}ld" AR="${LINUX_CROSS_COMPILE}ar"
+		OBJCOPY="${LINUX_CROSS_COMPILE}objcopy" OBJDUMP="${LINUX_CROSS_COMPILE}objdump")
+	quiet "$BUILD/nvidia-core.log" make -C "$src" -j"$JOBS" TARGET_ARCH="$NVIDIA_ARCH" "${tools[@]}" \
+		kernel-open/nvidia/nv-kernel.o_binary
+	quiet "$BUILD/nvidia-modules.log" make -C "$src/kernel-open" -j"$JOBS" SYSSRC="$SRC/linux" \
+		SYSOUT="$BUILD/linux" ARCH="$LINUX_ARCH" TARGET_ARCH="$NVIDIA_ARCH" "${tools[@]}" \
+		NV_KERNEL_MODULES="$NVIDIA_MODULES" modules
+	rm -rf "$out" && mkdir -p "$out"
+	for module in $NVIDIA_MODULES; do
+		"${LINUX_CROSS_COMPILE}strip" --strip-debug -o "$out/$module.ko" "$src/kernel-open/$module.ko"
+	done
+	port nvidia-modules version > "$out/version"
+}
+if [ -n "$NVIDIA_MODULES" ]; then
+	stage nvidia_modules src_nvidia_modules src_linux config "$BUILD/linux/Module.symvers" \
+		@NVIDIA_MODULES @NVIDIA_ARCH @LINUX_ARCH @LINUX_CROSS_COMPILE @ROOT
+fi
 log Finished "Linux $(port linux version) for the driver VM ($ROOT/kernel)"

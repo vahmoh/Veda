@@ -1,0 +1,39 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+[package]
+name = "compute"
+description = "The compute service: fetches NVIDIA's driver when a person asks and agrees to its licence, starts the GPU VM, and runs people's programs on the cards"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# What the service decides without I/O, tested on the host: who may do
+# what, which of the installer's files are kept, the record of what is
+# kept, the GPU VM's size, and a download that goes on where it stopped.
+[lib]
+path = "source/lib.rs"
+
+[[bin]]
+name = "compute"
+path = "source/main.rs"
+test = false
+bench = false
+
+[dependencies]
+abi = { workspace = true }
+ipc = { workspace = true }
+proto = { workspace = true }
+nvidia = { workspace = true, features = ["installer"] }
+sha2 = { workspace = true }
+
+# The service's alone. `runtime` on Veda's targets only: its `runtime`
+# feature (the program's entry point, allocator and panic handler) would
+# clash with std's in the library's tests on the host ("Library crates" in
+# documentation/CODING.md).
+[target.'cfg(any(target_os = "veda", target_env = "musl"))'.dependencies]
+runtime = { workspace = true }
+web = { workspace = true }
+
+[lints]
+workspace = true

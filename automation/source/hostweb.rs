@@ -968,8 +968,9 @@ fn package_files() -> &'static std::collections::BTreeMap<String, Vec<u8>> {
 /// `/audio`, `/mse`, `/webaudio`, `/webaudio-stream`, `/upload`,
 /// `/storage`, `/hog`, `/webgl`, `/wasm-memory`),
 /// their media (`/media/countdown.webm`, `/media/tone.wav`), a file to
-/// download (`/files/veda-download.txt`), a PDF (`/files/veda.pdf`) and the
-/// packages' repositories (`/packages/...`), or else nothing found.
+/// download (`/files/veda-download.txt`), a PDF (`/files/veda.pdf`), the
+/// packages' repositories (`/packages/...`) and the stand-in for NVIDIA's
+/// installer (`/nvidia/driver.run`), or else nothing found.
 fn answer(mut stream: TcpStream) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
@@ -1010,6 +1011,10 @@ fn answer(mut stream: TcpStream) {
             std::fs::read(util::generated_dir().join(COUNTDOWN)).ok().map(|video| ("video/webm", video.into()))
         }
         b"/media/tone.wav" => Some(("audio/wav", tone().into())),
+        p if p == crate::drivertest::PATH.as_bytes() => crate::drivertest::installer()
+            .as_ref()
+            .ok()
+            .map(|stand_in| ("application/octet-stream", Cow::Borrowed(stand_in.bytes.as_slice()))),
         p if p.starts_with(b"/packages/") => std::str::from_utf8(p)
             .ok()
             .and_then(|p| package_files().get(p))

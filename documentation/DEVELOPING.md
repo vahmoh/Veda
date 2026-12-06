@@ -47,7 +47,7 @@ Their options (of values separated by `|`, the first is the default):
   if QEMU has one), `--no-iommu`, `--sound virtio|hda`, `--no-audio`,
   `--net ethernet|none`, `--nic virtio-net-pci|e1000e|igb`,
   `--input standard|usb`, `--usb-host VID:PID` (repeatable),
-  `--fresh-home`, `--live`.
+  `--pci-host BB:DD.F` (repeatable), `--fresh-home`, `--live`.
 * **Scripts:** `--jobs N`, how many scripts run at once (default: one per
   five processors); for `toolchain`, `linux` and `web`, how many build
   jobs.
@@ -94,6 +94,47 @@ million pixels the rate drops (56 Hz at 3840x2160).
   `sudo udevadm trigger`. `run`, `script` and `scripts` take it (`scripts`
   then runs one at a time): `verification/real/bluetooth-headphones.vts`
   runs with it.
+* **This computer's PCI devices.** `--pci-host BB:DD.F` gives the guest
+  one of this computer's PCI functions, by its address as `lspci` shows
+  it: a GPU QEMU emulates none of ([NVIDIA's](NVIDIA.md#testing)), for
+  Linux in a virtual machine of Veda's to drive as on a PC. Each device
+  goes behind a root port of its own, its functions where they are on it.
+  QEMU's IOMMU then follows this computer's: it has Veda tell it of every
+  mapping (VT-d's caching mode) and translates addresses as wide as this
+  computer's does. `run`, `script` and `scripts` take it (`scripts` then
+  runs one at a time). This computer must be set up for it once, as Linux
+  gives a function to a program only through VFIO:
+
+  * **`vfio-pci` has the device**, every function of it, in place of its
+    own driver, from the start. A file `/etc/modprobe.d/veda-vfio.conf`
+    names the functions by their numbers (`lspci -nn`), and has `vfio-pci`
+    load before the drivers that would take them:
+
+    ```text
+    options vfio-pci ids=10de:2520,10de:228e
+    softdep nvidia pre: vfio-pci
+    softdep nouveau pre: vfio-pci
+    softdep snd_hda_intel pre: vfio-pci
+    ```
+
+    Then `echo vfio-pci | sudo tee -a /etc/initramfs-tools/modules`,
+    `sudo update-initramfs -u`, and restart. `lspci -k` then shows
+    `Kernel driver in use: vfio-pci` for each. While it is so, this
+    computer does not use the device: its outputs are dark and its own
+    programs find no GPU there.
+  * **This user may open its IOMMU group**, `/dev/vfio/GROUP`, which is
+    root's: a file `/etc/udev/rules.d/70-veda-vfio.rules` of
+    `SUBSYSTEM=="vfio", TAG+="uaccess"`, then
+    `sudo udevadm control --reload` and `sudo udevadm trigger`.
+  * **This user may lock the machine's memory**, as QEMU locks what Veda
+    maps for the device (all of the machine's, until Veda gives the device
+    to a virtual machine of its own): a file
+    `/etc/systemd/system/user@.service.d/veda-memlock.conf` of `[Service]`
+    and `LimitMEMLOCK=infinity`, which holds from the next login.
+
+  To undo it, remove the three files and the line in
+  `/etc/initramfs-tools/modules`, run `sudo update-initramfs -u` and
+  restart. `--pci-host` says which of these is missing.
 * **Home directory.** It is kept across builds and runs on its own disk,
   `target/veda/home.img`, until `--fresh-home`; `shot`, `script` and
   `test` use a fresh one (`test-home.img` in `$VEDA_OUT`). A new disk is
@@ -222,6 +263,12 @@ the run, with its number.
   `automation/source/hostweb.rs`)
   at `{web}`, which the command line, typed text and the agent's calls
   name.
+* **NVIDIA's driver.** No script fetches it from NVIDIA. `{driver}` in a
+  script's command line stands for the options that have the compute
+  service fetch a stand-in from the host's web server instead (the script
+  says `web-server`): a small file in the installer's format, made by
+  `automation/source/drivertest.rs`, which the service checks and reads as
+  it does NVIDIA's ([NVIDIA's cards](NVIDIA.md#testing)).
 * **Continuous integration.** GitHub's runners build Veda for each
   architecture and run
   `cargo automation test --net none --cmdline driver-virtual-machine=off`
@@ -312,6 +359,13 @@ variables read as zeros unless set with `--set NAME=VALUE`, so devices they
 enable may be missing; PCI configuration space comes from `DIR/pci/BB:DD.F`
 files (copies of `/sys/bus/pci/devices/*/config`, whole as root), else
 from this machine.
+
+`cargo automation nvidia FILE` reads NVIDIA's installer on the host with
+the code the compute service reads it with, without running it: whether
+it is the file Veda fetches by, what the service keeps of it, and what
+the kept libraries need and name ([NVIDIA](NVIDIA.md#nvidias-installer-itself)).
+The file is fetched by a person, under NVIDIA's licence; no build or test
+fetches it.
 
 ## Builds
 

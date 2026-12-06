@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+[package]
+name = "nvidia"
+description = "What Veda knows of NVIDIA's graphics processors, without the hardware: which chip a card carries, whether NVIDIA's driver drives it, the one release of that driver Veda fetches, and the files in that release's installer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "source/lib.rs"
+
+[features]
+# The reader of NVIDIA's installer (`installer`), for the program that
+# fetches the driver: it reads a file as a stream, so it needs the standard
+# library, which the rest of the crate does without.
+installer = ["dep:ruzstd"]
+
+[dependencies]
+# The archive in the installer is a zstd stream.
+ruzstd = { workspace = true, optional = true, features = ["std"] }
+
+[lints]
+workspace = true

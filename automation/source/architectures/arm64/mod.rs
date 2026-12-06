@@ -47,6 +47,8 @@ pub const ARCHITECTURE: Architecture = Architecture {
     port_tools: &[],
     check_port_tools,
     intel_gpus: false,
+    nvidia_gpus: false,
+    gpu_c_target: None,
     machine: elf::arm64::MACHINE,
     // The boot program UEFI starts from a disk of its own on AArch64.
     uefi_boot_path: "EFI/BOOT/BOOTAA64.EFI",
@@ -59,6 +61,7 @@ pub const ARCHITECTURE: Architecture = Architecture {
         blank_at_reset: |_| None,
         has_keyboard: false,
         machine_args: qemu::machine_args,
+        host_iommu_bits: None,
         display_args: qemu::display_args,
         fixed_screen: Some(qemu::SCREEN),
         hda_controller: qemu::HDA_CONTROLLER,

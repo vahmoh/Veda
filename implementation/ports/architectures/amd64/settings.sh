@@ -51,3 +51,16 @@ LINUX_IMAGE_PATH=arch/x86/boot/bzImage
 # What comes before its compiler's name: nothing, as the build machine's own
 # compiles it.
 LINUX_CROSS_COMPILE=
+
+# NVIDIA's kernel modules for the GPU VM (the nvidia-modules port): the
+# modules built (the driver, and the one that shares memory between a
+# program and the card, which CUDA needs), and NVIDIA's name for the
+# architecture.
+NVIDIA_MODULES="nvidia nvidia-uvm"
+NVIDIA_ARCH=x86_64
+
+# The Linux programs that compute on a card in the GPU VM (the glibc port):
+# what they are built for, by the toolchain that makes their C library, and
+# the name they know its dynamic linker by.
+GPU_GUEST=x86_64-gpuvm-linux-gnu
+GPU_LOADER=ld-linux-x86-64.so.2

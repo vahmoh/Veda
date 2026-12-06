@@ -51,10 +51,12 @@
 //! about the user), on the home disk like everything in `/home`. A renamed
 //! service's directory follows the service: it moves from the old name to
 //! the new as the file system starts (`filesystem::renamed`). A
-//! connection can give that access up (`vfs::renounce_private`). The root,
-//! `/home`, `/tmp` and `/home/.private` cannot be removed, moved or
-//! replaced, nor can a home but by the accounts service (see
-//! `filesystem::access`).
+//! connection can give that access up (`vfs::renounce_private`).
+//! `/tmp/.private/<service>` is the same service's in the same way, for
+//! what it does not keep: it is in memory, as all of `/tmp` is, and the
+//! home disk never has it. The root, `/home`, `/tmp`, `/home/.private` and
+//! `/tmp/.private` cannot be removed, moved or replaced, nor can a home
+//! but by the accounts service (see `filesystem::access`).
 //!
 //! **Homes.** Each account's home, `/home/<name>`, is its own: a program
 //! that runs as an account reaches that home of `/home` and the installed
@@ -131,7 +133,6 @@ use runtime::object::{Channel, Handle, Vmo};
 use runtime::println;
 
 use dev::Dev;
-use filesystem::HOME;
 use filesystem::access::{self, Connections, PACKAGES, PRIVATE};
 use filesystem::loans::{Loans, TakenBack};
 use filesystem::locks::{self, FileId, Locks, Outcome, Owner, Owners};
@@ -140,6 +141,7 @@ use filesystem::shared_memory::Shm;
 use filesystem::snapshot::{self, Samples};
 use filesystem::tree::{self, Data, Kind, Node, NodeId, Tree};
 use filesystem::view::{Reach, View};
+use filesystem::{HOME, TMP};
 use persist::Store;
 use sockets::Sockets;
 
@@ -526,12 +528,21 @@ impl Fs {
         Ok(())
     }
 
-    /// Records a change to the writable file system.
+    /// Records a change to `/home`, which the home disk is to keep.
     fn changed(&mut self) {
         if self.store.is_some() {
             let now = runtime::time::now_ns();
             let first = self.dirty.map_or(now, |(first, _)| first);
             self.dirty = Some((first, now));
+        }
+    }
+
+    /// Records a change to the writable file system, in `/home` or not.
+    /// What changes elsewhere (`/tmp`) changes nothing the home disk
+    /// keeps, and so does not make it save `/home` again, whole.
+    fn changed_in(&mut self, home: bool) {
+        if home {
+            self.changed();
         }
     }
 
@@ -589,7 +600,7 @@ impl Fs {
         }
         let node = self.tree_mut(m)?.create(comps, kind)?;
         self.home_changed(record.unwrap_or(0), 0);
-        self.changed();
+        self.changed_in(in_home(m, comps));
         Ok(node)
     }
 
@@ -634,8 +645,9 @@ impl Fs {
         if data.is_empty() {
             // Nothing to write: the file counts as changed now (`files`'
             // `touch`), without its contents becoming its own.
+            let home = self.node_in_home(m, node);
             self.tree_mut(m)?.touch(node);
-            self.changed();
+            self.changed_in(home);
             return Ok(at);
         }
         let new_len = len.max(end as usize);
@@ -647,7 +659,8 @@ impl Fs {
         if let Some(stored) = stored {
             self.home_changed(new_len, stored);
         }
-        self.changed();
+        // A file in /home has a record, which says what it stores.
+        self.changed_in(stored.is_some());
         Ok(at)
     }
 
@@ -665,8 +678,9 @@ impl Fs {
         if len == d.bytes().len() {
             // Its length stays: it counts as changed, without its contents
             // becoming its own.
+            let home = self.node_in_home(m, node);
             self.tree_mut(m)?.touch(node);
-            self.changed();
+            self.changed_in(home);
             return Ok(());
         }
         let stored = self.room_for(m, node, d, len)?;
@@ -677,7 +691,7 @@ impl Fs {
         if let Some(stored) = stored {
             self.home_changed(len, stored);
         }
-        self.changed();
+        self.changed_in(stored.is_some());
         Ok(())
     }
 
@@ -715,7 +729,7 @@ impl Fs {
         }
         if let Some(home) = stored {
             self.home_changed(0, home.unwrap_or(0));
-            self.changed();
+            self.changed_in(home.is_some());
         }
         Ok(node)
     }
@@ -873,7 +887,12 @@ impl Session<'_> {
                 Ok(entries) => entries.filter(|e| access.sees(comps, &e.name)).count() as u64,
                 Err(_) => size,
             },
-            [HOME, PRIVATE] => (access.service && ram.lookup(&[HOME, PRIVATE, self.who.name.as_str()]).is_ok()) as u64,
+            // All of /tmp, but for its private directories for all but
+            // the services.
+            [TMP] if !access.service => size.saturating_sub(ram.lookup(&[TMP, PRIVATE]).is_ok() as u64),
+            [place @ (HOME | TMP), PRIVATE] => {
+                (access.service && ram.lookup(&[*place, PRIVATE, self.who.name.as_str()]).is_ok()) as u64
+            }
             _ => size,
         }
     }
@@ -948,7 +967,7 @@ impl Session<'_> {
             self.fs.dispose(m1, old);
         }
         self.fs.home_changed(added, removed);
-        self.fs.changed();
+        self.fs.changed_in(home1 || home2);
         Ok(())
     }
 
@@ -1060,7 +1079,7 @@ impl vfs::Server for Session<'_> {
                 let entries = tree::merge(entries, mounts).filter(|e| access.sees(&comps, &e.name) && shown(e));
                 let mut page = tree::page(entries, max);
                 // A directory's size is what a listing of it shows (which
-                // differs only for `/home` and `/home/.private`).
+                // differs only for `/home`, `/tmp` and their `.private`).
                 if comps.len() < 2 {
                     for e in page.entries.iter_mut().filter(|e| e.is_dir) {
                         let child = [comps.as_slice(), &[e.name.as_str()]].concat();
@@ -1120,7 +1139,7 @@ impl vfs::Server for Session<'_> {
         let node = self.fs.tree_mut(m)?.unlink(&comps)?;
         self.fs.home_changed(0, record);
         self.fs.dispose(m, node);
-        self.fs.changed();
+        self.fs.changed_in(in_home(m, &comps));
         Ok(())
     }
 
@@ -1213,7 +1232,7 @@ impl vfs::Server for Session<'_> {
                 if let Some(stored) = stored {
                     self.fs.home_changed(len as usize, stored);
                 }
-                self.fs.changed();
+                self.fs.changed_in(in_home(m, &comps));
             }
             None => {
                 self.fs.create_node(m, &comps, Kind::File(Data::owned(buf)))?;
@@ -1332,7 +1351,7 @@ impl vfs::Server for Session<'_> {
         } else {
             tree.set_modified(node, modified);
         }
-        self.fs.changed();
+        self.fs.changed_in(in_home(m, &comps));
         Ok(())
     }
 
@@ -1783,6 +1802,7 @@ impl file::Server for FileSession<'_> {
         if !self.desc.borrow().may_touch {
             return Err(FsError::Denied);
         }
+        let home = self.fs.node_in_home(m, node);
         let tree = self.fs.tree_mut(m)?;
         if tree.read_only {
             return Err(FsError::ReadOnly);
@@ -1792,7 +1812,7 @@ impl file::Server for FileSession<'_> {
         } else {
             tree.set_modified(node, modified);
         }
-        self.fs.changed();
+        self.fs.changed_in(home);
         Ok(())
     }
 
@@ -1838,10 +1858,11 @@ impl file::Server for FileSession<'_> {
     }
 }
 
-/// A writable tree with `/tmp` and an empty `/home`.
+/// A writable tree with `/tmp`, where the services' private directories
+/// for what they do not keep are, and an empty `/home`.
 fn fresh_ram() -> Tree {
     let mut ram = Tree::new(false, device::RAM, runtime::time::unix_time_ns);
-    let _ = ram.mkdir_all(&[filesystem::TMP]);
+    let _ = ram.mkdir_all(&[TMP, PRIVATE]);
     let _ = ram.mkdir_all(&[HOME]);
     ram
 }

@@ -20,6 +20,8 @@ mod components;
 mod crates;
 mod curl;
 mod databases;
+mod drivertest;
+mod hostpci;
 mod hostweb;
 mod image;
 #[cfg(test)]
@@ -28,6 +30,7 @@ mod lint;
 mod linux;
 mod mic;
 mod notices;
+mod nvidia;
 mod ovmfvars;
 mod packages;
 mod ports;
@@ -232,6 +235,7 @@ fn main() -> ExitCode {
             None => Err("usage: cargo automation script FILE [options]".into()),
         },
         "acpi" => acpi::command(rest),
+        "nvidia" => nvidia::command(rest),
         "toolchain" => toolchain::command(rest),
         "clippy" => lint::command(rest),
         "linux" => linux::command(rest),

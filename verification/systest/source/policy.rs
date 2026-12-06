@@ -429,6 +429,11 @@ pub fn test_the_lock() -> TestResult {
 
 /// Where the system services' private directories are.
 const PRIVATE: &str = "/home/.private";
+/// And those for what they do not keep, which is in memory.
+const UNKEPT: &str = "/tmp/.private";
+/// A place in one of those: where the compute service has NVIDIA's driver,
+/// which the GPU VM runs (there or not, the answer is the same).
+const UNKEPT_FILE: &str = "/tmp/.private/compute/driver/record";
 
 /// Files in them: the Wi-Fi service's saved networks (passphrases among
 /// them), the Bluetooth service's paired devices (their link keys among
@@ -460,7 +465,9 @@ fn denied<T>(r: Result<Result<T, FsError>, IpcError>) -> bool {
 /// and by whatever path. Nor may it list `/home/.private`, make a directory
 /// there, or move it or `/home` (which would take the private directories
 /// out from under the guard); a listing of `/home` neither shows it nor
-/// counts it.
+/// counts it. The services' private directories in `/tmp`, for what they
+/// do not keep, are theirs alone in the same way, and the rest of `/tmp`
+/// is everyone's still.
 pub fn test_private_directories() -> TestResult {
     let fs = vfs_client()?;
     let s = |e: IpcError| e.to_string();
@@ -499,6 +506,39 @@ pub fn test_private_directories() -> TestResult {
     // Nor by a path that goes round.
     let round = "/home/user/../.private/wlan/networks";
     refused("read", round, denied(fs.read_file(round.into())))?;
+
+    // The same in /tmp, where what the services do not keep is.
+    let tmp = fs.read_dir("/tmp".into()).map_err(s)?.map_err(f)?;
+    check(tmp.iter().any(|e| e.name == "systest-own"), "a listing of /tmp shows a program's own file")?;
+    check(!tmp.iter().any(|e| e.name == ".private"), "a listing of /tmp does not show .private")?;
+    let size = fs.stat("/tmp".into()).map_err(s)?.map_err(f)?.size;
+    check(size == tmp.len() as u64, "the size of /tmp is what a listing of it shows")?;
+    refused("stat", UNKEPT, denied(fs.stat(UNKEPT.into())))?;
+    refused("list", UNKEPT, denied(fs.read_dir(UNKEPT.into())))?;
+    refused("make a directory in", UNKEPT, denied(fs.mkdir("/tmp/.private/systest".into())))?;
+    refused("rename", UNKEPT, denied(fs.rename(UNKEPT.into(), TAKEN.into())))?;
+    refused("remove", UNKEPT, denied(fs.remove(UNKEPT.into())))?;
+    refused("replace", UNKEPT, denied(fs.replace(OWN.into(), UNKEPT.into())))?;
+    refused("stat", UNKEPT_FILE, denied(fs.stat(UNKEPT_FILE.into())))?;
+    refused("read", UNKEPT_FILE, denied(fs.read_file(UNKEPT_FILE.into())))?;
+    refused("open", UNKEPT_FILE, denied(fs.open(UNKEPT_FILE.into(), open_flags::READ)))?;
+    refused("write", UNKEPT_FILE, denied(fs.write_file(UNKEPT_FILE.into(), contents()?, 4)))?;
+    refused("replace", UNKEPT_FILE, denied(fs.replace(OWN.into(), UNKEPT_FILE.into())))?;
+    refused("remove", UNKEPT_FILE, denied(fs.remove(UNKEPT_FILE.into())))?;
+    let planted = "/tmp/.private/compute/planted";
+    refused("create a file in", UNKEPT, denied(fs.open(planted.into(), open_flags::WRITE | open_flags::CREATE)))?;
+    refused("move a file into", UNKEPT, denied(fs.rename(OWN.into(), planted.into())))?;
+    refused("list", "/tmp/.private/compute", denied(fs.read_dir("/tmp/.private/compute".into())))?;
+    let round = "/tmp/../tmp/.private/compute/driver/record";
+    refused("read", round, denied(fs.read_file(round.into())))?;
+    // A directory of that name anywhere else in /tmp is a program's own.
+    let deeper = "/tmp/systest-deeper/.private";
+    fs.mkdir("/tmp/systest-deeper".into()).map_err(s)?.map_err(f)?;
+    fs.mkdir(deeper.into()).map_err(s)?.map_err(f)?;
+    let inside = fs.read_dir("/tmp/systest-deeper".into()).map_err(s)?.map_err(f)?;
+    check(inside.iter().any(|e| e.name == ".private"), "a .private deeper in /tmp is a directory like any other")?;
+    fs.remove(deeper.into()).map_err(s)?.map_err(f)?;
+    fs.remove("/tmp/systest-deeper".into()).map_err(s)?.map_err(f)?;
     fs.remove(OWN.into()).map_err(s)?.map_err(f)
 }
 

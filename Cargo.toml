@@ -42,6 +42,7 @@ members = [
     "implementation/libraries/egl",
     "implementation/libraries/hv",
     "implementation/libraries/iommu",
+    "implementation/libraries/nvidia",
     "implementation/libraries/packages",
     "implementation/services/init",
     "implementation/services/accounts",
@@ -54,6 +55,7 @@ members = [
     "implementation/services/bluetooth",
     "implementation/services/agent",
     "implementation/services/package-manager",
+    "implementation/services/compute",
     "implementation/services/driver-virtual-machine",
     "implementation/applications/editor",
     "implementation/applications/photos",
@@ -69,6 +71,7 @@ members = [
     "implementation/applications/paint",
     "implementation/applications/browser",
     "implementation/applications/pkg",
+    "implementation/applications/gpu",
     "implementation/shell/components/desktop",
     "implementation/shell/components/lock",
     "implementation/shell/components/screensaver",
@@ -88,6 +91,7 @@ members = [
     "verification/stdcrates",
     "verification/plugins",
     "implementation/guests/linux/init",
+    "implementation/guests/linux/compute",
     "implementation/guests/linux/bridgetest",
     "implementation/guests/linux/pcitest",
     "implementation/guests/linux/gpiotest",
@@ -104,6 +108,8 @@ members = [
     "implementation/guests/linux/kms",
     "implementation/guests/linux/input",
     "implementation/guests/linux/renderer",
+    "implementation/guests/linux/files",
+    "implementation/guests/linux/filestest",
 ]
 # The crates in implementation/ports/, as `cargo automation` prepares them
 # for Cargo, are not members (their own tests and dev-dependencies stay out
@@ -159,8 +165,10 @@ gl = { path = "implementation/libraries/gl" }
 egl = { path = "implementation/libraries/egl" }
 hv = { path = "implementation/libraries/hv" }
 iommu = { path = "implementation/libraries/iommu" }
+nvidia = { path = "implementation/libraries/nvidia" }
 packages = { path = "implementation/libraries/packages" }
 guest-sys = { path = "implementation/guests/linux/sys" }
+guest-files = { path = "implementation/guests/linux/files" }
 guest-netlink = { path = "implementation/guests/linux/netlink" }
 # Cryptography for Wi-Fi security (RustCrypto, all no_std, pure Rust).
 sha1 = { version = "0.11", default-features = false }
@@ -330,6 +338,13 @@ miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-a
 # its fastest code when it is compiled (slicing by 16 tables on a plain
 # x86-64, the CRC instructions on an ARM64 that has them for certain).
 crc32fast = { version = "1.5.2", default-features = false }
+# Zstandard decompression, for `nvidia`'s `installer` feature alone: the
+# archive in NVIDIA's driver installer is one zstd stream, unpacked as it is
+# read (implementation/libraries/nvidia). The decoder in Rust that the
+# `object` and `backtrace` crates read compressed sections with; without its
+# `hash` feature (the frame's checksum, where the installer's SHA-256 is
+# checked whole before it is read) it brings no other crate.
+ruzstd = { version = "0.9.1", default-features = false }
 # The TCP/IP stack, which Veda builds with a security patch: a port
 # (implementation/ports/smoltcp), like zune-jpeg.
 smoltcp = { version = "=0.14.0", default-features = false, features = [

@@ -35,6 +35,12 @@
 //!   play the computer's sound, forgetting), pairing's questions, and
 //!   Bluetooth diagnostics ([`bluetooth`]).
 //! * **Display**: the screen resolution and the work area left by panels.
+//! * **Graphics cards**: NVIDIA's cards and whether NVIDIA's driver drives
+//!   them; that driver, which is NVIDIA's own and no part of Veda (an
+//!   administrator has it fetched from NVIDIA, once the person at the
+//!   computer has agreed to NVIDIA's licence, and removes it); and the GPU
+//!   VM, in which programs compute on the cards, through the compute
+//!   service ([`graphics`]).
 //! * **System**: version, processor, memory and uptime, refreshed live.
 //! * **About**: the version, and the licences of the system's parts as
 //!   `/system/licences/README` lists them, with each part's texts
@@ -42,15 +48,17 @@
 //!
 //! [`control`] lets the voice agent show pages and the licences, change its
 //! own voice, name and language model, and choose and start the
-//! screensaver; nothing lets it change the firewall.
+//! screensaver; nothing lets it change the firewall, nor fetch or remove
+//! NVIDIA's driver: agreeing to NVIDIA's licence is the person's own act.
 //!
-//! Usage: `settings [personalization|screensaver|users|lock|agent|network|bluetooth|display|system|about]`.
+//! Usage: `settings [personalization|screensaver|users|lock|agent|network|bluetooth|display|graphics|system|about]`.
 
 mod about;
 mod agent;
 mod bluetooth;
 mod control;
 mod firewall;
+mod graphics;
 mod lock;
 mod network;
 mod screensaver;
@@ -91,11 +99,12 @@ enum Section {
     Network,
     Bluetooth,
     Display,
+    Graphics,
     System,
     About,
 }
 
-const SECTIONS: [(Section, &str, Icon, &str); 10] = [
+const SECTIONS: [(Section, &str, Icon, &str); 11] = [
     (Section::Personalization, "Personalization", Icon::Palette, "Wallpaper"),
     (Section::Screensaver, "Screensaver", Icon::Moon, "Idle screen, preview"),
     (Section::Users, "Users", Icon::User, "Accounts, passwords"),
@@ -104,6 +113,7 @@ const SECTIONS: [(Section, &str, Icon, &str); 10] = [
     (Section::Network, "Network & Internet", Icon::Wifi, "Wi-Fi, Ethernet, status"),
     (Section::Bluetooth, "Bluetooth", Icon::Bluetooth, "Headphones, devices"),
     (Section::Display, "Display", Icon::Monitor, "Resolution, work area"),
+    (Section::Graphics, "Graphics cards", Icon::Cube, "NVIDIA's driver, CUDA"),
     (Section::System, "System", Icon::Cpu, "Processor, memory"),
     (Section::About, "About", Icon::Info, "Version, licences"),
 ];
@@ -150,6 +160,8 @@ struct Settings {
     users: Option<users::UsersPage>,
     /// Started the first time the Screensaver page is shown.
     saver: Option<screensaver::ScreensaverPage>,
+    /// Started the first time the Graphics cards page is shown.
+    graphics: Option<graphics::GraphicsPage>,
     /// The agent service, for the voice agent's actions.
     link: control::AgentLink,
     /// The page shown last frame (leaving one finishes what it was doing).
@@ -316,6 +328,7 @@ impl Settings {
             lock: None,
             users: None,
             saver: None,
+            graphics: None,
             link: control::AgentLink::default(),
             last_section: section,
             was_focused: true,
@@ -362,6 +375,12 @@ impl Settings {
             // The screensavers stop moving.
             Section::Screensaver => {
                 if let Some(p) = &mut self.saver {
+                    p.leave();
+                }
+            }
+            // A question about NVIDIA's driver goes unanswered.
+            Section::Graphics => {
+                if let Some(p) = &mut self.graphics {
                     p.leave();
                 }
             }
@@ -969,6 +988,11 @@ impl Settings {
                     }
                 }
                 code if self.section == Section::About => self.about.key(&self.fs, code, k.modifiers),
+                code if self.section == Section::Graphics => {
+                    if let Some(p) = &mut self.graphics {
+                        p.key(code);
+                    }
+                }
                 _ => {}
             }
         }
@@ -1021,6 +1045,10 @@ impl App for Settings {
         if self.section == Section::Screensaver {
             self.saver.get_or_insert_with(screensaver::ScreensaverPage::new).poll();
         }
+        if self.section == Section::Graphics {
+            let next = self.graphics.get_or_insert_with(graphics::GraphicsPage::new).poll(now);
+            ui.repaint_at(next);
+        }
         // Keys go to the error message while it is shown.
         let error_at_start = self.error.is_some();
         if !error_at_start {
@@ -1039,6 +1067,7 @@ impl App for Settings {
             Section::Network => "content-n",
             Section::Bluetooth => "content-b",
             Section::Display => "content-d",
+            Section::Graphics => "content-c",
             Section::System => "content-s",
             Section::About => self.about.scroll_id(),
         };
@@ -1054,6 +1083,7 @@ impl App for Settings {
                 Section::Network => self.net.draw(ui, r),
                 Section::Bluetooth => self.bt.draw(ui, r),
                 Section::Display => self.display(ui, r),
+                Section::Graphics => self.graphics.as_mut().map_or(0, |p| p.draw(ui, r)),
                 Section::System => self.system(ui, r),
                 Section::About => self.about.draw(ui, r, content, &self.fs, &cstr(&self.info.version)),
             };
@@ -1070,6 +1100,11 @@ impl App for Settings {
         }
         if section == Section::Users
             && let Some(p) = &mut self.users
+        {
+            p.overlay(ui);
+        }
+        if section == Section::Graphics
+            && let Some(p) = &mut self.graphics
         {
             p.overlay(ui);
         }
@@ -1140,6 +1175,9 @@ impl App for Settings {
         if let Some(h) = self.saver.as_ref().and_then(|p| p.wait_handle()) {
             v.push((h, abi::signals::SIGNALED));
         }
+        if let Some(h) = self.graphics.as_ref().and_then(|p| p.wait_handle()) {
+            v.push((h, abi::signals::SIGNALED));
+        }
         v
     }
 }
@@ -1151,6 +1189,7 @@ fn main() {
         Some(s) if s.starts_with("lock") => Section::Lock,
         Some(s) if s.starts_with("screen") || s.contains("saver") => Section::Screensaver,
         Some(s) if s.starts_with("disp") => Section::Display,
+        Some(s) if s.starts_with("graph") || s.starts_with("gpu") || s.starts_with("nvidia") => Section::Graphics,
         Some(s) if s.starts_with("net") || s.starts_with("wi") => Section::Network,
         Some(s) if s.starts_with("blue") || s.starts_with("bt") => Section::Bluetooth,
         Some(s) if s.starts_with("sys") => Section::System,

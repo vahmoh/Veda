@@ -14,6 +14,10 @@
 //!   within its budget.
 //! * [`functions`]: where the guest's PCI functions go on its bus, where
 //!   their BARs go, how many MSIs each may have.
+//! * [`ram`]: where the guest's RAM is in its address space, below 4 GiB
+//!   and above.
+//! * [`role`]: which of Veda's virtual machines it runs (the driver VM or
+//!   the GPU VM), and what of Veda each one's Linux reaches.
 //! * [`architecture`]: what is particular to the architecture; on AMD64 the
 //!   PC's keyboard controller, as the guest may drive it.
 
@@ -31,5 +35,7 @@ pub mod architecture;
 pub mod architecture;
 pub mod functions;
 pub mod ledger;
+pub mod ram;
+pub mod role;
 pub mod waits;
 pub mod window;

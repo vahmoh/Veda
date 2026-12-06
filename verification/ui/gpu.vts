@@ -1,0 +1,102 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# Programs in the GPU VM, on a machine with no card of NVIDIA's
+# (1280x800; documentation/NVIDIA.md): the compute service is told to do
+# without one (`compute.without-card`) and to fetch a stand-in for NVIDIA's
+# installer from the host's web server ({driver}), so everything but the
+# driver itself runs as it does with a card. The `gpu` command says what
+# is there, refuses to fetch the driver without the agreement to its
+# licence, fetches it with it, and runs a Linux program in the GPU VM (a
+# second Linux VM, started for the first program): as its person, in their
+# home, with their files, its input and output on the terminal, its exit
+# status the command's. A program linked dynamically against glibc and
+# GCC's libraries finds them there, and loads NVIDIA's libraries by name.
+# A program is interrupted and ended from Veda; the GPU VM stops when
+# nothing has run for a while (twenty seconds here), and starts again for
+# the next program; and removing the driver leaves none.
+# Results are checked with the shell's `logger` command, which writes to
+# the serial log.
+requires linux-programs
+web-server
+memory 6144
+boot-cmdline "run=terminal gpu-virtual-machine compute.without-card compute.idle=20 {driver}"
+fail-on "PANIC"
+wait-serial "desktop ready" 90
+wait-serial "compute: ready" 60
+wait-serial "started terminal" 60
+wait 3
+key meta_l-up
+wait 2
+# Nothing is fetched yet, and nothing runs without it.
+type "gpu status > status.txt; logger gpu-status-$?; grep 'is not here' status.txt && logger gpu-not-here"
+key ret
+wait-serial "terminal: gpu-status-0" 30
+wait-serial "terminal: gpu-not-here" 30
+type "gpu run /system/tests/linux/gpujob; logger gpu-early-$?"
+key ret
+wait-serial "terminal: gpu-early-1" 30
+# Not without the agreement to NVIDIA's licence.
+type "echo n | gpu install > refused.txt; grep 'Nothing was fetched' refused.txt && logger gpu-refused"
+key ret
+wait-serial "terminal: gpu-refused" 30
+type "gpu install --agree; logger gpu-installed-$?"
+key ret
+wait-serial "compute: NVIDIA's driver 620.73.04 is fetched: 7 files" 120
+wait-serial "terminal: gpu-installed-0" 30
+type "gpu status > status.txt; grep 'is here' status.txt && logger gpu-is-here"
+key ret
+wait-serial "terminal: gpu-is-here" 30
+# A program of the person's, in their home, with a file Veda wrote.
+type "cp /system/tests/linux/gpujob . && echo from-veda > given.txt && gpu run ./gpujob check from-veda > job.txt 2> job-errors.txt; logger gpu-job-$?"
+key ret
+wait-serial "gpu-virtual-machine: starting Linux" 60
+wait-serial "compute: job 1:" 120
+wait-serial "terminal: gpu-job-0" 60
+type "grep 'PASS: 0 failed' job.txt && grep 'on the error output' job-errors.txt && grep 'written by gpujob' gpujob.txt && logger gpu-job-passed"
+key ret
+wait-serial "terminal: gpu-job-passed" 30
+# A program as others build them for Linux, linked dynamically against
+# glibc and GCC's libraries, which the GPU VM has: it loads NVIDIA's
+# libraries by the names programs ask for.
+type "cp /system/tests/linux/gpudynamic . && gpu run ./gpudynamic > dynamic.txt; logger gpu-dynamic-$?; grep 'PASS: 0 failed' dynamic.txt && logger gpu-dynamic-passed"
+key ret
+wait-serial "terminal: gpu-dynamic-0" 60
+wait-serial "terminal: gpu-dynamic-passed" 30
+# One of NVIDIA's tools, found by its name; its status is the command's.
+type "gpu run nvidia-smi exit 7 > smi.txt; logger gpu-smi-$?; grep 'standing in for nvidia-smi' smi.txt && logger gpu-smi-found"
+key ret
+wait-serial "terminal: gpu-smi-7" 60
+wait-serial "terminal: gpu-smi-found" 30
+# Its input is the command's.
+type "echo over-the-channel | gpu run ./gpujob echo > echo.txt; logger gpu-echo-$?; grep over-the-channel echo.txt && logger gpu-echoed"
+key ret
+wait-serial "terminal: gpu-echo-0" 60
+wait-serial "terminal: gpu-echoed" 30
+# What a program leaves running ends with it.
+type "gpu run ./gpujob children; logger gpu-children-$?"
+key ret
+wait-serial "terminal: gpu-children-0" 60
+# A program that does not end is interrupted from the keyboard, as any.
+type "gpu run ./gpujob sleep; logger gpu-interrupted-$?"
+key ret
+wait-serial "compute: job 6:" 60
+wait 2
+key ctrl-c
+wait-serial "terminal: gpu-interrupted-130" 60
+shot target/veda/gpu.png
+# With nothing running the GPU VM stops, and the next program starts it.
+wait-serial "compute: nothing has run on the GPU VM for 20 s: it is stopped" 90
+checkpoint
+type "gpu run ./gpujob exit 3; logger gpu-again-$?"
+key ret
+wait-serial "gpu-virtual-machine: starting Linux" 60
+wait-serial "terminal: gpu-again-3" 120
+# Removing the driver stops the GPU VM and leaves nothing to run with.
+type "gpu remove --yes; logger gpu-removed-$?"
+key ret
+wait-serial "terminal: gpu-removed-0" 60
+type "gpu run ./gpujob exit 0; logger gpu-after-$?"
+key ret
+wait-serial "terminal: gpu-after-1" 30
+reject-serial "compute: job 8:"

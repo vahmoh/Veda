@@ -25,6 +25,11 @@ pub use hv::arm64::platform::msi_result;
 /// to where the guest has its interrupt controller's registers.
 pub const PCI_LOW: Range<u64> = 0xC000_0000..hv::arm64::memory::GIC_DISTRIBUTOR;
 
+/// Where the guest would have the RAM that does not fit below its BARs:
+/// nowhere, as its device tree gives it one range of memory (`boot`). It
+/// has what fits below them.
+pub const HIGH_RAM: Range<u64> = 0..0;
+
 /// Where the ACPI tables would be: a device tree describes the guest
 /// instead (`boot`), so that the tables go unused.
 pub const ACPI_AT: u64 = 0;

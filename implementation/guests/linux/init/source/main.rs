@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! `init` — the first program of Linux in Veda's driver VM.
+//! `init` — the first program of Linux in Veda's driver VM, and in its GPU
+//! VM, where it starts `compute` in the drivers' place (the kernel's
+//! command line says which machine it is: `veda.role=gpu`).
 //!
 //! It mounts the kernel's file systems, says on the console (which is
 //! Veda's log) how Linux came up, starts `logkeeper` first where there is
@@ -127,17 +129,30 @@ fn main() {
         .unwrap_or_default();
     println!("veda: Linux {} is up, processors {}, {} KiB of memory", release.trim(), cpus.trim(), memory);
     let options: Vec<&str> = cmdline.split_whitespace().collect();
-    if has_class(&["0x0c03"]) {
-        keep_running("logkeeper", &[]);
-    }
-    keep_running("input", &[]);
-    let softpipe = options.contains(&"veda.renderer=softpipe");
-    if softpipe {
-        keep_running("renderer", &["softpipe"]);
-    }
-    for &(name, classes) in DRIVERS {
-        if has_class(classes) && !(softpipe && name == "renderer") {
-            keep_running(name, &[]);
+    if options.contains(&"veda.role=gpu") {
+        // The GPU VM: NVIDIA's driver and the programs on its cards are
+        // `compute`'s, which has places of its own for what it mounts and
+        // for programs' passing files.
+        for (target, kind) in [("/run", "tmpfs"), ("/tmp", "tmpfs"), ("/dev/shm", "tmpfs"), ("/dev/pts", "devpts")] {
+            let _ = std::fs::create_dir_all(target);
+            if let Err(e) = mount(kind, target, kind, MountFlags::NOSUID | MountFlags::NODEV, None) {
+                println!("veda: cannot mount {target}: {e}");
+            }
+        }
+        keep_running("compute", &[]);
+    } else {
+        if has_class(&["0x0c03"]) {
+            keep_running("logkeeper", &[]);
+        }
+        keep_running("input", &[]);
+        let softpipe = options.contains(&"veda.renderer=softpipe");
+        if softpipe {
+            keep_running("renderer", &["softpipe"]);
+        }
+        for &(name, classes) in DRIVERS {
+            if has_class(classes) && !(softpipe && name == "renderer") {
+                keep_running(name, &[]);
+            }
         }
     }
     if let Some(seconds) = options.iter().find_map(|o| o.strip_prefix("veda.crash=")?.parse().ok()) {

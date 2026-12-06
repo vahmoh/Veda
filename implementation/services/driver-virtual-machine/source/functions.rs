@@ -85,11 +85,40 @@ pub fn messages(msi: Option<u16>, msix: Option<u16>) -> u32 {
     msi.max(msix)
 }
 
+/// Where the guest has `size` bytes of a function's memory that the
+/// computer has at `host`: the function's memory BARs are `bars` on the
+/// computer (each one's index, address and size) and at `placed` in the
+/// guest (index and address). `None`: not within one of them, whole.
+pub fn in_guest(bars: impl Iterator<Item = (u8, u64, u64)>, placed: &[(u8, u64)], host: u64, size: u64) -> Option<u64> {
+    for (index, address, length) in bars {
+        let within = address != 0 && host >= address && host.checked_add(size)? <= address.checked_add(length)?;
+        if within && let Some(&(_, guest)) = placed.iter().find(|(i, _)| *i == index) {
+            return guest.checked_add(host - address);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use alloc::vec;
 
     use super::*;
+
+    #[test]
+    fn memory_of_a_function_is_found_in_the_guest() {
+        // A card: its registers in BAR 0, its memory in BAR 1.
+        let bars = || [(0u8, 0xA000_0000u64, 0x100_0000u64), (1, 0x60_0000_0000, 0x1000_0000)].into_iter();
+        let placed = [(0u8, 0xC000_0000u64), (1, 0x20_0000_0000)];
+        // The firmware's picture, some way into the card's memory.
+        assert_eq!(in_guest(bars(), &placed, 0x60_0100_0000, 0x7E_9000), Some(0x20_0100_0000));
+        assert_eq!(in_guest(bars(), &placed, 0xA000_0000, 0x100_0000), Some(0xC000_0000));
+        // Past a BAR's end, in no BAR, or in one the guest does not have.
+        assert_eq!(in_guest(bars(), &placed, 0x60_0FFF_F000, 0x2000), None);
+        assert_eq!(in_guest(bars(), &placed, 0x8000_0000, 0x1000), None);
+        assert_eq!(in_guest(bars(), &placed[..1], 0x60_0100_0000, 0x1000), None);
+        assert_eq!(in_guest(bars(), &placed, u64::MAX - 0xFFF, 0x2000), None);
+    }
 
     #[test]
     fn bars_are_aligned_below_4_gib_first() {

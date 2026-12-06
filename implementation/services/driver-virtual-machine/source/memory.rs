@@ -3,16 +3,18 @@
 
 //! The guest's memory, as the monitor reaches it.
 //!
-//! The guest's RAM is one VMO, mapped here as it is mapped at
-//! guest-physical address 0. The guest (another processor of it) may write
-//! any of it at any moment: what the monitor reads from it, it copies out
-//! first and checks after, and it keeps no reference into it. A word the
-//! two share as they go (a ring's head and tail) is reached atomically, in
-//! the order the protocol needs ([`GuestMemory::load_acquire`],
-//! [`GuestMemory::store_release`]).
+//! The guest's RAM is one VMO, mapped here whole, which the guest has at
+//! address 0 and, where it has more than fits below its devices, above
+//! 4 GiB too (`driver_virtual_machine::ram`). The guest (another processor
+//! of it) may write any of it at any moment: what the monitor reads from
+//! it, it copies out first and checks after, and it keeps no reference
+//! into it. A word the two share as they go (a ring's head and tail) is
+//! reached atomically, in the order the protocol needs
+//! ([`GuestMemory::load_acquire`], [`GuestMemory::store_release`]).
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
+use driver_virtual_machine::ram::Ram;
 use runtime::vm::Mapping;
 
 /// Plain data: any bytes are a valid value (requests of the bridge).
@@ -60,12 +62,16 @@ plain!(
 /// The guest's RAM, mapped here.
 pub struct GuestMemory {
     map: Mapping,
+    /// Where the guest has it.
+    ram: Ram,
 }
 
 impl GuestMemory {
-    /// The guest's RAM, as `map` maps it here.
-    pub fn new(map: Mapping) -> GuestMemory {
-        GuestMemory { map }
+    /// The guest's RAM, as `map` maps it here (all of it, as long as
+    /// `ram` is), which the guest has where `ram` says.
+    pub fn new(map: Mapping, ram: Ram) -> GuestMemory {
+        debug_assert_eq!(map.len() as u64, ram.size());
+        GuestMemory { map, ram }
     }
 
     /// The VMO the guest's RAM is.
@@ -73,34 +79,33 @@ impl GuestMemory {
         self.map.vmo()
     }
 
-    /// Its bytes.
-    pub fn size(&self) -> u64 {
-        self.map.len() as u64
+    /// Whether `[gpa, gpa+len)` is RAM, all in one part of it.
+    pub fn contains(&self, gpa: u64, len: u64) -> bool {
+        self.at(gpa, len).is_some()
     }
 
-    /// Whether `[gpa, gpa+len)` is RAM.
-    pub fn contains(&self, gpa: u64, len: u64) -> bool {
-        gpa.checked_add(len).is_some_and(|end| end <= self.size())
+    /// Where in the mapping the `len` bytes at `gpa` are (`None`: not RAM,
+    /// or not of one part of it).
+    fn at(&self, gpa: u64, len: u64) -> Option<usize> {
+        let offset = self.ram.offset(gpa, len)?;
+        // The mapping holds all of the RAM: an offset of it is inside.
+        (offset.checked_add(len)? <= self.map.len() as u64).then_some(offset as usize)
     }
 
     /// Copies guest memory at `gpa` into `out` (`false`: not RAM).
     pub fn read(&self, gpa: u64, out: &mut [u8]) -> bool {
-        if !self.contains(gpa, out.len() as u64) {
-            return false;
-        }
+        let Some(at) = self.at(gpa, out.len() as u64) else { return false };
         // SAFETY: inside the mapping (checked); a copy, so what the guest
         // writes meanwhile changes only what was read.
-        unsafe { core::ptr::copy_nonoverlapping(self.map.as_ptr().add(gpa as usize), out.as_mut_ptr(), out.len()) };
+        unsafe { core::ptr::copy_nonoverlapping(self.map.as_ptr().add(at), out.as_mut_ptr(), out.len()) };
         true
     }
 
     /// Copies `data` into guest memory at `gpa` (`false`: not RAM).
     pub fn write(&self, gpa: u64, data: &[u8]) -> bool {
-        if !self.contains(gpa, data.len() as u64) {
-            return false;
-        }
+        let Some(at) = self.at(gpa, data.len() as u64) else { return false };
         // SAFETY: as in `read`.
-        unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), self.map.as_ptr().add(gpa as usize), data.len()) };
+        unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), self.map.as_ptr().add(at), data.len()) };
         true
     }
 
@@ -122,13 +127,15 @@ impl GuestMemory {
     /// The word the guest shares at `gpa` (4-byte aligned, `None`: not RAM,
     /// or not aligned).
     fn word(&self, gpa: u64) -> Option<&AtomicU32> {
-        if !gpa.is_multiple_of(4) || !self.contains(gpa, 4) {
+        if !gpa.is_multiple_of(4) {
             return None;
         }
-        // SAFETY: an aligned word inside the mapping, which lives as long as
-        // `self`; the guest writes it as it likes, so it is reached
-        // atomically only.
-        Some(unsafe { AtomicU32::from_ptr(self.map.as_ptr().add(gpa as usize).cast()) })
+        let at = self.at(gpa, 4)?;
+        // SAFETY: an aligned word inside the mapping (the mapping starts on
+        // a page, and a part of the RAM is whole pages, so the word is as
+        // aligned here as in the guest), which lives as long as `self`; the
+        // guest writes it as it likes, so it is reached atomically only.
+        Some(unsafe { AtomicU32::from_ptr(self.map.as_ptr().add(at).cast()) })
     }
 
     /// Reads the 32-bit word at `gpa` (4-byte aligned), which the guest

@@ -567,7 +567,10 @@ The scripts are in `verification/ui`.
 
 **GPUs.** The guest's Linux has i915 and virtio-gpu, and its Mesa iris,
 virgl and softpipe. AMD's and NVIDIA's (amdgpu and radeonsi, nouveau and
-NVK) are not in yet, and go in with their firmware.
+NVK) are not in yet, and go in with their firmware. To compute on,
+NVIDIA's cards go to a virtual machine of their own, the GPU VM, with
+NVIDIA's own driver: the same monitor, hypervisor and IOMMU as here, with
+another Linux in it ([NVIDIA's graphics cards and CUDA](NVIDIA.md)).
 
 **ARM64.** Linux runs in Veda under QEMU's emulator
 (`architectures/arm64/drivervm.vts`), with its USB controller, sound card
@@ -588,10 +591,13 @@ real ARM64 machine.
 
 `cargo automation linux [--jobs N]` builds the guest's kernel, a C and
 C++ toolchain for its programs (Linux on musl) and Mesa into
-`target/linux`. It needs the packages the
+`target/linux`; on AMD64 also NVIDIA's kernel modules and, with a second
+toolchain (Linux on glibc), the C library and GCC's libraries of the
+programs in the [GPU VM](NVIDIA.md#the-gpu-vm). It needs the packages the
 [README](../README.md#quick-start) installs, and checks for `gcc`, `g++`,
 `make`, `m4`, `flex`, `bison`, `bc`, `perl`, `tar`, `xz`, `patch`,
-`curl`, `meson` and `ninja`. The first image build runs it where those
+`curl`, `meson`, `ninja` and `python3`; the GNU awk glibc's build runs is
+built by it. The first image build runs it where those
 tools are present; image builds say when a change in
 `implementation/ports/` needs it run again. Every image build packs the
 guest's programs and the firmware into the image's

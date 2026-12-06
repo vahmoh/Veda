@@ -18,7 +18,11 @@
 //! services reach `/home/.private` itself, and listings show a client no
 //! private directory but its own. A service may give that up for a
 //! connection (`vfs::renounce_private`), which is then treated as an
-//! application's.
+//! application's. `/tmp/.private/<service>` is the same service's in the
+//! same way, for what it does not keep: like all of `/tmp` it is in memory
+//! and never on the home disk, and is gone at the next start. What is
+//! large and can be had again belongs there (the compute service's copy of
+//! NVIDIA's driver), as the home disk keeps `/home` whole at every save.
 //!
 //! **Installed packages.** `/home/packages` holds the files of the packages
 //! installed: every program reads them (and runs the programs among them),
@@ -26,9 +30,9 @@
 //! has not renounced its private access) changes what is there, so that no
 //! application can change what another runs, nor what the user installed.
 //!
-//! **Places that stay.** The root, `/home`, `/tmp`, `/home/.private` and
-//! `/home/packages` stay where they are: nothing removes, moves or replaces
-//! them. Everything counts on them, and the private directories are private
+//! **Places that stay.** The root, `/home`, `/tmp`, `/home/.private`,
+//! `/tmp/.private` and `/home/packages` stay where they are: nothing
+//! removes, moves or replaces them. Everything counts on them, and the private directories are private
 //! only where the guard looks for them, so moving `/home` would take them
 //! out from under it (and would leave the home disk nothing to keep). Nor
 //! does anything but the accounts service (`accounts`) remove, move or
@@ -55,7 +59,8 @@ use proto::fs::FsError;
 
 use crate::{HOME, TMP};
 
-/// The directory in `/home` that holds the services' private directories.
+/// The directory in `/home`, and the one in `/tmp`, that holds the
+/// services' private directories.
 pub const PRIVATE: &str = ".private";
 /// The directory in `/home` that holds the installed packages' files.
 pub const PACKAGES: &str = "packages";
@@ -105,8 +110,8 @@ impl<'a> Client<'a> {
     /// system.
     pub fn may_reach(&self, comps: &[&str]) -> bool {
         match comps {
-            [HOME, PRIVATE] => self.service,
-            [HOME, PRIVATE, owner, ..] => self.service && *owner == self.name,
+            [HOME | TMP, PRIVATE] => self.service,
+            [HOME | TMP, PRIVATE, owner, ..] => self.service && *owner == self.name,
             [HOME, PACKAGES, ..] => true,
             [HOME, name, ..] => self.owns(name),
             _ => true,
@@ -132,7 +137,8 @@ impl<'a> Client<'a> {
                 PACKAGES => true,
                 home => self.owns(home),
             },
-            [HOME, PRIVATE] => self.service && name == self.name,
+            [TMP] => name != PRIVATE || self.service,
+            [HOME | TMP, PRIVATE] => self.service && name == self.name,
             _ => true,
         }
     }
@@ -143,7 +149,7 @@ impl<'a> Client<'a> {
     /// directly in `/home`, for all but the accounts service.
     pub fn keeps(&self, comps: &[&str]) -> bool {
         match comps {
-            [] | [HOME] | [HOME, PRIVATE] | [HOME, PACKAGES] | [TMP] => true,
+            [] | [HOME] | [HOME, PRIVATE] | [HOME, PACKAGES] | [TMP] | [TMP, PRIVATE] => true,
             [HOME, _] => !(self.service && self.name == ACCOUNTS),
             _ => false,
         }
@@ -151,10 +157,11 @@ impl<'a> Client<'a> {
 }
 
 /// Whether `comps` is a place no connection lends (`vfs::lend`): the root,
-/// `/home`, or anything directly in it (a home whole, the installed
-/// packages, the private directories).
+/// `/home`, anything directly in it (a home whole, the installed
+/// packages, the private directories), or the private directories of
+/// `/tmp`.
 pub fn unlendable(comps: &[&str]) -> bool {
-    matches!(comps, [] | [HOME] | [HOME, _])
+    matches!(comps, [] | [HOME] | [HOME, _] | [TMP, PRIVATE])
 }
 
 /// Connections the VFS serves at once, of all kinds (the listener for new
@@ -285,6 +292,34 @@ mod tests {
         assert!(AGENT.sees(&[HOME, PRIVATE], "agent") && !AGENT.sees(&[HOME, PRIVATE], "shell"));
         assert!(!APP.sees(&[HOME, PRIVATE], "agent"));
         assert!(APP.sees(&[HOME, USER], PRIVATE));
+    }
+
+    /// What a service does not keep is its own as what it keeps is.
+    #[test]
+    fn private_directories_in_tmp_are_their_services_alone() {
+        const COMPUTE: Client = Client { service: true, name: "compute", home: None };
+        let file = [TMP, PRIVATE, "compute", "driver", "620.73.04", "lib", "libcuda.so.620.73.04"];
+        assert!(COMPUTE.may_reach(&file) && COMPUTE.may_reach(&[TMP, PRIVATE]) && COMPUTE.may_change(&file));
+        assert!(
+            !AGENT.may_reach(&file) && !AGENT.may_reach(&[TMP, PRIVATE, "compute"]) && AGENT.may_reach(&[TMP, PRIVATE])
+        );
+        // An application, one named like the service, and the service once
+        // it has renounced its access reach none of it, and are not shown it.
+        let named = Client { service: false, name: "compute", home: Some(USER) };
+        for c in [APP, ALICE, named, COMPUTE.renounced()] {
+            assert!(!c.may_reach(&file) && !c.may_reach(&[TMP, PRIVATE, "compute"]) && !c.may_reach(&[TMP, PRIVATE]));
+            assert!(!c.sees(&[TMP], PRIVATE) && !c.sees(&[TMP, PRIVATE], "compute"));
+            // The rest of /tmp is everyone's, a `.private` deeper in it too.
+            assert!(c.may_reach(&[TMP]) && c.may_reach(&[TMP, "x", PRIVATE]) && c.sees(&[TMP], "x"));
+        }
+        assert!(COMPUTE.sees(&[TMP], PRIVATE) && COMPUTE.sees(&[TMP, PRIVATE], "compute"));
+        assert!(AGENT.sees(&[TMP], PRIVATE) && !AGENT.sees(&[TMP, PRIVATE], "compute"));
+        // It stays where the guard looks for it, and is lent to no one.
+        for c in [COMPUTE, APP, Client { service: true, name: ACCOUNTS, home: None }] {
+            assert!(c.keeps(&[TMP, PRIVATE]) && !c.keeps(&[TMP, PRIVATE, "compute"]) && !c.keeps(&[TMP, "x"]));
+        }
+        assert!(unlendable(&[TMP, PRIVATE]) && !unlendable(&[TMP, PRIVATE, "compute"]) && !unlendable(&[TMP]));
+        assert!(unlendable(&[HOME, PRIVATE]) && unlendable(&[HOME, USER]) && !unlendable(&[HOME, USER, "x"]));
     }
 
     #[test]

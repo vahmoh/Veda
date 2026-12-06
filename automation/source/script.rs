@@ -89,7 +89,8 @@
 //! usb net                          # QEMU's USB network adapter (CDC Ethernet) on the xHCI controller
 //! gpu on                           # QEMU's 3D GPU (`gpu off`: the VGA alone); skipped where QEMU has none
 //! nettest local                    # nettest checks the network against a server of the host's (no Internet)
-//! web-server                       # the host's web server runs: {web} in the command line, typed text and the agent's calls is its address
+//! web-server                       # the host's web server runs: {web} in the command line, typed text and the agent's calls is its address;
+//!                                  # {driver} in the command line is the compute service's options for the stand-in for NVIDIA's installer it serves
 //! agent-asleep                     # boot with the agent asleep (no conversation at start)
 //! requires c-toolchain             # only with the C tests (`cargo automation toolchain`); skipped otherwise
 //! requires native-toolchain        # only with GCC in the image (the same)
@@ -122,6 +123,20 @@ pub struct Script {
 }
 
 impl Script {
+    /// Whether the kernel command line has `{driver}`: the script needs the
+    /// stand-in for NVIDIA's installer (`drivertest`).
+    pub fn uses_driver(&self) -> bool {
+        self.boot.cmdline.iter().any(|arg| arg.contains("{driver}"))
+    }
+
+    /// `{driver}` in the kernel command line is `options`: the compute
+    /// service's, which name the stand-in on the host's web server.
+    pub fn put_driver(&mut self, options: &str) {
+        for arg in &mut self.boot.cmdline {
+            *arg = arg.replace("{driver}", options);
+        }
+    }
+
     /// `{web}` in the kernel command line, the text typed, and the agent's
     /// calls and the results expected of them is the host's web server's
     /// `address`.

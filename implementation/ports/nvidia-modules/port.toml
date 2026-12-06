@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# NVIDIA's kernel modules: the half of NVIDIA's driver whose source NVIDIA
+# publishes, built against the GPU VM's Linux. The other half (the chip's
+# firmware and the libraries programs use the card through) is NVIDIA's own
+# and no part of Veda; it must be of this same release
+# (implementation/libraries/nvidia/source/release.rs).
+name = "nvidia-modules"
+version = "620.73.04"
+url = "https://download.nvidia.com/XFree86/NVIDIA-kernel-module-source/NVIDIA-kernel-module-source-620.73.04.tar.xz"
+sha256 = "3a107b31b22d6f5c8da34e5e22a66e38ccdb7a92ee23266d0e064d3b9635c93f"
+license = "MIT OR GPL-2.0-only"

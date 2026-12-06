@@ -204,6 +204,11 @@ pub fn build(o: &Options) -> Result<System> {
         Some(guest) => {
             initrd.add("linux/kernel", guest.kernel);
             initrd.add("linux/initramfs.cpio", guest.initramfs);
+            // The GPU VM's, which the device manager starts on the same
+            // kernel when the compute service asks for it.
+            if let Some(gpu) = guest.gpu_initramfs {
+                initrd.add("linux/gpu/initramfs.cpio", gpu);
+            }
             add_all(&mut initrd, &mut licensed, guest.licences);
             let mut programs = notices::Group::new(architecture::current().guest_target, &guest.packages);
             programs.dir = Some(util::workspace_root().join("implementation").join("guests").join("linux"));
