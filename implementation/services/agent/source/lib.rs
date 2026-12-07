@@ -51,6 +51,7 @@ pub mod feed;
 pub mod files;
 pub mod gate;
 pub mod given;
+pub mod local;
 pub mod memory;
 pub mod notice;
 pub mod policy;

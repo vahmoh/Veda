@@ -7,9 +7,12 @@
 //! A disk driver registers one service per disk, named after the disk's
 //! serial number (see [`service_name`] and [`disk_id`]), so that clients can
 //! find a particular disk (such as the user's home disk) without probing.
-//! Only the file system may use a disk ([`may_use`]): it decides who reads
-//! and writes what of the files on it (`/system`, `/home/.private`), which
-//! anyone else reading or writing its sectors would bypass.
+//! A disk has one user ([`may_use`]). The file system's disks are the
+//! file system's alone: it decides who reads and writes what of the files
+//! on them (`/system`, `/home/.private`), which anyone else reading or
+//! writing their sectors would bypass. The model disk ([`MODEL_DISK`]) is
+//! the models service's alone, which keeps the language models on it
+//! (documentation/MODELS.md) and decides who fetches and removes them.
 
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -94,10 +97,17 @@ protocol! {
 /// this name.
 pub const CLIENT: &str = "filesystem";
 
-/// Whether `who` may use a disk: the file system alone, which decides who
-/// reads and writes what of the files on it.
-pub fn may_use(who: &ClientIdentity) -> bool {
-    who.service && who.name == CLIENT
+/// The serial number of the model disk, and the program that may use it:
+/// the models service, a system service of this name.
+pub const MODEL_DISK: &str = "veda-models";
+pub const MODEL_CLIENT: &str = "models";
+
+/// Whether `who` may use the disk `disk` (its serial number, as
+/// [`disk_id`] gives it): the models service alone the model disk, and the
+/// file system alone every other, each deciding who reads and writes what
+/// of the files it keeps there.
+pub fn may_use(who: &ClientIdentity, disk: &str) -> bool {
+    who.service && who.name == if disk == MODEL_DISK { MODEL_CLIENT } else { CLIENT }
 }
 
 /// What a disk tells of itself (its serial number, its model) as text fit
@@ -207,8 +217,8 @@ impl<D: Disks + ?Sized> block::Server for Session<'_, D> {
 const CONNECTIONS: u64 = 1 << 32;
 
 /// Serves the disks `served` describes, which `disks` reads and writes:
-/// registers each as `block/<id>`, takes connections from the file system
-/// alone (anyone else's are closed, and logged), and answers each request
+/// registers each as `block/<id>`, takes connections from the disk's one
+/// user (anyone else's are closed, and logged), and answers each request
 /// on a connection, checked, for the disk it was made to. Returns once it
 /// has neither a disk registered nor a connection: at once if no disk
 /// could be registered.
@@ -235,14 +245,11 @@ pub fn serve<D: Disks + ?Sized>(disks: &mut D, served: &[Served]) {
             if let Some((listener, disk)) = listeners.get(&key) {
                 let disk = *disk;
                 while let Some((channel, who)) = crate::accept_with_identity(listener) {
-                    if may_use(&who) {
+                    if may_use(&who, &served[disk].id) {
                         connections.insert(next, (channel, disk));
                         next += 1;
                     } else {
-                        println!(
-                            "{} (process {}) may not use disk {}: only the file system does",
-                            who.name, who.koid, served[disk].id
-                        );
+                        println!("{} (process {}) may not use disk {}", who.name, who.koid, served[disk].id);
                     }
                 }
                 // The registry is gone: no more connections come.
@@ -313,12 +320,24 @@ mod tests {
 
     #[test]
     fn only_the_file_system_may_use_a_disk() {
-        assert!(may_use(&who("filesystem", true)));
+        assert!(may_use(&who("filesystem", true), "veda-home"));
         // An application may take the file system's name, but is none.
-        assert!(!may_use(&who("filesystem", false)));
-        assert!(!may_use(&who("shell", true)));
-        assert!(!may_use(&who("terminal", false)));
-        assert!(!may_use(&ClientIdentity::default()));
+        assert!(!may_use(&who("filesystem", false), "veda-home"));
+        assert!(!may_use(&who("shell", true), "veda-home"));
+        assert!(!may_use(&who("terminal", false), "veda-home"));
+        assert!(!may_use(&ClientIdentity::default(), "veda-home"));
+    }
+
+    #[test]
+    fn only_the_models_service_may_use_the_model_disk() {
+        assert!(may_use(&who("models", true), MODEL_DISK));
+        assert!(!may_use(&who("models", false), MODEL_DISK));
+        // Each disk has one user: the file system keeps nothing on the
+        // model disk, and the models service reads no other.
+        assert!(!may_use(&who("filesystem", true), MODEL_DISK));
+        assert!(!may_use(&who("models", true), "veda-home"));
+        assert!(!may_use(&who("models", true), "nvme-00:05.0"));
+        assert!(!may_use(&who("agent", true), MODEL_DISK));
     }
 
     #[test]

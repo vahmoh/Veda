@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+[package]
+name = "modelstand"
+description = "A stand-in for the engine that runs language models, for automated tests: it speaks the engine's protocol and answers by rule"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "modelstand"
+path = "source/main.rs"
+test = false
+bench = false
+
+[dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

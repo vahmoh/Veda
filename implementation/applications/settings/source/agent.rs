@@ -850,7 +850,9 @@ impl AgentPage {
         let c = self.config.clone().unwrap_or_else(default_config);
         let models: Vec<ModelChoice> = self.catalog.as_ref().map(|k| k.think.clone()).unwrap_or_default();
         let listen: Vec<ModelChoice> = self.catalog.as_ref().map(|k| k.listen.clone()).unwrap_or_else(default_listen);
-        let list_h = if self.open == Some(Open::Models) { (models.len().max(1) as i32) * 36 + 44 } else { 0 };
+        // With the models of Deepgram's, one of this computer's: its row,
+        // and a line on what it changes.
+        let list_h = if self.open == Some(Open::Models) { (models.len().max(1) as i32) * 36 + 44 + 36 + 40 } else { 0 };
         let h = 74 + 46 + list_h + 30 + listen.len() as i32 * 38 + 14;
         let card = Rect::new(x, y, w, h);
         ui.card(card);
@@ -866,7 +868,9 @@ impl AgentPage {
         let mut row = card.y + 74;
         ui.label(Rect::new(ix, row, 140, 34), "Language model", Font::Regular, t.font_size, t.text, Align::Left);
         let current = models.iter().find(|m| m.id == c.think_model && m.provider == c.think_provider);
+        let local = c.think_provider == LOCAL;
         let label = match current {
+            _ if local => String::from("A model on this computer \u{00b7} in writing only"),
             Some(m) if !m.detail.is_empty() => format!("{} \u{00b7} {} tier", m.name, m.detail),
             Some(m) => m.name.clone(),
             None => c.think_model.clone(),
@@ -889,9 +893,50 @@ impl AgentPage {
         }
         row += 46;
         if self.open == Some(Open::Models) {
+            // A model on this computer, before Deepgram's: which one is
+            // chosen on the Language models page.
+            {
+                let rr = Rect::new(ix, row, iw, 34);
+                let resp = ui.interact(ui.id("model-on-this-computer"), rr);
+                ui.row_background(rr, ui::RowState { selected: local, hovered: resp.hovered, focused: false });
+                let name = "A model on this computer";
+                ui.label(
+                    Rect::new(rr.x + 12, rr.y, rr.w - 200, 34),
+                    name,
+                    Font::Regular,
+                    t.font_size,
+                    t.text,
+                    Align::Left,
+                );
+                let how = "No Deepgram \u{00b7} in writing only";
+                ui.label(
+                    Rect::new(rr.right() - 240, rr.y, 228, 34),
+                    how,
+                    Font::Regular,
+                    t.small_size,
+                    t.text_dim,
+                    Align::Right,
+                );
+                if resp.clicked && !local {
+                    println!("agent settings: the agent thinks with a model on this computer");
+                    self.change(|c| {
+                        c.think_model = LOCAL_MODEL.into();
+                        c.think_provider = LOCAL.into();
+                    });
+                }
+                row += 36;
+                ui.paragraph(
+                    Rect::new(ix, row, iw, 36),
+                    "With a model on this computer the agent answers what you write in Agentic Mode, and neither \
+                     listens nor speaks: speech is Deepgram's. Models are fetched on the Language models page.",
+                    t.small_size,
+                    t.text_dim,
+                );
+                row += 40;
+            }
             ui.paragraph(
                 Rect::new(ix, row, iw, 36),
-                "Standard models cost less per minute of conversation; Advanced models are larger.",
+                "Deepgram's: Standard models cost less per minute of conversation; Advanced models are larger.",
                 t.small_size,
                 t.text_dim,
             );
@@ -1130,6 +1175,12 @@ fn default_listen() -> Vec<ModelChoice> {
     })
     .collect()
 }
+
+/// The language-model provider that is this computer, and the model of
+/// it that is whichever the models service has ready (`agent::local` in
+/// the agent service).
+const LOCAL: &str = "local";
+const LOCAL_MODEL: &str = "auto";
 
 fn provider_name(p: &str) -> &str {
     match p {

@@ -89,6 +89,7 @@
 //! usb net                          # QEMU's USB network adapter (CDC Ethernet) on the xHCI controller
 //! gpu on                           # QEMU's 3D GPU (`gpu off`: the VGA alone); skipped where QEMU has none
 //! nettest local                    # nettest checks the network against a server of the host's (no Internet)
+//! model-disk 256                   # the machine has a model disk of 256 MiB, new and empty (without it, models are kept in memory)
 //! web-server                       # the host's web server runs: {web} in the command line, typed text and the agent's calls is its address;
 //!                                  # {driver} in the command line is the compute service's options for the stand-in for NVIDIA's installer it serves
 //! agent-asleep                     # boot with the agent asleep (no conversation at start)
@@ -100,6 +101,7 @@
 //! requires curl                    # only with curl (the same)
 //! requires web                     # only with the browser (`cargo automation web`); skipped otherwise
 //! requires python                  # only with Python (`cargo automation python`); skipped otherwise
+//! requires models                  # only with the engine that runs language models (`cargo automation models`); skipped otherwise
 //! requires native-speed            # only where the processors are not emulated (ARM64's are on a PC); skipped otherwise
 //! ```
 
@@ -127,6 +129,20 @@ impl Script {
     /// stand-in for NVIDIA's installer (`drivertest`).
     pub fn uses_driver(&self) -> bool {
         self.boot.cmdline.iter().any(|arg| arg.contains("{driver}"))
+    }
+
+    /// Whether the kernel command line has `{models}`.
+    pub fn uses_models(&self) -> bool {
+        self.boot.cmdline.iter().any(|arg| arg.contains("{models}"))
+    }
+
+    /// `{models}` in the kernel command line is `options`: the models
+    /// service's, which name the stand-ins for a model (on the host's web
+    /// server) and for the engine.
+    pub fn put_models(&mut self, options: &str) {
+        for arg in &mut self.boot.cmdline {
+            *arg = arg.replace("{models}", options);
+        }
     }
 
     /// `{driver}` in the kernel command line is `options`: the compute
@@ -181,6 +197,9 @@ pub struct Boot {
     pub nettest_local: bool,
     /// `web-server`: the host's web server runs, which `{web}` names.
     pub web_server: bool,
+    /// `model-disk`: the machine has a model disk of so many MiB, new and
+    /// empty.
+    pub model_disk: Option<u32>,
     pub agent_asleep: bool,
     pub requires: Vec<Requirement>,
 }
@@ -237,6 +256,8 @@ pub enum Requirement {
     Web,
     /// Python.
     Python,
+    /// The engine that runs language models.
+    Models,
     /// The Linux programs that test Linux compatibility, which Linux's
     /// toolchains build (`automation::compatibility`).
     LinuxPrograms,
@@ -259,6 +280,7 @@ impl Requirement {
             Requirement::Curl
             | Requirement::Web
             | Requirement::Python
+            | Requirement::Models
             | Requirement::LinuxPrograms
             | Requirement::NativeSpeed => None,
         }
@@ -906,6 +928,7 @@ impl Line {
                         "curl",
                         "web",
                         "python",
+                        "models",
                         "linux-programs",
                         "native-speed",
                     ],
@@ -917,6 +940,7 @@ impl Line {
                     "curl" => Requirement::Curl,
                     "web" => Requirement::Web,
                     "python" => Requirement::Python,
+                    "models" => Requirement::Models,
                     "linux-programs" => Requirement::LinuxPrograms,
                     "native-speed" => Requirement::NativeSpeed,
                     _ => Requirement::RustToolchain,
@@ -926,6 +950,15 @@ impl Line {
             "web-server" => {
                 once("web-server")?;
                 boot.web_server = true;
+                return Ok(None);
+            }
+            "model-disk" => {
+                once("model-disk")?;
+                let mib: u32 = self.count("a size in MiB")?;
+                if mib < 16 {
+                    return Err(format!("{mib} MiB is too little for a model disk"));
+                }
+                boot.model_disk = Some(mib);
                 return Ok(None);
             }
             other => return Err(format!("unknown command '{other}'")),

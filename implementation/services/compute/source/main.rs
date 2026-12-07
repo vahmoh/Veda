@@ -68,6 +68,11 @@ const MAX_CLIENTS: usize = 32;
 const MAX_CLIENTS_EACH: usize = 8;
 /// Programs on the cards at once.
 const MAX_PROGRAMS: usize = 64;
+/// How long what the GPU VM said of its cards' memory is good for
+/// (nanoseconds): programs take and give memory as they go, and asking
+/// runs a program of NVIDIA's there each time. It is asked at once when a
+/// program on the cards has ended.
+const MEASURE_AGE: u64 = 5_000_000_000;
 
 /// The methods answered once the worker is done.
 const INSTALL: u32 = 3;
@@ -130,6 +135,10 @@ struct Service {
     /// was given (MiB, processors).
     vm: VmState,
     devices: Vec<Device>,
+    /// When the GPU VM last said its cards' memory, and whether it is
+    /// being asked.
+    measured: u64,
+    measuring: bool,
     events: Option<Channel>,
     sized: Option<(u64, u32)>,
     programs: BTreeMap<u64, Running>,
@@ -197,8 +206,25 @@ impl Service {
         }
     }
 
+    /// Has the GPU VM asked anew for its cards' memory, where what it
+    /// said is old, or `now` says that it has changed (a program on the
+    /// cards has ended): whoever asks next is told.
+    fn measure(&mut self, now: bool) {
+        let old = now || runtime::time::now_ns().saturating_sub(self.measured) > MEASURE_AGE;
+        if self.vm == VmState::Running
+            && !self.devices.is_empty()
+            && !self.measuring
+            && old
+            && let Some(worker) = &self.worker
+        {
+            self.measuring = true;
+            worker.give(Job::Measure);
+        }
+    }
+
     fn status(&mut self) -> Status {
         self.look();
+        self.measure(false);
         let cards = self
             .cards
             .iter()
@@ -367,9 +393,16 @@ impl Service {
 
     fn run(&mut self, who: &ClientIdentity, mut program: Program, ticket: u64) -> Admitted {
         let refused = |e| Admitted::Now(Err(e));
-        if !policy::runs(who) {
+        // The models service's engine is no account's: it runs as a user
+        // of its own, among the files that service shows it.
+        let engine = policy::engine(who);
+        if !engine && !policy::runs(who) {
             return refused(failure(ComputeError::Denied, "Programs run for an account that is signed in."));
         }
+        let (uid, home) = match engine {
+            true => (proto::compute::ENGINE_USER, proto::compute::ENGINE_HOME.to_string()),
+            false => (who.uid, who.home.clone()),
+        };
         if self.fetching {
             return refused(failure(ComputeError::Busy, "the driver is being fetched"));
         }
@@ -379,7 +412,9 @@ impl Service {
         if !self.installed() {
             return refused(failure(ComputeError::NoDriver, ""));
         }
-        if self.programs.values().any(|p| p.uid != who.uid) {
+        // One account's programs at a time; the engine runs beside them.
+        let other = |p: &Running| p.uid != uid && p.uid != proto::compute::ENGINE_USER;
+        if !engine && self.programs.values().any(other) {
             return refused(failure(ComputeError::Busy, "another account's programs are running on the card"));
         }
         if self.programs.len() >= MAX_PROGRAMS {
@@ -400,14 +435,14 @@ impl Service {
             return refused(failure(ComputeError::Unavailable, why));
         };
         // The program's home is its account's, whatever the caller says.
-        program.home = who.home.clone();
+        program.home = home;
         let job = self.next_job;
         let driver = self.drives();
-        let admitted = self.give(Job::Run { ticket, job, user: who.uid, program, memory, processors, driver });
+        let admitted = self.give(Job::Run { ticket, job, user: uid, program, memory, processors, driver });
         if matches!(admitted, Admitted::Later) {
             self.next_job += 1;
             self.sized = Some((memory, processors));
-            self.programs.insert(job, Running { uid: who.uid, started: false });
+            self.programs.insert(job, Running { uid, started: false });
             self.idle_at = None;
         }
         admitted
@@ -470,8 +505,13 @@ impl Service {
                 ended.push(job);
             }
         }
+        // What a program held of the cards' memory is free again.
+        let any = !ended.is_empty();
         for job in ended {
             self.programs.remove(&job);
+        }
+        if any {
+            self.measure(true);
         }
         if observed & signals::PEER_CLOSED != 0 {
             println!("the GPU VM ended, with {} programs on it", self.programs.values().filter(|p| p.started).count());
@@ -620,6 +660,7 @@ impl Service {
                     if let Some(started) = started {
                         self.vm = VmState::Running;
                         self.devices = started.devices;
+                        self.measured = runtime::time::now_ns();
                         self.events = Some(started.events);
                     }
                     match &result {
@@ -644,6 +685,16 @@ impl Service {
                     }
                     self.rest();
                     self.answer(ticket, result);
+                }
+                Done::Measured(devices) => {
+                    self.measuring = false;
+                    self.measured = runtime::time::now_ns();
+                    // A GPU VM that has gone since has no cards.
+                    if let Some(devices) = devices
+                        && self.vm == VmState::Running
+                    {
+                        self.devices = devices;
+                    }
                 }
                 Done::Stopped { ticket } => {
                     // A program asked for since starts it again.
@@ -762,6 +813,8 @@ fn main() {
         fetching: false,
         vm: VmState::Off,
         devices: Vec::new(),
+        measured: 0,
+        measuring: false,
         events: None,
         sized: None,
         programs: BTreeMap::new(),

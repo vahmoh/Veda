@@ -52,6 +52,16 @@ pub const MAX_ARGUMENT_BYTES: usize = 32 * 1024;
 /// The most bytes one [`stream`] event carries.
 pub const STREAM_BYTES: usize = 32 * 1024;
 
+/// The one service that runs a program on the cards: the models service,
+/// whose engine answers for every account
+/// (documentation/MODELS.md). Its program is no account's: it runs as a
+/// Linux user of its own ([`ENGINE_USER`], above every account's), and
+/// the files it sees are those the service shows it, at [`ENGINE_HOME`],
+/// beside whichever account's home is there.
+pub const ENGINE_SERVICE: &str = "models";
+pub const ENGINE_USER: u32 = crate::accounts::LAST_UID + 1000;
+pub const ENGINE_HOME: &str = "/run/models";
+
 enumeration! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum ComputeError {

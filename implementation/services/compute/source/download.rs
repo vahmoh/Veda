@@ -95,6 +95,15 @@ impl<O: Origin, T: FnMut(u64)> Download<O, T> {
         Download { origin, body: None, size, taken: 0, hash: Sha256::new(), tries: 0, problem: None, told }
     }
 
+    /// A download that goes on from an earlier one: the file's first
+    /// `taken` bytes are kept already, and `hash` is the SHA-256 of them
+    /// so far, which whoever kept them computed by reading them back. The
+    /// server is asked for what follows, and [`Download::verified`]
+    /// speaks of the whole file all the same.
+    pub fn resumed(origin: O, size: u64, taken: u64, hash: Sha256, told: T) -> Download<O, T> {
+        Download { origin, body: None, size, taken: taken.min(size), hash, tries: 0, problem: None, told }
+    }
+
     /// The bytes that have arrived.
     pub fn taken(&self) -> u64 {
         self.taken
@@ -317,6 +326,26 @@ mod tests {
         assert_eq!(asked.borrow().as_slice(), &[0, 3_000, 3_010, 3_010]);
         // The count of tries starts again when bytes arrive.
         assert_eq!(pauses.borrow().as_slice(), &[1, 1, 2]);
+    }
+
+    #[test]
+    fn a_download_goes_on_from_what_an_earlier_one_kept() {
+        let (asked, pauses) = (Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(Vec::new())));
+        let server = Server { file: file(), answers: vec![Answer::Sends(usize::MAX)], asked: asked.clone(), pauses };
+        let mut kept = Sha256::new();
+        kept.update(&file()[..6_000]);
+        let mut download = Download::resumed(server, 10_000, 6_000, kept, |_| {});
+        assert_eq!(download.taken(), 6_000);
+        let mut arrived = Vec::new();
+        assert_eq!(download.read_to_end(&mut arrived).ok(), Some(4_000));
+        assert_eq!(arrived, file()[6_000..]);
+        assert_eq!(download.verified(&sha256(&file())), Ok(()));
+        assert_eq!(asked.borrow().as_slice(), &[6_000]);
+        // Kept bytes that are not the file's are found out at the end.
+        let server = Server { file: file(), answers: vec![], asked, pauses: Rc::default() };
+        let mut download = Download::resumed(server, 10_000, 6_000, Sha256::new(), |_| {});
+        assert!(download.read_to_end(&mut Vec::new()).is_ok());
+        assert_eq!(download.verified(&sha256(&file())), Err("its SHA-256 is not the one published".into()));
     }
 
     #[test]

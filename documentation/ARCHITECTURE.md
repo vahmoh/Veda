@@ -494,6 +494,14 @@ gives every other device to Linux in [the driver VM](DRIVERVM.md).
   `compute` service starts it for the first program and stops it when
   nothing runs; the driver's files come from NVIDIA when an administrator
   asks. See [NVIDIA's graphics cards and CUDA](NVIDIA.md).
+- **Language models.** The `models` service runs language models on the
+  computer itself: it knows the models Veda offers and which of them suit
+  the computer's memory, processors and graphics card, fetches one and
+  keeps it on a disk of its own (the model disk), and runs it in an
+  engine that holds the model and nothing else, on the processors, or in
+  the GPU VM for a card. The agent thinks with one where its settings say
+  so, and is then a conversation in writing. See
+  [Language models](MODELS.md).
 - **USB** is Linux's: input devices reach the window system through `input`
   (`implementation/guests/linux/input`), network adapters reach `network`
   through `net`, Bluetooth adapters reach the Bluetooth service through

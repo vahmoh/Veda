@@ -4,6 +4,7 @@
 # Settings (1280x800 with the taskbar): applying wallpapers through the
 # desktop shell with the mouse and with the keyboard, and the Screensaver,
 # Users, Lock screen, Agent, Network, Bluetooth, Display, Graphics cards,
+# Language models,
 # System and About pages.
 # The About page lists the licences of the system's parts, as
 # /system/licences/README has them (settings-about.vts shows their texts).
@@ -54,6 +55,9 @@ shot target/veda/settings-3-display.png
 key down
 wait 3
 shot target/veda/settings-3-graphics.png
+key down
+wait 3
+shot target/veda/settings-3-models.png
 key down
 wait 2
 shot target/veda/settings-4-system.png

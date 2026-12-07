@@ -1,0 +1,501 @@
+<!-- SPDX-FileCopyrightText: © 2026 Vahid Mohammadi -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
+# Language models on this computer
+
+How Veda runs language models itself, beside the agent's conversation by
+voice through Deepgram: which models it offers, how it tells which suit a
+computer, how a model gets onto the computer and is kept, the engine it
+runs in (on the processors, and on NVIDIA's cards), how the agent thinks
+with one, who may do what, what is not there yet, and the tests.
+
+**Contents:** [Where it stands](#where-it-stands) · [Components](#components) · [For a person](#for-a-person) · [The parts](#the-parts) · [The catalogue](#the-catalogue) · [What suits a computer](#what-suits-a-computer) · [Keeping models](#keeping-models) · [The engine](#the-engine) · [On a graphics card](#on-a-graphics-card) · [The agent](#the-agent) · [Who may do what](#who-may-do-what) · [What is trusted](#what-is-trusted) · [Limits](#limits) · [Testing](#testing)
+
+## Where it stands
+
+A model is fetched, checked, kept on a disk of its own, run on the
+processors and talked with, from the Terminal, from Settings and by the
+agent: all of that runs and is tested in QEMU, with a real model
+(Qwen3.5 0.8B) and with a stand-in for the engine.
+
+On a graphics card it has run, by hand, on one card: the build machine's
+RTX 3060 (a laptop's, 6 GiB), given to QEMU and by Veda to its GPU VM
+([NVIDIA](NVIDIA.md#on-a-card)). There NVIDIA's driver started the card,
+the engine loaded Qwen3.5 4B onto it (3.4 GiB of the card's memory) and
+answered at 51 to 56 tokens a second, where the same engine on the same
+card under Linux writes 62. What NVIDIA's driver compiles for the card
+the first time is kept ([On a graphics card](#on-a-graphics-card)): the
+first load on that computer took 105 to 116 seconds and the first answer
+40 more, a later load 39 to 44 seconds, nearly all of it reading the
+model into the GPU VM ([Limits](#limits)), and its first answer came at
+once. No test repeats this: a test machine has no card. What the tests
+repeat is everything around the card: the engine for NVIDIA's cards runs
+in the GPU VM beside people's programs with NVIDIA's CUDA libraries
+beside it (fetched from NVIDIA and unpacked by Veda), and answers there
+on the GPU VM's processors (`verification/real/models-gpu-vm.vts`).
+
+With a model on this computer the agent is a conversation in writing: it
+answers what is typed in Agentic Mode, with its tools, and neither
+listens nor speaks. Speech in and out is Deepgram's, and stays so
+([Limits](#limits)).
+
+Two models have been fetched and run with the agent, both on the
+processors in QEMU:
+
+* **Qwen3.5 4B** acts. With the agent's whole instructions and its
+  functions it opened the Calculator, worked out a sum in it, read the
+  time from the computer and played music, each with a call that did it
+  and a sentence about what came of it. Opening the Calculator and
+  playing music are what `verification/real/models-agent-tools.vts`
+  checks; the rest was tried by hand. On four of QEMU's processors it
+  loads in 9 to 12 seconds and writes 8 tokens a second: where one call
+  does it, what is asked for is done 6 to 13 seconds after it is
+  written, and the sentence about it follows 2 to 5 seconds later. A
+  call that guesses wrongly costs about ten seconds more.
+* **Qwen3.5 0.8B** turned out too small for the functions: given them, it
+  called them without end and without sense until the agent stopped it.
+  So it is not given them, and only converses, at 48 tokens a second.
+
+The other six models of the catalogue (Qwen3.5 2B and 9B, and the larger
+families) have not been fetched or run with Veda: that they act is the
+catalogue's judgement from the 4B's showing, not a measurement.
+
+## Components
+
+| Path | What it is |
+|------|------------|
+| `implementation/libraries/proto/source/models.rs` | The protocol of the models service |
+| `implementation/services/models/` | The models service: the catalogue, what suits the computer, fetching, the model disk, the engine, NVIDIA's CUDA libraries |
+| `implementation/ports/llama.cpp/` | The engine: llama.cpp's server, with Veda's patch, built for Veda and for the GPU VM |
+| `implementation/applications/model/` | `model`, the Terminal's command |
+| `implementation/applications/settings/source/models.rs` | Settings → Language models |
+| `implementation/services/agent/source/{local,chat}.rs` | The agent's conversation with a model on this computer |
+| `implementation/services/compute/`, `implementation/guests/linux/compute/` | The GPU VM, where the engine for a card runs ([NVIDIA](NVIDIA.md)) |
+| `automation/source/models.rs`, `modeltest.rs` | Building the engine; the tests' stand-in catalogue and web server |
+| `verification/modelstand/` | A stand-in for the engine, for the tests that need no model's arithmetic |
+
+## For a person
+
+**Settings → Language models** shows what the computer has to run models
+with, the models Veda offers, and how each suits this computer. One is
+marked "Suggested for this computer". "Fetch" fetches a model, "Use" has
+the agent think with it, "Remove" removes it (after asking). On a
+computer with a graphics card of NVIDIA's the page also offers NVIDIA's
+CUDA libraries, which it fetches from NVIDIA once you have said that you
+have read NVIDIA's licence and agree to it. The README's picture of
+Settings is this page, with Qwen3.5 4B fetched and chosen for the agent
+(`documentation/models.vts` makes it).
+
+Once the agent thinks with a model on this computer, open Agentic Mode
+(Super+A) and write. It answers in writing, does what its tools do (opens
+applications, changes settings, plays music), asks before what needs
+asking, and stops on Esc. Nothing you write leaves the computer. The
+microphone and the voice are not offered meanwhile. To talk with the
+agent again, choose one of Deepgram's models in **Settings → Agent →
+Language model**; "A model on this computer" is in that list too.
+
+The Terminal has the same with `model`:
+
+```
+model status                    this computer, the engine, and the model Veda suggests
+model list                      the models Veda offers, and how each stands here
+model fetch [MODEL]             fetch a model (the suggested one, if none is named)
+model stop                      stop the fetch under way; what has arrived is kept
+model remove MODEL              remove a model's file
+model ask [-m MODEL] WORDS...   ask a model one thing
+model chat [MODEL]              talk with a model; an empty line or Ctrl-D ends it
+model load [MODEL]              load a model now, so that its first answer comes at once
+model unload                    stop the engine: its memory is the computer's again
+model cuda [--agree]            fetch NVIDIA's CUDA libraries
+model cuda remove               remove them
+```
+
+## The parts
+
+```
+ Settings, model, the agent
+          │  proto::models
+          ▼
+   the models service ──── the catalogue, what suits the computer
+      │        │
+      │        ├── the fetcher ── HTTPS ──▶ where a model is published
+      │        │        └────────────────▶ the model disk (or memory)
+      │        │
+      │        └── the engine, one model at a time
+      │              ├─ on the processors: /system/models/llama-server,
+      │              │  a program of Veda's with the model and nothing else
+      │              └─ on a card: the GPU VM's llama-server, a Linux
+      │                 program, with NVIDIA's CUDA libraries
+      ▼
+ the compute service ── the GPU VM (NVIDIA's driver, the card)
+```
+
+The service is one program (`models`), started by `init` and restarted
+if it ends. It answers every call at once except the ones that take
+time, which threads of their own do: fetching (minutes), loading a model
+(seconds) and a conversation (as long as the answer). One thing is
+fetched at a time, one model is loaded at a time, and one conversation is
+answered at a time, with a few waiting their turn.
+
+## The catalogue
+
+The models Veda offers are a list in the service
+(`models::catalogue`): the Qwen families, from Qwen3.5 0.8B (537 MiB) for
+any computer to Qwen4 35B-A3B for a workstation, each as one GGUF file
+with four-bit weights. An entry pins the file: where it is published, its
+size and its SHA-256, with its licence, what it takes of memory for each
+token of a conversation, how good its answers are among the others, and
+whether it is given the agent's tools.
+Nothing is fetched that the catalogue does not pin, and a file is not
+loaded before all of it has been checked against that SHA-256.
+
+A newer model is a new entry and a new release of Veda: the catalogue is
+not fetched from anywhere. That is a choice ([Limits](#limits)).
+
+## What suits a computer
+
+The service looks at the computer when it is asked: its memory and what
+is free of it, its processors and the vector instructions they have, and
+the graphics card NVIDIA's driver drives with its free memory, which the
+compute service knows. From that and the catalogue it says of each model
+(`models::fit`):
+
+* **whether it fits.** A model needs its weights, what it keeps of the
+  conversation for the room it is given, and what the engine works in:
+  free on the card to run there, or free in the computer's memory beside
+  what the rest of the system keeps.
+* **where it would run.** On the card where all of it fits there; on the
+  card and the processors where the card holds a part; else on the
+  processors.
+* **how fast.** Whole on a card a model answers faster than anyone reads.
+  On the processors the pace is the memory's speed over the weights each
+  token reads: a small model is quick there and a large one is not.
+* **the room for the conversation**: the largest of a few sizes that
+  fits, from 8,192 tokens (the agent's instructions and tools take
+  several thousand) to 32,768.
+
+Models are then "Runs well", "Slow here" or "Too large", and the best of
+those that run well is the one **suggested**: the one that answers best,
+and of two as good the one that is whole on the card. A model that does
+not fit is not fetched. The figures are estimates made before a model is
+here; the engine measures the card when it loads one. What the estimate
+must never do is call a model fit that is not.
+
+A card's memory is known only while the GPU VM runs. Before that, a model
+planned for a card is given "as many layers as the card holds", and the
+service remembers the card's size once the compute service has reported
+it.
+
+## Keeping models
+
+A model is a very large file that never changes. Veda's own files are in
+memory and `/home` is one snapshot of at most a gigabyte
+([Architecture](ARCHITECTURE.md)): neither is a place for it. Models are
+kept on **the model disk**, a disk (or partition) the models service has
+to itself, the one whose serial number is `veda-models`
+(`models::store`). Its format is the least that keeps a few such files
+safely: an index written twice with a checksum and a count, each file one
+run of blocks. A fetch that a power cut or a restart ends goes on from
+where it got to, and what was there before is hashed again first. Only a
+file whose SHA-256 is the one published is ever marked whole.
+
+A computer without a model disk keeps models in memory: they work, they
+count against the memory models run in, and they are gone when it is
+switched off. Settings and `model status` say which it is.
+
+Fetching is HTTPS from where the model is published (Hugging Face), with
+Veda's own HTTP and TLS, resumed with a range request where a part is
+here already.
+
+## The engine
+
+The engine is [llama.cpp](https://github.com/ggml-org/llama.cpp)'s
+server, as a port (`implementation/ports/llama.cpp`, release b13104, MIT)
+with a patch of Veda's. The patch does two things:
+
+* **No socket.** The server is talked to over its standard input and
+  output, one JSON object a line (`--host stdio`,
+  `tools/server/server-stdio.h`; `models::wire` on Veda's side). Nothing
+  listens anywhere, and nothing but the models service can reach a
+  model.
+* **Nothing else.** On Veda the engine's first act is to give up the
+  file system, every service, and starting programs, for good. It is
+  started with three pipes and the model, which is memory it can only
+  read. Whatever a model file or a conversation makes llama.cpp do after
+  that, it does with nothing.
+
+It is built twice for Veda, for processors with AVX2 and for those with
+SSE4.2 alone, and the service starts the one the processor can run. The
+service does not hand a caller's request to the engine as it came: it is
+read as JSON, must be a conversation, keeps only what a conversation is
+made of (messages, tools), and the service sets the rest (the model, the
+sampling the model's makers suggest, a cap on an answer's length,
+thinking off unless asked for).
+
+The engine is started when a model is first asked something and stopped
+when nothing has been asked for ten minutes, or when another model is
+asked for. `model load` starts it ahead of the first question.
+
+## On a graphics card
+
+NVIDIA's driver is NVIDIA's, and runs in the GPU VM, a Linux virtual
+machine the card is given to ([NVIDIA](NVIDIA.md)). So the engine for a
+card is a Linux program that runs there: the same llama.cpp, built by the
+GPU VM's toolchain with llama.cpp's CUDA backend
+(`/system/models/gpu/`, about 90 MiB of the image).
+
+* **Who runs it.** The models service, alone among services, may run a
+  program in the GPU VM (`compute::policy::engine`). It runs beside an
+  account's programs and as none of them: as a Linux user of its own,
+  with its own home (`/run/models`), which is a file system the models
+  service serves itself: the engine, NVIDIA's libraries, and the one
+  model, read from where models are kept and not to be changed, and one
+  folder the engine writes to (below). It gets no account's files, and an
+  account's programs do not get its.
+* **What NVIDIA's driver compiles is kept.** The CUDA backend is built
+  once for every card of NVIDIA's, as code NVIDIA's driver compiles for
+  the card it finds: most of a minute when the model is loaded and as
+  long again into the first answer. The driver keeps what it compiled in
+  a folder it is told the place of, and finds it there the next time.
+  That folder is `/run/models/cache`: files in the models service's
+  memory (`models::kept`), which the engine reads and writes as any
+  others, and one file on the model disk between starts, written when
+  the engine has left the folder alone for twenty seconds and when it
+  ends (25 MiB for one card). What is in it is the engine's and is read
+  only by the next engine; the service bounds it (320 MiB, 2048 files,
+  plain names) and takes a file that does not check for none. It goes
+  when NVIDIA's libraries are removed. On a computer without a model
+  disk it lasts until the computer is switched off.
+* **How it is talked to.** Over the job's standard input and output, as
+  on the processors: the same lines, behind the same interface
+  (`engine::Link`).
+* **NVIDIA's CUDA libraries.** The CUDA backend needs three of NVIDIA's
+  libraries (`libcudart`, `libcublas`, `libcublasLt`, release 13.2.2).
+  They are NVIDIA's own software under
+  [NVIDIA's licence](https://docs.nvidia.com/cuda/eula/), and no part of
+  Veda: no image has them. An administrator has them fetched from NVIDIA
+  (Settings, or `model cuda`), and only after the person at the computer
+  has said that they have read that licence and agree to it. The service
+  reads NVIDIA's two archives as they arrive (`models::archive`: xz and
+  tar, read without unpacking to anywhere), keeps the three libraries on
+  the model disk (537 MiB), each checked against a SHA-256 Veda pins, and
+  stops reading the larger archive once it has them (about 407 MiB are
+  read of 773). Removing them leaves the models.
+* **Without them, or without a card,** models run on the processors, by
+  Veda's own engine. Settings says why a card is not used.
+
+## The agent
+
+The agent's "language model" setting has one more provider, `local`: a
+model on this computer, either one by name or whichever is ready
+(`auto`: the one loaded, else the first of those that are here).
+Choosing it (Settings → Language models → "Use", or Settings → Agent)
+makes the agent a conversation in writing (`agent::local`, `chat.rs`):
+
+* It needs no key of Deepgram's, opens no connection to Deepgram, does
+  not listen for its name, and keeps the microphone closed. Its status
+  says so (`written`), and the shell offers neither the microphone nor
+  the voice then.
+* What is typed in Agentic Mode, and what the system tells the agent
+  (a notice), is a turn of a conversation the agent keeps itself: its
+  instructions, the turns so far (the oldest let go of when they outgrow
+  the model's room), and the functions it may call, as OpenAI's chat
+  completions have them.
+* What the model says is the agent's line on screen and in its memory. A
+  function the model calls is run exactly as in a conversation by voice,
+  by the same worker, with the same steps on screen, the same approvals,
+  and the same refusals when nobody is there to approve; the result goes
+  back to the model, which goes on, for at most twelve rounds.
+* Esc stops an answer on its way. A conversation nobody has written in
+  for ten minutes ends, and the next begins afresh.
+* A model the catalogue does not give the tools to (the smallest) only
+  converses: it is sent no functions, and short instructions of its own
+  that say what it is and that it cannot act on the computer
+  (`agent::local::plain`), in place of the agent's, which are thousands
+  of tokens about acting. Settings says "converses only" of such a
+  model, and "agent's tools" of the others.
+* The instructions say that the conversation is in writing: nothing is
+  spoken or heard, and the agent is no voice. Marks a model puts around
+  words for emphasis (`*so*`) are taken out of what it says, since the
+  conversation shows words as they are written.
+
+### Reading ahead
+
+The agent's instructions and its functions are about 4500 tokens. A card
+reads them in a moment: the build machine's RTX 3060, with the same
+engine under Linux, read 5000 tokens in 2.3 seconds with Qwen3.5 4B, and
+wrote 62 tokens a second. The processors do not. The same machine's,
+eight threads under Linux, took 80 seconds for those tokens and wrote 12
+a second; in Veda on four of QEMU's processors the model read 43 tokens
+a second, so the first answer of a conversation came 118 seconds after
+the question: 12 to load the model, 103 to read, and 3 to write the
+answer.
+
+So the model reads ahead. When the shell shows Agentic Mode, which is
+where the user writes, the agent has the model loaded and given the
+instructions and the functions, with a conversation of one word that is
+answered with one token (`Agent::chat_warm`). The engine keeps what it
+has read. What the user writes after that is answered once the model has
+read their line: 25 to 51 tokens, and the first answer came in about six
+seconds. What they write while the model still reads waits its turn
+behind the reading, which is the wait it would have had; the workspace
+says "Getting the model ready…" meanwhile (`AgentStatus::preparing`).
+
+The engine can go back in what it has read to a few places only, of
+which the start of the user's last turn is one (llama.cpp's context
+checkpoints: the state of these models cannot be cut wherever two
+conversations happen to differ). Instructions that differ from the ones
+read ahead, by as little as their last paragraph, cost 500 tokens and
+more of reading again (553 when they were tried so), and a difference
+further up costs all of them. The minute in "Right now it is 23:02"
+would be such a difference each time. So the instructions of a
+conversation in writing hold nothing of the moment:
+
+* What seldom changes comes first (the applications), then what the agent
+  knows and how the last conversation went.
+* The time and what is on the screen come with each thing the user
+  writes, in a line the computer puts before it
+  (`[Wednesday 9 December 2026, 23:05. Open windows: Terminal.]`), which
+  the instructions tell the model about. Every turn has the time of its
+  own moment that way, not that of the conversation's start.
+* The instructions are made as things were before the line that begins a
+  conversation, so that they are the ones read ahead.
+
+A model that only converses is sent the user's words alone: the smallest
+said the line with the time back as if it were its answer. Its
+instructions are short enough to be read again, and tell it the time.
+
+## Who may do what
+
+| | Who |
+|---|---|
+| Ask what there is (`status`, `list`) | Anyone |
+| Fetch, stop a fetch, remove; NVIDIA's CUDA libraries | Settings and the Terminal in an administrator's session |
+| Talk with a model, load one, stop the engine | The agent (for whoever is signed in), the Terminal of an account that is signed in, and whoever may fetch |
+| Choose the model the agent thinks with | Each account, for itself |
+| Run a program in the GPU VM as the engine | The models service alone |
+
+An application may not talk with a model: a model answers one
+conversation at a time and takes the computer's memory and its
+processors or its card while it does, which is the agent's to spend for
+the person.
+
+## What is trusted
+
+* **The catalogue** is trusted: it is part of Veda.
+* **A model file** is checked to be the file the catalogue pins, and is
+  otherwise not trusted: it is parsed by llama.cpp, in an engine that
+  holds nothing but the model.
+* **What a model says** is text, and is treated as that. A function it
+  calls goes through the agent's approvals like any other
+  ([Agent](AGENT.md#consent-and-safety)).
+* **The engine's output** is read as untrusted: a line that is not the
+  protocol is no answer.
+* **NVIDIA's libraries** are checked to be the ones Veda pins, and run
+  only in the GPU VM, which is where NVIDIA's driver already runs.
+* **What is fetched** comes over TLS, and is believed only as far as its
+  SHA-256.
+
+## Limits
+
+* **One model that acts has been run**, Qwen3.5 4B
+  ([Where it stands](#where-it-stands)); for the others the catalogue's
+  judgement stands untested. The agent's instructions were written for
+  the models Deepgram reaches, and a model of a few billion parameters
+  follows them less exactly, and errs. In the runs made (three of five
+  questions, four of the test's three) the 4B once reached for the
+  Terminal where it was asked to use the Calculator (the approval for
+  the command was asked for, as it should be), once turned 23:02 into
+  "9:02 PM", and once took five calls to play music, guessing an
+  action's name and finding the right one in the error that listed
+  them. The instructions now tell it to write a time as the computer
+  gives it; what a model says remains its own.
+* **On the processors the first answer waits for the reading ahead**:
+  two minutes on four of QEMU's processors after Agentic Mode opens for
+  the first time. The reading is lost, and done again at the next
+  question or the next time Agentic Mode opens, when the engine has been
+  stopped (after ten minutes with nothing asked) or when the instructions
+  have changed: an application installed or first run, something
+  remembered, a conversation ended. The workspace says that the model
+  is getting ready, and not how long it will be.
+* **Chat only.** With a model on this computer the agent does not listen
+  or speak: recognising speech and speaking are Deepgram's, and no model
+  for either runs here.
+* **The engine on a card has run on one card**, by hand (see
+  [Where it stands](#where-it-stands)): no other card of NVIDIA's has
+  been tried, nor a model that does not fit the card whole.
+* **A card's first load on a computer is slow**, and its first answer:
+  NVIDIA's driver compiles the CUDA backend for the card then, some 80
+  seconds on an RTX 3060, and again when the driver or the engine
+  changes. Later loads find what it compiled
+  ([On a graphics card](#on-a-graphics-card)).
+* **A card's memory is known once the driver has started it**, which is
+  when the first model is loaded there. Until then Veda plans for a card
+  of unknown size (the engine puts on it what it holds) and suggests a
+  model by the computer's memory; after it, by the card's too, which can
+  be another model (on the RTX 3060 with 16 GiB: Qwen3.5 4B before,
+  Qwen3.5 9B after, which has not been tried). The size is not
+  remembered over a restart.
+* **Where a model runs is said as it was planned.** A model loaded
+  before the card's size was known, or right after another was unloaded,
+  is said to run "on the graphics card and the processor" though the
+  engine found room for all of it on the card.
+* **No way back to the processors** when the GPU VM does not start: the
+  failure is said, and the model does not run until the cause is gone.
+* **The model reaches the GPU VM in small reads** (537 MiB in 7.9 s in
+  QEMU, 2.9 GiB in 38 s with the card): a model of many gigabytes takes
+  correspondingly longer to load, and this is most of what a load on a
+  card takes once the driver's work is kept. It is read again for every
+  load.
+* **The GPU VM's engine is in every image** (about 90 MiB of memory),
+  whether or not the computer has a card.
+* **An answer appears when it is whole.** The engine makes it token by
+  token and the agent takes it so, but the conversation on screen shows a
+  line once it is complete: on the processors a long answer is a wait
+  with "Thinking…" over it. `model chat` in the Terminal shows it as it
+  is made.
+* **One conversation at a time**, and one model loaded.
+* **The catalogue changes with Veda**, not between releases.
+* **x86-64 processors with SSE4.2** at least.
+
+## Testing
+
+On the host (`cargo automation test`): the catalogue, what suits a
+computer, the model disk's format and its recovery, the readers of xz and
+tar, the folder the engine keeps and its packing, the requests the engine
+is sent, the agent's conversation (`agent::local`), the `model` command's
+arguments.
+
+In QEMU (`cargo automation script FILE`):
+
+| Script | What it checks |
+|--------|----------------|
+| `verification/ui/models.vts` | `model` with the stand-in engine: listing, fetching and its resuming, asking, removing |
+| `verification/ui/models-agent.vts` | The agent with a model on this computer: a typed turn answered in writing, a function called and its result used, the conversation going on, Esc; nothing asked of Deepgram |
+| `verification/ui/settings-models.vts` | Settings → Language models: the computer, fetching, "Use" and the agent answering with it, removing after asking |
+| `verification/real/models.vts` | The real engine and Qwen3.5 0.8B on the processors |
+| `verification/real/models-agent.vts` | The agent with Qwen3.5 0.8B: a typed turn answered in writing by the real model, which only converses |
+| `verification/real/models-agent-tools.vts` | The agent with Qwen3.5 4B and its functions: the model reads the instructions ahead when Agentic Mode opens, a line written meanwhile waits and is answered, the Calculator is opened and music is played by the model's calls |
+| `verification/real/models-gpu-vm.vts` | The GPU VM's engine: NVIDIA's CUDA libraries refused without the agreement, then fetched and unpacked; a model answering in the GPU VM beside a person's program |
+| `verification/real/settings-models-cuda.vts` | Settings' question before NVIDIA's CUDA libraries are fetched, which the script does not answer for anyone |
+
+The scripts under `verification/real/` need the engine built
+(`cargo automation models`) and the files they fetch on the build
+machine (`target/models/downloads/`): the model, and for the GPU VM
+NVIDIA's archives, which whoever runs the test fetches from NVIDIA under
+their own agreement to NVIDIA's licence. `models-gpu-vm.vts` passes
+`--agree` on that person's behalf, against the copies they fetched; it
+is not run otherwise.
+
+On a card nothing is tested unattended. It is run by hand, on a build
+machine whose card is given to QEMU ([NVIDIA](NVIDIA.md#on-a-card)):
+`gpu install`, `model cuda`, `model fetch`, `model ask`, then
+`model unload` and `model load` again for the load that finds the
+driver's work kept. That the engine's folder is written and found again
+through the GPU VM has been seen there only.
+
+The options tests give the service on the kernel command line
+(`models.source=`, `models.from=`, `models.entry=`, `models.engine=`,
+`models.idle=`, `models.in-memory`) are in `models::options`, and
+`agent.local` has the agent think with a model on this computer whatever
+its settings say.

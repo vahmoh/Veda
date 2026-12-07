@@ -101,9 +101,13 @@ million pixels the rate drops (56 Hz at 3840x2160).
   goes behind a root port of its own, its functions where they are on it.
   QEMU's IOMMU then follows this computer's: it has Veda tell it of every
   mapping (VT-d's caching mode) and translates addresses as wide as this
-  computer's does. `run`, `script` and `scripts` take it (`scripts` then
-  runs one at a time). This computer must be set up for it once, as Linux
-  gives a function to a program only through VFIO:
+  computer's does. Of the functions Linux keeps in one IOMMU group, QEMU
+  takes one (it gives each function an address space of its own, and
+  Linux gives a group one): a graphics card's display function is given
+  without its sound function, `--pci-host 01:00.0` alone. `run`, `script`
+  and `scripts` take it (`scripts` then runs one at a time). This computer
+  must be set up for it once, as Linux gives a function to a program only
+  through VFIO:
 
   * **`vfio-pci` has the device**, every function of it, in place of its
     own driver, from the start. A file `/etc/modprobe.d/veda-vfio.conf`
@@ -118,10 +122,14 @@ million pixels the rate drops (56 Hz at 3840x2160).
     ```
 
     Then `echo vfio-pci | sudo tee -a /etc/initramfs-tools/modules`,
-    `sudo update-initramfs -u`, and restart. `lspci -k` then shows
-    `Kernel driver in use: vfio-pci` for each. While it is so, this
-    computer does not use the device: its outputs are dark and its own
-    programs find no GPU there.
+    `sudo update-initramfs -u`, and restart. Where dracut makes the
+    initramfs (as on Ubuntu 26.04: `update-initramfs` is dracut's there,
+    and that file is not read), a file
+    `/etc/dracut.conf.d/veda-vfio.conf` of `force_drivers+=" vfio_pci "`
+    takes the place of the line in `/etc/initramfs-tools/modules`.
+    `lspci -k` then shows `Kernel driver in use: vfio-pci` for each.
+    While it is so, this computer does not use the device: its outputs
+    are dark and its own programs find no GPU there.
   * **This user may open its IOMMU group**, `/dev/vfio/GROUP`, which is
     root's: a file `/etc/udev/rules.d/70-veda-vfio.rules` of
     `SUBSYSTEM=="vfio", TAG+="uaccess"`, then
@@ -131,10 +139,21 @@ million pixels the rate drops (56 Hz at 3840x2160).
     to a virtual machine of its own): a file
     `/etc/systemd/system/user@.service.d/veda-memlock.conf` of `[Service]`
     and `LimitMEMLOCK=infinity`, which holds from the next login.
+  * **Linux takes a mapping for every page of the machine's memory.** Veda
+    maps a guest's memory for its devices a page at a time, QEMU passes
+    each page on as a mapping of its own, and Linux takes 65535 of them
+    for a program (256 MiB) unless told otherwise: a line
+    `options vfio_iommu_type1 dma_entry_limit=16777216` in
+    `/etc/modprobe.d/veda-vfio.conf`, and for now
+    `echo 16777216 | sudo tee /sys/module/vfio_iommu_type1/parameters/dma_entry_limit`.
+    Past the limit the device's DMA reaches nothing (the card's own
+    firmware then fails to start, for one), and QEMU says so a line a
+    page. A PC has no such limit: there Veda's tables are the IOMMU's.
 
   To undo it, remove the three files and the line in
-  `/etc/initramfs-tools/modules`, run `sudo update-initramfs -u` and
-  restart. `--pci-host` says which of these is missing.
+  `/etc/initramfs-tools/modules` (or dracut's file), run
+  `sudo update-initramfs -u` and restart. `--pci-host` says which of
+  these is missing.
 * **Home directory.** It is kept across builds and runs on its own disk,
   `target/veda/home.img`, until `--fresh-home`; `shot`, `script` and
   `test` use a fresh one (`test-home.img` in `$VEDA_OUT`). A new disk is
@@ -285,6 +304,7 @@ the run, with its number.
 ```bash
 cargo automation script documentation/screenshots.vts                         # the README's screenshots
 cargo automation script documentation/modes.vts                               # the two it opens with: Desktop Mode and Agentic Mode
+cargo automation script documentation/models.vts --smp 8                      # Settings', on the Language models page (Qwen3.5 4B on the build machine)
 cargo automation script documentation/interceptor.vts --resolution 1920x1200  # Interceptor's: scale it to 1280x800
 cargo automation script documentation/browser.vts                             # the browser's, on www.vedaos.org (the web engine built)
 ```

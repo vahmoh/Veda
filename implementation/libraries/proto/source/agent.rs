@@ -245,6 +245,16 @@ message! {
         pub pending: u32,
         /// The agent answers aloud ([`agent::Client::set_voice`]).
         pub voice: bool,
+        /// The agent thinks with a language model on this computer
+        /// (documentation/MODELS.md): it answers what is written to it,
+        /// in writing, and neither listens nor speaks. The microphone
+        /// and the voice are not offered then.
+        pub written: bool,
+        /// That model is being loaded and is reading the agent's
+        /// instructions ahead of the conversation, which on the
+        /// processors takes a while: what is written meanwhile is
+        /// answered when it has.
+        pub preparing: bool,
     }
 }
 

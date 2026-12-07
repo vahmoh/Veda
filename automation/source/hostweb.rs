@@ -969,8 +969,10 @@ fn package_files() -> &'static std::collections::BTreeMap<String, Vec<u8>> {
 /// `/storage`, `/hog`, `/webgl`, `/wasm-memory`),
 /// their media (`/media/countdown.webm`, `/media/tone.wav`), a file to
 /// download (`/files/veda-download.txt`), a PDF (`/files/veda.pdf`), the
-/// packages' repositories (`/packages/...`) and the stand-in for NVIDIA's
-/// installer (`/nvidia/driver.run`), or else nothing found.
+/// packages' repositories (`/packages/...`), the stand-in for NVIDIA's
+/// installer (`/nvidia/driver.run`), the stand-in for a language model
+/// (`/models/stand-in.gguf`) and the models this computer has a copy of
+/// (`/models/NAME`), or else nothing found.
 fn answer(mut stream: TcpStream) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
@@ -1015,6 +1017,24 @@ fn answer(mut stream: TcpStream) {
             .as_ref()
             .ok()
             .map(|stand_in| ("application/octet-stream", Cow::Borrowed(stand_in.bytes.as_slice()))),
+        p if p.strip_prefix(crate::modeltest::PATH.as_bytes()) == Some(crate::modeltest::FILE.as_bytes()) => {
+            Some(("application/octet-stream", Cow::Borrowed(crate::modeltest::model())))
+        }
+        // A model this computer has a copy of
+        // (`target/models/downloads/model`), by its file's name alone.
+        p if p.starts_with(crate::modeltest::PATH.as_bytes()) => std::str::from_utf8(p)
+            .ok()
+            .and_then(|p| p.strip_prefix(crate::modeltest::PATH))
+            .filter(|name| !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\']))
+            .and_then(|name| {
+                // Beside the models, the archives of NVIDIA's CUDA
+                // libraries, which a test fetches from the same place.
+                let downloads = crate::models::root().join("downloads");
+                std::fs::read(downloads.join("model").join(name))
+                    .or_else(|_| std::fs::read(downloads.join("cuda").join(name)))
+                    .ok()
+            })
+            .map(|model| ("application/octet-stream", model.into())),
         p if p.starts_with(b"/packages/") => std::str::from_utf8(p)
             .ok()
             .and_then(|p| package_files().get(p))

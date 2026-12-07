@@ -16,7 +16,7 @@ use abi::RawHandle;
 use compute::options::Source;
 use compute::record::Record;
 use nvidia::chip::Firmware;
-use proto::compute::{Card, Failure, PROGRESS, Program, Progress, Stage, VmState};
+use proto::compute::{Card, Device, Failure, PROGRESS, Program, Progress, Stage, VmState};
 use runtime::object::{Channel, Event};
 use runtime::println;
 use runtime::sync::{Condvar, Mutex};
@@ -42,6 +42,8 @@ pub enum Job {
     Run { ticket: u64, job: u64, user: u32, program: Program, memory: u64, processors: u32, driver: bool },
     /// Stop the GPU VM.
     Stop { ticket: Option<u64> },
+    /// Ask the GPU VM what its cards' memory is now.
+    Measure,
 }
 
 /// A job done.
@@ -65,6 +67,9 @@ pub enum Done {
     Stopped {
         ticket: Option<u64>,
     },
+    /// The cards as the GPU VM has them now; `None` where none runs, or
+    /// it did not say.
+    Measured(Option<Vec<Device>>),
 }
 
 struct Shared {
@@ -183,6 +188,7 @@ fn work(shared: &Shared, done: &Event) {
                 machine.stop();
                 Done::Stopped { ticket }
             }
+            Job::Measure => Done::Measured(machine.devices()),
         };
         shared.done.lock().push(result);
         let _ = done.signal();

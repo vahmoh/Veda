@@ -29,6 +29,8 @@ mod licence;
 mod lint;
 mod linux;
 mod mic;
+mod models;
+mod modeltest;
 mod notices;
 mod nvidia;
 mod ovmfvars;
@@ -84,6 +86,11 @@ fn run(o: &Options) -> Result {
         let home = util::out_dir().join("home.img");
         qemu::prepare_home_disk(&home, o.fresh_home)?;
         vm.home_disk = Some(home);
+        // The language models that are fetched live on a disk of their
+        // own, kept across builds and runs too: a model is fetched once.
+        let models = util::out_dir().join("models.img");
+        qemu::prepare_model_disk(&models, qemu::MODEL_DISK_BYTES, false)?;
+        vm.model_disk = Some(models);
         disk
     };
     let vars = qemu::vars_file(&install)?;
@@ -167,6 +174,10 @@ fn doctor() -> Result {
         Ok(v) => println!("  [ok]   python: {v}"),
         Err(e) => println!("  [--]   python: {e}"),
     }
+    match models::status() {
+        Ok(v) => println!("  [ok]   models: {v}"),
+        Err(e) => println!("  [--]   models: {e}"),
+    }
     match packages::key_status() {
         Ok(v) => println!("  [ok]   repository key: {v}"),
         Err(e) => println!("  [--]   repository key: {e}"),
@@ -241,6 +252,7 @@ fn main() -> ExitCode {
         "linux" => linux::command(rest),
         "web" => web::command(rest),
         "python" => python::command(rest),
+        "models" => models::command(rest),
         "clean" => util::run(util::cargo().arg("clean")),
         "doctor" => doctor(),
         "help" | "--help" | "-h" => {

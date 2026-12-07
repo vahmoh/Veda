@@ -219,6 +219,11 @@ impl AgentModel {
     /// window's caption.
     pub fn caption(&self) -> String {
         let Some(s) = &self.status else { return "The agent is not running".into() };
+        // With a model on this computer it answers what is written to
+        // it, which is done in Agentic Mode.
+        if s.written && matches!(s.state, AgentState::Asleep | AgentState::Listening) {
+            return "Write to me in Agentic Mode (Super+A)".into();
+        }
         if s.muted && !matches!(s.state, AgentState::Off | AgentState::Error) {
             return "Microphone off".into();
         }

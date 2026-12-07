@@ -16,16 +16,18 @@ Everything here but the driver itself runs and is tested in QEMU, on a
 machine with no card: finding the cards, fetching and checking the
 driver's files, the GPU VM, programs in it with their files and their
 terminal, the C library and GCC's libraries that programs built for Linux
-are linked against, stopping, removing. One thing is not there yet, and
-nothing computes on a card until it is:
+are linked against, stopping, removing.
 
-* **The driver on a card.** The kernel modules are built and are in the
-  system image, and the GPU VM loads them and starts the cards, but that
-  has run on no card yet: it needs a card given to QEMU
-  ([Testing](#on-a-card)), or Veda on a PC with one. NVIDIA's own
-  programs and libraries have not run in the GPU VM either: the tests
-  use stand-ins for them, as nothing of NVIDIA's is fetched without a
-  person's agreement to its licence.
+* **The driver on a card** has run on one, by hand: the build machine's
+  RTX 3060 (a laptop's, chip 176, Ampere), given to QEMU and by Veda to
+  its GPU VM ([Testing](#on-a-card)). The GPU VM loaded NVIDIA's kernel
+  modules, the driver started the card on its firmware (620.73.04), and
+  NVIDIA's own `nvidia-smi` and CUDA programs ran on it: a language model
+  answers there at 51 to 56 tokens a second ([Models](MODELS.md)). No
+  test repeats it, as a test machine has no card: the tests use stand-ins
+  for NVIDIA's programs and libraries, and nothing of NVIDIA's is fetched
+  without a person's agreement to its licence. No other card has been
+  tried, and Veda has not run on a PC with one outside QEMU.
 
 NVIDIA's installer itself has been read, on the build machine, by the
 code the service reads it with ([Testing](#testing)): it is the file
@@ -50,6 +52,7 @@ checked once with `readelf`, by reading them, not by running them.
 | `implementation/libraries/proto/source/compute.rs` | the protocols (`compute`, `gpuvm`, `computevm`, a program's stream) |
 | `implementation/applications/gpu` | the Terminal's `gpu` command |
 | `implementation/applications/settings/source/graphics.rs` | Settings → Graphics cards |
+| `implementation/services/models` | the models service, whose engine for a card runs in the GPU VM, with NVIDIA's CUDA libraries it fetches itself ([Language models](MODELS.md#on-a-graphics-card)) |
 
 ## For a person
 
@@ -306,6 +309,7 @@ at once.
 | See the cards, the driver and the GPU VM | every program |
 | Fetch the driver, remove it | Settings and the Terminal, in an administrator's session |
 | Run a program | a program of an account that is signed in |
+| Run the engine of a language model, as a user of its own beside the accounts' programs | the models service ([Language models](MODELS.md#on-a-graphics-card)) |
 | Stop the GPU VM | an administrator; an account whose programs are the only ones on it |
 | Ask the device manager for the GPU VM | the compute service |
 | Serve the GPU VM's side | the GPU VM's monitor |
@@ -331,7 +335,12 @@ The registry says who a caller is; `compute::policy` decides.
 
 ## Limits
 
-* Nothing has run on a card yet ([Where it stands](#where-it-stands)).
+* One card has been run on, inside QEMU
+  ([Where it stands](#where-it-stands)). On it the driver says two
+  things of the GPU VM that Veda leaves as they are, with no harm seen:
+  it finds no host bridge beside the card (the GPU VM's PCI bus has the
+  card and nothing else), and it cannot read the card's configuration
+  beyond its first 256 bytes.
 * The GPU VM has a C library and GCC's libraries, and no more of a Linux
   distribution ([The GPU VM](#the-gpu-vm)): no shell (a program that
   runs commands through one finds none), no Python, no locales but
@@ -342,7 +351,11 @@ The registry says who a caller is; `compute::policy` decides.
   line gives it, which is untried.
 * The cards are for computing. Veda draws on none of NVIDIA's: its
   desktop on an NVIDIA card is the firmware's picture.
-* A card's memory and how much is in use are not shown yet.
+* A card's memory and how much is in use are known once the driver has
+  started the card, and are some seconds old: NVIDIA's own tool is asked
+  for them (`nvidia-smi`, run in the GPU VM as a user that is no one's)
+  when someone asks and what it last said is five seconds old, and when
+  a program on the card has ended, as the driver says them nowhere else.
 * The driver's files are kept in memory (668 MiB of it, with today's
   cards) and are fetched again after a restart
   ([The driver](#the-driver)): Veda has no place on a disk yet for what
@@ -434,15 +447,43 @@ QEMU emulates no card of NVIDIA's. The build machine's own card is given
 to QEMU's guest (Veda), which gives it to its GPU VM as on a PC:
 
 ```sh
-cargo automation run --memory 8192 --pci-host 01:00.0 --pci-host 01:00.1
+cargo automation run --memory 16384 --pci-host 01:00.0
 ```
 
-with the card's functions as `lspci` shows them, after the build machine
+with the card's display function as `lspci` shows it (alone: QEMU takes
+one function of those Linux keeps together, and the card's sound
+function is not needed to compute), after the build machine
 is set up for it once ([Developing](DEVELOPING.md): `vfio-pci` has the
-card from the start, and a restart). The machine needs the memory of a
+card from the start, Linux takes a mapping for every page of the
+machine's memory, and a restart). The machine needs the memory of a
 computer that computes: the driver's files are kept in it and the GPU VM
 takes half of it, so QEMU's usual 2 GiB are too few, and the service says
 so. The card must not be the one the
 build machine's own screen is on. In Veda, `gpu status` then shows the
 card, `gpu install` fetches NVIDIA's driver, and `gpu run` starts the GPU
 VM and the driver on it.
+
+This has been done on one card, an RTX 3060 in a laptop, on 2026-12-10:
+`gpu run nvidia-smi` showed the card as NVIDIA's own tool does (its
+name, 6144 MiB of memory, its temperature and power), `gpu status` its
+memory in use, and a language model ran on it ([Models](MODELS.md)).
+What it took, beyond what QEMU's own devices had needed, is in Veda
+since:
+
+* **A card below a bridge.** A graphics card is behind a root port, on
+  a bus of its own. The firmware's table of IOMMUs (the DMAR) names such
+  a device only through its bridge, and the kernel took a device it did
+  not find named for one behind no IOMMU. It now takes every unit the
+  device may be behind (`iommu::Dmar::units_for`).
+* **Its interrupt line.** NVIDIA's driver refuses a card that has no
+  legacy interrupt line, though it uses none. Where the firmware says
+  nothing of a bridge's own lines, a device behind it has the line the
+  bridge's slot gives it on the bus above, turned by its own slot
+  (`acpi::device::pci_interrupt`).
+* **The card's memory**, which the GPU VM's program reads from NVIDIA's
+  tool ([Limits](#limits)).
+
+QEMU stands between two IOMMUs here, which costs what a PC does not pay:
+every change to what the card may reach has QEMU walk all of it again
+(a third of a second each time, with 8 GiB mapped a page at a time), so
+the GPU VM takes some ten seconds longer to start.

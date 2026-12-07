@@ -80,7 +80,7 @@ describes the workspace and how it is built.
     <td><p align="center"><b>Videos</b></p><img src="documentation/images/videos.png" alt="Videos playing an aurora timelapse, a picture from further on above its seek bar"></td>
   </tr>
   <tr>
-    <td><p align="center"><b>Settings</b></p><img src="documentation/images/agent-settings.png" alt="Settings on the agent's page: its Deepgram key, its name, voice and speaking rate, and its language model"></td>
+    <td><p align="center"><b>Settings</b></p><img src="documentation/images/settings-models.png" alt="Settings on the Language models page: the computer's processors, memory and graphics card as Veda found them, the model it suggests for this computer, which is here and is the one the agent thinks with, and the next model to fetch"></td>
     <td><p align="center"><b>Paint</b></p><img src="documentation/images/paint.png" alt="Paint with a synthwave sunset open, white stars drawn in its sky and Hello, Veda! written over it"></td>
   </tr>
   <tr>
@@ -123,6 +123,7 @@ cargo automation toolchain   # once, about half an hour: GCC, musl, Rust and cur
 cargo automation linux       # once: the driver VM's Linux and Mesa, the GPU VM's C library
 cargo automation web         # once, an hour or more (optional): WebKit, for the browser
 cargo automation python      # once, a few minutes (optional): Python, its standard library
+cargo automation models      # once, some minutes (optional): the engine that runs language models
 cargo automation run         # build Veda and boot it in QEMU
 ```
 
@@ -131,6 +132,12 @@ say **"Hey Veda"**, click the ring on the taskbar or press **Super+Space**.
 Try *"Play Neon Horizon"*, *"Show me the lighthouse photo, full screen"* or
 *"Delete the City Lights photo"* (it asks you first). Press **Super+A** for
 Agentic Mode, and just start typing or talking.
+
+**Without Deepgram:** the agent can think with a language model that runs
+on the computer itself. Fetch one in **Settings → Language models** (Veda
+suggests the one that suits the computer), choose **Use**, and write to
+the agent in Agentic Mode. It answers in writing and neither listens nor
+speaks; see [Language models](documentation/MODELS.md).
 
 **On a PC:** `cargo automation iso` writes a live system for a USB stick.
 Start it in UEFI mode, with VT-x and VT-d on and Secure Boot off, and choose
@@ -232,6 +239,7 @@ a stand-in for Deepgram, so they are offline, deterministic and free.
 | [Architecture](documentation/ARCHITECTURE.md) | How the system fits together |
 | [The driver VM](documentation/DRIVERVM.md) | The hypervisor, the IOMMU and Linux's drivers |
 | [NVIDIA's cards and CUDA](documentation/NVIDIA.md) | NVIDIA's driver in a virtual machine of its own, fetching it, and running programs on a card; what works and what is still to come |
+| [Language models](documentation/MODELS.md) | Models that run on this computer: which suit it, fetching and keeping them, the engine on the processors and on NVIDIA's cards, and the agent in writing |
 | [Networking](documentation/NETWORKING.md) | The network and Wi-Fi services, the firewall and TLS |
 | [Bluetooth](documentation/BLUETOOTH.md) | The Bluetooth service, pairing, headphones' audio, and Linux's drivers below them |
 | [The web browser](documentation/BROWSER.md) | The browser, WebKit's port to Veda, and how pages are drawn |

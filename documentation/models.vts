@@ -1,0 +1,53 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# The picture of Settings in the README (1280x800): the Language models
+# page, with what Veda found of the computer, the model it suggests for
+# it, which is here and is the one the agent thinks with, and the next one
+# to fetch. Regenerate it with
+#
+#   cargo automation script documentation/models.vts --smp 8
+#
+# which writes documentation/images/settings-models.png. It needs the
+# engine (`cargo automation models`) and Qwen3.5 4B's file on the build
+# machine, as the scripts under verification/real do
+# (documentation/MODELS.md): the model is fetched from that copy, in the
+# Terminal, and the page's "Use" is clicked by position. The machine has
+# eight processors because the page says of each model how it suits the
+# computer it is on: with QEMU's usual four it calls this model slow and
+# suggests a smaller one, and the script stops there.
+requires models
+requires native-speed
+web-server
+model-disk 16384
+memory 8192
+agent-asleep
+boot-cmdline "models.from={web}"
+fail-on "PANIC"
+wait-serial "desktop ready" 90
+wait-serial "models: ready" 60
+wait 6
+
+# The model, fetched in the Terminal, which then starts Settings on the
+# page.
+key meta_l
+wait 2
+type "terminal"
+key ret
+wait-serial "started terminal" 30
+wait 4
+type "model fetch qwen3.5-4b; logger model-fetched-$?"
+key ret
+wait-serial "terminal: model-fetched-0" 600
+type "run settings models && exit"
+key ret
+wait-serial "started settings" 30
+wait-serial "language models: 8 offered, here: qwen3.5-4b; suggested: qwen3.5-4b" 30
+wait 3
+
+# "Use" on the model's card: the agent thinks with it from now on.
+click 0.762 0.621
+wait-serial "language models: the agent thinks with local/qwen3.5-4b" 20
+move 0.97 0.08
+wait 8
+shot documentation/images/settings-models.png

@@ -48,6 +48,21 @@ impl Scope {
             _ => None,
         }
     }
+
+    /// Whether the scope may name device `sid`, as far as the table says:
+    /// it names it by itself, or it names something below a bridge, which
+    /// is never on the bus its path starts on (a bridge's buses are other
+    /// than its own) and may be on any other.
+    fn may_name(&self, sid: u16) -> bool {
+        if !matches!(self.kind, ScopeKind::Endpoint | ScopeKind::Bridge) {
+            return false;
+        }
+        match self.source_id() {
+            Some(named) if named == sid => true,
+            Some(_) if self.kind == ScopeKind::Endpoint => false,
+            _ => (sid >> 8) as u8 != self.bus,
+        }
+    }
 }
 
 /// A remapping unit (DRHD).
@@ -183,24 +198,28 @@ pub fn parse(table: &[u8]) -> Result<Dmar, DmarError> {
 }
 
 impl Dmar {
-    /// The unit that translates the device with source id `sid` of
-    /// `segment`: the one whose scopes name it, else the one that takes
-    /// the rest of the segment. A unit that names a bridge translates the
-    /// devices below it, whose buses only the bridge's configuration says:
-    /// while one does, a device it does not name has no unit here.
-    pub fn unit_for(&self, segment: u16, sid: u16) -> Option<usize> {
+    /// The units that may translate the device with source id `sid` of
+    /// `segment`, in the table's order: one of them does. A device that a
+    /// scope names by itself has that unit and no other. Any other device
+    /// is below a bridge that some unit names, or is of the rest, which
+    /// one unit of the segment takes; which of those, only the bridges'
+    /// configuration says (the buses below each), and that is neither the
+    /// table's to say nor the kernel's to read. So such a device has every
+    /// unit that may name it below a bridge, and the one that takes the
+    /// rest. What a unit is told of a device whose requests never come to
+    /// it changes nothing, so telling all of them the same is telling the
+    /// one that matters. None: the device has no unit here.
+    pub fn units_for(&self, segment: u16, sid: u16) -> Vec<usize> {
         let units = || self.units.iter().enumerate().filter(|(_, u)| u.segment == segment);
         let named = units().find(|(_, u)| {
-            u.scopes.iter().any(|s| matches!(s.kind, ScopeKind::Endpoint) && s.source_id() == Some(sid))
+            u.scopes
+                .iter()
+                .any(|s| matches!(s.kind, ScopeKind::Endpoint | ScopeKind::Bridge) && s.source_id() == Some(sid))
         });
         if let Some((i, _)) = named {
-            return Some(i);
+            return alloc::vec![i];
         }
-        let bridges = units().any(|(_, u)| !u.include_all && u.scopes.iter().any(|s| s.kind == ScopeKind::Bridge));
-        if bridges {
-            return None;
-        }
-        units().find(|(_, u)| u.include_all).map(|(i, _)| i)
+        units().filter(|(_, u)| u.include_all || u.scopes.iter().any(|s| s.may_name(sid))).map(|(i, _)| i).collect()
     }
 
     /// The source id of I/O APIC `id`, if the table names it.
@@ -260,8 +279,8 @@ mod tests {
         assert_eq!(d.reserved[0].limit, 0x3E0F_FFFF);
         assert_eq!(d.reserved[0].range(), Some(0x3E00_0000..0x3E10_0000));
         assert_eq!(d.reserved[0].scopes[0].source_id(), Some(0xA0));
-        assert_eq!(d.unit_for(0, 0x0200), Some(0));
-        assert_eq!(d.unit_for(1, 0x0200), None);
+        assert_eq!(d.units_for(0, 0x0200), [0]);
+        assert_eq!(d.units_for(1, 0x0200), []);
     }
 
     #[test]
@@ -276,12 +295,47 @@ mod tests {
                 scopes: vec![Scope { kind: ScopeKind::Endpoint, bus: 0, path: vec![(2, 0)] }],
             },
         );
-        assert_eq!(d.unit_for(0, 0x0010), Some(0));
-        assert_eq!(d.unit_for(0, 0x0018), Some(1));
-        // A unit that names a bridge: what is below it is not known here.
-        d.units[0].scopes.push(Scope { kind: ScopeKind::Bridge, bus: 0, path: vec![(0x1C, 0)] });
-        assert_eq!(d.unit_for(0, 0x0010), Some(0));
-        assert_eq!(d.unit_for(0, 0x0300), None);
+        assert_eq!(d.units_for(0, 0x0010), [0]);
+        assert_eq!(d.units_for(0, 0x0018), [1]);
+    }
+
+    /// What is below a bridge that a unit names is the bridge's
+    /// configuration's to say: such a device has every unit it may be
+    /// behind, and a device on the bridge's own bus is not below it.
+    #[test]
+    fn a_device_below_a_bridge_has_every_unit_it_may_be_behind() {
+        let mut d = parse(&qemu_table()).unwrap();
+        let bridge = Scope { kind: ScopeKind::Bridge, bus: 0, path: vec![(0x1C, 0)] };
+        d.units.insert(
+            0,
+            Unit {
+                segment: 0,
+                base: 0xFED9_1000,
+                include_all: false,
+                scopes: vec![Scope { kind: ScopeKind::Endpoint, bus: 0, path: vec![(2, 0)] }, bridge.clone()],
+            },
+        );
+        // Named by itself, the endpoint and the bridge alike: that unit.
+        assert_eq!(d.units_for(0, 0x0010), [0]);
+        assert_eq!(d.units_for(0, 0x00E0), [0]);
+        // On the bridge's own bus and not named: of the rest.
+        assert_eq!(d.units_for(0, 0x0018), [1]);
+        // On another bus: below the bridge, or of the rest.
+        assert_eq!(d.units_for(0, 0x0100), [0, 1]);
+        assert_eq!(d.units_for(0, 0x0300), [0, 1]);
+        // A device named through a bridge (a path of two hops) is on
+        // another bus than the path starts on, whichever that is.
+        d.units[0].scopes = vec![Scope { kind: ScopeKind::Endpoint, bus: 0, path: vec![(0x1C, 0), (0, 0)] }];
+        assert_eq!(d.units_for(0, 0x0100), [0, 1]);
+        assert_eq!(d.units_for(0, 0x0018), [1]);
+        // As QEMU has it since it names what is on bus 0 (one unit, which
+        // does not take the rest): what is behind its root ports is that
+        // unit's, and a device behind nothing it names has none.
+        d.units.truncate(1);
+        d.units[0].scopes = vec![Scope { kind: ScopeKind::Endpoint, bus: 0, path: vec![(1, 0)] }, bridge];
+        assert_eq!(d.units_for(0, 0x0100), [0]);
+        assert_eq!(d.units_for(0, 0x0008), [0]);
+        assert_eq!(d.units_for(0, 0x0010), []);
     }
 
     #[test]

@@ -65,7 +65,7 @@ impl Agent {
         self.rest_at = None;
         let (configured, enabled) = {
             let s = self.shared.lock();
-            (s.key.is_some() || !deepgram::is_deepgram(&self.endpoint), s.config.enabled)
+            (s.key.is_some() || !deepgram::is_deepgram(&self.endpoint) || s.config.local(), s.config.enabled)
         };
         if !enabled {
             self.set_state(AgentState::Off, "The agent is switched off in Settings.");
@@ -82,7 +82,10 @@ impl Agent {
     pub(crate) fn update_listening(&mut self) {
         let (key, name, wanted) = {
             let s = self.shared.lock();
-            (s.key.clone(), s.config.name.clone(), s.config.enabled && s.config.listen_for_name)
+            // With a model on this computer the agent does not listen:
+            // hearing is Deepgram's (`crate::chat`).
+            let wanted = s.config.enabled && s.config.listen_for_name && !s.config.local();
+            (s.key.clone(), s.config.name.clone(), wanted)
         };
         let url = match &self.listen_endpoint {
             Some(e) => e.clone(),
@@ -137,12 +140,26 @@ impl Agent {
             self.attended |= attended;
             return;
         }
-        let (key, enabled) = {
+        let (key, enabled, local) = {
             let s = self.shared.lock();
-            (s.key.clone(), s.config.enabled)
+            (s.key.clone(), s.config.enabled, s.config.local())
         };
         if !enabled {
             self.rest();
+            return;
+        }
+        if local {
+            // A model on this computer answers what woke the agent, in
+            // writing: no conversation by voice begins (`crate::chat`).
+            let given = core::mem::take(&mut self.on_wake);
+            if given.is_empty() {
+                println!(
+                    "no conversation by voice ({reason}): the agent answers in writing, with a model on this computer"
+                );
+            }
+            for (text, kind) in given {
+                self.chat_turn(&text, kind);
+            }
             return;
         }
         // The key goes only to Deepgram.
@@ -180,14 +197,25 @@ impl Agent {
 
     /// The prompt for a conversation, in the mode the shell shows.
     pub(crate) fn build_prompt(&self) -> String {
+        self.prompt_before(None)
+    }
+
+    /// The prompt for a conversation that begins with `line`, which the
+    /// user has written and the agent has kept already: as it was before
+    /// that line, which the conversation itself brings.
+    pub(crate) fn prompt_before(&self, line: Option<&str>) -> String {
         let installed = &self.installed;
         let agentic = self.mode == Mode::Agentic;
         let since = (runtime::time::unix_time_ns() / 1_000_000_000).saturating_sub(RECAP_AGE_S);
-        let (memory, recap, infos, name, first) = {
+        let (memory, recap, infos, name, first, written) = {
             let s = self.shared.lock();
-            let recap: String = s
-                .memory
-                .recent_turns(if agentic { THREAD_CHARS } else { RECAP_CHARS }, since)
+            let mut turns = s.memory.recent_turns(if agentic { THREAD_CHARS } else { RECAP_CHARS }, since);
+            let begun =
+                line.is_some_and(|line| turns.last().is_some_and(|(role, text)| *role == Role::User && text == line));
+            if begun {
+                turns.pop();
+            }
+            let recap: String = turns
                 .iter()
                 .map(|(role, text)| format!("{}: {}\n", if *role == Role::User { "User" } else { "You" }, text))
                 .collect();
@@ -196,7 +224,8 @@ impl Agent {
                 recap,
                 s.apps.clone(),
                 s.config.name.clone(),
-                s.memory.facts.is_empty() && s.memory.turns.is_empty(),
+                s.memory.facts.is_empty() && s.memory.turns.len() <= usize::from(begun),
+                s.config.local(),
             )
         };
         let apps = prompt::catalog(installed, &infos);
@@ -211,6 +240,7 @@ impl Agent {
             apps: &apps,
             first_meeting: first,
             agentic,
+            written,
         })
     }
 
@@ -808,7 +838,13 @@ impl Agent {
             }
         }
         if gc != self.seen_config {
-            if self.session.is_none() && self.connector.is_none() {
+            self.chat_settings_changed();
+            // A conversation by voice does not go on once the agent
+            // thinks with a model on this computer.
+            if self.local() && (self.session.is_some() || self.connector.is_some()) {
+                self.end_conversation(None);
+            }
+            if self.session.is_none() && self.connector.is_none() && !self.chat.answering() {
                 // A new name is listened for from now on.
                 self.listener = None;
                 self.rest();
@@ -818,6 +854,7 @@ impl Agent {
         }
         self.seen_config = gc;
         self.seen_apps = ga;
+        self.chat_housekeeping(now);
         // An error has been shown long enough.
         if self.state == AgentState::Error && self.rest_at.is_some_and(|at| now >= at) {
             self.rest();

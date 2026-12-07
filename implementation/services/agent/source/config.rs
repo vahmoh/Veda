@@ -70,6 +70,13 @@ fn valid_id(s: &str) -> bool {
 }
 
 impl Config {
+    /// The agent thinks with a model on this computer (`crate::local`):
+    /// it answers in writing, and neither listens nor speaks, which are
+    /// Deepgram's to do.
+    pub fn local(&self) -> bool {
+        self.think_provider == crate::local::PROVIDER
+    }
+
     /// Checks a configuration from Settings.
     pub fn validate(&self) -> Result<(), ConfigError> {
         let name = self.name.trim();
@@ -79,7 +86,7 @@ impl Config {
         if ![&self.listen_model, &self.think_provider, &self.think_model, &self.voice].iter().all(|s| valid_id(s)) {
             return Err(ConfigError("invalid model or voice"));
         }
-        if !crate::deepgram::managed_provider(&self.think_provider) {
+        if !self.local() && !crate::deepgram::managed_provider(&self.think_provider) {
             return Err(ConfigError("Deepgram does not run that language model provider"));
         }
         if !(0.7..=1.5).contains(&self.speed) {

@@ -37,6 +37,7 @@
 
 mod admin;
 mod approvals;
+mod chat;
 mod conversation;
 mod listen;
 mod lock;
@@ -97,6 +98,9 @@ struct Agent {
     registrar: Registrar,
     settings: SettingsServer,
     connector: Option<Connector>,
+    /// The conversation in writing with a model on this computer
+    /// ([`chat`]).
+    chat: chat::Chat,
     session: Option<Session>,
     /// The conversation being opened was started by the user (not by a
     /// notice).
@@ -178,10 +182,12 @@ impl Agent {
             state: self.state,
             name: s.config.name.clone(),
             muted: self.muted,
-            configured: s.key.is_some(),
+            configured: s.key.is_some() || s.config.local(),
             detail: self.detail.clone(),
             pending: self.approvals.len() as u32,
             voice: self.voice_on,
+            written: s.config.local(),
+            preparing: self.chat.warming(),
         }
     }
 
@@ -270,10 +276,15 @@ impl Agent {
                     add(h, s, VOICE);
                 }
             }
+            // An answer of a model on this computer: polled below.
+            for (h, s) in self.chat.handles() {
+                add(h, s, VOICE);
+            }
             for (&k, c) in &self.conns {
                 add(c.channel.raw(), signals::READABLE | signals::PEER_CLOSED, CONN + k);
             }
-            let active = self.session.is_some() || self.connector.is_some();
+            let active =
+                self.session.is_some() || self.connector.is_some() || self.chat.answering() || self.chat.warming();
             let mut deadline = self.next_timer_ns(now).min(self.lock_watch.deadline());
             if active {
                 deadline = deadline.min(now + if self.ui.is_some() { LIVE_PERIOD_NS } else { 250_000_000 });
@@ -339,6 +350,7 @@ impl Agent {
                 }
             }
             backlog = self.session.is_some() && !self.poll_session();
+            self.chat_poll();
             if let Some(l) = &mut self.listener
                 && let Some(said) = l.poll(runtime::time::now_ns())
             {
@@ -379,8 +391,12 @@ fn run() -> i32 {
     let mut wake_at_start = false;
     let mut listen_endpoint = None;
     let mut keep_background = ::agent::background::KEEP_NS;
+    let mut local = false;
     for a in runtime::env::args().iter().skip(1) {
         wake_at_start |= a == "agent.wake";
+        // A test has the agent think with a model on this computer,
+        // whatever its settings say (`chat`).
+        local |= a == "agent.local";
         // How long the applications in the background are kept once the
         // agent is done with them (tests keep them for less).
         if let Some(s) = a.strip_prefix("agent.keep-background=").and_then(|s| s.parse::<u64>().ok()) {
@@ -401,6 +417,11 @@ fn run() -> i32 {
         }
     }
     let shared = Arc::new(Mutex::new(Shared::load()));
+    if local {
+        let mut s = shared.lock();
+        s.config.think_provider = ::agent::local::PROVIDER.into();
+        s.config.think_model = ::agent::local::AUTO.into();
+    }
     {
         let s = shared.lock();
         println!(
@@ -434,6 +455,8 @@ fn run() -> i32 {
         detail: String::new(),
         pending: 0,
         voice: true,
+        written: false,
+        preparing: false,
     }));
     let Some(settings) = SettingsServer::start(shared.clone(), published.clone(), registrar.clone()) else {
         println!("cannot serve Settings");
@@ -459,6 +482,7 @@ fn run() -> i32 {
         settings,
         connector: None,
         session: None,
+        chat: chat::Chat::default(),
         attended: false,
         approvals: Vec::new(),
         next_approval: 1,

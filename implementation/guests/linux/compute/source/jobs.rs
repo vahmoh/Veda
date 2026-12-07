@@ -9,6 +9,13 @@
 //! One account's programs run at a time: a home is one account's, and
 //! every Linux user could try another's while it is mounted.
 //!
+//! The models service's engine is no account's
+//! (`proto::compute::ENGINE_USER`): it runs as a user of its own, in a
+//! place of its own that the service's connection shows it
+//! (`proto::compute::ENGINE_HOME`), beside whichever account's home is
+//! mounted. Each is the other's to try and not to open: a mount's files
+//! are its user's alone ([`crate::files::home`]).
+//!
 //! # A program's own view
 //!
 //! A program has a view of the processes of its own (a PID namespace), so
@@ -61,7 +68,7 @@ use abi::signals;
 use guest_compute::start;
 use ipc::{Bytes, Decode};
 use proto::compute::stream::{self, Ended, Signal};
-use proto::compute::{ComputeError, Failure, PROGRAM_ENDED, Program, STREAM_BYTES};
+use proto::compute::{ComputeError, ENGINE_HOME, ENGINE_USER, Failure, PROGRAM_ENDED, Program, STREAM_BYTES};
 use runtime::object::Channel;
 
 use crate::files::Mounted;
@@ -78,12 +85,13 @@ const REPORT: &str = "VEDA_COMPUTE_REPORT";
 /// reads it before it looks whether the program was ended by force.
 const LOOK: Duration = Duration::from_millis(250);
 
-/// The programs running, by job; and the home they are in, which is one
-/// account's at a time.
+/// The programs running, by job; the home an account's are in, which is
+/// one account's at a time; and the engine's place.
 #[derive(Default)]
 pub struct Jobs {
     running: Arc<Mutex<BTreeMap<u64, Arc<Process>>>>,
     home: Option<Home>,
+    engine: Option<Home>,
 }
 
 /// A home Linux sees: whose it is, and the mount.
@@ -96,6 +104,8 @@ struct Home {
 /// A program's `compute job` process, which stands for the program.
 struct Process {
     pid: u32,
+    /// The Linux user it runs as.
+    user: u32,
     /// The process has ended. Its number stays its own until that is
     /// said here, with this held: a signal sent with it held and the
     /// process not ended reaches this process and no other.
@@ -196,21 +206,52 @@ impl Jobs {
                 process.signal(libc::SIGKILL);
             }
         }
-        if let Some(home) = self.home.take() {
-            home.mounted.let_go();
+        for place in [self.home.take(), self.engine.take()].into_iter().flatten() {
+            place.mounted.let_go();
         }
+    }
+
+    /// How many programs run that are the engine's (`engine`), or that
+    /// are accounts'.
+    fn count_of(&self, engine: bool) -> usize {
+        let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        running.values().filter(|p| (p.user == ENGINE_USER) == engine).count()
+    }
+
+    /// Mounts the engine's place for it, through `files`, in place of
+    /// what an earlier engine was shown: the service shows each engine
+    /// its own files, through a connection of its own.
+    fn enter_engine(&mut self, home: &str, files: Channel) -> Result<(), Failure> {
+        if home != ENGINE_HOME {
+            return Err(Failure::new(ComputeError::Invalid, "the engine's place is not the engine's"));
+        }
+        if self.count_of(true) > 0 {
+            return Err(Failure::new(ComputeError::Busy, "an engine is running"));
+        }
+        if let Some(other) = self.engine.take() {
+            other.mounted.let_go();
+        }
+        let mounted = crate::files::home(files, home, ENGINE_USER)?;
+        self.engine = Some(Home { path: home.to_string(), user: ENGINE_USER, mounted });
+        Ok(())
     }
 
     /// Makes `home` the home programs are in: mounted for `user` through
     /// `files`, in place of another account's, which is let go of first
     /// (while its programs run, the new one is refused).
     fn enter(&mut self, home: &str, user: u32, files: Channel) -> Result<(), Failure> {
+        if user == ENGINE_USER {
+            return self.enter_engine(home, files);
+        }
+        if home == ENGINE_HOME || home.starts_with(&format!("{ENGINE_HOME}/")) {
+            return Err(Failure::new(ComputeError::Invalid, "the home is the engine's place"));
+        }
         if self.home.as_ref().is_some_and(|mounted| mounted.path == home && mounted.user == user) {
             // The home is mounted already, through the connection its
             // first program came with.
             return Ok(());
         }
-        if self.count() > 0 {
+        if self.count_of(false) > 0 {
             return Err(Failure::new(ComputeError::Busy, "another account's programs are running"));
         }
         if let Some(other) = self.home.take() {
@@ -265,7 +306,8 @@ impl Jobs {
         }
         let mut child = command.spawn().map_err(failed)?;
         drop(told);
-        let process = Arc::new(Process { pid: child.id(), ended: Mutex::new(false), forced: AtomicBool::new(false) });
+        let process =
+            Arc::new(Process { pid: child.id(), user, ended: Mutex::new(false), forced: AtomicBool::new(false) });
         if let Ok(mut running) = self.running.lock() {
             running.insert(job, process.clone());
         }

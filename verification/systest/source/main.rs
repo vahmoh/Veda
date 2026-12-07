@@ -506,13 +506,11 @@ fn test_deadlines_interrupt_one_processor() -> TestResult {
         runtime::time::sleep(runtime::time::Duration::from_millis(1));
     }
     let taken = interrupts()? - before;
-    check(
-        taken < SLEEPS * 3 / 2,
-        &alloc::format!(
-            "{SLEEPS} sleeps of 1 ms took {taken} timer interrupts on {} processors",
-            runtime::pool::cpus()
-        ),
-    )
+    let what =
+        alloc::format!("{SLEEPS} sleeps of 1 ms took {taken} timer interrupts on {} processors", runtime::pool::cpus());
+    check(taken < SLEEPS * 3 / 2, &what)?;
+    println!("deadlines: {what}");
+    Ok(())
 }
 
 /// A thread on every processor at `priority` that never waits nor makes a

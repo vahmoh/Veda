@@ -17,7 +17,8 @@ pub struct Domain {
     id: u16,
     /// The top table.
     root: u64,
-    /// The devices in it: (their unit, requester id).
+    /// The devices in it: (a unit, requester id), once for every unit
+    /// that may be the device's (`Dmar::units_for`).
     devices: Vec<(usize, u16)>,
 }
 
@@ -169,17 +170,35 @@ impl Domain {
                 return Err(Error::NotSupported);
             }
         }
-        let u = iommu.dmar.unit_for(0, sid).ok_or(Error::NotSupported)?;
-        let unit = &iommu.units[u];
-        if let Some(Translation::Tables(_)) = vtd::context_state(unit.context(sid)) {
+        // The device's unit, or every unit that may be it: one of them
+        // translates its requests, and what the others hold of a device
+        // that is not theirs does nothing.
+        let units = iommu.dmar.units_for(0, sid);
+        if units.is_empty() {
+            crate::kwarn!("iommu: {:02x}:{:02x}.{} is behind no unit the firmware names", bus, dev, func);
+            return Err(Error::NotSupported);
+        }
+        let taken =
+            |&u: &usize| matches!(vtd::context_state(iommu.units[u].context(sid)), Some(Translation::Tables(_)));
+        if units.iter().any(taken) {
             return Err(Error::Busy);
         }
         let entry = vtd::context_entry(Translation::Tables(self.root), self.id, iommu.address_width);
-        unit.set_context(sid, Some(entry)).map_err(|e| {
-            crate::kwarn!("iommu: unit at {:#x}: {}", unit.base, e);
-            Error::Internal
-        })?;
-        self.devices.push((u, sid));
+        for (told, &u) in units.iter().enumerate() {
+            let unit = &iommu.units[u];
+            if let Err(e) = unit.set_context(sid, Some(entry)) {
+                crate::kwarn!("iommu: unit at {:#x}: {}", unit.base, e);
+                // All of them or none: with the unit that is the device's
+                // untold, its requests would still pass untranslated.
+                for &u in &units[..told] {
+                    if let Err(e) = iommu.units[u].set_context(sid, None) {
+                        crate::kwarn!("iommu: unit at {:#x}: {}", iommu.units[u].base, e);
+                    }
+                }
+                return Err(Error::Internal);
+            }
+        }
+        self.devices.extend(units.iter().map(|&u| (u, sid)));
         self.devices.sort_unstable();
         super::joined_guest(iommu, sid);
         crate::kinfo!("iommu: {:02x}:{:02x}.{} is in domain {} now", bus, dev, func, self.id);
@@ -194,19 +213,22 @@ impl Drop for Domain {
         // domain's translations: then its tables can go. (If a unit could
         // not be told, they stay, lest a device walk freed memory.)
         let mut forgotten = true;
+        let mut left: Vec<u16> = Vec::new();
         for &(u, sid) in &self.devices {
             let unit = &iommu.units[u];
-            let (bus, dev, func) = (sid >> 8, (sid >> 3) & 0x1F, sid & 7);
             match unit.set_context(sid, None) {
-                Ok(()) => {
-                    super::left_guest(iommu, sid);
-                    crate::kinfo!("iommu: {:02x}:{:02x}.{} left domain {}: it reaches nothing", bus, dev, func, self.id)
-                }
+                Ok(()) if !left.contains(&sid) => left.push(sid),
+                Ok(()) => {}
                 Err(e) => {
                     crate::kwarn!("iommu: unit at {:#x}: {}; domain {} is kept", unit.base, e, self.id);
                     forgotten = false;
                 }
             }
+        }
+        for sid in left {
+            let (bus, dev, func) = (sid >> 8, (sid >> 3) & 0x1F, sid & 7);
+            super::left_guest(iommu, sid);
+            crate::kinfo!("iommu: {:02x}:{:02x}.{} left domain {}: it reaches nothing", bus, dev, func, self.id);
         }
         if !forgotten {
             return;

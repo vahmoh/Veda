@@ -12,7 +12,13 @@
 //! memory QEMU maps for it in this computer's IOMMU, which is what Veda
 //! maps in the machine's: QEMU's IOMMU is told of every mapping
 //! (`architecture::Iommu::Shadowed`), and the memory mapped stays where it
-//! is (locked), within what this user may lock.
+//! is (locked), within what this user may lock. Two things follow from
+//! QEMU standing between the two IOMMUs, which a PC does not have. Veda
+//! maps a guest's memory a page at a time, and each page is a mapping of
+//! its own to Linux, which takes 65535 of them unless told otherwise
+//! (`vfio_iommu_type1`'s `dma_entry_limit`): 256 MiB. And QEMU's IOMMU
+//! gives every function an address space of its own, where Linux gives a
+//! group one: of the functions of a group, QEMU takes one.
 //!
 //! [`check`] says what is missing of that, and how to set it up
 //! (documentation/DEVELOPING.md, Running in QEMU, has it in full);
@@ -94,14 +100,17 @@ fn link_name(link: &Path) -> Option<String> {
 /// Checks that QEMU can have `functions` of this computer's, for a machine
 /// of `memory_mib`, and says what to do where it cannot: each is there and
 /// `vfio-pci`'s, as is every other function of its IOMMU group (Linux
-/// gives a group whole); this user may open the group; and may lock as
-/// much memory as the machine has (`locked`: the limit in bytes, `None`
-/// for none), as QEMU locks what Veda maps for the functions, which is all
-/// of it until Veda gives them to a virtual machine of its own. Returns
-/// the IOMMU units the functions are behind (their directories in sysfs).
+/// gives a group whole), and no other of its group is given with it (QEMU
+/// takes one); this user may open the group; and may lock as much memory
+/// as the machine has (`locked`: the limit in bytes, `None` for none), as
+/// QEMU locks what Veda maps for the functions, which is all of it until
+/// Veda gives them to a virtual machine of its own; and Linux takes a
+/// mapping for every page of it. Returns the IOMMU units the functions
+/// are behind (their directories in sysfs).
 pub fn check(host: &Host, functions: &[PciAddress], memory_mib: u32, locked: Option<u64>) -> Result<Vec<PathBuf>> {
     const GUIDE: &str = "see documentation/DEVELOPING.md, Running in QEMU";
     let mut units = Vec::new();
+    let mut groups: Vec<(String, PciAddress)> = Vec::new();
     for &address in functions {
         let dir = host.function(address);
         if !dir.exists() {
@@ -148,11 +157,33 @@ pub fn check(host: &Host, functions: &[PciAddress], memory_mib: u32, locked: Opt
                 file.display()
             ));
         }
+        if let Some((_, first)) = groups.iter().find(|(g, _)| *g == group) {
+            return Err(format!(
+                "--pci-host {address}: it is of the IOMMU group ({group}) of {first}, which is given too. Linux gives \
+                 a group one address space and QEMU's IOMMU gives each function its own, so QEMU takes one function \
+                 of a group: give {first} alone (a card's display function, without its sound function, which stays \
+                 vfio-pci's)"
+            ));
+        }
+        groups.push((group, address));
         let unit = std::fs::canonicalize(dir.join("iommu"))
             .map_err(|e| format!("--pci-host {address}: Linux does not say which IOMMU it is behind ({e})"))?;
         if !units.contains(&unit) {
             units.push(unit);
         }
+    }
+    // A mapping for every page of the machine's memory, at most: what
+    // Veda gives a guest of it, page by page.
+    let pages = u64::from(memory_mib) << 8;
+    let limit = std::fs::read_to_string(host.sys.join(MAPPINGS)).ok().and_then(|l| l.trim().parse::<u64>().ok());
+    if let Some(limit) = limit.filter(|&limit| limit < pages) {
+        let enough = pages.next_power_of_two().max(1 << 24);
+        return Err(format!(
+            "--pci-host: Veda maps a guest's memory for its devices a page at a time, and each page is a mapping of \
+             its own to Linux here: up to {pages} for a machine of {memory_mib} MiB, and Linux takes {limit}. Raise \
+             the limit: `echo {enough} | sudo tee /sys/{MAPPINGS}`, and to keep it a line `options \
+             vfio_iommu_type1 dma_entry_limit={enough}` in a file of /etc/modprobe.d ({GUIDE})"
+        ));
     }
     let needed = u64::from(memory_mib) << 20;
     if let Some(limit) = locked.filter(|&limit| limit < needed) {
@@ -165,6 +196,10 @@ pub fn check(host: &Host, functions: &[PciAddress], memory_mib: u32, locked: Opt
     }
     Ok(units)
 }
+
+/// Where Linux says how many mappings it takes for a program's devices, in
+/// sysfs.
+const MAPPINGS: &str = "module/vfio_iommu_type1/parameters/dma_entry_limit";
 
 /// How much memory this process, and so the QEMU it starts, may lock
 /// (bytes; `None`: no limit, or one Linux does not tell).
@@ -302,8 +337,18 @@ mod tests {
         let units = checked(&ready, &gpu, None).unwrap();
         assert_eq!(units.len(), 1);
         assert!(units[0].ends_with("iommu/dmar1"), "{units:?}");
-        // Both functions are behind the one unit.
-        assert_eq!(checked(&ready, &[gpu[0], address("01:00.1")], Some(8 << 30)).unwrap().len(), 1);
+        // Of the functions of a group, QEMU takes one.
+        let both = checked(&ready, &[gpu[0], address("01:00.1")], Some(8 << 30)).unwrap_err();
+        assert!(both.contains("--pci-host 0000:01:00.1") && both.contains("give 0000:01:00.0 alone"), "{both}");
+        // A mapping for every page of the machine's 4096 MiB.
+        let mappings = ready.join("sys").join(MAPPINGS);
+        std::fs::create_dir_all(mappings.parent().unwrap()).unwrap();
+        std::fs::write(&mappings, "65535\n").unwrap();
+        let few = checked(&ready, &gpu, None).unwrap_err();
+        assert!(few.contains("up to 1048576") && few.contains("Linux takes 65535"), "{few}");
+        assert!(few.contains("echo 16777216 | sudo tee /sys/module/vfio_iommu_type1"), "{few}");
+        std::fs::write(&mappings, "1048576\n").unwrap();
+        assert!(checked(&ready, &gpu, None).is_ok());
         let missing = checked(&ready, &[address("02:00.0")], None).unwrap_err();
         assert!(missing.contains("no such PCI function"), "{missing}");
         let locked = checked(&ready, &gpu, Some(8 << 20)).unwrap_err();

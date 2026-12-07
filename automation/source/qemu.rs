@@ -289,6 +289,9 @@ pub struct VmConfig {
     pub boot_format: &'static str,
     /// Disk image holding the user's home directory (serial `veda-home`).
     pub home_disk: Option<PathBuf>,
+    /// Disk image the models service keeps language models on (serial
+    /// `veda-models`).
+    pub model_disk: Option<PathBuf>,
     /// The boot image is the live system's ISO on a USB stick (read-only,
     /// unless `usb_stick_writable`), not the boot disk.
     pub usb_stick: bool,
@@ -349,6 +352,7 @@ impl Default for VmConfig {
             debug_exit: false,
             boot_format: "raw",
             home_disk: None,
+            model_disk: None,
             usb_stick: false,
             usb_stick_writable: false,
             acpi_tables: Vec::new(),
@@ -427,6 +431,24 @@ pub fn prepare_home_disk(path: &Path, fresh: bool) -> Result {
     Ok(())
 }
 
+/// Size of a new model disk: room for the largest model of the catalogue
+/// and a few of the others. The file takes room on this computer only as
+/// Veda writes it.
+pub const MODEL_DISK_BYTES: u64 = 64 << 30;
+
+/// Creates an empty model disk of `bytes` at `path` (replacing any
+/// existing one when `fresh`). An empty disk is one with no model.
+pub fn prepare_model_disk(path: &Path, bytes: u64, fresh: bool) -> Result {
+    if fresh || !path.exists() {
+        if let Some(dir) = path.parent() {
+            util::create_dir_all(dir)?;
+        }
+        let f = std::fs::File::create(path).map_err(|e| format!("creating {}: {e}", path.display()))?;
+        f.set_len(bytes).map_err(|e| format!("sizing {}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
 /// Builds the QEMU command line for booting `disk`.
 pub fn command(install: &QemuInstall, disk: &Path, vars: &Path, cfg: &VmConfig) -> Result<Command> {
     let machine = &architecture::current().qemu;
@@ -500,6 +522,10 @@ pub fn command(install: &QemuInstall, disk: &Path, vars: &Path, cfg: &VmConfig) 
     if let Some(home) = &cfg.home_disk {
         cmd.args(["-drive", &format!("id=home,if=none,format=raw,file={}", option_path(home))]);
         cmd.args(["-device", "nvme,drive=home,serial=veda-home"]);
+    }
+    if let Some(models) = &cfg.model_disk {
+        cmd.args(["-drive", &format!("id=models,if=none,format=raw,file={}", option_path(models))]);
+        cmd.args(["-device", "nvme,drive=models,serial=veda-models"]);
     }
     match cfg.input {
         InputDevices::Standard => {

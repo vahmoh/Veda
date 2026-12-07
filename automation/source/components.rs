@@ -109,6 +109,7 @@ pub const PROGRAMS: &[Program] = &[
     Program::native("testmic"),
     Program::native("audiotest"),
     Program::native("fakedec"),
+    Program::std("modelstand"),
     Program::std("stdcrates"),
     Program::dynamic("plugins"),
     Program::native("device-manager"),
@@ -139,6 +140,8 @@ pub const PROGRAMS: &[Program] = &[
     Program::std("pkg"),
     Program::std("compute"),
     Program::std("gpu"),
+    Program::std("models"),
+    Program::std("model"),
     Program::web("browser"),
 ];
 

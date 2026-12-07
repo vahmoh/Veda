@@ -64,6 +64,7 @@ use core::cell::RefCell;
 use core::ops::Range;
 
 use ::acpi::Memory;
+use ::acpi::device::PciPlace;
 use ::acpi::name::Path;
 use ::acpi::resource::Resource as FirmwareResource;
 use ::acpi::value::Value;
@@ -160,6 +161,8 @@ struct Bound {
     channel: Channel,
     /// Where the firmware placed it.
     placement: Placement,
+    /// The bridges above it, as the firmware's namespace is asked of it.
+    place: PciPlace,
     /// Its ACPI companion, and the devices the firmware describes below
     /// it.
     companion: Option<Path>,
@@ -177,6 +180,7 @@ struct GuestDevice {
     address: Address,
     info: DeviceInfo,
     placement: Placement,
+    place: PciPlace,
     companion: Option<Path>,
     acpi: Vec<::acpi::device::Described>,
     /// How many MSIs it can raise.
@@ -355,7 +359,7 @@ impl pcidev::Server for DeviceSession<'_> {
         if !(1..=4).contains(&pin) {
             return Err(PciError::NotFound);
         }
-        let route = self.mgr.acpi.as_ref().and_then(|acpi| acpi.pci_interrupt(a.bus, a.slot, pin));
+        let route = self.mgr.acpi.as_ref().and_then(|acpi| acpi.pci_interrupt(&self.dev.place, pin));
         let Some(route) = route else {
             println!(
                 "{:02x}:{:02x}.{}: the firmware does not say where INT{}# goes",
@@ -624,10 +628,15 @@ fn boot_info() -> Option<abi::KernelBootInfo> {
     Some(unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const abi::KernelBootInfo) })
 }
 
-/// The devices the firmware describes below PCI function `a`; logs them.
-fn described_below(acpi: Option<&Acpi>, a: Address) -> (Option<Path>, Vec<::acpi::device::Described>) {
+/// The devices the firmware describes below PCI function `a`, which is at
+/// `place`; logs them.
+fn described_below(
+    acpi: Option<&Acpi>,
+    a: Address,
+    place: &PciPlace,
+) -> (Option<Path>, Vec<::acpi::device::Described>) {
     let Some(acpi) = acpi else { return (None, Vec::new()) };
-    let Some(companion) = acpi.pci_companion(a.bus, a.slot, a.function) else { return (None, Vec::new()) };
+    let Some(companion) = acpi.pci_companion(place) else { return (None, Vec::new()) };
     let below = acpi.children(&companion);
     if !below.is_empty() {
         let names: Vec<String> = below
@@ -1057,6 +1066,7 @@ impl Vm {
                 address: d.address,
                 info: d.info.clone(),
                 placement: d.placement,
+                place: d.place.clone(),
                 channel: ours,
                 companion: d.companion.clone(),
                 acpi: d.acpi.clone(),
@@ -1394,7 +1404,8 @@ fn main() -> i32 {
     let all = infos.clone();
     for (a, info) in infos {
         let info = pci::own_pages(a, info, &decoded);
-        let companion = mgr.acpi.as_ref().and_then(|acpi| acpi.pci_companion(a.bus, a.slot, a.function));
+        let place = mgr.config.place(a, &functions);
+        let companion = mgr.acpi.as_ref().and_then(|acpi| acpi.pci_companion(&place));
         println!(
             "pci {:02x}:{:02x}.{} {:04x}:{:04x} {}{}",
             a.bus,
@@ -1430,14 +1441,14 @@ fn main() -> i32 {
             if let Some(state) = mgr.config.power_state(a).filter(|&s| s != 0) {
                 println!("{:02x}:{:02x}.{} is in D{}: the guest wakes it", a.bus, a.slot, a.function, state);
             }
-            let (companion, acpi) = described_below(mgr.acpi.as_ref(), a);
+            let (companion, acpi) = described_below(mgr.acpi.as_ref(), a, &place);
             let placement = mgr.config.placement(a);
             let msi_vectors = mgr.config.msi_vectors(a);
             if card {
                 gpu_given.push((a, info.clone()));
-                gpu_guest.push(GuestDevice { address: a, info, placement, companion, acpi, msi_vectors });
+                gpu_guest.push(GuestDevice { address: a, info, placement, place, companion, acpi, msi_vectors });
             } else {
-                guest.push(GuestDevice { address: a, info, placement, companion, acpi, msi_vectors });
+                guest.push(GuestDevice { address: a, info, placement, place, companion, acpi, msi_vectors });
             }
             continue;
         }
@@ -1449,12 +1460,21 @@ fn main() -> i32 {
             );
             continue;
         }
-        let (companion, below) = described_below(mgr.acpi.as_ref(), a);
+        let (companion, below) = described_below(mgr.acpi.as_ref(), a, &place);
         if let Some(ch) = start_driver(&boot, &image, driver, &info) {
             let placement = mgr.config.placement(a);
             let msi_vectors = mgr.config.msi_vectors(a);
-            let device =
-                Bound { address: a, info, placement, channel: ch, companion, acpi: below, guest: None, msi_vectors };
+            let device = Bound {
+                address: a,
+                info,
+                placement,
+                place,
+                channel: ch,
+                companion,
+                acpi: below,
+                guest: None,
+                msi_vectors,
+            };
             bound.insert(next, device);
             next += 1;
         }

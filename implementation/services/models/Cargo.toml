@@ -1,0 +1,45 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+[package]
+name = "models"
+description = "The models service: knows the language models that run on this computer, fetches and keeps them, and runs the one that is asked something, on the graphics card or the processors"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# What the service decides without I/O, tested on the host: the catalogue,
+# which models fit a computer, the model disk's format, who may do what,
+# and what the engine is told and says.
+[lib]
+path = "source/lib.rs"
+
+[[bin]]
+name = "models"
+path = "source/main.rs"
+test = false
+bench = false
+
+[dependencies]
+abi = { workspace = true }
+ipc = { workspace = true }
+proto = { workspace = true }
+# The download that goes on where it stopped, and the GPU VM's size.
+compute = { path = "../compute" }
+crc32fast = { workspace = true }
+sha2 = { workspace = true }
+serde_json = { workspace = true }
+# NVIDIA's CUDA libraries arrive as `.tar.xz`.
+lzma-rust2 = { workspace = true }
+
+# The service's alone. `runtime` on Veda's targets only: its `runtime`
+# feature (the program's entry point, allocator and panic handler) would
+# clash with std's in the library's tests on the host ("Library crates" in
+# documentation/CODING.md).
+[target.'cfg(any(target_os = "veda", target_env = "musl"))'.dependencies]
+runtime = { workspace = true }
+web = { workspace = true }
+libc = { workspace = true }
+
+[lints]
+workspace = true

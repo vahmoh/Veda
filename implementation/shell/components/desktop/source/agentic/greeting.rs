@@ -33,6 +33,16 @@ pub fn first_name(full: &str) -> &str {
 /// is said to the agent as it reads when it is chosen.
 pub const SUGGESTIONS: [&str; 4] = ["What can you do?", "Play some music", "Show me my photos", "Write a note for me"];
 
+/// The line under the greeting while the agent thinks with a language
+/// model on this computer: it answers what is written, and does not
+/// listen.
+pub const WRITTEN: &str = "Just start typing: a model on this computer answers.";
+
+/// That line while the model is being loaded and reads the agent's
+/// instructions ahead (`AgentStatus::preparing`): what is written now
+/// waits for it, which on the processors can be minutes.
+pub const PREPARING: &str = "Just start typing: the model on this computer is getting ready.";
+
 /// The line under the greeting: how to begin. `name` is what the agent is
 /// called, and `listens` whether it answers to it.
 pub fn invitation(name: &str, listens: bool) -> String {

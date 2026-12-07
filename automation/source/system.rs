@@ -174,6 +174,8 @@ pub fn build(o: &Options) -> Result<System> {
     // Python, its standard library and its checks, once it is built, and
     // its own tests if asked for.
     add_all(&mut initrd, &mut licensed, crate::python::image_files(o.python_tests)?);
+    // The engine that runs language models, once it is built.
+    add_all(&mut initrd, &mut licensed, crate::models::image_files()?);
     // The certificate authorities that OpenSSL trusts, whose TLS is curl's,
     // the web engine's and Python's: from the downloads of a build that has
     // them (curl's are the toolchain's).

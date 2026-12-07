@@ -19,9 +19,10 @@ use crate::{Init, Origin, RunsAs};
 /// in through them), the network, Wi-Fi and Bluetooth services (drivers
 /// attach to them as they start), device management and drivers, the
 /// window system and the lock screen (which unlocks it), audio, the voice
-/// agent, the desktop shell, and last the screensaver, the package manager
-/// and the compute service, which nothing of the desktop's start waits for.
-const SERVICES: [&str; 14] = [
+/// agent, the desktop shell, and last the screensaver, the package manager,
+/// the compute service and the models service, which nothing of the
+/// desktop's start waits for.
+const SERVICES: [&str; 15] = [
     "filesystem",
     "accounts",
     "network",
@@ -36,6 +37,7 @@ const SERVICES: [&str; 14] = [
     "screensaver",
     "package-manager",
     "compute",
+    "models",
 ];
 
 /// Services that are started again if they exit. They hold no state other
@@ -45,12 +47,14 @@ const SERVICES: [&str; 14] = [
 /// init for the session, the shell rebuilds its windows, the lock screen
 /// shows itself again on the screen the window system kept locked, the
 /// screensaver tells the window system again when to start it, the
-/// package manager recovers the change it was making from its journal, and
+/// package manager recovers the change it was making from its journal,
 /// the compute service finds the driver it fetched in its store and stops
-/// a GPU VM whose programs it no longer knows.
+/// a GPU VM whose programs it no longer knows, and the models service
+/// finds the models it fetched on the model disk and starts the engine
+/// again when a model is next asked something.
 /// (The file system and the device manager are not restarted: one holds
 /// the user's files, the other owns the running drivers.)
-pub const RESTARTABLE: [&str; 12] = [
+pub const RESTARTABLE: [&str; 13] = [
     "accounts",
     "compositor",
     "lock",
@@ -63,6 +67,7 @@ pub const RESTARTABLE: [&str; 12] = [
     "screensaver",
     "package-manager",
     "compute",
+    "models",
 ];
 
 fn dup(h: &Option<runtime::Vmo>) -> Option<Handle> {
@@ -143,6 +148,13 @@ pub fn start_service(init: &mut Init, name: &str, at_boot: bool) {
     let args: Vec<alloc::string::String> = match name {
         "agent" => cmdline.split_whitespace().filter(|a| a.starts_with("agent.")).map(Into::into).collect(),
         "compute" => cmdline.split_whitespace().filter(|a| a.starts_with("compute.")).map(Into::into).collect(),
+        // With its own options, the one that has the compute service do
+        // without a card: the engine runs in the GPU VM all the same.
+        "models" => cmdline
+            .split_whitespace()
+            .filter(|a| a.starts_with("models.") || *a == "compute.without-card")
+            .map(Into::into)
+            .collect(),
         "device-manager" => cmdline
             .split_whitespace()
             .filter(|a| {

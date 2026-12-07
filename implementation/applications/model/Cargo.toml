@@ -1,0 +1,40 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+[package]
+name = "model"
+description = "The model command: the language models that run on this computer, in the Terminal: which fit it, fetching and removing them, and talking with one, through the models service"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# What the command decides without the service, tested on the host: what
+# its arguments ask for, how it words what the service says, and what it
+# reads in a model's answer.
+[lib]
+path = "source/lib.rs"
+
+[[bin]]
+name = "model"
+path = "source/main.rs"
+test = false
+bench = false
+
+[dependencies]
+abi = { workspace = true }
+ipc = { workspace = true }
+proto = { workspace = true }
+serde_json = { workspace = true }
+
+# The command's alone. `runtime` on Veda's targets only: its `runtime`
+# feature (the program's entry point, allocator and panic handler) would
+# clash with std's in the library's tests on the host ("Library crates" in
+# documentation/CODING.md).
+[target.'cfg(any(target_os = "veda", target_env = "musl"))'.dependencies]
+runtime = { workspace = true }
+# The signals the command is sent (Control-C), which stop an answer or a
+# fetch in order.
+libc = { workspace = true }
+
+[lints]
+workspace = true

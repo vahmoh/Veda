@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# llama.cpp: the engine that runs language models on this computer, on its
+# processors and on NVIDIA's cards (documentation/MODELS.md). Veda builds
+# its server alone, which the models service starts and talks to over the
+# engine's standard input and output (Veda's patch: no socket is opened).
+# Its release carries the libraries it stands on (ggml, cpp-httplib,
+# nlohmann's JSON, and others under vendor/), each under its own licence,
+# which the image has beside llama.cpp's.
+name = "llama.cpp"
+version = "b13104"
+url = "https://github.com/ggml-org/llama.cpp/archive/refs/tags/b13104.tar.gz"
+archive = "llama.cpp-b13104.tar.gz"
+sha256 = "c5a9b35a6f7b040c4d94cb4436d0e81c8bf67e643e24d911a8871c9c5d3b030d"
+license = "MIT"

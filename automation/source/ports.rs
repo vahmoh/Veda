@@ -16,7 +16,7 @@ use std::process::Command;
 use sha2::{Digest, Sha256};
 
 use crate::util::{self, Result};
-use crate::{architecture, crates, linux, python, toolchain, web};
+use crate::{architecture, crates, linux, models, python, toolchain, web};
 
 /// The ports' directory.
 pub fn dir() -> PathBuf {
@@ -269,7 +269,7 @@ fn download_as(url: &str, file: &str, sha256: &str, pinned_by: &str, downloads: 
     if archive.is_file() && sha256_of(&archive)? == sha256 {
         return Ok(archive);
     }
-    for other in [toolchain::root(), linux::root(), crates::root(), web::root(), python::root()] {
+    for other in [toolchain::root(), linux::root(), crates::root(), web::root(), python::root(), models::root()] {
         let other = other.join("downloads");
         let copy = other.join(file);
         if other != downloads && copy.is_file() && sha256_of(&copy)? == sha256 {

@@ -1,0 +1,492 @@
+--- a/common/download.cpp
++++ b/common/download.cpp
+@@ -31,6 +31,8 @@
+ #   endif
+ #elif defined(_AIX)
+ #include <sys/limits.h>
++#elif defined(__veda__)
++#include <limits.h>
+ #else
+ #include <sys/syslimits.h>
+ #endif
+--- a/tools/server/CMakeLists.txt
++++ b/tools/server/CMakeLists.txt
+@@ -54,6 +54,8 @@
+     server-models.h
+     server-models-sched.cpp
+     server-models-sched.h
++    server-stdio.cpp
++    server-stdio.h
+ )
+ set_target_properties(${TARGET} PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+ 
+--- a/tools/server/server-http.cpp
++++ b/tools/server/server-http.cpp
+@@ -1,6 +1,7 @@
+ #include "common.h"
+ #include "http.h"
+ #include "server-http.h"
++#include "server-stdio.h"
+ #include "server-common.h"
+ #include "ui.h"
+ 
+@@ -27,6 +28,7 @@
+     std::vector<std::thread> threads; // one thread per listener
+     std::unique_ptr<httplib::ThreadPool> pool; // single pool shared among all listeners
+     int n_threads_http = 0;
++    std::unique_ptr<server_stdio> stdio; // --host stdio: no listener, see server-stdio.h
+ };
+ 
+ class server_http_task_queue : public httplib::TaskQueue {
+@@ -212,6 +214,11 @@
+     }
+ 
+     pimpl->hosts = params.hostnames;
++    if (pimpl->hosts.size() == 1 && pimpl->hosts[0] == "stdio") {
++        // the handlers are served to the parent process, no socket is opened
++        pimpl->hosts.clear();
++        pimpl->stdio = std::make_unique<server_stdio>(*this);
++    }
+     size_t n_tcp_hosts = 0;
+     for (const auto & host : pimpl->hosts) {
+         if (!string_ends_with(host, ".sock")) {
+@@ -657,6 +664,14 @@
+                                               : string_format("%s://%s:%d", is_ssl ? "https" : "http", common_http_format_host(host).c_str(), port));
+     }
+ 
++    if (pimpl->stdio) {
++        if (!pimpl->stdio->start()) {
++            return false;
++        }
++        listening_addresses.push_back("stdio");
++        return true;
++    }
++
+     // n_threads_http fixed threads (always alive), plus up to 1024 dynamic threads destroyed after each request
+     // ref: https://github.com/yhirose/cpp-httplib/pull/2368
+     pimpl->pool = std::make_unique<httplib::ThreadPool>(pimpl->n_threads_http, pimpl->n_threads_http + 1024);
+@@ -680,6 +695,9 @@
+ }
+ 
+ void server_http_context::stop() const {
++    if (pimpl->stdio) {
++        pimpl->stdio->stop();
++    }
+     for (const auto & srv : pimpl->servers) {
+         if (srv) {
+             srv->stop();
+@@ -688,6 +706,9 @@
+ }
+ 
+ void server_http_context::join() {
++    if (pimpl->stdio) {
++        pimpl->stdio->join();
++    }
+     for (auto & thread : pimpl->threads) {
+         if (thread.joinable()) {
+             thread.join();
+--- a/tools/server/server-stdio.cpp
++++ b/tools/server/server-stdio.cpp
+@@ -0,0 +1,331 @@
++#include "server-stdio.h"
++#include "server-common.h"
++
++#include <cerrno>
++#include <csignal>
++#include <cstring>
++#include <map>
++
++#ifndef _WIN32
++#include <poll.h>
++#include <unistd.h>
++#endif
++
++#ifdef __veda__
++#include <veda/sandbox.h>
++#endif
++
++// a request line longer than this is not a request: the input is not the protocol
++static const size_t STDIO_MAX_LINE = 256u * 1024u * 1024u;
++
++struct server_stdio::request {
++    json id;
++    std::string key;
++    std::string path;
++    json message;
++    server_http_context::handler_t handler;
++    std::atomic<bool> cancelled{false};
++};
++
++server_stdio::server_stdio(server_http_context & ctx) : ctx(ctx) {}
++
++server_stdio::~server_stdio() {
++    stop();
++    join();
++}
++
++#ifdef _WIN32
++
++bool server_stdio::start() {
++    SRV_ERR("%s", "--host stdio is not supported on this platform\n");
++    return false;
++}
++void server_stdio::stop() {}
++void server_stdio::join() {}
++void server_stdio::read_loop() {}
++void server_stdio::on_line(const std::string &) {}
++void server_stdio::run(std::shared_ptr<request>) {}
++bool server_stdio::send(const std::string &) { return false; }
++
++#else
++
++static std::string stdio_error(const std::string & message, const std::string & type, int code) {
++    json error = json::object();
++    error["message"] = message;
++    error["type"]    = type;
++    error["code"]    = code;
++    json data = json::object();
++    data["error"] = error;
++    return safe_json_to_str(data);
++}
++
++static std::string stdio_response(const json & id, int status, const char * key, const std::string & text) {
++    json out = json::object();
++    out["id"]     = id;
++    out["status"] = status;
++    out[key]      = text;
++    return safe_json_to_str(out);
++}
++
++static std::map<std::string, std::string> stdio_string_map(const json & message, const char * key) {
++    std::map<std::string, std::string> out;
++    if (message.contains(key) && message.at(key).is_object()) {
++        for (const auto & item : message.at(key).items()) {
++            if (item.value().is_string()) {
++                out[item.key()] = item.value().get<std::string>();
++            }
++        }
++    }
++    return out;
++}
++
++bool server_stdio::start() {
++    // the protocol keeps the output this process was started with
++    // everything else that prints to the standard output goes to the standard error from now on
++    fflush(stdout);
++    fd_out = dup(STDOUT_FILENO);
++    if (fd_out < 0 || dup2(STDERR_FILENO, STDOUT_FILENO) < 0) {
++        SRV_ERR("stdio: cannot take the standard output: %s\n", strerror(errno));
++        return false;
++    }
++    if (pipe(fd_wake) != 0) {
++        SRV_ERR("stdio: cannot make a pipe: %s\n", strerror(errno));
++        return false;
++    }
++#ifdef __veda__
++    // on Veda the parent hands over all the server needs as descriptors (the model as /dev/fd/N)
++    // before anything is read from a model or a request, give up the file system, every service,
++    // other processes and new executable memory, for good
++    const int confined[] = {
++        veda_confine_files(nullptr, 0),
++        veda_confine_services(nullptr, 0),
++        veda_process_restrict(VEDA_RESTRICT_LOG | VEDA_RESTRICT_PROCESSES | VEDA_RESTRICT_EXECUTE),
++    };
++    for (const int error : confined) {
++        if (error != 0) {
++            SRV_ERR("stdio: cannot confine the server: %s\n", strerror(error));
++            return false;
++        }
++    }
++#endif
++    reader = std::thread([this]() { read_loop(); });
++    return true;
++}
++
++void server_stdio::stop() {
++    if (stopping.exchange(true)) {
++        return;
++    }
++    if (fd_wake[1] >= 0) {
++        const char byte = 0;
++        ssize_t n = write(fd_wake[1], &byte, 1);
++        (void) n;
++    }
++    cv_requests.notify_all();
++}
++
++void server_stdio::join() {
++    if (reader.joinable()) {
++        reader.join();
++    }
++    {
++        // the requests see stopping through should_stop, and end
++        std::unique_lock<std::mutex> lock(mutex_requests);
++        cv_requests.wait(lock, [this]() { return requests.empty(); });
++    }
++    for (int * fd : { &fd_wake[0], &fd_wake[1], &fd_out }) {
++        if (*fd >= 0) {
++            close(*fd);
++            *fd = -1;
++        }
++    }
++}
++
++void server_stdio::read_loop() {
++    std::string pending;
++    std::vector<char> buf(64 * 1024);
++    bool ended = false;
++
++    while (!stopping.load()) {
++        struct pollfd fds[2] = {
++            { STDIN_FILENO, POLLIN, 0 },
++            { fd_wake[0],   POLLIN, 0 },
++        };
++        if (poll(fds, 2, -1) < 0) {
++            if (errno == EINTR) {
++                continue;
++            }
++            SRV_ERR("stdio: poll failed: %s\n", strerror(errno));
++            ended = true;
++            break;
++        }
++        if (fds[1].revents != 0) {
++            break; // stop()
++        }
++        const ssize_t n = read(STDIN_FILENO, buf.data(), buf.size());
++        if (n < 0) {
++            if (errno == EINTR || errno == EAGAIN) {
++                continue;
++            }
++            SRV_ERR("stdio: read failed: %s\n", strerror(errno));
++            ended = true;
++            break;
++        }
++        if (n == 0) {
++            ended = true;
++            break;
++        }
++        pending.append(buf.data(), (size_t) n);
++
++        size_t start = 0;
++        while (true) {
++            const size_t end = pending.find('\n', start);
++            if (end == std::string::npos) {
++                break;
++            }
++            if (end > start) {
++                on_line(pending.substr(start, end - start));
++            }
++            start = end + 1;
++        }
++        pending.erase(0, start);
++
++        if (pending.size() > STDIO_MAX_LINE) {
++            SRV_ERR("%s", "stdio: a line is too long, the input is not the protocol\n");
++            ended = true;
++            break;
++        }
++    }
++
++    if (ended && !stopping.load()) {
++        // the parent is gone or done with us; same path as a signal, so the model and the backends are freed in order
++        SRV_INF("%s", "stdio: end of input, shutting down\n");
++        std::raise(SIGTERM);
++    }
++}
++
++void server_stdio::on_line(const std::string & line) {
++    json message = json::parse_no_throw(line);
++    if (message.is_discarded() || !message.is_object() || !message.contains("id")) {
++        SRV_WRN("stdio: not a request: %.120s\n", line.c_str());
++        return;
++    }
++    const json id = message.at("id");
++    const std::string key = id.dump();
++
++    if (message.contains("cancel")) {
++        std::lock_guard<std::mutex> lock(mutex_requests);
++        const auto it = requests.find(key);
++        if (it != requests.end()) {
++            it->second->cancelled.store(true);
++        }
++        return;
++    }
++
++    std::string path;
++    if (message.contains("path") && message.at("path").is_string()) {
++        path = message.at("path").get<std::string>();
++    }
++    const auto handler = ctx.handlers.find(path);
++    if (handler == ctx.handlers.end()) {
++        send(stdio_response(id, 404, "data", stdio_error("File Not Found", "not_found_error", 404)));
++        return;
++    }
++    // same as the HTTP middleware: nothing is served before the model is loaded
++    if (!ctx.is_ready.load()) {
++        send(stdio_response(id, 503, "data", stdio_error("Loading model", "unavailable_error", 503)));
++        return;
++    }
++
++    auto rq = std::make_shared<request>();
++    rq->id      = id;
++    rq->key     = key;
++    rq->path    = path;
++    rq->message = std::move(message);
++    rq->handler = handler->second;
++    {
++        std::lock_guard<std::mutex> lock(mutex_requests);
++        if (!requests.emplace(key, rq).second) {
++            send(stdio_response(id, 409, "data", stdio_error("a request with this id is running", "invalid_request_error", 409)));
++            return;
++        }
++    }
++    std::thread([this, rq]() { run(rq); }).detach();
++}
++
++void server_stdio::run(std::shared_ptr<request> rq) {
++    {
++        const std::function<bool()> should_stop = [this, &rq]() {
++            return rq->cancelled.load() || stopping.load();
++        };
++
++        std::string body;
++        if (rq->message.contains("body")) {
++            const json & b = rq->message.at("body");
++            body = b.is_string() ? b.get<std::string>() : b.dump();
++        }
++
++        // the request outlives the response, whose stream refers to it
++        const server_http_req req{
++            stdio_string_map(rq->message, "params"),
++            stdio_string_map(rq->message, "headers"),
++            rq->path,
++            "",
++            std::move(body),
++            {},
++            should_stop
++        };
++
++        server_http_res_ptr res = rq->handler(req);
++        if (res->is_stream()) {
++            bool ok = send(stdio_response(rq->id, res->status, "chunk", ""));
++            while (ok) {
++                std::string chunk;
++                const bool has_next = res->next(chunk);
++                if (!chunk.empty()) {
++                    ok = send(stdio_response(rq->id, res->status, "chunk", chunk));
++                }
++                if (!has_next) {
++                    break;
++                }
++            }
++            json done = json::object();
++            done["id"]   = rq->id;
++            done["done"] = true;
++            send(safe_json_to_str(done));
++        } else {
++            send(stdio_response(rq->id, res->status, "data", res->data));
++        }
++        res->on_complete();
++        res.reset();
++    }
++
++    {
++        std::lock_guard<std::mutex> lock(mutex_requests);
++        requests.erase(rq->key);
++    }
++    cv_requests.notify_all();
++}
++
++bool server_stdio::send(const std::string & line) {
++    std::lock_guard<std::mutex> lock(mutex_write);
++    if (fd_out < 0) {
++        return false;
++    }
++    std::string out = line;
++    out.push_back('\n');
++    size_t done = 0;
++    while (done < out.size()) {
++        const ssize_t n = write(fd_out, out.data() + done, out.size() - done);
++        if (n < 0) {
++            if (errno == EINTR) {
++                continue;
++            }
++            return false; // the parent is gone
++        }
++        done += (size_t) n;
++    }
++    return true;
++}
++
++#endif
+--- a/tools/server/server-stdio.h
++++ b/tools/server/server-stdio.h
+@@ -0,0 +1,57 @@
++#pragma once
++
++#include "server-http.h"
++
++#include <atomic>
++#include <condition_variable>
++#include <memory>
++#include <mutex>
++#include <string>
++#include <thread>
++#include <unordered_map>
++
++// serves the handlers of a server_http_context to the parent process, over the standard input and output
++// used with --host stdio: no socket is opened, so the server needs no network and no file system to be reached
++//
++// one JSON object per line, in both directions
++//   in:  {"id": 1, "path": "/v1/chat/completions", "body": {...}}   start a request (body: object or string)
++//        {"id": 1, "cancel": true}                                  stop a request
++//   out: {"id": 1, "status": 200, "data": "..."}                    a whole response
++//        {"id": 1, "status": 200, "chunk": "..."}                   one piece of a streamed response
++//        {"id": 1, "done": true}                                    end of a streamed response
++// "id" is chosen by the parent and echoed as is; requests run concurrently
++// the end of the input shuts the server down
++struct server_stdio {
++    explicit server_stdio(server_http_context & ctx);
++    ~server_stdio();
++
++    // takes the standard output for the protocol (what the process prints from now on goes to the standard error)
++    // and starts reading requests
++    bool start();
++    // no new request is read, the running ones are told to stop
++    void stop();
++    // waits for the reader and the running requests
++    void join();
++
++private:
++    struct request;
++
++    void read_loop();
++    void on_line(const std::string & line);
++    void run(std::shared_ptr<request> rq);
++    bool send(const std::string & line);
++
++    server_http_context & ctx;
++
++    int fd_out = -1;
++    int fd_wake[2] = { -1, -1 };
++
++    std::thread reader;
++    std::atomic<bool> stopping{false};
++
++    std::mutex mutex_write;
++
++    std::mutex mutex_requests;
++    std::condition_variable cv_requests;
++    std::unordered_map<std::string, std::shared_ptr<request>> requests; // by id, as its JSON text
++};
+--- a/tools/server/server.cpp
++++ b/tools/server/server.cpp
+@@ -274,7 +274,7 @@
+     // tools can run shell commands: do not expose them to the network without auth
+     const bool tools_enabled = !params.server_tools.empty() || !params.mcp_servers_config.empty() || !params.mcp_servers_json.empty() || params.ui_mcp_proxy;
+     const bool loopback_only = std::all_of(params.hostnames.begin(), params.hostnames.end(), [](const std::string & h) {
+-        return string_ends_with(h, ".sock") || h == "localhost" || h == "::1" || h == "[::1]" || string_starts_with(h, "127.");
++        return string_ends_with(h, ".sock") || h == "localhost" || h == "::1" || h == "[::1]" || string_starts_with(h, "127.") || h == "stdio";
+     });
+     if (tools_enabled && !loopback_only && params.api_keys.empty() && !params.server_tools_allow_unauth) {
+         SRV_ERR("%s", "security: server tools, MCP servers or MCP proxy are enabled on a non-loopback address without an API key\n");

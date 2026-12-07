@@ -25,6 +25,12 @@ pub fn runs(who: &ClientIdentity) -> bool {
     !who.service && who.uid >= FIRST_UID && who.home.starts_with("/home/")
 }
 
+/// Whether `who` is the service whose engine runs on the cards for every
+/// account: the models service, and no program that calls itself that.
+pub fn engine(who: &ClientIdentity) -> bool {
+    who.service && !who.app && who.name == proto::compute::ENGINE_SERVICE
+}
+
 /// Whether `who` may stop the GPU VM, ending every program on it: whoever
 /// manages the driver, and an account whose programs are the only ones
 /// running (`others`: some run that are not its own).
@@ -96,6 +102,19 @@ mod tests {
         assert!(!runs(&ClientIdentity { service: true, ..app("agent", true) }));
         assert!(!runs(&ClientIdentity { uid: 0, ..app("terminal", true) }));
         assert!(!runs(&ClientIdentity { home: String::new(), ..app("terminal", true) }));
+    }
+
+    #[test]
+    fn the_models_service_alone_runs_an_engine() {
+        let service =
+            |name: &str| ClientIdentity { koid: 3, name: name.into(), service: true, ..ClientIdentity::default() };
+        assert!(engine(&service("models")));
+        assert!(!engine(&service("agent")));
+        // An application that calls itself the models service is not it.
+        assert!(!engine(&app("models", true)));
+        assert!(!engine(&ClientIdentity { app: true, ..service("models") }));
+        // The engine's user is no account's.
+        const { assert!(proto::compute::ENGINE_USER > proto::accounts::LAST_UID) };
     }
 
     #[test]

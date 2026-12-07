@@ -56,6 +56,7 @@ members = [
     "implementation/services/agent",
     "implementation/services/package-manager",
     "implementation/services/compute",
+    "implementation/services/models",
     "implementation/services/driver-virtual-machine",
     "implementation/applications/editor",
     "implementation/applications/photos",
@@ -72,6 +73,7 @@ members = [
     "implementation/applications/browser",
     "implementation/applications/pkg",
     "implementation/applications/gpu",
+    "implementation/applications/model",
     "implementation/shell/components/desktop",
     "implementation/shell/components/lock",
     "implementation/shell/components/screensaver",
@@ -88,6 +90,7 @@ members = [
     "verification/testmic",
     "verification/audiotest",
     "verification/fakedec",
+    "verification/modelstand",
     "verification/stdcrates",
     "verification/plugins",
     "implementation/guests/linux/init",
@@ -345,6 +348,10 @@ crc32fast = { version = "1.5.2", default-features = false }
 # `hash` feature (the frame's checksum, where the installer's SHA-256 is
 # checked whole before it is read) it brings no other crate.
 ruzstd = { version = "0.9.1", default-features = false }
+# LZMA2, which NVIDIA packs CUDA's libraries with (`.tar.xz`): the models
+# service reads the archives' blocks with it (its own reader of the xz
+# container around them: `models::archive`). Pure Rust, no dependencies.
+lzma-rust2 = { version = "0.16", default-features = false, features = ["std", "optimization"] }
 # The TCP/IP stack, which Veda builds with a security patch: a port
 # (implementation/ports/smoltcp), like zune-jpeg.
 smoltcp = { version = "=0.14.0", default-features = false, features = [

@@ -1,0 +1,75 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# Settings → Language models (1280x800 with the taskbar;
+# documentation/MODELS.md), with a stand-in for the engine and its
+# catalogue ({models}): the page shows what the computer has to run models
+# with and the models offered, fetches one, has the agent think with it
+# ("Use": the agent then answers in writing, with a model on this computer),
+# and removes it after asking.
+web-server
+model-disk 64
+memory 4096
+boot-cmdline "run=settings:models {models}"
+fail-on "PANIC"
+wait-serial "desktop ready" 90
+wait-serial "models: ready" 60
+wait-serial "started settings" 60
+wait-serial "offered, here: none; suggested: " 30
+wait 3
+# Maximise the window (Super+Up).
+key meta_l-up
+wait 3
+shot target/veda/settings-models-1-offered.png
+click 0.6 0.6 wheel-down
+click 0.6 0.6 wheel-down
+click 0.6 0.6 wheel-down
+wait 2
+shot target/veda/settings-models-2-scrolled.png
+# The stand-in fits the model disk: "Fetch" on its card.
+click 0.902 0.711
+wait-serial "settings: language models: fetching stand-in" 20
+wait-serial "models: stand-in is fetched" 60
+wait-serial "offered, here: stand-in; suggested: " 30
+wait 2
+shot target/veda/settings-models-3-here.png
+# "Use": the agent thinks with it from now, and the page says so.
+click 0.902 0.711
+wait-serial "settings: language models: the agent is to think with stand-in" 20
+wait-serial "settings: language models: the agent thinks with local/stand-in" 30
+wait 2
+shot target/veda/settings-models-4-used.png
+# Removing asks first, with the keyboard on Cancel: Enter removes nothing.
+click 0.902 0.764
+wait-serial "settings: language models: asking whether to remove stand-in" 20
+wait 2
+shot target/veda/settings-models-5-removal.png
+key ret
+wait-serial "settings: language models: nothing is removed" 20
+wait 1
+# The agent answers what is written to it, with the model.
+key meta_l-a
+wait-serial "the shell shows the agentic mode" 20
+wait 3
+type "Hello there"
+key ret
+wait-serial "user (typed): Hello there" 20
+wait-serial "agent: agent: You said: Hello there" 60
+wait-serial "state: Asleep" 30
+key meta_l-a
+wait-serial "the shell shows the desktop mode" 20
+wait 3
+# Asked again, and removed: Tab moves the keyboard to "Remove".
+checkpoint
+click 0.902 0.764
+wait-serial "settings: language models: asking whether to remove stand-in" 20
+wait 2
+key tab
+wait 1
+key ret
+wait-serial "settings: language models: removing stand-in" 20
+wait-serial "models: stand-in is removed" 30
+wait-serial "offered, here: none; suggested: " 30
+wait 2
+shot target/veda/settings-models-6-removed.png
+reject-serial "language models: the models service is not available"

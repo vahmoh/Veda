@@ -13,7 +13,9 @@
 # (`cargo automation toolchain`). The two pictures the README opens with,
 # the desktop and Agentic Mode, have a script of their own
 # (`documentation/modes.vts`), and so has Interceptor's, shot at 1920x1200
-# and scaled to 1280x800 (`documentation/interceptor.vts`).
+# and scaled to 1280x800 (`documentation/interceptor.vts`), and Settings',
+# which shows a language model that must be on the build machine
+# (`documentation/models.vts`).
 requires native-toolchain
 agent-asleep
 fail-on "PANIC"
@@ -94,23 +96,6 @@ wait 3
 shot documentation/images/videos.png now
 key alt-f4
 wait-serial "videos exited" 20
-wait 2
-
-# Settings, on the agent's page: the Terminal starts it there.
-key meta_l
-wait 2
-type "terminal"
-key ret
-wait-serial "started terminal" 30
-wait 4
-type "run settings agent && exit"
-key ret
-wait-serial "started settings" 30
-move 0.97 0.08
-wait 8
-shot documentation/images/agent-settings.png
-key alt-f4
-wait-serial "settings exited" 20
 wait 2
 
 # Files: the pictures as thumbnails.

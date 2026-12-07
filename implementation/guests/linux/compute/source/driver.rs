@@ -19,14 +19,25 @@
 //! the file stays open: [`Driver`] keeps each card's open, so that a
 //! program does not wait for the card to start, nor the card lose what it
 //! was told between two programs.
+//!
+//! How much memory a card has, and how much is in use, NVIDIA's own tool
+//! says ([`cards::memory`]): it is run for it, as a user that is no one's
+//! and for no longer than [`MEASURE_TIME`], when what it last said is
+//! older than [`MEASURE_AGE`]. A card whose memory the tool does not say
+//! is a card all the same, of a size that is not known.
 
 use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::fs::File;
+use std::io::Read;
 use std::os::fd::AsRawFd;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
-use guest_compute::cards::{self, Information};
+use guest_compute::cards::{self, Information, Memory};
+use guest_compute::start::{FILES, LIBRARIES};
 use proto::compute::{ComputeError, Device, Failure};
 
 /// Where Linux looks for NVIDIA's firmware: `nvidia/RELEASE/NAME.bin`.
@@ -39,6 +50,14 @@ const MAJOR: u32 = 195;
 const CONTROL_MINOR: u32 = 255;
 /// Where the driver says what cards it has.
 const CARDS: &str = "/proc/driver/nvidia/gpus";
+/// The Linux user NVIDIA's tool is run as: no one's, and not the
+/// administrator (the driver's device files are open to everyone).
+const NOBODY: u32 = 65534;
+/// How long what the tool said of the cards' memory is good for: a
+/// program that is starting takes memory by the second.
+const MEASURE_AGE: Duration = Duration::from_secs(2);
+/// How long the tool may take before it is ended.
+const MEASURE_TIME: Duration = Duration::from_secs(15);
 
 fn failure(what: &str, e: impl std::fmt::Display) -> Failure {
     Failure::new(ComputeError::Driver, format!("{what}: {e}"))
@@ -57,6 +76,65 @@ pub fn loaded() -> bool {
 #[derive(Default)]
 pub struct Driver {
     started: BTreeMap<u32, File>,
+    /// What NVIDIA's tool last said of the cards' memory, when it was
+    /// last asked, and whether it said nothing then.
+    memory: Vec<Memory>,
+    measured: Option<Instant>,
+    unsaid: bool,
+}
+
+/// Asks NVIDIA's tool for the cards' memory.
+fn measure() -> Result<Vec<Memory>, String> {
+    let tool = format!("{FILES}/bin/nvidia-smi");
+    let mut command = Command::new(&tool);
+    command
+        .args(["--query-gpu=pci.bus_id,memory.total,memory.used", "--format=csv,noheader,nounits"])
+        .env_clear()
+        .env("LD_LIBRARY_PATH", LIBRARIES)
+        .current_dir("/")
+        .uid(NOBODY)
+        .gid(NOBODY)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    // SAFETY: between `fork` and `exec` the closure makes one system
+    // call, on numbers.
+    unsafe {
+        command.pre_exec(|| {
+            // No way to more rights, through anything it starts.
+            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        });
+    }
+    let mut child = command.spawn().map_err(|e| format!("{tool}: {e}"))?;
+    // Its answer is a line a card: it fits the pipe, and is read when the
+    // tool has ended.
+    let asked = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if asked.elapsed() < MEASURE_TIME => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("{tool} did not answer in {} s", MEASURE_TIME.as_secs()));
+            }
+            Err(e) => return Err(format!("{tool}: {e}")),
+        }
+    };
+    let mut answer = String::new();
+    if let Some(mut said) = child.stdout.take() {
+        let _ = said.read_to_string(&mut answer);
+    }
+    let memory = cards::memory(&answer);
+    if memory.is_empty() {
+        let said = answer.lines().next().unwrap_or("nothing");
+        return Err(format!("{tool} ended with {status} and said: {}", said.chars().take(120).collect::<String>()));
+    }
+    Ok(memory)
 }
 
 /// Starts the driver of `release`, whose firmware Linux has been shown:
@@ -176,21 +254,61 @@ impl Driver {
                 }
             }
         }
-        // What the driver says of a card once it has started it: its
-        // firmware's release among it.
-        let devices: Vec<Device> = listed()
-            .into_iter()
-            .filter(|(_, card)| self.started.contains_key(&card.minor))
-            .map(|(address, card)| {
-                let firmware = card.firmware.as_deref().unwrap_or("none it names");
-                println!("compute: {} at {address} is started, on firmware {firmware}", card.model);
-                Device { address: host(&address).unwrap_or(address), name: card.model, memory: 0, used: 0 }
-            })
-            .collect();
-        if devices.is_empty() {
+        let started: Vec<(String, Information)> =
+            listed().into_iter().filter(|(_, card)| self.started.contains_key(&card.minor)).collect();
+        if started.is_empty() {
             let why = if problems.is_empty() { "the driver lists no card".to_string() } else { problems.join("; ") };
             return Err(Failure::new(ComputeError::Driver, why));
         }
+        // The first time, and when a card's memory has changed, the log
+        // says what was found: this is asked often.
+        let before = (self.measured.is_some(), self.memory.clone());
+        self.measure();
+        let news = before != (true, self.memory.clone());
+        // What the driver says of a card once it has started it: its
+        // firmware's release among it.
+        let devices = started
+            .into_iter()
+            .map(|(address, card)| {
+                let memory = cards::place(&address).and_then(|place| self.memory.iter().find(|m| m.place == place));
+                if news {
+                    let firmware = card.firmware.as_deref().unwrap_or("none it names");
+                    let size = match memory {
+                        Some(m) => format!("{} MiB of memory, {} in use", m.total, m.used),
+                        None => "memory of a size that is not known".to_string(),
+                    };
+                    println!("compute: {} at {address} is started, on firmware {firmware}: {size}", card.model);
+                }
+                Device {
+                    address: host(&address).unwrap_or(address),
+                    name: card.model,
+                    memory: memory.map_or(0, |m| m.total),
+                    used: memory.map_or(0, |m| m.used),
+                }
+            })
+            .collect();
         Ok(devices)
+    }
+
+    /// Asks NVIDIA's tool for the cards' memory, unless it was asked
+    /// moments ago. Where it does not say, what it last said stays (a
+    /// card's size does not change), and the log says so once.
+    fn measure(&mut self) {
+        if self.measured.is_some_and(|when| when.elapsed() < MEASURE_AGE) {
+            return;
+        }
+        match measure() {
+            Ok(memory) => {
+                self.memory = memory;
+                self.unsaid = false;
+            }
+            Err(why) => {
+                if !self.unsaid {
+                    println!("compute: the cards' memory is not known: {why}");
+                }
+                self.unsaid = true;
+            }
+        }
+        self.measured = Some(Instant::now());
     }
 }

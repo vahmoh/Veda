@@ -14,7 +14,7 @@ use core::ops::Range;
 
 use abi::{KernelBootInfo, cache_policy, map_flags};
 use acpi::aml::Namespace;
-use acpi::device::{self, Described, Identity, ResourcesError};
+use acpi::device::{self, Described, Identity, PciPlace, ResourcesError};
 use acpi::name::Path;
 use acpi::resource::Resource as AcpiResource;
 use acpi::tables;
@@ -285,10 +285,9 @@ impl Acpi {
             .collect()
     }
 
-    /// The ACPI device that describes PCI function `bus:slot.function`
-    /// (devices on a root bus only).
-    pub fn pci_companion(&self, bus: u8, slot: u8, function: u8) -> Option<Path> {
-        device::pci_companion(&self.ns, &self.roots, (bus, slot, function), &self.memory)
+    /// The ACPI device that describes the PCI function at `place`.
+    pub fn pci_companion(&self, place: &PciPlace) -> Option<Path> {
+        device::pci_companion(&self.ns, &self.roots, place, &self.memory)
     }
 
     /// The memory the firmware reserves for the motherboard (that its
@@ -316,10 +315,10 @@ impl Acpi {
         })
     }
 
-    /// Where INTx `pin` (1 to 4) of the functions in `slot` of root bus
-    /// `bus` goes (see [`device::pci_interrupt`]).
-    pub fn pci_interrupt(&self, bus: u8, slot: u8, pin: u8) -> Option<device::IntxRoute> {
-        device::pci_interrupt(&self.ns, &self.roots, (bus, slot), pin, &self.memory)
+    /// Where INTx `pin` (1 to 4) of the function at `place` goes (see
+    /// [`device::pci_interrupt`]).
+    pub fn pci_interrupt(&self, place: &PciPlace, pin: u8) -> Option<device::IntxRoute> {
+        device::pci_interrupt(&self.ns, &self.roots, place, pin, &self.memory)
     }
 
     /// The devices directly below `path`, as their drivers see them.

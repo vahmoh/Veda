@@ -41,6 +41,12 @@
 //!   computer has agreed to NVIDIA's licence, and removes it); and the GPU
 //!   VM, in which programs compute on the cards, through the compute
 //!   service ([`graphics`]).
+//! * **Language models**: the language models that run on this computer:
+//!   what the computer has to run them with, which model suits it best,
+//!   fetching, stopping and removing them, NVIDIA's CUDA libraries for a
+//!   graphics card (fetched from NVIDIA once the person at the computer
+//!   has agreed to NVIDIA's licence), and which model the agent thinks
+//!   with, through the models service ([`models`]).
 //! * **System**: version, processor, memory and uptime, refreshed live.
 //! * **About**: the version, and the licences of the system's parts as
 //!   `/system/licences/README` lists them, with each part's texts
@@ -51,7 +57,7 @@
 //! screensaver; nothing lets it change the firewall, nor fetch or remove
 //! NVIDIA's driver: agreeing to NVIDIA's licence is the person's own act.
 //!
-//! Usage: `settings [personalization|screensaver|users|lock|agent|network|bluetooth|display|graphics|system|about]`.
+//! Usage: `settings [personalization|screensaver|users|lock|agent|network|bluetooth|display|graphics|models|system|about]`.
 
 mod about;
 mod agent;
@@ -60,6 +66,7 @@ mod control;
 mod firewall;
 mod graphics;
 mod lock;
+mod models;
 mod network;
 mod screensaver;
 mod users;
@@ -100,11 +107,12 @@ enum Section {
     Bluetooth,
     Display,
     Graphics,
+    Models,
     System,
     About,
 }
 
-const SECTIONS: [(Section, &str, Icon, &str); 11] = [
+const SECTIONS: [(Section, &str, Icon, &str); 12] = [
     (Section::Personalization, "Personalization", Icon::Palette, "Wallpaper"),
     (Section::Screensaver, "Screensaver", Icon::Moon, "Idle screen, preview"),
     (Section::Users, "Users", Icon::User, "Accounts, passwords"),
@@ -114,6 +122,7 @@ const SECTIONS: [(Section, &str, Icon, &str); 11] = [
     (Section::Bluetooth, "Bluetooth", Icon::Bluetooth, "Headphones, devices"),
     (Section::Display, "Display", Icon::Monitor, "Resolution, work area"),
     (Section::Graphics, "Graphics cards", Icon::Cube, "NVIDIA's driver, CUDA"),
+    (Section::Models, "Language models", Icon::Chart, "Models on this computer"),
     (Section::System, "System", Icon::Cpu, "Processor, memory"),
     (Section::About, "About", Icon::Info, "Version, licences"),
 ];
@@ -162,10 +171,14 @@ struct Settings {
     saver: Option<screensaver::ScreensaverPage>,
     /// Started the first time the Graphics cards page is shown.
     graphics: Option<graphics::GraphicsPage>,
+    /// Started the first time the Language models page is shown.
+    models: Option<models::ModelsPage>,
     /// The agent service, for the voice agent's actions.
     link: control::AgentLink,
     /// The page shown last frame (leaving one finishes what it was doing).
     last_section: Section,
+    /// The page whose row the sidebar last brought into view.
+    revealed: Option<Section>,
     /// The window had the focus last frame.
     was_focused: bool,
 }
@@ -329,8 +342,10 @@ impl Settings {
             users: None,
             saver: None,
             graphics: None,
+            models: None,
             link: control::AgentLink::default(),
             last_section: section,
+            revealed: None,
             was_focused: true,
         }
     }
@@ -381,6 +396,12 @@ impl Settings {
             // A question about NVIDIA's driver goes unanswered.
             Section::Graphics => {
                 if let Some(p) = &mut self.graphics {
+                    p.leave();
+                }
+            }
+            // So does one about a model or NVIDIA's CUDA libraries.
+            Section::Models => {
+                if let Some(p) = &mut self.models {
                     p.leave();
                 }
             }
@@ -484,6 +505,14 @@ impl Settings {
         // The sections, which scroll in a window too short for them all.
         let list = Rect::new(r.x, r.y + 84, r.w, r.h - 84);
         let content_h = SECTIONS.len() as i32 * 58 + 10;
+        // The page shown has its row in view, however it was come to:
+        // Settings opened on it, the arrow keys, or the agent.
+        if self.revealed != Some(self.section) {
+            self.revealed = Some(self.section);
+            if let Some(index) = SECTIONS.iter().position(|(section, ..)| *section == self.section) {
+                ui.scroll_into_view("sidebar", list.h, index as i32 * 58, 58 + 10);
+            }
+        }
         ui.scroll_area(list, "sidebar", content_h, |ui, off| {
             let mut y = list.y - off;
             for (section, title, icon, hint) in SECTIONS {
@@ -1049,6 +1078,10 @@ impl App for Settings {
             let next = self.graphics.get_or_insert_with(graphics::GraphicsPage::new).poll(now);
             ui.repaint_at(next);
         }
+        if self.section == Section::Models {
+            let next = self.models.get_or_insert_with(models::ModelsPage::new).poll(now);
+            ui.repaint_at(next);
+        }
         // Keys go to the error message while it is shown.
         let error_at_start = self.error.is_some();
         if !error_at_start {
@@ -1068,6 +1101,7 @@ impl App for Settings {
             Section::Bluetooth => "content-b",
             Section::Display => "content-d",
             Section::Graphics => "content-c",
+            Section::Models => "content-m",
             Section::System => "content-s",
             Section::About => self.about.scroll_id(),
         };
@@ -1084,6 +1118,7 @@ impl App for Settings {
                 Section::Bluetooth => self.bt.draw(ui, r),
                 Section::Display => self.display(ui, r),
                 Section::Graphics => self.graphics.as_mut().map_or(0, |p| p.draw(ui, r)),
+                Section::Models => self.models.as_mut().map_or(0, |p| p.draw(ui, r)),
                 Section::System => self.system(ui, r),
                 Section::About => self.about.draw(ui, r, content, &self.fs, &cstr(&self.info.version)),
             };
@@ -1105,6 +1140,11 @@ impl App for Settings {
         }
         if section == Section::Graphics
             && let Some(p) = &mut self.graphics
+        {
+            p.overlay(ui);
+        }
+        if section == Section::Models
+            && let Some(p) = &mut self.models
         {
             p.overlay(ui);
         }
@@ -1178,6 +1218,9 @@ impl App for Settings {
         if let Some(h) = self.graphics.as_ref().and_then(|p| p.wait_handle()) {
             v.push((h, abi::signals::SIGNALED));
         }
+        if let Some(h) = self.models.as_ref().and_then(|p| p.wait_handle()) {
+            v.push((h, abi::signals::SIGNALED));
+        }
         v
     }
 }
@@ -1190,6 +1233,7 @@ fn main() {
         Some(s) if s.starts_with("screen") || s.contains("saver") => Section::Screensaver,
         Some(s) if s.starts_with("disp") => Section::Display,
         Some(s) if s.starts_with("graph") || s.starts_with("gpu") || s.starts_with("nvidia") => Section::Graphics,
+        Some(s) if s.starts_with("model") || s.starts_with("language") => Section::Models,
         Some(s) if s.starts_with("net") || s.starts_with("wi") => Section::Network,
         Some(s) if s.starts_with("blue") || s.starts_with("bt") => Section::Bluetooth,
         Some(s) if s.starts_with("sys") => Section::System,

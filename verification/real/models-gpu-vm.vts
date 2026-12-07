@@ -1,0 +1,83 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# The engine in the GPU VM, on a machine with no card of NVIDIA's
+# (1280x800; documentation/MODELS.md): everything of a model on a graphics
+# card but the card. The compute service is told to do without a card and
+# fetches a stand-in for NVIDIA's driver (`compute.without-card`,
+# {driver}); with that the models service runs its engine in the GPU VM
+# all the same, where it computes on the GPU VM's processors. NVIDIA's
+# CUDA archives and the model are fetched from the copies this computer
+# has (`models.from`; `cargo automation models`).
+#
+# NVIDIA's CUDA libraries are not fetched without the agreement to
+# NVIDIA's licence; with it, NVIDIA's real archives are unpacked as they
+# arrive and three libraries of them are kept, each checked. A model is
+# then asked something: the GPU VM starts, the engine's own Linux program
+# runs in it as a user that is no account's, sees the files the models
+# service shows it and no others, reads the model through them, and
+# answers. A person's own program runs beside it, in their home.
+requires models
+requires native-speed
+requires linux-programs
+web-server
+model-disk 2048
+memory 8192
+boot-cmdline "run=terminal gpu-virtual-machine compute.without-card models.from={web} {driver}"
+fail-on "PANIC"
+wait-serial "desktop ready" 90
+wait-serial "compute: ready" 60
+wait-serial "models: ready" 60
+wait-serial "started terminal" 60
+wait 3
+key meta_l-up
+wait 2
+type "gpu install --agree; logger gpu-installed-$?"
+key ret
+wait-serial "terminal: gpu-installed-0" 180
+# NVIDIA's CUDA libraries: not without the agreement, which is the
+# person's to give.
+type "model status > status.txt; grep 'libraries are not here' status.txt && logger cuda-absent"
+key ret
+wait-serial "terminal: cuda-absent" 30
+type "echo n | model cuda > refused.txt; logger cuda-refused-$?; grep 'Nothing was fetched' refused.txt && logger cuda-nothing"
+key ret
+wait-serial "terminal: cuda-refused-1" 30
+wait-serial "terminal: cuda-nothing" 30
+type "model cuda --agree; logger cuda-fetched-$?"
+key ret
+wait-serial "models: libcudart.so.13 is kept" 120
+wait-serial "models: libcublas.so.13 is kept" 300
+wait-serial "models: libcublasLt.so.13 is kept" 600
+wait-serial "terminal: cuda-fetched-0" 60
+type "model status > status.txt; grep 'libraries 13.2.2 are here' status.txt && logger cuda-here"
+key ret
+wait-serial "terminal: cuda-here" 30
+# The model, and a question: the engine runs in the GPU VM.
+type "model fetch qwen3.5-0.8b; logger model-fetched-$?"
+key ret
+wait-serial "terminal: model-fetched-0" 300
+type "model ask -m qwen3.5-0.8b 'What is the capital of France? Answer with one word.' > answer.txt; logger asked-$?"
+key ret
+wait-serial "gpu-virtual-machine: starting Linux" 120
+wait-serial "/run/models/engine/llama-server as user 60999" 180
+wait-serial "models: qwen3.5-0.8b is loaded" 600
+wait-serial "terminal: asked-0" 300
+type "grep Paris answer.txt && logger answered-paris"
+key ret
+wait-serial "terminal: answered-paris" 30
+# A person's own program beside the engine, in their home.
+type "cp /system/tests/linux/gpujob . && echo from-veda > given.txt && gpu run ./gpujob check from-veda > job.txt; logger gpu-job-$?"
+key ret
+wait-serial "terminal: gpu-job-0" 120
+# And the engine still answers.
+type "model ask 'Reply with the single word: blue' > again.txt; logger asked-again-$?; grep -i blue again.txt && logger answered-blue"
+key ret
+wait-serial "terminal: asked-again-0" 300
+wait-serial "terminal: answered-blue" 30
+shot target/veda/models-gpu-vm.png
+# Removing NVIDIA's libraries leaves the model.
+type "model unload; model cuda remove; logger cuda-removed-$?; model status > status.txt; grep 'libraries are not here' status.txt && logger cuda-gone"
+key ret
+wait-serial "terminal: cuda-removed-0" 60
+wait-serial "terminal: cuda-gone" 30

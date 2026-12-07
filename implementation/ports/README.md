@@ -180,6 +180,29 @@ What the patches change:
 * **libidn2**: `config.sub` knows `veda`.
 * The others: none.
 
+## Language models
+
+[llama.cpp](../../documentation/MODELS.md#the-engine)'s server is the
+engine that runs language models. `llama.cpp/build.sh`
+(`cargo automation models`) builds it in `target/models`: for Veda, a
+static program built twice (for processors with AVX2, and for those with
+SSE4.2 alone); and for the GPU VM, with that toolchain, a Linux program
+with llama.cpp's CUDA backend where NVIDIA's CUDA toolkit is named
+(`--cuda DIR`; the toolkit is NVIDIA's, and nothing here fetches it).
+Its last stage gathers the licence texts of llama.cpp and of the
+libraries the engine holds, which the image installs in
+`/system/licences/models`.
+
+| Port | Version | Licence | What Veda uses it for |
+|------|---------|---------|-----------------------|
+| `llama.cpp` | b13104 | MIT | The engine of the models service: its server (`/system/models/llama-server`, and the GPU VM's in `/system/models/gpu`), with its ggml library |
+
+What the patch changes: the server is talked to over its standard input
+and output (`--host stdio`, `tools/server/server-stdio.h`) and opens no
+socket; on Veda its first act is to give up the file system, every
+service and starting programs (`server.cpp`, `server-http.cpp`); and
+one header that is found where Veda has it (`common/download.cpp`).
+
 ## Driver VM
 
 `cargo automation linux` builds these with `linux/build.sh`, in

@@ -118,7 +118,7 @@ fn settled(change: Change, driver: Driver) -> bool {
 }
 
 /// `bytes` as people read them: `512 B`, `12 KiB`, `3.4 MiB`.
-fn bytes(bytes: u64) -> String {
+pub(crate) fn bytes(bytes: u64) -> String {
     if bytes < 1024 {
         return format!("{bytes} B");
     }
@@ -135,12 +135,12 @@ fn bytes(bytes: u64) -> String {
 }
 
 /// How much of `of` is `done`, for a progress bar (0 to 1).
-fn fraction(done: u64, of: u64) -> f32 {
+pub(crate) fn fraction(done: u64, of: u64) -> f32 {
     if of == 0 { 0.0 } else { (done as f64 / of as f64).min(1.0) as f32 }
 }
 
 /// `text` with a capital first letter.
-fn capitalised(text: &str) -> String {
+pub(crate) fn capitalised(text: &str) -> String {
     let mut rest = text.chars();
     match rest.next() {
         Some(first) => first.to_uppercase().chain(rest).collect(),
@@ -151,7 +151,7 @@ fn capitalised(text: &str) -> String {
 /// What the service says in words (a failure, a problem) as a sentence of
 /// the page's: with a capital first letter, and a full stop if it has no
 /// end.
-fn sentence(text: &str) -> String {
+pub(crate) fn sentence(text: &str) -> String {
     let mut out = capitalised(text.trim());
     if !out.is_empty() && !out.ends_with(['.', '!', '?', '\u{2026}']) {
         out.push('.');
@@ -291,7 +291,7 @@ fn removal_words(programs: u32) -> String {
 }
 
 /// Whether `address` is one the Browser opens.
-fn web_address(address: &str) -> bool {
+pub(crate) fn web_address(address: &str) -> bool {
     address.starts_with("https://") || address.starts_with("http://")
 }
 
@@ -380,7 +380,7 @@ impl Link {
 
 /// Whether service `name` is registered (a connection to one that is not
 /// would wait for it).
-fn registered(name: &str) -> bool {
+pub(crate) fn registered(name: &str) -> bool {
     proto::with_registry(|r| r.list()).ok().and_then(Result::ok).is_some_and(|names| names.iter().any(|n| n == name))
 }
 
@@ -395,7 +395,7 @@ fn connect() -> Option<compute::Client> {
 /// Asks the accounts service whether the account Settings runs as is an
 /// administrator's: `None` if it gave no answer (it is asked again), and
 /// `Some(None)` if it would not say.
-fn administrator() -> Option<Option<bool>> {
+pub(crate) fn administrator() -> Option<Option<bool>> {
     if !registered(accounts::NAME) {
         return None;
     }
@@ -457,7 +457,7 @@ fn make(change: Change) -> Result<(), String> {
 }
 
 /// Opens `address` in the Browser.
-fn open_in_browser(address: &str) {
+pub(crate) fn open_in_browser(address: &str) {
     if let Ok(channel) = proto::connect(launcher::NAME) {
         let _ = launcher::Client::new(channel).launch_app("browser".into(), vec![address.into()]);
     }
@@ -487,14 +487,14 @@ impl Ask {
 
 /// A dialog's two buttons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Choice {
+pub(crate) enum Choice {
     Cancel,
     Confirm,
 }
 
 /// What a dialog came to in a frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Outcome {
+pub(crate) enum Outcome {
     Open,
     Cancelled,
     Confirmed,
@@ -886,44 +886,57 @@ impl GraphicsPage {
     /// Cancel, and a key held down presses nothing: Enter alone agrees to
     /// nothing and removes nothing.
     fn buttons(&mut self, ui: &mut Ui, card: Rect, confirm: &str, kind: ButtonKind, ready: bool) -> Outcome {
-        let t = ui.theme().clone();
-        let inner = card.inset(24, 20, 24, 20);
-        let by = card.bottom() - 58;
-        let confirm_at = Rect::new(inner.right() - 170, by, 170, 36);
-        let cancel_at = Rect::new(confirm_at.x - 10 - 100, by, 100, 36);
-        let mut pressed = None;
-        for k in &ui.input.keys {
-            let plain = k.modifiers & (modifiers::CTRL | modifiers::ALT) == 0;
-            match k.code {
-                keys::ESC => pressed = Some(Choice::Cancel),
-                keys::TAB if plain => {
-                    self.choice = if self.choice == Choice::Cancel { Choice::Confirm } else { Choice::Cancel };
-                }
-                keys::LEFT => self.choice = Choice::Cancel,
-                keys::RIGHT => self.choice = Choice::Confirm,
-                keys::ENTER | keys::KPENTER | keys::SPACE if !k.repeat => pressed = pressed.or(Some(self.choice)),
-                _ => {}
+        dialog_buttons(ui, &mut self.choice, card, confirm, kind, ready)
+    }
+}
+
+/// A dialog's two buttons and its keys, as [`GraphicsPage`]'s dialogs
+/// have them; `choice` is the button the keyboard is on.
+pub(crate) fn dialog_buttons(
+    ui: &mut Ui,
+    choice: &mut Choice,
+    card: Rect,
+    confirm: &str,
+    kind: ButtonKind,
+    ready: bool,
+) -> Outcome {
+    let t = ui.theme().clone();
+    let inner = card.inset(24, 20, 24, 20);
+    let by = card.bottom() - 58;
+    let confirm_at = Rect::new(inner.right() - 170, by, 170, 36);
+    let cancel_at = Rect::new(confirm_at.x - 10 - 100, by, 100, 36);
+    let mut pressed = None;
+    for k in &ui.input.keys {
+        let plain = k.modifiers & (modifiers::CTRL | modifiers::ALT) == 0;
+        match k.code {
+            keys::ESC => pressed = Some(Choice::Cancel),
+            keys::TAB if plain => {
+                *choice = if *choice == Choice::Cancel { Choice::Confirm } else { Choice::Cancel };
             }
+            keys::LEFT => *choice = Choice::Cancel,
+            keys::RIGHT => *choice = Choice::Confirm,
+            keys::ENTER | keys::KPENTER | keys::SPACE if !k.repeat => pressed = pressed.or(Some(*choice)),
+            _ => {}
         }
-        let cancelled = ui.button(cancel_at, "Cancel");
-        let kind = if ready { kind } else { ButtonKind::Secondary };
-        let confirmed = ui.button_full(confirm_at, None, confirm, kind);
-        // The button the keyboard is on.
-        let on = if self.choice == Choice::Cancel { cancel_at } else { confirm_at };
-        ui.canvas.stroke_rounded_rect(on.inflate(3), t.radius + 3.0, 1.5, t.border_strong);
-        if cancelled || pressed == Some(Choice::Cancel) {
-            Outcome::Cancelled
-        } else if ready && (confirmed || pressed == Some(Choice::Confirm)) {
-            Outcome::Confirmed
-        } else {
-            Outcome::Open
-        }
+    }
+    let cancelled = ui.button(cancel_at, "Cancel");
+    let kind = if ready { kind } else { ButtonKind::Secondary };
+    let confirmed = ui.button_full(confirm_at, None, confirm, kind);
+    // The button the keyboard is on.
+    let on = if *choice == Choice::Cancel { cancel_at } else { confirm_at };
+    ui.canvas.stroke_rounded_rect(on.inflate(3), t.radius + 3.0, 1.5, t.border_strong);
+    if cancelled || pressed == Some(Choice::Cancel) {
+        Outcome::Cancelled
+    } else if ready && (confirmed || pressed == Some(Choice::Confirm)) {
+        Outcome::Confirmed
+    } else {
+        Outcome::Open
     }
 }
 
 /// The height `text` takes at `size` wrapped to `w`, as [`Ui::paragraph`]
 /// draws it.
-fn wrapped_height(ui: &Ui, text: &str, size: f32, w: i32) -> i32 {
+pub(crate) fn wrapped_height(ui: &Ui, text: &str, size: f32, w: i32) -> i32 {
     let font = ui.ctx.font(Font::Regular);
     let lines = ui.ctx.text.wrap(font, size, text, w.max(1) as f32).len().max(1);
     (lines as f32 * ui.ctx.text.metrics(font, size).line_height) as i32
@@ -931,7 +944,7 @@ fn wrapped_height(ui: &Ui, text: &str, size: f32, w: i32) -> i32 {
 
 /// A round badge with `icon`: in the accent's gradient where what it
 /// stands for is in use (`on`), grey where it is not.
-fn badge_of(ui: &mut Ui, r: Rect, icon: Icon, on: bool) {
+pub(crate) fn badge_of(ui: &mut Ui, r: Rect, icon: Icon, on: bool) {
     let t = ui.theme().clone();
     let (top, bottom) = if on { (t.accent, t.accent2) } else { (Color::hex(0x6E6E7A), Color::hex(0x45454F)) };
     ui.canvas.fill_rounded_rect_gradient(r, r.w as f32 / 2.0, top, bottom);

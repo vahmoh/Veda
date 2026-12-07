@@ -1,0 +1,85 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# The agent's functions with a real language model on this computer
+# (1280x800; documentation/MODELS.md): Qwen3.5 4B in Veda's own engine,
+# on the processors, from the copy the host's web server has (as in
+# models.vts). `agent.local` has the agent think with a model on this
+# computer. This model is given the agent's functions, with the agent's
+# whole instructions.
+#
+# When the shell shows Agentic Mode the model is loaded and reads the
+# instructions and the functions ahead of anything the user writes: on
+# four processors of QEMU's that is some 4500 tokens and two minutes,
+# which the first answer would otherwise wait for. What is written
+# meanwhile waits its turn, and is then answered after the model has read
+# the line alone; the workspace says meanwhile that the model is getting
+# ready. Asked to open the Calculator and to play music, the model calls
+# the functions for it, and they do it: what is checked is what happened
+# on the computer, not the model's words or the way it took, which are
+# its own (it has played music with one call, and with five).
+#
+# It needs that copy (2.8 GiB, approved and fetched by hand: see
+# documentation/MODELS.md) and five minutes, so it is not part of
+# `cargo automation test`:
+#
+#   cargo automation script verification/real/models-agent-tools.vts
+requires models
+requires native-speed
+web-server
+model-disk 4096
+memory 8192
+boot-cmdline "run=terminal agent.local models.from={web}"
+fail-on "PANIC"
+fail-on "waking ("
+fail-on "the instructions were not read ahead"
+fail-on "the model went on calling functions"
+wait-serial "desktop ready" 90
+wait-serial "models: ready" 60
+wait-serial "started terminal" 60
+wait 3
+type "model fetch qwen3.5-4b; logger model-fetched-$?"
+key ret
+wait-serial "terminal: model-fetched-0" 600
+# Agentic Mode is where the user writes: the model reads ahead.
+key meta_l-a
+wait-serial "the shell shows the agentic mode" 20
+wait-serial "agent: qwen3.5-4b reads the instructions ahead" 30
+wait 2
+# What is written while it reads waits its turn behind the reading.
+type "Hello! What can you do for me, in one sentence?"
+key ret
+wait-serial "user (typed): Hello! What can you do for me, in one sentence?" 20
+wait-serial "agent: asking qwen3.5-4b" 30
+wait-serial "models: qwen3.5-4b is loaded (on the processor" 300
+# The workspace says that the model is getting ready.
+wait 2
+shot target/veda/models-agent-tools-0.png
+wait-serial "agent: the instructions are read ahead" 900
+wait-serial "agent: answered with" 300
+wait-serial "agent: agent: " 20
+wait-serial "state: Asleep" 30
+wait 2
+shot target/veda/models-agent-tools-1.png
+# A function: the Calculator is opened by the model's call.
+checkpoint
+type "Please open the calculator."
+key ret
+wait-serial "agent: call open_app" 300
+wait-serial "init: started calculator" 60
+wait-serial "agent: result open_app" 60
+wait-serial "state: Asleep" 300
+wait 2
+# The Calculator has the keyboard now: back to the agent's field.
+checkpoint
+click 0.156 0.936
+wait 1
+type "Play some music, please."
+key ret
+wait-serial "user (typed): Play some music, please." 20
+wait-serial "agent: call use_app" 300
+wait-serial "agent: music offers" 120
+wait-serial "playing" 300
+wait-serial "state: Asleep" 300
+wait 3
+shot target/veda/models-agent-tools-2.png

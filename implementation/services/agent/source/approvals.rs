@@ -112,6 +112,7 @@ impl Agent {
             }
             return;
         }
+        let mut ending = false;
         let content = match outcome {
             Outcome::Result(r) => {
                 self.step_ended(step, &r);
@@ -121,6 +122,7 @@ impl Agent {
                 if let Some(s) = &mut self.session {
                     s.request_end(runtime::time::now_ns());
                 }
+                ending = true;
                 tools::ok(Value::Null)
             }
             Outcome::Approval(p) => self.ask(p, step),
@@ -134,6 +136,11 @@ impl Agent {
             }
         };
         println!("result {} {}", name, content.chars().take(200).collect::<String>());
+        if self.local() {
+            // A model on this computer has it, and goes on (`crate::chat`).
+            self.chat_result(&id, &content, ending);
+            return;
+        }
         self.send(&deepgram::function_response(&id, &name, &content));
         if self.calls_in_flight == 0 && self.state == AgentState::Thinking {
             // The language model has all it asked for: its answer is due.

@@ -1,0 +1,78 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# The agent with a language model on this computer (1280x800;
+# documentation/MODELS.md): it answers what is written to it, in writing,
+# and neither listens nor speaks. A stand-in for the engine answers
+# ({models}; `agent.local` has the agent think with a model on this
+# computer whatever its settings say). When the shell shows Agentic Mode
+# the model is loaded and reads the agent's instructions ahead. What is
+# typed there goes to the model, with those instructions, the functions it
+# may call, and a line of the computer's with the time and what is on the
+# screen; what the model says is the agent's line. A function the model
+# calls runs as in a conversation by voice, and the model goes on with
+# what came of it. Escape stops an answer on its way. No conversation by
+# voice begins: nothing is asked of Deepgram.
+web-server
+model-disk 64
+memory 4096
+boot-cmdline "run=terminal agent.local {models}"
+fail-on "PANIC"
+fail-on "waking ("
+wait-serial "desktop ready" 90
+wait-serial "models: ready" 60
+wait-serial "started terminal" 60
+wait 3
+type "model fetch stand-in; logger model-fetched-$?"
+key ret
+wait-serial "terminal: model-fetched-0" 60
+# The agent rests, without a key of Deepgram's and without listening.
+wait-serial "state: Asleep" 30
+# Agentic Mode: what is typed is the user's turn.
+key meta_l-a
+wait-serial "the shell shows the agentic mode" 20
+# Where the user writes, the model is loaded and reads the instructions
+# ahead of what they will write.
+wait-serial "agent: stand-in reads the instructions ahead" 30
+wait-serial "models: stand-in is loaded" 60
+wait-serial "agent: the instructions are read ahead" 60
+wait 3
+type "Hello there"
+key ret
+wait-serial "user (typed): Hello there" 20
+wait-serial "agent: asking stand-in" 30
+wait-serial "state: Thinking" 30
+wait-serial "agent: agent: You said: Hello there [2 messages" 60
+# With what was written, the model was given the time and what was on
+# the screen: its instructions hold nothing of the moment.
+expect-serial "; it was "
+expect-serial "Open windows: Terminal"
+wait-serial "state: Asleep" 30
+# A function the model calls, and what it makes of the result.
+checkpoint
+type "call get_status {}"
+key ret
+wait-serial "agent: call get_status {}" 60
+wait-serial "agent: result get_status" 60
+wait-serial "agent: agent: The tool said:" 60
+wait-serial "state: Asleep" 30
+wait 2
+shot target/veda/models-agent.png
+# The conversation goes on: the model has the turns before.
+checkpoint
+type "And again"
+key ret
+wait-serial "agent: agent: You said: And again [8 messages" 60
+# Escape stops an answer on its way; the next is answered.
+checkpoint
+type "slowly count the stars"
+key ret
+wait-serial "state: Thinking" 30
+wait 3
+key esc
+wait-serial "agent: stopped by the user" 20
+wait-serial "state: Asleep" 20
+checkpoint
+type "Once more"
+key ret
+wait-serial "agent: agent: You said: Once more" 60

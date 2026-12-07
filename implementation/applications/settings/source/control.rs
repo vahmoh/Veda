@@ -35,7 +35,7 @@ use crate::{SECTIONS, Section, Settings};
 const CALL_TIMEOUT_NS: u64 = 3_000_000_000;
 const CATALOG_TIMEOUT_NS: u64 = 20_000_000_000;
 
-const PAGES: [&str; 11] = [
+const PAGES: [&str; 12] = [
     "personalization",
     "screensaver",
     "users",
@@ -45,6 +45,7 @@ const PAGES: [&str; 11] = [
     "bluetooth",
     "display",
     "graphics",
+    "models",
     "system",
     "about",
 ];
@@ -134,6 +135,7 @@ fn section_name(s: Section) -> &'static str {
         Section::Bluetooth => "bluetooth",
         Section::Display => "display",
         Section::Graphics => "graphics",
+        Section::Models => "models",
         Section::System => "system",
         Section::About => "about",
     }

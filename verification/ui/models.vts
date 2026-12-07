@@ -1,0 +1,124 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# Language models on this computer, with stand-ins for a model and for
+# the engine (1280x800; documentation/MODELS.md): the models service is
+# told of a model that is none, which the host's web server has, and of an
+# engine that answers by rule ({models}), so everything but a model's own
+# arithmetic runs as it does with one. The machine has a model disk. The
+# `model` command says what the computer has and which models fit it,
+# refuses to talk with a model that is not here, fetches it (the service
+# checks its size and SHA-256), and talks with it: the engine is started
+# with the model's memory and nothing else, and says the sum of what it
+# read. A conversation goes on from what was said, an answer is stopped
+# from the keyboard, a request the engine refuses is said to be refused,
+# and an engine that ends in the middle of an answer is started again for
+# the next. The engine stops when nothing has been asked for a while (ten
+# seconds here), and removing the model leaves none.
+# Results are checked with the shell's `logger` command, which writes to
+# the serial log.
+web-server
+model-disk 64
+memory 4096
+boot-cmdline "run=terminal models.idle=10 {models}"
+fail-on "PANIC"
+wait-serial "desktop ready" 90
+wait-serial "models: ready (0 models on the model disk" 60
+wait-serial "started terminal" 60
+wait 3
+key meta_l-up
+wait 2
+# What the computer has, and that nothing is here yet.
+type "model status > status.txt; logger model-status-$?; grep 'kept on the model disk' status.txt && grep 'Engine     off' status.txt && logger model-status-said"
+key ret
+wait-serial "terminal: model-status-0" 30
+wait-serial "terminal: model-status-said" 30
+type "model list > list.txt; logger model-list-$?; grep stand-in list.txt | grep 'not fetched' && grep 'qwen3.5-4b' list.txt && logger model-listed"
+key ret
+wait-serial "terminal: model-list-0" 30
+wait-serial "terminal: model-listed" 30
+type "model ask -m stand-in hello 2> early.txt; logger model-early-$?; grep 'has not been fetched' early.txt && logger model-absent"
+key ret
+wait-serial "terminal: model-early-1" 30
+wait-serial "terminal: model-absent" 30
+type "model ask -m no-such-model hello; logger model-unknown-$?"
+key ret
+wait-serial "terminal: model-unknown-1" 30
+# Fetched, checked and kept.
+type "model fetch stand-in; logger model-fetched-$?"
+key ret
+wait-serial "models: stand-in is fetched (5 MiB)" 60
+wait-serial "terminal: model-fetched-0" 30
+type "model list > list.txt; grep stand-in list.txt | grep '; here' && logger model-is-here"
+key ret
+wait-serial "terminal: model-is-here" 30
+# The engine is started with the model, and answers.
+type "model ask -m stand-in hello there > answer.txt 2> rate.txt; logger model-asked-$?"
+key ret
+wait-serial "models: stand-in is loaded" 60
+wait-serial "terminal: model-asked-0" 30
+type "grep 'You said: hello there [1 messages; model of 5243003 bytes, sum 0049bfd9]' answer.txt && grep '7 tokens, 70 a second' rate.txt && logger model-answered"
+key ret
+wait-serial "terminal: model-answered" 30
+type "model status > status.txt; grep 'stand-in is loaded on the processor' status.txt && logger model-loaded"
+key ret
+wait-serial "terminal: model-loaded" 30
+# What it thinks before it answers comes before the answer.
+type "model ask think twice > thought.txt; logger model-thought-$?; grep 'The stand-in thinks' thought.txt && grep 'You said: think twice' thought.txt && logger model-thinks"
+key ret
+wait-serial "terminal: model-thought-0" 30
+wait-serial "terminal: model-thinks" 30
+# A request the engine refuses is the caller's matter; the engine goes on.
+type "model ask refuse this 2> refused.txt; logger model-refused-$?; grep 'the stand-in refuses this' refused.txt && logger model-said-why"
+key ret
+wait-serial "terminal: model-refused-1" 30
+wait-serial "terminal: model-said-why" 30
+# A conversation goes on from what was said.
+type "model chat stand-in"
+key ret
+wait 2
+type "first"
+key ret
+wait 2
+type "second"
+key ret
+wait 2
+shot target/veda/models.png
+key ret
+wait 1
+# An answer is stopped from the keyboard, and the engine answers the next.
+type "model ask slowly one two three four five six seven eight nine ten; logger model-stopped-$?"
+key ret
+wait 4
+key ctrl-c
+wait-serial "terminal: model-stopped-130" 30
+type "model ask after the stop > after.txt; logger model-after-$?; grep 'You said: after the stop' after.txt && logger model-goes-on"
+key ret
+wait-serial "terminal: model-after-0" 30
+wait-serial "terminal: model-goes-on" 30
+# An engine that ends in the middle of an answer is started again.
+type "model ask leave now 2> left.txt; logger model-left-$?; grep 'the engine ended' left.txt && logger model-engine-ended"
+key ret
+wait-serial "terminal: model-left-1" 30
+wait-serial "terminal: model-engine-ended" 30
+type "model ask back again > back.txt; logger model-back-$?; grep 'You said: back again' back.txt && logger model-engine-back"
+key ret
+wait-serial "terminal: model-back-0" 60
+wait-serial "terminal: model-engine-back" 30
+# With nothing asked the engine stops, and the next question starts it.
+checkpoint
+wait-serial "models: nothing was asked of the engine for 10 s: it is stopped" 60
+type "model status > status.txt; grep 'Engine     off' status.txt && logger model-engine-off"
+key ret
+wait-serial "terminal: model-engine-off" 30
+type "model load; logger model-load-$?"
+key ret
+wait-serial "terminal: model-load-0" 60
+# Removing the model stops the engine and leaves none.
+type "model remove stand-in; logger model-removed-$?"
+key ret
+wait-serial "models: stand-in is removed" 30
+wait-serial "terminal: model-removed-0" 30
+type "model ask -m stand-in gone; logger model-gone-$?"
+key ret
+wait-serial "terminal: model-gone-1" 30

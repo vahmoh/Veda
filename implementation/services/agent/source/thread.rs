@@ -157,7 +157,7 @@ impl Agent {
         let text = &notice::untrusted_line(text, SAY_MAX);
         let (configured, enabled) = {
             let s = self.shared.lock();
-            (s.key.is_some() || !deepgram::is_deepgram(&self.endpoint), s.config.enabled)
+            (s.key.is_some() || !deepgram::is_deepgram(&self.endpoint) || s.config.local(), s.config.enabled)
         };
         if !enabled || !configured {
             self.rest();
@@ -213,6 +213,16 @@ impl Agent {
             let step = self.take_step(call);
             self.step(step, StepState::Cancelled, None);
         }
+        if self.local() {
+            // A model on this computer: its answer is dropped where it
+            // was, and it waits for the user (`crate::chat`).
+            if self.chat.answering() || asked > 0 {
+                println!("stopped by the user ({} call(s) not started)", dropped.len());
+                self.chat_drop("the user stopped it");
+                self.rest();
+            }
+            return;
+        }
         let Some(s) = &mut self.session else { return };
         // Deepgram is told if there was something to stop: an answer being
         // said, on its way or due, calls it waits for.
@@ -256,5 +266,8 @@ impl Agent {
         self.mode = mode;
         println!("the shell shows the {} mode", mode.name());
         self.prompt_stale = true;
+        // Where the user writes: a model on this computer reads its
+        // instructions ahead of what they will write.
+        self.chat_warm();
     }
 }

@@ -1,0 +1,65 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# A real language model on this computer's processors (1280x800;
+# documentation/MODELS.md): Qwen3.5 0.8B, in Veda's own engine (llama.cpp's
+# server, from its port). The model is not fetched from the Internet: the
+# host's web server has the copy this computer keeps of it
+# (target/models/downloads/model/Qwen3.5-0.8B-Q4_0.gguf, as its publisher
+# has it; the service checks it against the size and SHA-256 Veda's
+# catalogue pins, as it does one from the Internet). It is kept on the
+# model disk, loaded, and asked something it knows; then the computer is
+# restarted, and the model is still there and answers again.
+# It needs that copy and some minutes, so it is not part of
+# `cargo automation test`:
+#
+#   cargo automation script verification/real/models.vts
+requires models
+requires native-speed
+web-server
+model-disk 2048
+memory 6144
+boot-cmdline "run=terminal models.source=http://{web}/models/"
+fail-on "PANIC"
+wait-serial "desktop ready" 90
+wait-serial "models: ready (0 models on the model disk; the engine is /system/models/llama-server" 60
+wait-serial "started terminal" 60
+wait 3
+key meta_l-up
+wait 2
+type "model status"
+key ret
+wait 2
+type "model fetch qwen3.5-0.8b; logger model-fetched-$?"
+key ret
+wait-serial "models: qwen3.5-0.8b is fetched (536 MiB)" 600
+wait-serial "terminal: model-fetched-0" 30
+type "model ask -m qwen3.5-0.8b What is the capital of France? Answer with the name alone. > answer.txt; logger model-asked-$?"
+key ret
+wait-serial "models: qwen3.5-0.8b is loaded (on the processor" 300
+wait-serial "terminal: model-asked-0" 600
+type "cat answer.txt; grep -i paris answer.txt && logger model-knows-paris"
+key ret
+wait-serial "terminal: model-knows-paris" 30
+type "model ask Now write a haiku about the sea."
+key ret
+wait 20
+type "model status"
+key ret
+wait 2
+shot target/veda/models-real.png
+# The model disk keeps the model across a restart.
+reset
+wait-serial "desktop ready" 120
+wait-serial "models: ready (1 models on the model disk" 60
+wait-serial "started terminal" 60
+wait 3
+key meta_l-up
+wait 2
+type "model ask In one word, what colour is the sky on a clear day? > again.txt; logger model-again-$?"
+key ret
+wait-serial "terminal: model-again-0" 600
+type "cat again.txt; grep -i blue again.txt && logger model-knows-blue"
+key ret
+wait-serial "terminal: model-knows-blue" 30
+shot target/veda/models-real-restart.png

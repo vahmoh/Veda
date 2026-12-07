@@ -1,0 +1,38 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# Settings → Language models on a computer whose models can run in the
+# GPU VM (1280x800 with the taskbar; documentation/MODELS.md), with the
+# real engine and no card of NVIDIA's (`compute.without-card`): the page
+# offers NVIDIA's CUDA libraries, and its button asks for the agreement
+# to NVIDIA's licence before anything is fetched, showing where NVIDIA
+# publishes it, with the keyboard on Cancel: Enter alone agrees to
+# nothing. This script does not agree: that is the person's own act, and
+# nothing is fetched here.
+requires models
+requires linux-programs
+web-server
+model-disk 2048
+memory 8192
+boot-cmdline "run=settings:models gpu-virtual-machine compute.without-card models.from={web}"
+fail-on "PANIC"
+wait-serial "desktop ready" 90
+wait-serial "models: ready" 60
+wait-serial "started settings" 60
+wait-serial "settings: language models: NVIDIA's CUDA libraries 13.2.2 are not here" 30
+wait 3
+# Maximise the window (Super+Up).
+key meta_l-up
+wait 3
+shot target/veda/settings-models-cuda-1-absent.png
+# "Fetch from NVIDIA…" asks; Enter is Cancel.
+click 0.359 0.584
+wait-serial "settings: language models: asking for the agreement to NVIDIA's licence" 20
+wait 2
+shot target/veda/settings-models-cuda-2-agreement.png
+key ret
+wait-serial "settings: language models: NVIDIA's licence was not agreed to" 20
+wait 2
+reject-serial "NVIDIA's licence is agreed to"
+reject-serial "agreed to NVIDIA's licence"
+reject-serial "fetching cuda"

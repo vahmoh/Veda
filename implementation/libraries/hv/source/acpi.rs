@@ -476,11 +476,12 @@ mod tests {
         ns.load(&t[dsdt + HEADER..dsdt + len], &NoMemory).unwrap();
         let roots = device::pci_roots(&ns, &NoMemory);
         assert_eq!(roots.len(), 1);
-        let intx = |slot| device::pci_interrupt(&ns, &roots, (0, slot), 1, &NoMemory);
+        let intx = |slot| device::pci_interrupt(&ns, &roots, &device::PciPlace::on_root(0, slot, 0), 1, &NoMemory);
         assert_eq!(intx(3), Some(device::IntxRoute { gsi: 22, level: true, active_low: true }));
         assert_eq!(intx(16), None);
         let at = |p| Path::parse(p).unwrap();
-        assert_eq!(device::pci_companion(&ns, &roots, (0, 16, 0), &NoMemory), Some(at("\\_SB.PCI0.S80")));
+        let place = device::PciPlace::on_root(0, 16, 0);
+        assert_eq!(device::pci_companion(&ns, &roots, &place, &NoMemory), Some(at("\\_SB.PCI0.S80")));
     }
 
     #[test]

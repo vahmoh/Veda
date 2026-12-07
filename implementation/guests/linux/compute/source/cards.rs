@@ -18,6 +18,16 @@
 //! The driver lists every card it found; it has started only those whose
 //! own processor runs its firmware, which it says by naming the
 //! firmware's release.
+//!
+//! How much memory a card has, and how much of it is in use, the driver
+//! says to NVIDIA's own tool and not in `/proc`: the tool is asked, in
+//! the form NVIDIA keeps for programs that read it
+//! (`nvidia-smi --query-gpu=pci.bus_id,memory.total,memory.used
+//! --format=csv,noheader,nounits`), and answers a line a card:
+//!
+//! ```text
+//! 00000000:00:02.0, 6144, 3410
+//! ```
 
 /// One card, by the driver's account.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,6 +57,44 @@ pub fn information(text: &str) -> Option<Information> {
             .filter(|v| v.chars().next().is_some_and(|c| c.is_ascii_digit()))
             .map(str::to_string),
     })
+}
+
+/// A place on a PCI bus: its segment, bus, device and function.
+pub type Place = (u32, u8, u8, u8);
+
+/// Reads a place as the driver and its tool write it, `0000:00:02.0`: the
+/// segment in as many digits as each likes (four, eight), or none.
+pub fn place(text: &str) -> Option<Place> {
+    let mut parts = text.trim().rsplitn(3, ':');
+    let (device, function) = parts.next()?.split_once('.')?;
+    let bus = parts.next()?;
+    let segment = parts.next().unwrap_or("0");
+    let byte = |digits: &str| u8::from_str_radix(digits, 16).ok();
+    Some((u32::from_str_radix(segment, 16).ok()?, byte(bus)?, byte(device)?, byte(function)?))
+}
+
+/// A card's memory, by the tool's account, in MiB.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Memory {
+    pub place: Place,
+    pub total: u64,
+    pub used: u64,
+}
+
+/// Reads the tool's answer. A card whose memory it does not say (`[N/A]`)
+/// is left out; one whose use it does not say has none in use, for all
+/// that is known.
+pub fn memory(answer: &str) -> Vec<Memory> {
+    answer
+        .lines()
+        .filter_map(|line| {
+            let mut values = line.split(',').map(str::trim);
+            let place = place(values.next()?)?;
+            let total = values.next()?.parse().ok()?;
+            let used = values.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+            Some(Memory { place, total, used })
+        })
+        .collect()
 }
 
 /// The major device number Linux gave the driver named `name`, as
@@ -81,6 +129,27 @@ mod tests {
         let text = STARTED.replace("620.73.04", "N/A");
         assert_eq!(information(&text).and_then(|c| c.firmware), None);
         assert_eq!(information("Model: \t Unknown\n"), None);
+    }
+
+    #[test]
+    fn a_card_s_memory_is_what_the_tool_says() {
+        assert_eq!(place("0000:00:02.0"), Some((0, 0, 2, 0)));
+        assert_eq!(place("00000000:00:02.0\n"), place("0000:00:02.0"));
+        assert_eq!(place("0001:3a:1f.7"), Some((1, 0x3a, 0x1f, 7)));
+        assert_eq!(place("00:02.0"), Some((0, 0, 2, 0)));
+        assert_eq!(place("0000:00:02"), None);
+        assert_eq!(place("nothing"), None);
+        let said = "00000000:00:02.0, 6144, 3410\n00000000:00:03.0, 24564, [N/A]\n00000000:00:04.0, [N/A], [N/A]\n";
+        assert_eq!(
+            memory(said),
+            vec![
+                Memory { place: (0, 0, 2, 0), total: 6144, used: 3410 },
+                Memory { place: (0, 0, 3, 0), total: 24564, used: 0 },
+            ]
+        );
+        // What the tool says when it has no card, or is not NVIDIA's tool.
+        assert!(memory("No devices were found\n").is_empty());
+        assert!(memory("").is_empty());
     }
 
     #[test]

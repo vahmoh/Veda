@@ -1,0 +1,649 @@
+// SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! A conversation with a language model on this computer, as the model is
+//! given it and as it answers: the part of the agent's chat mode that
+//! decides without I/O ([MODELS](../../../../documentation/MODELS.md)).
+//!
+//! With a model of Deepgram's the agent holds a conversation by voice, and
+//! Deepgram keeps the conversation: what was said, what was called, what
+//! came of it. With a model on this computer there is no Deepgram: the
+//! agent answers what the user writes, in writing, and keeps the
+//! conversation itself ([`History`]), in the form such models are given
+//! one (`messages` with roles, `tools`, the model's `tool_calls` and their
+//! results). The functions are those a conversation by voice has, as the
+//! same definitions (`crate::tools`), run by the same worker behind the
+//! same approvals.
+//!
+//! * A model's answer arrives in pieces, each a `chat.completion.chunk`
+//!   ([`Reply::push`]): more of the text, more of what it thinks before it
+//!   answers (not kept, and not shown), and more of the functions it
+//!   calls, whose arguments come a few characters at a time.
+//! * A model has room for so many tokens. The instructions and the
+//!   functions take their part of it whatever is said; of the conversation
+//!   the oldest turns are left out first ([`History::trim`]), whole turns
+//!   only: a call is never kept without its result, nor a result without
+//!   its call.
+//! * What a function gave back can be long (a file, a page). No more of it
+//!   than [`RESULT_CHARS`] is given to the model.
+
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+use serde_json::{Value, json};
+
+/// The language-model provider that is this computer
+/// ([`crate::config::Config::think_provider`]); the model is then one the
+/// models service has ([`AUTO`]: the one it has loaded, else the best of
+/// those that are here).
+pub const PROVIDER: &str = "local";
+pub const AUTO: &str = "auto";
+
+/// The most characters of a function's result the model is given.
+pub const RESULT_CHARS: usize = 6000;
+/// The most characters of conversation a model is given, beside the
+/// instructions and the functions: some 3 000 tokens.
+pub const HISTORY_CHARS: usize = 12_000;
+/// How many times in a row a model may call functions before it has to
+/// answer: one that goes on calling is stopped.
+pub const MAX_ROUNDS: u32 = 12;
+
+/// The functions as a model on this computer is offered them: the
+/// definitions the voice conversation has, without what only Deepgram
+/// reads.
+pub fn tools(definitions: &[Value]) -> Vec<Value> {
+    definitions
+        .iter()
+        .map(|d| {
+            json!({ "type": "function", "function": {
+                "name": d["name"], "description": d["description"], "parameters": d["parameters"],
+            }})
+        })
+        .collect()
+}
+
+/// A function the model calls.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Call {
+    pub id: String,
+    pub name: String,
+    /// Its arguments, as JSON text.
+    pub arguments: String,
+}
+
+impl Call {
+    /// The arguments as a value: an object, whatever the model wrote.
+    pub fn args(&self) -> Value {
+        match serde_json::from_str::<Value>(&self.arguments) {
+            Ok(v) if v.is_object() => v,
+            _ => json!({}),
+        }
+    }
+}
+
+/// A model's answer, as it comes.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Reply {
+    pub text: String,
+    pub calls: Vec<Call>,
+    /// At the end: the tokens of the answer, and how many came a second.
+    pub tokens: Option<u64>,
+    pub rate: Option<f64>,
+    /// At the end: the tokens of the conversation the model had to read
+    /// for this answer, how many it read a second, and how many it had
+    /// read before and kept.
+    pub read: Option<u64>,
+    pub read_rate: Option<f64>,
+    pub kept: Option<u64>,
+}
+
+impl Reply {
+    /// Takes one piece of the answer (a `chat.completion.chunk`, as JSON
+    /// text); what is no such thing is passed over.
+    pub fn push(&mut self, piece: &str) {
+        let Ok(v) = serde_json::from_str::<Value>(piece) else { return };
+        let delta = &v["choices"][0]["delta"];
+        if let Some(more) = delta["content"].as_str() {
+            self.text.push_str(more);
+        }
+        for part in delta["tool_calls"].as_array().into_iter().flatten() {
+            // A call's parts say which call they are of; its id and name
+            // come with the first, its arguments piece by piece.
+            let index = part["index"].as_u64().unwrap_or(self.calls.len().saturating_sub(1) as u64) as usize;
+            if index >= 32 {
+                continue;
+            }
+            while self.calls.len() <= index {
+                self.calls.push(Call { id: String::new(), name: String::new(), arguments: String::new() });
+            }
+            let call = &mut self.calls[index];
+            if let Some(id) = part["id"].as_str().filter(|id| !id.is_empty()) {
+                call.id = id.to_string();
+            }
+            if let Some(name) = part["function"]["name"].as_str() {
+                call.name.push_str(name);
+            }
+            if let Some(arguments) = part["function"]["arguments"].as_str() {
+                call.arguments.push_str(arguments);
+            }
+        }
+        if let Some(timings) = v.get("timings") {
+            self.tokens = timings["predicted_n"].as_u64().or(self.tokens);
+            self.rate = timings["predicted_per_second"].as_f64().or(self.rate);
+            self.read = timings["prompt_n"].as_u64().or(self.read);
+            self.read_rate = timings["prompt_per_second"].as_f64().or(self.read_rate);
+            self.kept = timings["cache_n"].as_u64().or(self.kept);
+        }
+        if let Some(tokens) = v["usage"]["completion_tokens"].as_u64() {
+            self.tokens = self.tokens.or(Some(tokens));
+        }
+    }
+
+    /// The answer when all of it has come: the text without the space
+    /// around it, and the calls that name a function, each with an id of
+    /// its own (`turn` tells this answer's from another's where the model
+    /// gave none).
+    pub fn finish(mut self, turn: u64) -> Reply {
+        self.text = unmarked(self.text.trim());
+        self.calls.retain(|call| !call.name.trim().is_empty());
+        for (at, call) in self.calls.iter_mut().enumerate() {
+            call.name = call.name.trim().to_string();
+            if call.id.is_empty() || call.id.len() > 64 {
+                call.id = format!("call-{turn}-{at}");
+            }
+            if call.arguments.trim().is_empty() {
+                call.arguments = String::from("{}");
+            }
+        }
+        self
+    }
+}
+
+/// The conversation so far, as a model is given it: the user's turns, the
+/// agent's, the calls it made and what came of them. Not the
+/// instructions, which lead every request.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct History {
+    messages: Vec<Value>,
+}
+
+fn chars(message: &Value) -> usize {
+    let text = |v: &Value| v.as_str().map_or(0, str::len);
+    let calls: usize = message["tool_calls"].as_array().into_iter().flatten().map(|c| c.to_string().len()).sum();
+    text(&message["content"]) + text(&message[NOW]) + text(&message[SCREEN]) + calls + 16
+}
+
+/// What a turn of the user's is kept with, and a model is not sent as it
+/// is: the time it was written at and what was on the screen then, which
+/// [`History::request`] writes before the turn's words.
+const NOW: &str = "now";
+const SCREEN: &str = "screen";
+/// The most of what is on the screen that a turn carries.
+const SCREEN_CHARS: usize = 400;
+
+/// The line the computer puts before what the user wrote: the time, and
+/// what was on the screen. One line, whatever a window calls itself.
+fn moment(now: &str, screen: &str) -> String {
+    let mut line = String::from("[");
+    line.push_str(now);
+    if !screen.is_empty() {
+        line.push_str(". ");
+        line.extend(screen.chars().take(SCREEN_CHARS).map(|c| if c.is_control() { ' ' } else { c }));
+    }
+    line.push(']');
+    line
+}
+
+impl History {
+    pub fn is_empty(&self) -> bool {
+        self.messages.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.messages.clear();
+    }
+
+    /// The user's turn, or a notice of the computer's, which a model
+    /// reads as a turn of the user's that begins with the notices' marker
+    /// (`crate::notice`).
+    pub fn user(&mut self, text: &str) {
+        self.messages.push(json!({ "role": "user", "content": text }));
+    }
+
+    /// What the user wrote, at `now` (as people say the time), with
+    /// `screen` in front of them. A model that is given functions reads
+    /// the two before the words ([`History::request`]): they are of the
+    /// moment, and its instructions, which it reads once and keeps, hold
+    /// nothing that is.
+    pub fn written(&mut self, text: &str, now: &str, screen: &str) {
+        self.messages.push(json!({ "role": "user", "content": text, NOW: now, SCREEN: screen }));
+    }
+
+    /// The agent's turn: what it said, and the functions it called.
+    pub fn assistant(&mut self, reply: &Reply) {
+        if reply.text.is_empty() && reply.calls.is_empty() {
+            return;
+        }
+        let mut message = json!({ "role": "assistant", "content": reply.text });
+        if !reply.calls.is_empty() {
+            let calls: Vec<Value> = reply
+                .calls
+                .iter()
+                .map(|c| json!({ "id": c.id, "type": "function", "function": { "name": c.name, "arguments": c.arguments } }))
+                .collect();
+            message["tool_calls"] = Value::Array(calls);
+        }
+        self.messages.push(message);
+    }
+
+    /// What came of call `id`: at most [`RESULT_CHARS`] of it.
+    pub fn result(&mut self, id: &str, content: &str) {
+        let mut end = content.len().min(RESULT_CHARS);
+        while !content.is_char_boundary(end) {
+            end -= 1;
+        }
+        let cut = if end < content.len() { " … (the rest is left out: it is too long)" } else { "" };
+        self.messages
+            .push(json!({ "role": "tool", "tool_call_id": id, "content": format!("{}{cut}", &content[..end]) }));
+    }
+
+    /// The calls of the agent's last turn that have no result yet.
+    pub fn unanswered(&self) -> Vec<String> {
+        let Some(at) = self.messages.iter().rposition(|m| m["role"] == "assistant") else { return Vec::new() };
+        let answered: Vec<&str> = self.messages[at + 1..].iter().filter_map(|m| m["tool_call_id"].as_str()).collect();
+        let calls = self.messages[at]["tool_calls"].as_array().into_iter().flatten();
+        calls.filter_map(|c| c["id"].as_str()).filter(|id| !answered.contains(id)).map(str::to_string).collect()
+    }
+
+    /// Leaves out the oldest turns until what is left is at most `most`
+    /// characters: whole turns, each from a turn of the user's to the
+    /// next, so that no call is left without its result. The last turn
+    /// stays, whatever its size.
+    pub fn trim(&mut self, most: usize) {
+        let mut total: usize = self.messages.iter().map(chars).sum();
+        while total > most {
+            // Where the second turn begins: the next turn of the user's.
+            let Some(next) = self.messages.iter().skip(1).position(|m| m["role"] == "user") else { return };
+            let dropped: usize = self.messages.drain(..=next).map(|m| chars(&m)).sum();
+            total = total.saturating_sub(dropped);
+        }
+    }
+
+    /// The request a model is sent: the instructions, the conversation,
+    /// and the functions it may call. For a model that is given
+    /// functions, what the user wrote comes after a line of the
+    /// computer's with the time and what was on the screen then. One that
+    /// only converses is sent the words alone: so small a model says the
+    /// line back as if it were its own answer (tried in Veda with
+    /// Qwen3.5 0.8B, 2026-12-09), and its instructions, which are short
+    /// enough to read again, tell it the time ([`plain`]).
+    pub fn request(&self, instructions: &str, tools: &[Value]) -> Vec<u8> {
+        let mut messages = Vec::with_capacity(self.messages.len() + 1);
+        messages.push(json!({ "role": "system", "content": instructions }));
+        for message in &self.messages {
+            let Some(now) = message[NOW].as_str() else {
+                messages.push(message.clone());
+                continue;
+            };
+            let text = message["content"].as_str().unwrap_or_default();
+            let content = if tools.is_empty() {
+                text.to_string()
+            } else {
+                format!("{}\n{text}", moment(now, message[SCREEN].as_str().unwrap_or_default()))
+            };
+            messages.push(json!({ "role": "user", "content": content }));
+        }
+        let mut request = json!({ "messages": messages });
+        if !tools.is_empty() {
+            request["tools"] = Value::Array(tools.to_vec());
+        }
+        request.to_string().into_bytes()
+    }
+}
+
+/// A model's words without the marks some models put around words for
+/// emphasis (`*so*`, `**so**`) or as code: the conversation shows words as
+/// they are written, and the marks would show with them. A mark that
+/// stands alone is the text's own and stays (`17*23`, `2 * 3`, `*.txt`).
+pub fn unmarked(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut dropped = alloc::vec![false; chars.len()];
+    let mut at = 0;
+    while at < chars.len() {
+        let mark = chars[at];
+        if mark != '*' && mark != '`' {
+            at += 1;
+            continue;
+        }
+        let run = chars[at..].iter().take_while(|c| **c == mark).count();
+        let after = at + run;
+        // It opens where words begin: not inside one, and not before a space.
+        let opens = !dropped[at]
+            && run <= 3
+            && chars.get(after).is_some_and(|c| !c.is_whitespace())
+            && (at == 0 || !chars[at - 1].is_alphanumeric());
+        if let Some(close) = opens.then(|| closing(&chars, after, mark, run)).flatten() {
+            dropped[at..after].fill(true);
+            dropped[close..close + run].fill(true);
+        }
+        at = after;
+    }
+    chars.iter().zip(&dropped).filter(|(_, dropped)| !**dropped).map(|(c, _)| *c).collect()
+}
+
+/// Where the marks that close what `run` marks opened begin: as many of
+/// them, on the same line, where words end.
+fn closing(chars: &[char], from: usize, mark: char, run: usize) -> Option<usize> {
+    let mut at = from;
+    while at < chars.len() && chars[at] != '\n' {
+        if chars[at] != mark {
+            at += 1;
+            continue;
+        }
+        let same = chars[at..].iter().take_while(|c| **c == mark).count();
+        let ends = !chars[at - 1].is_whitespace() && chars.get(at + same).is_none_or(|c| !c.is_alphanumeric());
+        if same == run && at > from && ends {
+            return Some(at);
+        }
+        at += same;
+    }
+    None
+}
+
+/// What has a model read the instructions and the functions ahead of a
+/// conversation: a conversation of one word that is answered with one
+/// token. The engine keeps what it has read, so the first thing the user
+/// writes is answered without that wait: on the processors, reading the
+/// agent's instructions takes longer than any answer.
+///
+/// What the engine keeps of a conversation it can go back to at a few
+/// places only, of which the start of the user's last turn is one
+/// (llama.cpp's context checkpoints, which the Qwen models need: their
+/// state cannot be cut where a conversation happens to differ). So the
+/// conversation that follows must be given the very same instructions:
+/// one character's difference in them and hundreds of tokens, or all of
+/// them, are read again. That is why they hold nothing of the moment.
+pub fn warming(instructions: &str, tools: &[Value]) -> Vec<u8> {
+    let mut request = json!({
+        "messages": [{ "role": "system", "content": instructions }, { "role": "user", "content": "Hello" }],
+        "max_tokens": 1,
+    });
+    if !tools.is_empty() {
+        request["tools"] = Value::Array(tools.to_vec());
+    }
+    request.to_string().into_bytes()
+}
+
+/// The instructions for a model that is not given the agent's functions
+/// (`proto::models::Model::tools` is false): who it is, and that it only
+/// converses. The agent's own instructions are thousands of tokens about
+/// what it can do on the computer, which a model that small follows
+/// badly, and which would not be true of it.
+pub fn plain(name: &str, now: &str) -> String {
+    format!(
+        "You are {name}, the assistant built into Veda, the operating system of this computer. You run on this \
+         computer itself, as a small language model, and talk with its user in writing.\n\
+         Answer briefly and plainly, in the language the user writes in. Write plain text, without Markdown.\n\
+         With this model you cannot open applications, change settings, see the screen or look anything up. When \
+         asked to, say so in a sentence, and say that a larger model can be chosen in Settings, under Language \
+         models. If you do not know something, say that you do not know.\n\
+         It is {now}."
+    )
+}
+
+/// The model the agent asks, of those the models service has: the one
+/// that is set, if it is here; for [`AUTO`], the one that is loaded, else
+/// the first of those that are here in the order the service lists them
+/// (the one it suggests first). `here` are the ids of the models that have
+/// been fetched, in that order.
+pub fn choose<'a>(set: &'a str, loaded: &'a str, here: &[&'a str]) -> Option<&'a str> {
+    if set != AUTO && !set.is_empty() {
+        return here.contains(&set).then_some(set);
+    }
+    if here.contains(&loaded) {
+        return Some(loaded);
+    }
+    here.first().copied()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chunk(delta: Value) -> String {
+        json!({ "object": "chat.completion.chunk", "choices": [{ "index": 0, "delta": delta }] }).to_string()
+    }
+
+    #[test]
+    fn marks_around_words_are_not_shown() {
+        for (written, shown) in [
+            (
+                "Playing \"Neon Horizon\" from the album *First Light*.",
+                "Playing \"Neon Horizon\" from the album First Light.",
+            ),
+            ("**Done**, it's `open`.", "Done, it's open."),
+            ("It is ***very*** late (*really*).", "It is very late (really)."),
+            // Marks that are the text's own stay.
+            ("17*23 is 391, and 2 * 3 * 4 is 24.", "17*23 is 391, and 2 * 3 * 4 is 24."),
+            ("The *.txt and *.rs files.", "The *.txt and *.rs files."),
+            ("One *line\nand* another.", "One *line\nand* another."),
+            ("An open *mark and no more.", "An open *mark and no more."),
+            ("* a list's line", "* a list's line"),
+            ("", ""),
+        ] {
+            assert_eq!(unmarked(written), shown);
+        }
+        let mut reply = Reply::default();
+        reply.push(&json!({ "choices": [{ "delta": { "content": " *Hello* there. " } }] }).to_string());
+        assert_eq!(reply.finish(1).text, "Hello there.");
+    }
+
+    #[test]
+    fn warming_begins_as_a_conversation_does() {
+        let tools = tools(&[json!({ "name": "get_status", "description": "d", "parameters": {} })]);
+        let warm: Value = serde_json::from_slice(&warming("Be brief.", &tools)).unwrap_or_default();
+        let mut history = History::default();
+        history.user("What time is it?");
+        let real: Value = serde_json::from_slice(&history.request("Be brief.", &tools)).unwrap_or_default();
+        // The same instructions and functions, which is what is read ahead.
+        assert_eq!(warm["messages"][0], real["messages"][0]);
+        assert_eq!(warm["tools"], real["tools"]);
+        assert_eq!(warm["max_tokens"], 1);
+        assert_eq!(warm["messages"][1]["role"], "user");
+    }
+
+    #[test]
+    fn a_model_without_the_functions_is_told_that_it_only_converses() {
+        let said = plain("Veda", "Wednesday 9 December 2026, 21:41");
+        assert!(said.starts_with("You are Veda, the assistant built into Veda"));
+        assert!(said.contains("you cannot open applications"));
+        assert!(said.ends_with("It is Wednesday 9 December 2026, 21:41."));
+    }
+
+    #[test]
+    fn what_the_user_writes_comes_with_the_moment() {
+        let mut history = History::default();
+        history.written("What time is it?", "Wednesday 9 December 2026, 23:05", "Open windows: Terminal — ~.");
+        history.user("[System] A timer is due.");
+        history.written("And now?", "Wednesday 9 December 2026, 23:09", "Open windows: a\nb.");
+        let sent = |tools: &[Value]| -> Value {
+            serde_json::from_slice(&history.request("Be brief.", tools)).unwrap_or_default()
+        };
+        // A model that is given functions reads the time and the screen.
+        let acting = sent(&tools(&[json!({ "name": "get_status", "description": "d", "parameters": {} })]));
+        assert_eq!(
+            acting["messages"][1]["content"],
+            "[Wednesday 9 December 2026, 23:05. Open windows: Terminal — ~.]\nWhat time is it?"
+        );
+        // Only what a conversation is made of is sent.
+        assert_eq!(acting["messages"][1].as_object().map(|m| m.len()), Some(2));
+        // A notice of the computer's begins with its marker, as ever.
+        assert_eq!(acting["messages"][2]["content"], "[System] A timer is due.");
+        // One line, whatever a window calls itself.
+        assert_eq!(
+            acting["messages"][3]["content"],
+            "[Wednesday 9 December 2026, 23:09. Open windows: a b.]\nAnd now?"
+        );
+        // One that only converses is sent the words alone.
+        let conversing = sent(&[]);
+        assert_eq!(conversing["messages"][1]["content"], "What time is it?");
+        assert_eq!(conversing["messages"][1].as_object().map(|m| m.len()), Some(2));
+        // What it is kept with counts towards what is kept.
+        let mut long = History::default();
+        long.written("a", "now", &"s".repeat(2000));
+        long.written("b", "now", "");
+        long.trim(1000);
+        let left: Value = serde_json::from_slice(&long.request("i", &[])).unwrap_or_default();
+        assert_eq!(left["messages"].as_array().map(Vec::len), Some(2));
+        assert_eq!(left["messages"][1]["content"], "b");
+    }
+
+    #[test]
+    fn an_answer_is_put_together_from_its_pieces() {
+        let mut reply = Reply::default();
+        reply.push(&chunk(json!({ "role": "assistant", "content": null })));
+        reply.push(&chunk(json!({ "reasoning_content": "The user greets me." })));
+        reply.push(&chunk(json!({ "content": " Good " })));
+        reply.push(&chunk(json!({ "content": "morning.\n" })));
+        reply.push("not json at all");
+        reply.push(&json!({ "choices": [], "usage": { "completion_tokens": 4 }, "timings": { "predicted_n": 4, "predicted_per_second": 52.5 } }).to_string());
+        let reply = reply.finish(1);
+        assert_eq!(reply.text, "Good morning.");
+        assert!(reply.calls.is_empty());
+        assert_eq!((reply.tokens, reply.rate), (Some(4), Some(52.5)));
+    }
+
+    #[test]
+    fn calls_arrive_a_piece_at_a_time() {
+        let mut reply = Reply::default();
+        let part = |index: u64, id: Option<&str>, name: Option<&str>, arguments: &str| {
+            let mut function = json!({ "arguments": arguments });
+            if let Some(name) = name {
+                function["name"] = json!(name);
+            }
+            let mut call = json!({ "index": index, "function": function });
+            if let Some(id) = id {
+                call["id"] = json!(id);
+            }
+            chunk(json!({ "tool_calls": [call] }))
+        };
+        reply.push(&part(0, Some("abc"), Some("open_app"), ""));
+        reply.push(&part(0, None, None, "{\"app\":"));
+        reply.push(&part(0, None, None, "\"music\"}"));
+        // A second call, which the model gave no id; and one with no name.
+        reply.push(&part(1, None, Some("get_status"), ""));
+        reply.push(&part(2, Some("x"), None, "{}"));
+        let reply = reply.finish(7);
+        assert_eq!(reply.calls.len(), 2);
+        assert_eq!((reply.calls[0].id.as_str(), reply.calls[0].name.as_str()), ("abc", "open_app"));
+        assert_eq!(reply.calls[0].args(), json!({ "app": "music" }));
+        assert_eq!((reply.calls[1].id.as_str(), reply.calls[1].arguments.as_str()), ("call-7-1", "{}"));
+        // Arguments that are no object are none.
+        let odd = Call { id: "i".into(), name: "n".into(), arguments: "[1, 2".into() };
+        assert_eq!(odd.args(), json!({}));
+    }
+
+    #[test]
+    fn the_functions_are_offered_as_such_models_read_them() {
+        let definitions = crate::tools::definitions();
+        let offered = tools(&definitions);
+        assert_eq!(offered.len(), definitions.len());
+        for (tool, definition) in offered.iter().zip(&definitions) {
+            assert_eq!(tool["type"], "function");
+            assert_eq!(tool["function"]["name"], definition["name"]);
+            assert_eq!(tool["function"]["parameters"], definition["parameters"]);
+            // What only Deepgram reads is left out.
+            assert!(tool["function"].get("defer_until_eot").is_none());
+            assert!(tool.get("defer_until_eot").is_none());
+        }
+    }
+
+    fn call(id: &str) -> Reply {
+        Reply {
+            calls: alloc::vec![Call { id: id.into(), name: "get_status".into(), arguments: "{}".into() }],
+            ..Reply::default()
+        }
+    }
+
+    fn said(text: &str) -> Reply {
+        Reply { text: text.into(), ..Reply::default() }
+    }
+
+    #[test]
+    fn a_request_leads_with_the_instructions_and_keeps_calls_with_their_results() {
+        let mut history = History::default();
+        history.user("What time is it?");
+        history.assistant(&call("c1"));
+        assert_eq!(history.unanswered(), ["c1"]);
+        history.result("c1", "{\"ok\":true,\"result\":\"10:00\"}");
+        assert!(history.unanswered().is_empty());
+        history.assistant(&said("It is ten."));
+        // Nothing said and nothing called is no turn.
+        history.assistant(&Reply::default());
+        let request: Value =
+            serde_json::from_slice(&history.request("Be brief.", &tools(&crate::tools::definitions()))).unwrap();
+        let roles: Vec<&str> =
+            request["messages"].as_array().unwrap().iter().filter_map(|m| m["role"].as_str()).collect();
+        assert_eq!(roles, ["system", "user", "assistant", "tool", "assistant"]);
+        assert_eq!(request["messages"][0]["content"], "Be brief.");
+        assert_eq!(request["messages"][2]["tool_calls"][0]["function"]["name"], "get_status");
+        assert_eq!(request["messages"][3]["tool_call_id"], "c1");
+        assert!(request["tools"].as_array().is_some_and(|t| !t.is_empty()));
+        // Without functions, none are named.
+        let plain: Value = serde_json::from_slice(&history.request("Be brief.", &[])).unwrap();
+        assert!(plain.get("tools").is_none());
+    }
+
+    #[test]
+    fn a_long_result_is_cut_at_a_character() {
+        let mut history = History::default();
+        history.user("Read it.");
+        history.assistant(&call("c1"));
+        history.result("c1", &"é".repeat(RESULT_CHARS));
+        let request: Value = serde_json::from_slice(&history.request("", &[])).unwrap();
+        let content = request["messages"][3]["content"].as_str().unwrap();
+        assert!(content.starts_with("ééé") && content.ends_with("it is too long)"));
+        assert!(content.len() < RESULT_CHARS + 64);
+    }
+
+    #[test]
+    fn the_oldest_turns_are_left_out_whole() {
+        let mut history = History::default();
+        for turn in 0..6 {
+            history.user(&format!("question {turn} {}", "x".repeat(200)));
+            history.assistant(&call(&format!("c{turn}")));
+            history.result(&format!("c{turn}"), &"y".repeat(300));
+            history.assistant(&said(&format!("answer {turn}")));
+        }
+        history.trim(1500);
+        let request: Value = serde_json::from_slice(&history.request("", &[])).unwrap();
+        let messages = request["messages"].as_array().unwrap();
+        // What is left begins with a turn of the user's, and every result
+        // has its call before it.
+        assert_eq!(messages[1]["role"], "user");
+        assert!(messages.len() < 1 + 6 * 4 && messages.len() > 4);
+        for (at, message) in messages.iter().enumerate() {
+            if let Some(id) = message["tool_call_id"].as_str() {
+                assert_eq!(messages[at - 1]["tool_calls"][0]["id"], id);
+            }
+        }
+        assert_eq!(messages.last().unwrap()["content"], "answer 5");
+        // The last turn stays, however long.
+        history.trim(10);
+        let request: Value = serde_json::from_slice(&history.request("", &[])).unwrap();
+        assert_eq!(request["messages"].as_array().unwrap().len(), 1 + 4);
+    }
+
+    #[test]
+    fn the_model_asked_is_one_that_is_here() {
+        let here = ["qwen3.5-4b", "qwen3.5-0.8b"];
+        assert_eq!(choose(AUTO, "", &here), Some("qwen3.5-4b"));
+        assert_eq!(choose(AUTO, "qwen3.5-0.8b", &here), Some("qwen3.5-0.8b"));
+        assert_eq!(choose("", "gone", &here), Some("qwen3.5-4b"));
+        assert_eq!(choose("qwen3.5-0.8b", "qwen3.5-4b", &here), Some("qwen3.5-0.8b"));
+        // One that was set and is not here is not replaced by another.
+        assert_eq!(choose("qwen4-12b", "qwen3.5-4b", &here), None);
+        assert_eq!(choose(AUTO, "", &[]), None);
+    }
+}

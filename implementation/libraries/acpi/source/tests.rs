@@ -488,6 +488,78 @@ fn constants_are_written_as_they_evaluate() {
     assert_eq!(constant(&Value::Reference(path("\\_SB"))), None);
 }
 
+/// A function below bridges: the bridge's own `_PRT` says where its
+/// lines go, as a PC's port for a graphics card has one; below a bridge
+/// without (QEMU's root ports, a card's own bridge) the line is the
+/// bridge's pin, turned by the function's slot, on the bus above.
+#[test]
+fn pci_interrupts_below_bridges() {
+    let routes = |slot: u64, first: u64| {
+        let to = |pin: u64| package(&[int(slot << 16 | 0xFFFF), int(pin), int(0), int(first + pin)]);
+        [to(0), to(1), to(2), to(3)]
+    };
+    let aml = cat(&[
+        &method("_PIC", 1, &[]),
+        &scope(
+            "\\_SB",
+            &device(
+                "PCI0",
+                &cat(&[
+                    &name("_HID", &eisa("PNP0A08")),
+                    &name("_PRT", &package(&routes(0x1C, 16))),
+                    // A port for a graphics card, with the lines of its bus.
+                    &device(
+                        "PEG0",
+                        &cat(&[
+                            &name("_ADR", &int(0x0001_0000)),
+                            &name("_PRT", &package(&routes(0, 24))),
+                            &device("GFX0", &name("_ADR", &int(0))),
+                        ]),
+                    ),
+                    // A port the firmware describes, without its lines.
+                    &device("RP01", &name("_ADR", &int(0x001C_0000))),
+                ]),
+            ),
+        ),
+    ]);
+    let mut ns = Namespace::new();
+    ns.load(&aml, &crate::NoMemory).unwrap();
+    let roots = device::pci_roots(&ns, &crate::NoMemory);
+    let place = |bridges: &[(u8, u8)], slot| device::PciPlace { root: 0, bridges: bridges.to_vec(), slot, function: 0 };
+    let route = |bridges: &[(u8, u8)], slot, pin| {
+        device::pci_interrupt(&ns, &roots, &place(bridges, slot), pin, &crate::NoMemory).map(|r| r.gsi)
+    };
+    // The bridge's own `_PRT`.
+    assert_eq!(route(&[(1, 0)], 0, 1), Some(24));
+    assert_eq!(route(&[(1, 0)], 0, 2), Some(25));
+    // Without one: INTA# of slot 0 is the bridge's INTA#, of slot 1 its
+    // INTB#, and INTD# of slot 1 its INTA#.
+    assert_eq!(route(&[(0x1C, 0)], 0, 1), Some(16));
+    assert_eq!(route(&[(0x1C, 0)], 1, 1), Some(17));
+    assert_eq!(route(&[(0x1C, 0)], 1, 4), Some(16));
+    // Through two bridges, the lower one not described at all: INTD# of
+    // slot 3 is INTC# of the bridge in slot 2, which is INTA# of the port.
+    assert_eq!(route(&[(0x1C, 0), (2, 0)], 3, 4), Some(16));
+    // A slot of the port's bus that its `_PRT` does not have goes up too,
+    // and the root says nothing of slot 1.
+    assert_eq!(route(&[(1, 0)], 5, 1), None);
+    // A bridge the firmware does not describe, on a slot the root routes
+    // nothing for; no INTx; a root bus there is none of.
+    assert_eq!(route(&[(0x1D, 0)], 0, 1), None);
+    assert_eq!(route(&[(0x1C, 0)], 0, 0), None);
+    assert_eq!(route(&[(0x1C, 0)], 0, 5), None);
+    let elsewhere = device::PciPlace { root: 7, ..place(&[(0x1C, 0)], 0) };
+    assert_eq!(device::pci_interrupt(&ns, &roots, &elsewhere, 1, &crate::NoMemory), None);
+
+    // The devices that describe them.
+    let companion =
+        |bridges: &[(u8, u8)], slot| device::pci_companion(&ns, &roots, &place(bridges, slot), &crate::NoMemory);
+    assert_eq!(companion(&[], 0x1C), Path::parse("\\_SB.PCI0.RP01"));
+    assert_eq!(companion(&[(1, 0)], 0), Path::parse("\\_SB.PCI0.PEG0.GFX0"));
+    assert_eq!(companion(&[(0x1C, 0)], 0), None);
+    assert_eq!(companion(&[(0x1D, 0)], 0), None);
+}
+
 #[test]
 fn pci_interrupts_in_apic_mode() {
     // As QEMU's q35 has it: `_PRT` answers for the model `_PIC` sets, its
@@ -531,7 +603,8 @@ fn pci_interrupts_in_apic_mode() {
     let mut ns = Namespace::new();
     ns.load(&aml, &crate::NoMemory).unwrap();
     let roots = device::pci_roots(&ns, &crate::NoMemory);
-    let route = |slot, pin| device::pci_interrupt(&ns, &roots, (0, slot), pin, &crate::NoMemory);
+    let route =
+        |slot, pin| device::pci_interrupt(&ns, &roots, &device::PciPlace::on_root(0, slot, 0), pin, &crate::NoMemory);
     assert_eq!(route(2, 1), Some(device::IntxRoute { gsi: 16, level: true, active_low: false }));
     assert_eq!(route(3, 2), Some(device::IntxRoute { gsi: 0x11, level: true, active_low: true }));
     assert_eq!(route(3, 1), None);
@@ -1212,7 +1285,7 @@ fn firmware_values_that_overflow_are_errors() {
     assert_eq!(eval(&ns, "\\WRAP", m), outside);
     assert_eq!(eval(&ns, "\\SET_", m), outside);
     let roots = device::pci_roots(&ns, m);
-    let route = |pin| device::pci_interrupt(&ns, &roots, (0, 3), pin, m);
+    let route = |pin| device::pci_interrupt(&ns, &roots, &device::PciPlace::on_root(0, 3, 0), pin, m);
     assert_eq!(route(1), Some(device::IntxRoute { gsi: 0x10, level: true, active_low: true }));
     // Pin 0 is no INTx.
     assert_eq!(route(0), None);

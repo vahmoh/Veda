@@ -108,6 +108,13 @@ impl Machine {
         }
     }
 
+    /// The cards as the GPU VM's program has them now, their memory and
+    /// how much of it is in use among it; `None` where no GPU VM runs, or
+    /// its program does not say.
+    pub fn devices(&self) -> Option<Vec<Device>> {
+        self.session.as_ref()?.devices().ok()?.ok()
+    }
+
     /// Makes sure the GPU VM runs with the driver started from the store
     /// at `store` (a path of the file system): `Some` if this call started
     /// it, with `memory` MiB and `processors` processors. Without `driver`

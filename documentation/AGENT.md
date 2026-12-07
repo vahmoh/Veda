@@ -11,6 +11,13 @@ memory, settings, agent-compatible applications and testing. On the
 desktop it assists from its window; in [Agentic Mode](AGENTIC.md) it has
 the screen, and the user may write to it as well as talk.
 
+The agent can also think with a language model that runs on the computer
+itself, with no service of Deepgram's. It is then a conversation in
+writing only: it answers what is written in Agentic Mode, with the same
+tools, approvals and memory, and neither listens nor speaks.
+[Language models](MODELS.md#the-agent) describes that; the rest of this
+document is the agent by voice.
+
 **Contents:** [How a conversation works](#how-a-conversation-works) · [The voice pipeline](#the-voice-pipeline) · [What it can do](#what-it-can-do) · [Applications in the background](#applications-in-the-background) · [Consent and safety](#consent-and-safety) · [Memory](#memory) · [Settings](#settings) · [Making an application agent-compatible](#making-an-application-agent-compatible) · [Testing](#testing) · [Limitations](#limitations)
 
 ## How a conversation works
@@ -314,7 +321,7 @@ memories your words name: "forget that" forgets nothing.
 |------------------|------|---------|
 | Deepgram | The API key, checked with Deepgram when saved | |
 | Voice | Name (which it answers to), voice (Deepgram's Aura-2, with a spoken preview), speaking rate | Veda, Aura-2 Helena |
-| Intelligence | Language model (Deepgram's catalogue with its price tier: Standard costs less per minute than Advanced), speech recognition model | OpenAI's gpt-4.1-mini (Standard), Flux |
+| Intelligence | Language model (a model on this computer, in writing only: [Language models](MODELS.md); or Deepgram's catalogue with its price tier: Standard costs less per minute than Advanced), speech recognition model | OpenAI's gpt-4.1-mini (Standard), Flux |
 | Listening | Answering to its name; how long a quiet conversation lasts | On, 40 seconds |
 | Memory, Always allowed | What it remembers; the actions always allowed, to take back | |
 
@@ -423,6 +430,7 @@ Any program may register, so the agent bounds what one says about itself
 |-------|-----------------|--------|
 | Host unit tests | The agent's library, and the `audio` library's echo canceller and voice detector | `cargo automation test` |
 | `verification/agent/` | The agent in Veda, with a stand-in for Deepgram: offline, free, deterministic ([Agentic Mode](AGENTIC.md#testing)'s among them, `agentic.vts`) | `cargo automation test --ui` |
+| `verification/ui/models-agent.vts` | The agent with a model on this computer (a stand-in for the engine): in writing, with its tools ([Language models](MODELS.md#testing)) | `cargo automation test --ui` |
 | `verification/real/agent-*.vts` | The agent with the real Deepgram, which bills them | By hand |
 
 Scripts shorten how long applications in the background are kept with
@@ -454,7 +462,8 @@ cargo automation script verification/real/agent-deepgram.vts
 * You must be louder at the microphone than the echo to talk over the
   agent or music, or to call it over music: with loud speakers right next
   to it, speak up or use headphones.
-* The agent needs the Internet and a Deepgram account. Asleep, only the
+* By voice the agent needs the Internet and a Deepgram account (in
+  writing, with a model on this computer, it needs neither). Asleep, only the
   name listener's short recognitions are billed; every conversation minute
   is.
 * Talk that reaches a conversation you left going (a television near the

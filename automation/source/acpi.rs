@@ -7,9 +7,9 @@
 //! (`acpi`) loads the DSDT and the SSDTs and evaluates them by the device
 //! manager's rules: the PCI root bridges' windows (where the device manager
 //! places the BARs a firmware leaves unplaced), the memory the motherboard
-//! reserves, and for each function on a root bus its ACPI device, where its
-//! INTx goes and the devices described below it, with whatever could not be
-//! evaluated.
+//! reserves, and for each function on a root bus or below its bridges its
+//! ACPI device, where its INTx goes and the devices described below it,
+//! with whatever could not be evaluated.
 //!
 //! The firmware's variables (its NVS memory, which Linux does not show)
 //! read as zeros, but those given with `--set NAME=VALUE`. PCI
@@ -131,9 +131,10 @@ pub fn command(args: &[String]) -> Result {
             Err(e) => println!("  {}: {e}: what it reserves is not known", r.device),
         }
     }
-    println!("functions on root buses:");
+    println!("functions on root buses and below their bridges:");
     for (f, space) in &host.pci {
-        if f.segment != 0 || !roots.iter().any(|(bus, _)| *bus == f.bus) || space.len() < 0x40 {
+        let place = place(&host.pci, f);
+        if f.segment != 0 || !roots.iter().any(|(bus, _)| *bus == place.root) || space.len() < 0x40 {
             continue;
         }
         let word = |at: usize| u16::from_le_bytes([space[at], space[at + 1]]);
@@ -150,7 +151,7 @@ pub fn command(args: &[String]) -> Result {
         );
         let pin = space[0x3D];
         if (1..=4).contains(&pin) {
-            let route = device::pci_interrupt(&ns, &roots, (f.bus, f.device), pin, &host);
+            let route = device::pci_interrupt(&ns, &roots, &place, pin, &host);
             line += &match route {
                 Some(r) => format!(
                     ", INT{}# on GSI {} ({}, active {})",
@@ -162,7 +163,7 @@ pub fn command(args: &[String]) -> Result {
                 None => format!(", INT{}# not routed", (b'A' + pin - 1) as char),
             };
         }
-        let companion = device::pci_companion(&ns, &roots, (f.bus, f.device, f.function), &host);
+        let companion = device::pci_companion(&ns, &roots, &place, &host);
         match &companion {
             Some(c) => println!("{line}: {c}"),
             None => println!("{line}"),
@@ -178,6 +179,32 @@ pub fn command(args: &[String]) -> Result {
         }
     }
     Ok(())
+}
+
+/// Where function `f` is among `functions` (each with its configuration
+/// space), as the device manager works it out (`ConfigSpace::place`): the
+/// bridges above it, each the one whose secondary bus is the bus below,
+/// up to a bus none leads to.
+fn place(functions: &BTreeMap<PciFunction, Vec<u8>>, f: &PciFunction) -> device::PciPlace {
+    let bridge_to = |bus: u8| {
+        functions.iter().find(|(b, space)| {
+            b.segment == f.segment
+                && b.bus != bus
+                && space.len() > 0x19
+                && space[0x0E] & 0x7F == 1
+                && space[0x19] == bus
+        })
+    };
+    let mut bridges = Vec::new();
+    let mut bus = f.bus;
+    while bridges.len() < 255
+        && let Some((bridge, _)) = bridge_to(bus)
+    {
+        bridges.push((bridge.device, bridge.function));
+        bus = bridge.bus;
+    }
+    bridges.reverse();
+    device::PciPlace { root: bus, bridges, slot: f.device, function: f.function }
 }
 
 /// The definition blocks in `dir`, in the firmware's order: the DSDT, then

@@ -8,6 +8,7 @@
 use alloc::vec::Vec;
 use core::ops::Range;
 
+use acpi::device::PciPlace;
 use proto::pci::{Bar, Capabilities, DeviceInfo, cap};
 use runtime::println;
 use runtime::time::{Duration, sleep};
@@ -419,6 +420,24 @@ impl ConfigSpace {
             .iter()
             .copied()
             .find(|&a| self.is_bridge(a) && self.read(a, BRIDGE_SECONDARY_BUS, 1) == u32::from(bus))
+    }
+
+    /// Where function `a` is, for the firmware's namespace: the bridges
+    /// above it among `functions`, up to a bus that none of them leads to,
+    /// which is a root bus.
+    pub fn place(&self, a: Address, functions: &[Address]) -> PciPlace {
+        let mut bridges = Vec::new();
+        let mut bus = a.bus;
+        // A bus is above itself only in a configuration gone wrong: no
+        // further up than there are buses.
+        while bridges.len() < 255
+            && let Some(bridge) = self.bridge_to(bus, functions).filter(|b| b.bus != bus)
+        {
+            bridges.push((bridge.slot, bridge.function));
+            bus = bridge.bus;
+        }
+        bridges.reverse();
+        PciPlace { root: bus, bridges, slot: a.slot, function: a.function }
     }
 
     /// Resets every function behind `bridge` at once, by the reset of the

@@ -72,11 +72,15 @@ fn caption(m: &Model) -> String {
     let Some(s) = &m.agent.status else { return "The agent is not running".into() };
     match s.state {
         AgentState::Off | AgentState::Error => s.detail.clone(),
+        AgentState::Asleep if s.written && s.preparing => greeting::PREPARING.into(),
+        AgentState::Asleep if s.written => greeting::WRITTEN.into(),
         AgentState::Asleep => greeting::invitation(&s.name, !s.muted),
         AgentState::Waking => "One moment\u{2026}".into(),
         AgentState::Listening if s.muted => "Microphone off \u{00b7} type to talk".into(),
         AgentState::Listening => "Listening".into(),
         AgentState::Thinking if m.agent.thread.working() => "Working\u{2026}".into(),
+        // What was written waits for the model, which is not ready yet.
+        AgentState::Thinking if s.preparing => "Getting the model ready\u{2026}".into(),
         AgentState::Thinking => "Thinking\u{2026}".into(),
         AgentState::Speaking if s.voice => "Speaking".into(),
         AgentState::Speaking => "Answering".into(),

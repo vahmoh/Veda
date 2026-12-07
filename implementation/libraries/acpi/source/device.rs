@@ -216,23 +216,62 @@ pub fn motherboard_memory(ns: &Namespace, memory: &dyn Memory) -> Vec<Reserved> 
         .collect()
 }
 
-/// The device that describes PCI function `bus:slot.function`: the root
-/// bridge's child whose `_ADR` is the function's (or any function of the
-/// slot's). Devices on a root bus only.
-pub fn pci_companion(
-    ns: &Namespace,
-    roots: &[(u8, Path)],
-    (bus, slot, function): (u8, u8, u8),
-    memory: &dyn Memory,
-) -> Option<Path> {
-    let (_, root) = roots.iter().find(|(b, _)| *b == bus)?;
+/// Where a PCI function is, for finding it in the namespace: the root
+/// bus above it, the bridges from that bus down to the function's own,
+/// and the function there.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PciPlace {
+    /// The root bus above it.
+    pub root: u8,
+    /// The bridges from the root bus down to the function's bus, the
+    /// topmost first, each by its slot and function on the bus above.
+    /// None: the function is on the root bus.
+    pub bridges: Vec<(u8, u8)>,
+    pub slot: u8,
+    pub function: u8,
+}
+
+impl PciPlace {
+    /// A function on root bus `root`.
+    pub fn on_root(root: u8, slot: u8, function: u8) -> PciPlace {
+        PciPlace { root, bridges: Vec::new(), slot, function }
+    }
+}
+
+/// The device below `bus` (a root bridge, or a bridge) that describes the
+/// function in `slot`: the child whose `_ADR` is the function's, or any
+/// function of the slot's.
+fn pci_child(ns: &Namespace, q: &Question, bus: &Path, slot: u8, function: u8) -> Option<Path> {
     let exact = (slot as u64) << 16 | function as u64;
     let any_function = (slot as u64) << 16 | 0xFFFF;
-    let q = Question::new(ns, memory);
-    children(ns, root).into_iter().find(|d| {
+    children(ns, bus).into_iter().find(|d| {
         let adr = q.child(d, "_ADR").and_then(Result::ok).and_then(|v| v.as_integer());
         adr == Some(exact) || adr == Some(any_function)
     })
+}
+
+/// The devices that describe the buses above the function at `place`, the
+/// root bus first and its own last: the root bridge, then each bridge on
+/// the way down, as far as the firmware describes them (`None` from the
+/// first bridge it does not). None at all: no root bridge has that bus.
+fn pci_buses(ns: &Namespace, q: &Question, roots: &[(u8, Path)], place: &PciPlace) -> Vec<Option<Path>> {
+    let Some((_, root)) = roots.iter().find(|(b, _)| *b == place.root) else { return Vec::new() };
+    let mut buses = alloc::vec![Some(root.clone())];
+    for &(slot, function) in &place.bridges {
+        let above = buses.last().cloned().flatten();
+        buses.push(above.and_then(|bus| pci_child(ns, q, &bus, slot, function)));
+    }
+    buses
+}
+
+/// The device that describes the PCI function at `place`: the child of
+/// its bus's device (the root bridge, or the bridge above it, found the
+/// same way) whose `_ADR` is the function's, or any function of the
+/// slot's.
+pub fn pci_companion(ns: &Namespace, roots: &[(u8, Path)], place: &PciPlace, memory: &dyn Memory) -> Option<Path> {
+    let q = Question::new(ns, memory);
+    let bus = pci_buses(ns, &q, roots, place).pop()??;
+    pci_child(ns, &q, &bus, place.slot, place.function)
 }
 
 /// Where a PCI function's INTx goes: an interrupt controller's input (a
@@ -244,24 +283,47 @@ pub struct IntxRoute {
     pub active_low: bool,
 }
 
-/// Where INTx `pin` (1 for INTA# to 4) of the functions in `slot` of a
-/// root bus goes, as the root bridge's `_PRT` says with the interrupt
-/// model set to the I/O APICs' (`\_PIC (1)`, as an OS that uses them
-/// calls first): a GSI it names (level-triggered, active low), or the one
-/// an interrupt link device's `_CRS` holds. Devices on a root bus only.
+/// Where INTx `pin` (1 for INTA# to 4) of the function at `place` goes.
+/// The `_PRT` of the device that describes its bus says (the root
+/// bridge's, or a bridge's own), with the interrupt model set to the I/O
+/// APICs' (`\_PIC (1)`, as an OS that uses them calls first): a GSI it
+/// names (level-triggered, active low), or the one an interrupt link
+/// device's `_CRS` holds. Where that bus has no `_PRT`, or none for the
+/// pin, the line goes up through the bridge above as that bridge's own
+/// pin, turned by the function's slot (the PCI-to-PCI bridge
+/// specification's rule: INTA# of slot 1 is the bridge's INTB#), and the
+/// bus above says, and so on up to the root bus.
 pub fn pci_interrupt(
     ns: &Namespace,
     roots: &[(u8, Path)],
-    (bus, slot): (u8, u8),
+    place: &PciPlace,
     pin: u8,
     memory: &dyn Memory,
 ) -> Option<IntxRoute> {
-    let (_, root) = roots.iter().find(|(b, _)| *b == bus)?;
+    if !(1..=4).contains(&pin) {
+        return None;
+    }
+    let q = Question::new(ns, memory);
+    let buses = pci_buses(ns, &q, roots, place);
+    let (mut slot, mut pin) = (place.slot, pin);
+    for (level, bus) in buses.iter().enumerate().rev() {
+        if let Some(route) = bus.as_ref().and_then(|bus| routed(&q, bus, slot, pin)) {
+            return Some(route);
+        }
+        let (above, _) = *place.bridges.get(level.checked_sub(1)?)?;
+        pin = (pin - 1 + slot) % 4 + 1;
+        slot = above;
+    }
+    None
+}
+
+/// Where the `_PRT` of `bus` (a root bridge, or a bridge) says INTx `pin`
+/// of the functions in `slot` goes, if it has one that says.
+fn routed(q: &Question, bus: &Path, slot: u8, pin: u8) -> Option<IntxRoute> {
     let pic = Path::parse("\\_PIC")?;
-    let prt = root.join("_PRT")?;
+    let prt = bus.join("_PRT")?;
     // `_PRT` numbers INTA# 0.
     let route_pin = (pin as u64).checked_sub(1)?;
-    let q = Question::new(ns, memory);
     let Value::Package(routes) = q.evaluate_after(&pic, &[Value::Integer(1)], &prt, &[]).ok()? else {
         return None;
     };
@@ -273,7 +335,7 @@ pub fn pci_interrupt(
         }
         let index = index.as_integer().unwrap_or(0);
         return match source {
-            Value::Reference(link) => link_interrupt(&q, link, usize::try_from(index).ok()?),
+            Value::Reference(link) => link_interrupt(q, link, usize::try_from(index).ok()?),
             v if v.as_integer() == Some(0) => {
                 Some(IntxRoute { gsi: u32::try_from(index).ok()?, level: true, active_low: true })
             }

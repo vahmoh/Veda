@@ -26,6 +26,7 @@ pub mod input;
 pub mod instance;
 pub mod lock;
 pub mod media;
+pub mod models;
 pub mod net;
 pub mod netring;
 pub mod packages;

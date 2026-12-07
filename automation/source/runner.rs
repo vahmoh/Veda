@@ -62,6 +62,8 @@ const HOST_TESTED: &[(&str, &[&str])] = &[
     ("agent", &[]),
     ("compute", &[]),
     ("gpu", &[]),
+    ("models", &[]),
+    ("model", &[]),
     ("wlan", &[]),
     ("bluetooth", &[]),
     ("bluetoothd", &[]),
@@ -381,6 +383,9 @@ fn unrunnable(script: &Script, gl_gpu: impl Fn() -> bool) -> Option<String> {
     if script.boot.requires.contains(&Requirement::Python) && !crate::python::built() {
         return Some("needs Python: `cargo automation python`".into());
     }
+    if script.boot.requires.contains(&Requirement::Models) && !crate::models::built() {
+        return Some("needs the engine that runs language models: `cargo automation models`".into());
+    }
     if script.boot.requires.contains(&Requirement::Curl) && !crate::curl::built() {
         return Some("needs curl: `cargo automation toolchain`".into());
     }
@@ -557,6 +562,12 @@ fn script_on(o: &Options, script: &Script, prebuilt: Option<&Path>) -> Result {
     {
         script.put_web(&w.address());
     }
+    if script.uses_models() {
+        let Some(w) = web.as_ref().filter(|_| script.boot.web_server) else {
+            return Err("the script cannot run: {models} needs `web-server`".into());
+        };
+        script.put_models(&crate::modeltest::options(&w.address()));
+    }
     if script.uses_driver() {
         let Some(w) = web.as_ref().filter(|_| script.boot.web_server) else {
             return Err("the script cannot run: {driver} needs `web-server`".into());
@@ -657,6 +668,11 @@ fn script_on(o: &Options, script: &Script, prebuilt: Option<&Path>) -> Result {
     // system leaves alone, as it does a PC's disks.
     qemu::prepare_home_disk(&home, true)?;
     vm.home_disk = Some(home.clone());
+    if let Some(mib) = boot.model_disk {
+        let models = util::out_dir().join("test-models.img");
+        qemu::prepare_model_disk(&models, u64::from(mib) << 20, true)?;
+        vm.model_disk = Some(models);
+    }
     let result = automate::run_script(&install, &disk, vm, script, mic, agent);
     drop(web);
     // A secret typed in (an API key Settings stored) is not left on a disk.

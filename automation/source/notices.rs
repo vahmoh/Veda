@@ -121,6 +121,13 @@ const PARTS: &[(&str, &str, &str)] = &[
          XZ Utils' liblzma, Zstandard, mpdecimal, Expat, SQLite and OpenSSL) and the pip that ensurepip installs, \
          each under its own licence",
     ),
+    (
+        "models",
+        "llama.cpp",
+        "The engine that runs language models on this computer: llama.cpp's server with its ggml library, and the \
+         libraries its release carries and the engine holds (cpp-httplib and nlohmann's JSON for Modern C++ among \
+         them), each under its own licence",
+    ),
 ];
 
 /// The texts of `port`, for `/system/licences/<port>`, as the build that
@@ -489,6 +496,10 @@ pub fn readme(parts: &BTreeSet<String>, crates: &[Crate], noto: bool) -> Result<
             "web" => {
                 let webkit = Port::named("wpewebkit")?;
                 part(name, &webkit.version, &format!("{}, and each library's own", webkit.licence), what, &texts);
+            }
+            "models" => {
+                let port = Port::named("llama.cpp")?;
+                part(name, &port.version, &format!("{}, and each library's own", port.licence), what, &texts);
             }
             "python" | "curl" => {
                 let port = Port::named(dir)?;
