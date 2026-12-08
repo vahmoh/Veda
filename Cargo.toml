@@ -295,8 +295,10 @@ fastnoise-lite = { version = "1.1.1", default-features = false, features = ["lib
 # panics on a malformed font; `font` builds Veda's metrics, kerning, caches
 # and rendering on it. Its GPOS kerning needs `opentype-layout`; variable
 # fonts (and CFF2) would add 45 KB to every program for instances `font`
-# does not draw. (skrifa, Google Fonts' newer parser, adds hinting but
-# some 600 KB to every program without whole-program LTO.)
+# does not draw, so they are `font`'s `variable` feature, which the browser
+# turns on for Noto's fonts (its interface's text in the world's scripts).
+# (skrifa, Google Fonts' newer parser, adds hinting but some 600 KB to
+# every program without whole-program LTO.)
 ttf-parser = { version = "0.25.1", default-features = false, features = ["opentype-layout", "no-std-float"] }
 # Unicode text: grapheme cluster boundaries (UAX #29: where a caret stands
 # and what one press of an arrow key skips, a letter with its accents) and

@@ -28,6 +28,7 @@ mod browser;
 mod chrome;
 mod dialogs;
 mod engine;
+mod fonts;
 mod instance;
 mod network;
 mod page;
@@ -70,6 +71,8 @@ fn main() {
     };
     let screen = ui::window::connect().ok().and_then(|d| d.screen_info().ok());
     let (sw, sh) = screen.as_ref().map_or((1280, 800), |s| (s.width, s.height));
+    // Pages' titles, their menus and their dialogs are in any script.
+    fonts::start();
     let store = store::Store::load();
     let [data, cache, downloads, temporary] = Browser::engine_config_dirs();
     // What a browser that stopped without closing left of its temporary

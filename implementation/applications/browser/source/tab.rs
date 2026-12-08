@@ -29,7 +29,28 @@ pub struct Tab {
     pub view: Option<ViewId>,
     /// It keeps nothing: no history, no cookies or storage after it.
     pub private: bool,
+    /// The address its bar shows: its page's, or that of the page the user
+    /// sent it to, from the moment they did.
     pub url: String,
+    /// The address of the page its view holds, once it holds one: the page
+    /// shown until another has come, and the one that is still there,
+    /// under the browser's own page, when another could not be loaded
+    /// ([`Tab::beneath`]). Empty for the blank page of a tab that a page
+    /// opened.
+    pub committed: Option<String>,
+    /// The user sent it where it is going (an address typed, a bookmark, a
+    /// link opened in it), and the page has not come yet: its address is
+    /// shown meanwhile. Where a page sends itself is shown once that page
+    /// has come, never over the page still shown, which could pass for it.
+    pub asked: bool,
+    /// The downloads its page began since the user last did something
+    /// there (a press, a key, a choice from its menu) or sent it somewhere:
+    /// the first is theirs, as far as the browser can tell, and more are
+    /// the page's own, which the user is asked about.
+    pub downloads: u32,
+    /// What the user said of its site downloading several files on its own,
+    /// once they said.
+    pub several: Option<bool>,
     pub title: String,
     pub loading: bool,
     pub progress: f64,
@@ -42,6 +63,8 @@ pub struct Tab {
     pub cursor: Cursor,
     /// The link under the pointer.
     pub hovered: Option<String>,
+    /// What the element under the pointer says of itself (its `title`).
+    pub tooltip: Option<String>,
     /// Its zoom, in percent.
     pub zoom: u32,
     pub problem: Option<Problem>,
@@ -58,6 +81,16 @@ pub struct Tab {
     /// (`network::Network::changes`): the engine's news of the load may
     /// come after the network's of a change that came while it loaded.
     pub network_seen: u64,
+    /// How many dialogs its pages have shown since the user last sent it
+    /// somewhere: from the second on, a dialog offers to be the last.
+    pub dialogs: u32,
+    /// The user told its page to show no more dialogs: they are answered
+    /// as if dismissed, until the user sends the tab somewhere.
+    pub hushed: bool,
+    /// Its page is loaded when the tab is first shown: one of the tabs
+    /// open again as the browser starts, which would take the machine's
+    /// memory and time all at once, for pages the user may never look at.
+    pub asleep: bool,
 }
 
 impl Tab {
@@ -67,6 +100,10 @@ impl Tab {
             view: None,
             private,
             url: url::NEW_TAB.into(),
+            committed: None,
+            asked: false,
+            downloads: 0,
+            several: None,
             title: String::new(),
             loading: false,
             progress: 0.0,
@@ -77,6 +114,7 @@ impl Tab {
             icon: None,
             cursor: Cursor::Arrow,
             hovered: None,
+            tooltip: None,
             zoom,
             problem: None,
             fullscreen: false,
@@ -84,15 +122,70 @@ impl Tab {
             typed: None,
             size: (0, 0),
             network_seen: 0,
+            dialogs: 0,
+            hushed: false,
+            asleep: false,
         }
     }
 
-    /// What its strip and the window's title call it.
+    /// The user sent it somewhere (an address, back, a reload): what was
+    /// said of its page's dialogs is said no more.
+    pub fn went(&mut self) {
+        self.dialogs = 0;
+        self.hushed = false;
+        self.downloads = 0;
+    }
+
+    /// What its strip and the window's title call it: its page's title;
+    /// the site, without one, and while the address shown is not that of
+    /// the page the view holds (a page on its way that the user asked for,
+    /// one that could not be loaded): the title is still the other page's.
     pub fn name(&self) -> String {
-        if !self.title.trim().is_empty() {
+        let unloaded = matches!(self.problem, Some(Problem::Failed { .. } | Problem::Untrusted { .. }));
+        let its_own = self.committed.as_deref().is_none_or(|held| held == self.url);
+        if !unloaded && its_own && !self.title.trim().is_empty() {
             return self.title.trim().to_string();
         }
         url::short(&self.url)
+    }
+
+    /// The address of the page that is still in its view, under the
+    /// browser's page that says another could not be loaded: a link of it
+    /// led nowhere, or to a site whose certificate is not trusted. Going
+    /// back is going back to it: the engine's history never held the page
+    /// that failed.
+    pub fn beneath(&self) -> Option<&str> {
+        let failed = match &self.problem {
+            Some(Problem::Failed { uri, .. } | Problem::Untrusted { uri, .. }) => uri,
+            _ => return None,
+        };
+        self.committed.as_deref().filter(|held| !held.is_empty() && held != failed)
+    }
+
+    /// The site of the page its view holds, which is the page that asks
+    /// when a page asks the user something: not that of the address shown
+    /// where the two differ (a page on its way, one that could not be
+    /// loaded), which the page that asks could pass for. Empty for a page
+    /// with no address of its own (a tab another page opened and wrote).
+    pub fn site(&self) -> String {
+        match self.committed.as_deref() {
+            Some("") => String::new(),
+            Some(held) => url::short(held),
+            None => url::short(&self.url),
+        }
+    }
+
+    /// What the address bar says of the connection (and whether parts of
+    /// the page came unencrypted): the page's, while the address shown is
+    /// that of the page the view shows. Of an address whose page has not
+    /// come yet, or could not be loaded, it says nothing: the padlock
+    /// beside an address is never another page's.
+    pub fn connection(&self) -> (Security, bool) {
+        if self.problem.is_none() && self.committed.as_deref() == Some(self.url.as_str()) {
+            (self.security, self.mixed_content)
+        } else {
+            (Security::Local, false)
+        }
     }
 
     /// Whether it shows the browser's new tab page.
@@ -104,9 +197,37 @@ impl Tab {
     pub fn apply(&mut self, event: &Event) {
         match event {
             Event::Title(_, title) => self.title = title.clone(),
-            Event::Uri(_, uri) => {
-                if !uri.is_empty() {
+            Event::Uri { uri, awaited, .. } => {
+                if uri.is_empty() {
+                    return;
+                }
+                let failed = match &self.problem {
+                    Some(Problem::Failed { uri, .. } | Problem::Untrusted { uri, .. }) => Some(uri),
+                    _ => None,
+                };
+                if *awaited {
+                    // Of a page on its way: shown if the user sent the tab
+                    // there, or if the view shows no page that it could
+                    // pass for.
+                    if self.asked || self.committed.is_none() {
+                        self.url = uri.clone();
+                    }
+                } else if failed.is_some() {
+                    // The engine is back at the page it holds, as a load
+                    // failed, or that page went elsewhere within itself:
+                    // the address shown stays the one that could not be
+                    // loaded, which the browser's page is about.
+                    if failed != Some(uri) {
+                        self.committed = Some(uri.clone());
+                    }
+                } else {
+                    // Of the page shown: as it came, or as it goes
+                    // elsewhere within itself (a fragment, its own
+                    // history).
                     self.url = uri.clone();
+                    if self.committed.is_some() {
+                        self.committed = Some(uri.clone());
+                    }
                 }
             }
             Event::Load(_, load) => {
@@ -115,16 +236,40 @@ impl Tab {
                     Load::Started => {
                         self.loading = true;
                         self.progress = 0.1;
-                        self.problem = None;
                         self.mixed_content = false;
+                        // The browser's page (a load failed) gives way to
+                        // the page the view holds, which shows until the
+                        // new one comes, under its own address unless the
+                        // user asked for the new one.
+                        if self.problem.take().is_some()
+                            && !self.asked
+                            && let Some(held) = &self.committed
+                        {
+                            self.url = held.clone();
+                        }
                     }
                     Load::Committed => {
                         self.icon = None;
                         self.found = None;
+                        // The link under the pointer went with its page,
+                        // and the pointer's shape over it: the engine
+                        // tells the new page's as the pointer next moves.
+                        self.hovered = None;
+                        self.tooltip = None;
+                        self.cursor = Cursor::Arrow;
+                        self.asked = false;
+                        // What was said of a site's downloads was said of
+                        // that site.
+                        if self.committed.as_deref().and_then(url::host) != url::host(&self.url) {
+                            self.several = None;
+                            self.downloads = 0;
+                        }
+                        self.committed = Some(self.url.clone());
                     }
                     Load::Finished => {
                         self.loading = false;
                         self.progress = 1.0;
+                        self.asked = false;
                     }
                     Load::Redirected => {}
                 }
@@ -138,6 +283,7 @@ impl Tab {
             Event::InsecureContent(_) => self.mixed_content = true,
             Event::LoadFailed { uri, message, failure, .. } => {
                 self.loading = false;
+                self.asked = false;
                 // Stopped, or downloaded: the page stays as it was.
                 if !matches!(failure, Failure::Cancelled | Failure::Content) {
                     self.problem =
@@ -147,6 +293,7 @@ impl Tab {
             }
             Event::TlsError { request, uri, host, subject, errors, .. } => {
                 self.loading = false;
+                self.asked = false;
                 self.url = uri.clone();
                 self.problem = Some(Problem::Untrusted {
                     request: *request,
@@ -172,6 +319,7 @@ impl Tab {
                 self.icon = (*width > 0 && *height > 0).then(|| icon(*width, *height, pixels));
             }
             Event::Hover(_, link) => self.hovered = link.clone(),
+            Event::Tooltip(_, text) => self.tooltip = text.clone(),
             Event::Cursor(_, name) => self.cursor = cursor(name),
             Event::Found(_, n) => self.found = Some(*n),
             _ => {}

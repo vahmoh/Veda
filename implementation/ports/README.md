@@ -380,7 +380,16 @@ What the patches change:
   setting says, where WebKit 2.54.1 tells every page the opposite, that
   the user prefers reduced motion (`SystemSettingsManagerProxyWPE.cpp`):
   WebKit's own fix ([bug 325212](https://bugs.webkit.org/show_bug.cgi?id=325212)),
-  which the patch drops once a release has it. On ARM64
+  which the patch drops once a release has it. No web process is kept
+  for its site once its pages are gone (`WebKitWebContext.cpp`: WebKit's
+  process cache would keep up to 32, five minutes each, and each holds its
+  connections to the GPU's service, of which a program has few). And three
+  things WPE leaves to whoever shows its view, which the browser is told
+  of or asks for through functions of the port's own (`webkit_veda_*`):
+  what the element under the pointer says of itself, for a tooltip
+  (`PageClientImpl.cpp`); the menu of what has the keyboard in the page,
+  for the Menu key (`WebKitWebView.cpp`); and that a page asked to print
+  itself, which nothing does yet (`WebKitUIClient.cpp`). On ARM64
   (`architectures/arm64/veda.patch`), JavaScriptCore's JIT as on Linux:
   the instruction cache made to see the code it writes
   (`ARM64Assembler.h`), the processor's features from `AT_HWCAP` and
@@ -419,7 +428,13 @@ What the patches change:
   is built apart, with Cargo), and Videos decodes AV1 so too. A frame that
   a picture comes out for is shown: gst-libav took one that FFmpeg asked
   no buffer for (`get_buffer2`) to be decoded only, and dav1d's decoder
-  allocates its pictures itself.
+  allocates its pictures itself. FFmpeg's Vorbis decoder (`avdec_vorbis`)
+  is registered too, which gst-libav leaves to libvorbis's `vorbisdec`:
+  Veda has no libvorbis. It is told the stream's three headers as FFmpeg
+  takes them, in one piece laced as Xiph's are, where the demuxers (Ogg's,
+  Matroska's) put them in the caps each on its own (`streamheader`):
+  without them it decoded nothing, and Vorbis in `.ogg` and WebM was not
+  played, nor said to be (`canPlayType`).
 * **libffi**: Veda's ELF in its assembly; its closures, code it makes at
   run time, always in memory files mapped twice, where they are written
   and where they run (`src/closures.c`), never in memory both writable and

@@ -27,6 +27,9 @@ ipc = { workspace = true }
 net = { workspace = true }
 proto = { workspace = true }
 gfx = { workspace = true }
+# Noto's fonts, variable ones, for the interface's text in the world's
+# scripts (source/fonts.rs).
+font = { workspace = true, features = ["variable"] }
 ui = { workspace = true }
 serde_json = { workspace = true }
 apps-common = { path = "../common" }

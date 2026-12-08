@@ -26,6 +26,11 @@ agent-connected 120
 wait-serial "state: Listening" 30
 agent-call app_actions '{"app":"browser"}' 60
 wait-serial "browser offers" 10
+# It started in the background, as the applications the agent needs do, and
+# the script watches its window and types in its pages: it comes to the
+# front.
+agent-call open_app '{"app":"browser"}' 30
+agent-result brought_to_front
 wait-serial "browser: pages are composited on the GPU" 10
 agent-call use_app '{"app":"browser","action":"open","arguments":{"address":"http://{web}/webgl"}}' 30
 wait 8

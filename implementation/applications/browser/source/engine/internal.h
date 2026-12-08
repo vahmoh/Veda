@@ -54,6 +54,16 @@ struct view {
 	char *hovered;
 	/* What finding finds. */
 	char *finding;
+	/* A load is under way (from WEBKIT_LOAD_STARTED to
+	 * WEBKIT_LOAD_FINISHED), and a page is on its way that is not shown
+	 * yet: the view still shows the page before (from the browser sending
+	 * it elsewhere, or WEBKIT_LOAD_STARTED, to the page's commit or the
+	 * load's end). */
+	gboolean loading, provisional;
+	/* The page's address changed and the browser has not been told
+	 * (tell_uri), and the source that tells it at the latest. */
+	gboolean uri_untold;
+	guint uri_source;
 };
 
 /* --- platform.c: WebKit's platform on Veda ---------------------------- */
@@ -76,6 +86,7 @@ void platform_set_clipboard(WPEDisplay *display, const char *text);
  * none: all of it). */
 void engine_buffer_rendered(struct view *view, WPEBuffer *buffer, const WPERectangle *damage, guint n);
 void engine_cursor(struct view *view, const char *name);
+void engine_tooltip(struct view *view, const char *text);
 void engine_fullscreen_requested(struct view *view, gboolean fullscreen);
 /* A page copied `text`. */
 void engine_copied(const char *text);

@@ -267,6 +267,32 @@ static struct view *view_get(engine_view id)
 	return id ? g_hash_table_lookup(E.views, GUINT_TO_POINTER(id)) : NULL;
 }
 
+/* Veda's own, of its WebKit (WebKitUIClient.cpp): WPE prints nothing, and
+ * tells nobody that a page asked to. */
+void webkit_veda_set_print_handler(void (*handler)(WebKitWebView *web_view));
+
+/* The view of WebKit's `web_view`, if it is one of the browser's. */
+static struct view *view_of(WebKitWebView *web_view)
+{
+	GHashTableIter views;
+	gpointer value;
+	g_hash_table_iter_init(&views, E.views);
+	while (web_view && g_hash_table_iter_next(&views, NULL, &value)) {
+		struct view *view = value;
+		if (view->web_view == web_view)
+			return view;
+	}
+	return NULL;
+}
+
+/* A page asked to print itself. */
+static void print_asked(WebKitWebView *web_view)
+{
+	struct view *view = view_of(web_view);
+	if (view)
+		emit(event_new(ENGINE_EVENT_PRINT, view->id));
+}
+
 /* --- requests --------------------------------------------------------- */
 
 static struct request *request_add(enum request_kind kind, engine_view view, gpointer object)
@@ -882,6 +908,11 @@ void engine_cursor(struct view *view, const char *name)
 	emit_text(ENGINE_EVENT_CURSOR, view->id, name);
 }
 
+void engine_tooltip(struct view *view, const char *text)
+{
+	emit_text(ENGINE_EVENT_TOOLTIP, view->id, text ? text : "");
+}
+
 void engine_fullscreen_requested(struct view *view, gboolean fullscreen)
 {
 	emit_number(ENGINE_EVENT_FULLSCREEN, view->id, fullscreen ? 1 : 0);
@@ -922,10 +953,64 @@ static void on_title(WebKitWebView *web_view, GParamSpec *spec, gpointer data)
 	emit_text(ENGINE_EVENT_TITLE, ((struct view *)data)->id, webkit_web_view_get_title(web_view));
 }
 
+/* Tells the browser the page's address, if it changed since it was told,
+ * and whether it is the address of a page on its way, which the view does
+ * not show yet (number[0]: 1): the browser shows such an address only for
+ * a page the user asked for, never for one a page sends itself to (it
+ * would stand over the page still shown as if it were that page's).
+ * WebKit says that the address changed before it says what load began, so
+ * the browser is told once that is known: as the load's news comes, or
+ * when WebKit has said all it has to say for now. */
+static void tell_uri(struct view *view)
+{
+	if (view->uri_source) {
+		g_source_remove(view->uri_source);
+		view->uri_source = 0;
+	}
+	if (!view->uri_untold)
+		return;
+	view->uri_untold = FALSE;
+	struct engine_event *e = event_new(ENGINE_EVENT_URI, view->id);
+	e->text = g_strdup(webkit_web_view_get_uri(view->web_view));
+	/* A page is on its way only while WebKit loads one. */
+	e->number[0] = view->provisional && webkit_web_view_is_loading(view->web_view) ? 1 : 0;
+	emit(e);
+}
+
+static gboolean tell_uri_later(gpointer data)
+{
+	struct view *view = data;
+	view->uri_source = 0;
+	tell_uri(view);
+	return G_SOURCE_REMOVE;
+}
+
 static void on_uri(WebKitWebView *web_view, GParamSpec *spec, gpointer data)
 {
+	(void)web_view;
 	(void)spec;
-	emit_text(ENGINE_EVENT_URI, ((struct view *)data)->id, webkit_web_view_get_uri(web_view));
+	struct view *view = data;
+	view->uri_untold = TRUE;
+	if (!view->uri_source)
+		view->uri_source = g_idle_add_full(G_PRIORITY_HIGH, tell_uri_later, view, NULL);
+}
+
+/* A load the browser asked for that ends without a page being loaded (the
+ * address of the page shown, at another fragment: WebKit goes there within
+ * the page) has no WEBKIT_LOAD_FINISHED: the browser, which shows the tab
+ * loading since it asked, is told that it ended. */
+static void on_is_loading(WebKitWebView *web_view, GParamSpec *spec, gpointer data)
+{
+	(void)spec;
+	struct view *view = data;
+	if (view->loading || webkit_web_view_is_loading(web_view))
+		return;
+	/* The address is the page's own, whether or not it changed since the
+	 * browser asked. */
+	view->provisional = FALSE;
+	view->uri_untold = TRUE;
+	tell_uri(view);
+	emit_number(ENGINE_EVENT_LOAD, view->id, ENGINE_LOAD_FINISHED);
 }
 
 static void on_progress(WebKitWebView *web_view, GParamSpec *spec, gpointer data)
@@ -936,6 +1021,18 @@ static void on_progress(WebKitWebView *web_view, GParamSpec *spec, gpointer data
 	emit(e);
 }
 
+/* Whether the load WebKit tells the end of gave way to another, which it
+ * tells the beginning of next (a page followed a link, or the browser sent
+ * the view elsewhere, while the page before was still loading: WebKit ends
+ * that load as cancelled first) or which the browser has asked for and has
+ * not begun yet: WebKit is loading still. The browser hears of the load
+ * that goes on alone, as one: the tab loads all the while, and the page on
+ * its way stays on its way. */
+static gboolean gave_way(struct view *view)
+{
+	return webkit_web_view_is_loading(view->web_view);
+}
+
 static void on_load_changed(WebKitWebView *web_view, WebKitLoadEvent load, gpointer data)
 {
 	(void)web_view;
@@ -944,18 +1041,36 @@ static void on_load_changed(WebKitWebView *web_view, WebKitLoadEvent load, gpoin
 	switch (load) {
 	case WEBKIT_LOAD_STARTED:
 		what = ENGINE_LOAD_STARTED;
+		view->loading = TRUE;
+		view->provisional = TRUE;
 		break;
 	case WEBKIT_LOAD_REDIRECTED:
 		what = ENGINE_LOAD_REDIRECTED;
 		break;
 	case WEBKIT_LOAD_COMMITTED:
 		what = ENGINE_LOAD_COMMITTED;
+		/* The page is shown from now on: the browser hears its address
+		 * as such, whether or not it changed since the load began. */
+		view->provisional = FALSE;
+		view->uri_untold = TRUE;
+		/* The link under the pointer went with the page before: the
+		 * browser forgets it, and hears of the next, be it the same. */
+		g_clear_pointer(&view->hovered, g_free);
 		tell_security(view);
 		break;
 	case WEBKIT_LOAD_FINISHED:
 		what = ENGINE_LOAD_FINISHED;
+		view->loading = FALSE;
+		if (gave_way(view))
+			return;
+		/* What the view shows now is the page of its address, whatever
+		 * became of the load. */
+		view->provisional = FALSE;
+		view->uri_untold = TRUE;
 		break;
 	}
+	/* The address first, as what this news makes it. */
+	tell_uri(view);
 	emit_number(ENGINE_EVENT_LOAD, view->id, what);
 	if (load == WEBKIT_LOAD_COMMITTED || load == WEBKIT_LOAD_FINISHED)
 		tell_history(view);
@@ -967,8 +1082,15 @@ static gboolean on_load_failed(WebKitWebView *web_view, WebKitLoadEvent load, co
 	(void)web_view;
 	(void)load;
 	struct view *view = data;
+	gboolean cancelled = g_error_matches(error, WEBKIT_NETWORK_ERROR, WEBKIT_NETWORK_ERROR_CANCELLED);
+	if (cancelled && gave_way(view))
+		return TRUE;
+	/* The view shows the page it showed (WebKit's address is that page's
+	 * again), or what there is of the one that failed. */
+	view->provisional = FALSE;
+	tell_uri(view);
 	int why = ENGINE_FAILED_OTHER;
-	if (g_error_matches(error, WEBKIT_NETWORK_ERROR, WEBKIT_NETWORK_ERROR_CANCELLED))
+	if (cancelled)
 		why = ENGINE_FAILED_CANCELLED;
 	else if (g_error_matches(error, WEBKIT_POLICY_ERROR, WEBKIT_POLICY_ERROR_FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE) ||
 		 g_error_matches(error, WEBKIT_POLICY_ERROR, WEBKIT_POLICY_ERROR_CANNOT_SHOW_MIME_TYPE))
@@ -992,6 +1114,8 @@ static gboolean on_tls_error(WebKitWebView *web_view, const char *uri, GTlsCerti
 {
 	(void)web_view;
 	struct view *view = data;
+	view->provisional = FALSE;
+	tell_uri(view);
 	struct request *r = request_add(REQUEST_TLS, view->id, g_object_ref(certificate));
 	GUri *parsed = g_uri_parse(uri, G_URI_FLAGS_NONE, NULL);
 	r->uri = g_strdup(uri);
@@ -1023,11 +1147,47 @@ static gboolean on_tls_error(WebKitWebView *web_view, const char *uri, GTlsCerti
 	return TRUE;
 }
 
+/* The modifiers held as a button of the pointer last came up in a page
+ * (ENGINE_SHIFT...): a click's, which the navigation of the link clicked
+ * follows. */
+static uint32_t click_modifiers;
+
+/* Whether `action` is the user's click on a link that asks for a tab of its
+ * own: with the middle button, or with Ctrl held. A click the page made up
+ * has no button, and the modifiers are the pointer's own, as the browser
+ * gave them, which a page cannot make up either. Only the web's addresses
+ * go to a tab of their own: another (a file's, a script's) is the page's
+ * to follow or not, as the engine lets it. */
+static gboolean asks_for_tab(WebKitNavigationAction *action)
+{
+	if (webkit_navigation_action_get_navigation_type(action) != WEBKIT_NAVIGATION_TYPE_LINK_CLICKED)
+		return FALSE;
+	guint button = webkit_navigation_action_get_mouse_button(action);
+	if (button != 2 && !(button == 1 && (click_modifiers & ENGINE_CONTROL)))
+		return FALSE;
+	const char *uri = webkit_uri_request_get_uri(webkit_navigation_action_get_request(action));
+	return uri && (g_str_has_prefix(uri, "http://") || g_str_has_prefix(uri, "https://"));
+}
+
 static gboolean on_decide_policy(WebKitWebView *web_view, WebKitPolicyDecision *decision, WebKitPolicyDecisionType type,
 				 gpointer data)
 {
 	(void)web_view;
-	(void)data;
+	if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION ||
+	    type == WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION) {
+		WebKitNavigationAction *action =
+			webkit_navigation_policy_decision_get_navigation_action(WEBKIT_NAVIGATION_POLICY_DECISION(decision));
+		if (!asks_for_tab(action))
+			return FALSE;
+		/* The browser opens it, behind the page (in front with Shift),
+		 * which stays where it is. */
+		struct engine_event *e = event_new(ENGINE_EVENT_OPEN_LINK, ((struct view *)data)->id);
+		e->text = g_strdup(webkit_uri_request_get_uri(webkit_navigation_action_get_request(action)));
+		e->number[0] = (click_modifiers & ENGINE_SHIFT) ? 1 : 0;
+		emit(e);
+		webkit_policy_decision_ignore(decision);
+		return TRUE;
+	}
 	if (type != WEBKIT_POLICY_DECISION_TYPE_RESPONSE)
 		return FALSE;
 	WebKitResponsePolicyDecision *response = WEBKIT_RESPONSE_POLICY_DECISION(decision);
@@ -1175,12 +1335,19 @@ static gboolean on_permission(WebKitWebView *web_view, WebKitPermissionRequest *
 	struct engine_event *e = event_new(ENGINE_EVENT_PERMISSION, view->id);
 	e->request = r->id;
 	e->number[0] = kind;
-	/* The site that asks: the page's. */
-	const char *uri = webkit_web_view_get_uri(web_view);
-	GUri *parsed = uri ? g_uri_parse(uri, G_URI_FLAGS_NONE, NULL) : NULL;
-	e->text = g_strdup(parsed && g_uri_get_host(parsed) ? g_uri_get_host(parsed) : uri);
-	if (parsed)
-		g_uri_unref(parsed);
+	if (kind == ENGINE_PERMISSION_STORAGE) {
+		/* The site that asks for its cookies and data is the one a part
+		 * of the page comes from, not the page's own. */
+		e->text = g_strdup(webkit_website_data_access_permission_request_get_requesting_domain(
+			WEBKIT_WEBSITE_DATA_ACCESS_PERMISSION_REQUEST(request)));
+	} else {
+		/* The site that asks: the page's. */
+		const char *uri = webkit_web_view_get_uri(web_view);
+		GUri *parsed = uri ? g_uri_parse(uri, G_URI_FLAGS_NONE, NULL) : NULL;
+		e->text = g_strdup(parsed && g_uri_get_host(parsed) ? g_uri_get_host(parsed) : uri);
+		if (parsed)
+			g_uri_unref(parsed);
+	}
 	emit(e);
 	return TRUE;
 }
@@ -1347,7 +1514,9 @@ static void on_history_changed(WebKitBackForwardList *list, WebKitBackForwardLis
 static gboolean on_decide_destination(WebKitDownload *download, const char *suggested, gpointer data)
 {
 	struct request *r = data;
-	struct engine_event *e = event_new(ENGINE_EVENT_DOWNLOAD, 0);
+	/* Of the page it began in, if it began in one. */
+	struct view *from = view_of(webkit_download_get_web_view(download));
+	struct engine_event *e = event_new(ENGINE_EVENT_DOWNLOAD, from ? from->id : 0);
 	e->request = r->id;
 	WebKitURIRequest *request = webkit_download_get_request(download);
 	e->text = g_strdup(request ? webkit_uri_request_get_uri(request) : NULL);
@@ -1441,8 +1610,11 @@ static struct view *view_make(engine_view id, gboolean ephemeral, struct view *r
 	view->buffers = g_ptr_array_new();
 	view->scale = 1;
 	if (related) {
-		view->web_view = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, "display", E.display, "related-view",
-							      related->web_view, "settings", E.settings, NULL));
+		/* A related view takes its display, like its context and its
+		 * session, from the view it is related to: WebKit warns of
+		 * one given beside it. */
+		view->web_view = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, "related-view", related->web_view,
+							      "settings", E.settings, NULL));
 	} else {
 		view->web_view = WEBKIT_WEB_VIEW(g_object_new(
 			WEBKIT_TYPE_WEB_VIEW, "display", E.display, "web-context", E.context, "network-session",
@@ -1457,6 +1629,7 @@ static struct view *view_make(engine_view id, gboolean ephemeral, struct view *r
 	WebKitWebView *w = view->web_view;
 	g_signal_connect(w, "notify::title", G_CALLBACK(on_title), view);
 	g_signal_connect(w, "notify::uri", G_CALLBACK(on_uri), view);
+	g_signal_connect(w, "notify::is-loading", G_CALLBACK(on_is_loading), view);
 	g_signal_connect(w, "notify::estimated-load-progress", G_CALLBACK(on_progress), view);
 	g_signal_connect(w, "notify::page-icons", G_CALLBACK(on_page_icons), view);
 	g_signal_connect(w, "load-changed", G_CALLBACK(on_load_changed), view);
@@ -1484,6 +1657,8 @@ static struct view *view_make(engine_view id, gboolean ephemeral, struct view *r
 static void view_free(struct view *view)
 {
 	requests_end_for(view->id);
+	if (view->uri_source)
+		g_source_remove(view->uri_source);
 	g_signal_handlers_disconnect_by_data(view->web_view, view);
 	g_signal_handlers_disconnect_by_data(webkit_web_view_get_find_controller(view->web_view), view);
 	g_signal_handlers_disconnect_by_data(webkit_web_view_get_back_forward_list(view->web_view), view);
@@ -1557,11 +1732,22 @@ void engine_view_destroy(engine_view view)
 	post(command_new(run_destroy, view));
 }
 
+/* The browser sends `view` to another page: WebKit's address is that
+ * page's from now on, before the load has begun (WEBKIT_LOAD_STARTED comes
+ * once the page's process has heard), and the view shows the page before
+ * until it comes (tell_uri). */
+static void await_page(struct view *view)
+{
+	view->provisional = TRUE;
+}
+
 static void run_load(struct command *c)
 {
 	struct view *view = view_get(c->view);
-	if (view)
-		webkit_web_view_load_uri(view->web_view, c->s1);
+	if (!view)
+		return;
+	await_page(view);
+	webkit_web_view_load_uri(view->web_view, c->s1);
 }
 
 void engine_view_load(engine_view view, const char *uri)
@@ -1601,15 +1787,50 @@ void engine_view_stop(engine_view view)
 	post(command_new(run_stop, view));
 }
 
+/* Asks the page whether it may close: WebKit closes at once a page with
+ * nothing to say (no `beforeunload`), or one whose process does not answer
+ * in time, and asks the user for one that would lose what was done there
+ * (WEBKIT_SCRIPT_DIALOG_BEFORE_UNLOAD_CONFIRM). "close" (on_close) says it
+ * may; nothing does where the user chose to stay. */
+static void run_try_close(struct command *c)
+{
+	struct view *view = view_get(c->view);
+	if (view)
+		webkit_web_view_try_close(view->web_view);
+}
+
+void engine_view_try_close(engine_view view)
+{
+	post(command_new(run_try_close, view));
+}
+
+/* Veda's own, of its WebKit (WebKitWebView.cpp): WPE has no way to ask. */
+void webkit_veda_web_view_context_menu_for_key(WebKitWebView *web_view);
+
+static void run_context_menu_key(struct command *c)
+{
+	struct view *view = view_get(c->view);
+	if (view)
+		webkit_veda_web_view_context_menu_for_key(view->web_view);
+}
+
+void engine_view_context_menu_key(engine_view view)
+{
+	post(command_new(run_context_menu_key, view));
+}
+
 static void run_go(struct command *c)
 {
 	struct view *view = view_get(c->view);
 	if (!view)
 		return;
-	if (c->n[0] < 0)
+	if (c->n[0] < 0 && webkit_web_view_can_go_back(view->web_view)) {
+		await_page(view);
 		webkit_web_view_go_back(view->web_view);
-	else if (c->n[0] > 0)
+	} else if (c->n[0] > 0 && webkit_web_view_can_go_forward(view->web_view)) {
+		await_page(view);
 		webkit_web_view_go_forward(view->web_view);
+	}
 }
 
 void engine_view_go(engine_view view, int steps)
@@ -1806,6 +2027,7 @@ static void run_pointer(struct command *c)
 						     event_time(), keys | buttons_held, button, x, y, MAX(clicks, 1));
 		break;
 	case ENGINE_POINTER_UP:
+		click_modifiers = (uint32_t)c->n[3];
 		buttons_held &= ~button_modifier(button);
 		event = wpe_event_pointer_button_new(WPE_EVENT_POINTER_UP, view->wpe_view, WPE_INPUT_SOURCE_MOUSE,
 						     event_time(), keys | buttons_held, button, x, y, 0);
@@ -2170,6 +2392,7 @@ static void run_tls_reply(struct command *c)
 	if (c->n[0] && view && r->host && r->object) {
 		webkit_network_session_allow_tls_certificate_for_host(webkit_web_view_get_network_session(view->web_view),
 								      r->object, r->host);
+		await_page(view);
 		webkit_web_view_load_uri(view->web_view, r->uri);
 	}
 	request_end(r);
@@ -2295,6 +2518,7 @@ static gpointer engine_main(gpointer data)
 	wpe_display_set_primary(E.display);
 
 	E.context = webkit_web_context_new();
+	webkit_veda_set_print_handler(print_asked);
 	webkit_web_context_set_cache_model(E.context, WEBKIT_CACHE_MODEL_WEB_BROWSER);
 	E.session = webkit_network_session_new(E.data_dir, E.cache_dir);
 	webkit_network_session_set_itp_enabled(E.session, TRUE);

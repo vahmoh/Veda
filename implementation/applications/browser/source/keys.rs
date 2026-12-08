@@ -41,7 +41,7 @@ pub fn key(code: u16, text: &str, modifiers: u32) -> Key {
     let shift = modifiers & modifiers::SHIFT != 0;
     let typed = text.chars().next().filter(|c| !c.is_control());
     let keysym = keypad(code, typed)
-        .or_else(|| own(code, shift))
+        .or_else(|| own(code))
         .or_else(|| typed.map(of_char))
         .or_else(|| us_layout(code, shift).map(of_char))
         .unwrap_or(VOID);
@@ -55,11 +55,14 @@ pub fn of_char(c: char) -> u32 {
 }
 
 /// The symbols of keys that type nothing.
-fn own(code: u16, shift: bool) -> Option<u32> {
+fn own(code: u16) -> Option<u32> {
     Some(match code {
-        1 => 0xff1b,                                 // Escape
-        14 => 0xff08,                                // BackSpace
-        15 if shift => 0xfe20,                       // ISO_Left_Tab
+        1 => 0xff1b,  // Escape
+        14 => 0xff08, // BackSpace
+        // Tab with Shift too, not X11's ISO_Left_Tab: WebKit has no name for
+        // that one (a page's `key` would be "Unidentified", and a dialog that
+        // keeps the focus within itself would not see Shift+Tab), and takes
+        // the way back from the modifier.
         15 => 0xff09,                                // Tab
         28 => 0xff0d,                                // Return
         29 => 0xffe3,                                // Control_L
@@ -176,7 +179,7 @@ mod tests {
         assert_eq!(key(28, "\r", 0).keysym, 0xff0d);
         assert_eq!(key(14, "", 0).keysym, 0xff08);
         assert_eq!(key(15, "\t", 0).keysym, 0xff09);
-        assert_eq!(key(15, "", modifiers::SHIFT).keysym, 0xfe20);
+        assert_eq!(key(15, "", modifiers::SHIFT).keysym, 0xff09);
         assert_eq!(key(105, "", 0).keysym, 0xff51);
         assert_eq!(key(59, "", 0).keysym, 0xffbe);
         assert_eq!(key(88, "", 0).keysym, 0xffc9);

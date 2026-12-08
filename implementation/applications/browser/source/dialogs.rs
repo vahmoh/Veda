@@ -10,6 +10,7 @@
 
 use browser::search::ENGINES;
 use browser::settings::{Home, Settings, ZOOMS};
+use browser::text;
 use browser::url;
 use gfx::{Align, Rect};
 use proto::input::keys as code;
@@ -17,19 +18,57 @@ use ui::{ButtonKind, FileDialog, FileDialogResult, Font, Icon, Ui};
 
 use crate::browser::{Browser, Focus};
 use crate::chrome::fit;
-use crate::engine::{self, Dialog, Permission, Request};
+use crate::engine::{self, Dialog, Permission, Request, ViewId};
 use crate::store::{self, Kept};
 
 pub enum Modal {
-    Dialog { request: Request, kind: Dialog, message: String, text: String, site: String },
-    Permission { request: Request, kind: Permission, site: String },
-    Auth { request: Request, host: String, realm: String, proxy: bool, user: String, password: String },
-    Files { request: Request, dialog: Box<FileDialog> },
-    History { query: String },
-    Bookmarks { query: String },
+    Dialog {
+        request: Request,
+        kind: Dialog,
+        message: String,
+        text: String,
+        site: String,
+        /// It is not its page's first: it offers to be the last.
+        again: bool,
+        /// The user ticked that offer.
+        hush: bool,
+    },
+    Permission {
+        request: Request,
+        kind: Permission,
+        site: String,
+    },
+    /// The page of `view`, of `site`, began a download of its own after
+    /// its first: whether the site may download several files.
+    Downloads {
+        view: ViewId,
+        site: String,
+    },
+    Auth {
+        request: Request,
+        host: String,
+        realm: String,
+        proxy: bool,
+        user: String,
+        password: String,
+    },
+    Files {
+        request: Request,
+        dialog: Box<FileDialog>,
+    },
+    History {
+        query: String,
+    },
+    Bookmarks {
+        query: String,
+    },
     Settings(Box<SettingsForm>),
     About,
 }
+
+/// How much of a page's message a dialog shows, in bytes: a page can say
+/// as much as it likes, and the dialog lays its text out anew each frame.
+const MESSAGE: usize = 4000;
 
 /// The settings as the window edits them.
 pub struct SettingsForm {
@@ -46,8 +85,21 @@ pub struct SettingsForm {
 }
 
 impl Modal {
-    pub fn dialog(request: Request, kind: Dialog, message: &str, default: &str, site: String) -> Modal {
-        Modal::Dialog { request, kind, message: message.to_string(), text: default.to_string(), site }
+    /// Whether it is a page asking whether to leave it.
+    pub fn leaves(&self) -> bool {
+        matches!(self, Modal::Dialog { kind: Dialog::Leave, .. })
+    }
+
+    pub fn dialog(request: Request, kind: Dialog, message: &str, default: &str, site: String, again: bool) -> Modal {
+        Modal::Dialog {
+            request,
+            kind,
+            message: text::clip(message, MESSAGE),
+            text: text::clip(default, MESSAGE),
+            site,
+            again,
+            hush: false,
+        }
     }
 
     pub fn permission(request: Request, kind: Permission, site: &str) -> Modal {
@@ -94,8 +146,17 @@ impl Modal {
 pub fn draw(b: &mut Browser, ui: &mut Ui) {
     let Some(modal) = b.modal.take() else { return };
     b.modal = match modal {
-        Modal::Dialog { request, kind, message, text, site } => page_dialog(b, ui, request, kind, message, text, site),
+        Modal::Dialog { request, kind, message, text, site, again, hush } => {
+            page_dialog(b, ui, request, kind, message, text, site, again, hush)
+        }
         Modal::Permission { request, kind, site } => permission(b, ui, request, kind, site),
+        Modal::Downloads { view, site } => match wants(ui, &site, "download several files") {
+            Some(allow) => {
+                b.several(view, &site, Some(allow));
+                None
+            }
+            None => Some(Modal::Downloads { view, site }),
+        },
         Modal::Auth { request, host, realm, proxy, user, password } => {
             auth(b, ui, request, host, realm, proxy, user, password)
         }
@@ -164,27 +225,60 @@ fn page_dialog(
     message: String,
     mut text: String,
     site: String,
+    again: bool,
+    mut hush: bool,
 ) -> Option<Modal> {
     let t = ui.theme().clone();
     let prompt = kind == Dialog::Prompt;
-    let h = if prompt { 250 } else { 210 };
-    let answer = ui.modal(480, h, |ui, card| {
+    let body = if kind == Dialog::Leave { "Changes you made may not be saved." } else { message.as_str() };
+    // The dialog is as tall as its message, as far as the window has room:
+    // a longer one scrolls, and never runs over the buttons or out of the
+    // dialog.
+    let width = 480.min(ui.width - 24) - 48;
+    let font = ui.ctx.font(Font::Regular);
+    let lines = ui.ctx.text.wrap(font, t.font_size, body, (width - 14) as f32).len().max(1);
+    let line = ui.ctx.text.metrics(font, t.font_size).line_height;
+    let content = (lines as f32 * line) as i32 + 6;
+    let (least, rest) = if prompt { (60, 190) } else { (90, 120) };
+    let rest = rest + if again { 36 } else { 0 };
+    let most = (ui.height - 24 - rest).clamp(least, 360);
+    let shown = content.clamp(least, most);
+    let answer = ui.modal(480, shown + rest, |ui, card| {
         let inner = card.inset(24, 20, 24, 20);
         let title = match kind {
             Dialog::Leave => "Leave this page?".to_string(),
             _ if site.is_empty() => "The page says".to_string(),
             _ => format!("{site} says"),
         };
+        let title = fit(ui, &title, Font::Bold, t.heading_size, inner.w);
         ui.heading(Rect::new(inner.x, inner.y, inner.w, 26), &title);
-        let body = if kind == Dialog::Leave { "Changes you made may not be saved." } else { message.as_str() };
-        ui.paragraph(
-            Rect::new(inner.x, inner.y + 36, inner.w, if prompt { 60 } else { 90 }),
-            body,
-            t.font_size,
-            t.text_dim,
-        );
+        let area = Rect::new(inner.x, inner.y + 36, inner.w, shown);
+        // Each dialog's own, so that each opens at its message's start.
+        let scroll = format!("dialog-message-{request:?}");
+        ui.scroll_area(area, &scroll, content, |ui, offset| {
+            ui.paragraph(Rect::new(area.x, area.y - offset, area.w - 14, content), body, t.font_size, t.text_dim);
+        });
+        // Its keys scroll a message longer than the dialog.
+        if content > shown && !prompt {
+            let step = (line as i32).max(1);
+            for (key, by) in [
+                (code::DOWN, 2 * step),
+                (code::UP, -2 * step),
+                (code::PAGEDOWN, shown - step),
+                (code::PAGEUP, step - shown),
+            ] {
+                if ui.input.key(key) {
+                    ui.scroll_by(&scroll, by);
+                }
+            }
+        }
+        let mut foot = inner.bottom() - 46;
+        if again {
+            foot -= 36;
+            ui.checkbox(Rect::new(inner.x, foot + 4, inner.w, 28), "Don't let this page show more dialogs", &mut hush);
+        }
         if prompt {
-            let r = Rect::new(inner.x, inner.bottom() - 90, inner.w, 34);
+            let r = Rect::new(inner.x, foot - 44, inner.w, 34);
             ui.text_input(r, "dialog-text", &mut text, "");
             ui.focus_text_input("dialog-text");
         }
@@ -197,14 +291,31 @@ fn page_dialog(
     match answer {
         Some(ok) => {
             b.engine.dialog_reply(request, ok, (prompt && ok).then_some(text.as_str()));
+            if kind == Dialog::Leave && !ok {
+                b.stay();
+            }
+            if hush {
+                b.hush();
+            }
             None
         }
-        None => Some(Modal::Dialog { request, kind, message, text, site }),
+        None => Some(Modal::Dialog { request, kind, message, text, site, again, hush }),
     }
 }
 
-fn permission(b: &mut Browser, ui: &mut Ui, request: Request, kind: Permission, site: String) -> Option<Modal> {
+/// Asks whether `site` may do `what` it wants to: the answer, once given.
+fn wants(ui: &mut Ui, site: &str, what: &str) -> Option<bool> {
     let t = ui.theme().clone();
+    ui.modal(480, 190, |ui, card| {
+        let inner = card.inset(24, 20, 24, 20);
+        let title = fit(ui, &format!("{site} wants to"), Font::Bold, t.heading_size, inner.w);
+        ui.heading(Rect::new(inner.x, inner.y, inner.w, 26), &title);
+        ui.paragraph(Rect::new(inner.x, inner.y + 36, inner.w, 60), what, t.font_size, t.text_dim);
+        buttons(ui, card, "Allow", Some("Block"))
+    })
+}
+
+fn permission(b: &mut Browser, ui: &mut Ui, request: Request, kind: Permission, site: String) -> Option<Modal> {
     let what = match kind {
         Permission::Storage => "use its cookies and data here, where it is part of another site's page",
         Permission::Geolocation => "know your location",
@@ -213,13 +324,7 @@ fn permission(b: &mut Browser, ui: &mut Ui, request: Request, kind: Permission, 
         Permission::Media => "use your camera or microphone",
         Permission::Other => "do something only you may allow",
     };
-    let answer = ui.modal(480, 190, |ui, card| {
-        let inner = card.inset(24, 20, 24, 20);
-        ui.heading(Rect::new(inner.x, inner.y, inner.w, 26), &format!("{site} wants to"));
-        ui.paragraph(Rect::new(inner.x, inner.y + 36, inner.w, 60), what, t.font_size, t.text_dim);
-        buttons(ui, card, "Allow", Some("Block"))
-    });
-    match answer {
+    match wants(ui, &site, what) {
         Some(allow) => {
             b.engine.permission_reply(request, allow);
             None
@@ -243,6 +348,7 @@ fn auth(
     let answer = ui.modal(460, 300, |ui, card| {
         let inner = card.inset(24, 20, 24, 20);
         let title = if proxy { format!("Sign in to the proxy {host}") } else { format!("Sign in to {host}") };
+        let title = fit(ui, &title, Font::Bold, t.heading_size, inner.w);
         ui.heading(Rect::new(inner.x, inner.y, inner.w, 26), &title);
         if !realm.is_empty() {
             let realm = fit(ui, &format!("It says: \u{201c}{realm}\u{201d}"), Font::Regular, t.font_size, inner.w);
@@ -377,8 +483,12 @@ fn history(b: &mut Browser, ui: &mut Ui, mut query: String) -> Option<Modal> {
         .take(500)
         .map(|e| (e.url.clone(), e.title.clone(), browser::history::ago(e.last, now)))
         .collect();
-    let picked =
-        page_list(ui, "History", &mut query, &rows, "No pages visited yet (right-click a page here to forget it).");
+    let empty = if q.is_empty() {
+        "No pages visited yet (right-click a page here to forget it)."
+    } else {
+        "No page you visited has this in its name or address."
+    };
+    let picked = page_list(ui, "History", &mut query, &rows, empty);
     if let Some(address) = picked.forget {
         b.store.history.remove(&address);
         b.store.changed(Kept::History, Browser::now());
@@ -401,8 +511,12 @@ fn bookmarks(b: &mut Browser, ui: &mut Ui, mut query: String) -> Option<Modal> {
         .filter(|e| q.is_empty() || e.url.to_lowercase().contains(&q) || e.title.to_lowercase().contains(&q))
         .map(|e| (e.url.clone(), e.title.clone(), String::new()))
         .collect();
-    let picked =
-        page_list(ui, "Bookmarks", &mut query, &rows, "No bookmarks yet: the star in the address bar keeps a page.");
+    let empty = if q.is_empty() {
+        "No bookmarks yet: the star in the address bar keeps a page."
+    } else {
+        "No bookmark has this in its name or address."
+    };
+    let picked = page_list(ui, "Bookmarks", &mut query, &rows, empty);
     if let Some(address) = picked.forget {
         b.store.bookmarks.remove(&address);
         b.store.changed(Kept::Bookmarks, Browser::now());

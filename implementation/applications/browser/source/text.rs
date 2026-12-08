@@ -44,6 +44,22 @@ pub fn unescape(field: &str) -> String {
     out
 }
 
+/// `text`, or its first `most` bytes or so (whole characters) and an
+/// ellipsis if it is longer: what is shown of a text that may be of any
+/// length.
+pub fn clip(text: &str, most: usize) -> String {
+    if text.len() <= most {
+        return String::from(text);
+    }
+    let mut end = most;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = String::from(&text[..end]);
+    out.push('\u{2026}');
+    out
+}
+
 /// A record's line (without its line end), from its fields.
 pub fn line(fields: &[&str]) -> String {
     let fields: Vec<String> = fields.iter().map(|f| escape(f)).collect();
@@ -58,6 +74,38 @@ pub fn fields(line: &str) -> Vec<String> {
 /// The records of a file's text: its lines' fields, without empty lines.
 pub fn records(text: &str) -> impl Iterator<Item = Vec<String>> + '_ {
     text.lines().filter(|l| !l.trim().is_empty()).map(fields)
+}
+
+/// The day `unix` (seconds since 1970, UTC) is in, as people write it
+/// (`12 December 2026`): for saying what the computer's clock says.
+pub fn date(unix: u64) -> String {
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    // The civil calendar's day from a count of days, in years that begin
+    // in March, each leap day at a year's end (Howard Hinnant's
+    // `civil_from_days`).
+    let z = (unix / 86_400) as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let day_of_era = z.rem_euclid(146_097);
+    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_from_march = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_from_march + 2) / 5 + 1;
+    let month = if month_from_march < 10 { month_from_march + 3 } else { month_from_march - 9 };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    alloc::format!("{day} {} {year}", MONTHS[(month - 1) as usize])
 }
 
 #[cfg(test)]
@@ -76,5 +124,24 @@ mod tests {
         assert_eq!(unescape("a\\qb\\"), "aqb\\");
         let text = "x\ty\n\n  \nz\n";
         assert_eq!(records(text).count(), 2);
+    }
+
+    #[test]
+    fn long_texts_are_clipped_at_whole_characters() {
+        assert_eq!(clip("short", 10), "short");
+        assert_eq!(clip("exactly", 7), "exactly");
+        assert_eq!(clip("a longer text", 8), "a longer\u{2026}");
+        // No character is cut in two.
+        assert_eq!(clip("añb", 2), "a\u{2026}");
+        assert_eq!(clip("日本語", 4), "日\u{2026}");
+        assert_eq!(clip("日本語", 0), "\u{2026}");
+        assert_eq!(clip("", 0), "");
+    }
+    #[test]
+    fn a_day_is_written_as_people_write_it() {
+        assert_eq!(date(0), "1 January 1970");
+        assert_eq!(date(951_782_400), "29 February 2000");
+        assert_eq!(date(1_797_033_600 + 86_399), "12 December 2026");
+        assert_eq!(date(4_102_444_800), "1 January 2100");
     }
 }

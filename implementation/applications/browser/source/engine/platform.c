@@ -115,6 +115,14 @@ G_DEFINE_FINAL_TYPE(BrowserClipboard, browser_clipboard, WPE_TYPE_CLIPBOARD)
 static void clipboard_changed(WPEClipboard *clipboard, GPtrArray *formats, gboolean local, WPEClipboardContent *content)
 {
 	WPE_CLIPBOARD_CLASS(browser_clipboard_parent_class)->changed(clipboard, formats, local, content);
+	if (local) {
+		/* A page's copy is the clipboard's now, not the system's text as
+		 * the browser last gave it: when the browser gives that same text
+		 * again (copied anew in another window), it is news, which
+		 * platform_set_clipboard must not take for what it holds. */
+		BrowserClipboard *self = BROWSER_CLIPBOARD(clipboard);
+		g_clear_pointer(&self->text, g_free);
+	}
 	const char *text = local && content ? wpe_clipboard_content_get_text(content) : NULL;
 	if (text)
 		engine_copied(text);
@@ -180,6 +188,20 @@ static void view_set_cursor_from_name(WPEView *wpe_view, const char *name)
 	struct view *view = BROWSER_VIEW(wpe_view)->owner;
 	if (view)
 		engine_cursor(view, name);
+}
+
+/* Veda's own, of its WebKit (PageClientImpl.cpp): WPE shows no tooltips,
+ * and tells nobody of them. */
+void webkit_veda_set_tooltip_handler(void (*handler)(WPEView *view, const char *text));
+
+/* What the element under the pointer says of itself, or nothing (""). */
+static void view_tooltip(WPEView *wpe_view, const char *text)
+{
+	if (!BROWSER_IS_VIEW(wpe_view))
+		return;
+	struct view *view = BROWSER_VIEW(wpe_view)->owner;
+	if (view)
+		engine_tooltip(view, text);
 }
 
 /* A cursor of the page's own pictures: the system's pointer stands in. */
@@ -393,6 +415,14 @@ WPEDisplay *platform_display_new(int width, int height, double scale, int refres
 	wpe_screen_set_refresh_rate(display->screen, refresh_rate * 1000);
 	display->keymap = WPE_KEYMAP(g_object_new(BROWSER_TYPE_KEYMAP, NULL));
 	display->clipboard = WPE_CLIPBOARD(g_object_new(BROWSER_TYPE_CLIPBOARD, "display", display, NULL));
+	/* A pointer that hovers and a keyboard, which Veda's desktop is used
+	 * with. Pages ask (the `pointer` and `hover` media features), and
+	 * told of neither, as WebKit tells them unless it hears otherwise,
+	 * they lay themselves out for a device without them: no menus that
+	 * open under the pointer, controls sized for a remote. */
+	wpe_display_set_available_input_devices(WPE_DISPLAY(display),
+						WPE_AVAILABLE_INPUT_DEVICE_MOUSE | WPE_AVAILABLE_INPUT_DEVICE_KEYBOARD);
+	webkit_veda_set_tooltip_handler(view_tooltip);
 	return WPE_DISPLAY(display);
 }
 

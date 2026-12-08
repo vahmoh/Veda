@@ -8,8 +8,9 @@
 # world's scripts and emoji. The page's web process is sandboxed: it
 # checked that the user's files, a socket and a process of its own are
 # refused it, and the file system refused it /home. So is the network
-# process: it checked that the user's files beside its own, the file
-# system's service and a process of its own are refused it.
+# process: it checked that what is beside its own places under /home (the
+# installed packages, the user's other files), the file system's service
+# and a process of its own are refused it.
 boot-cmdline "run=browser:http://{web}/page"
 web-server
 memory 2048
@@ -20,7 +21,7 @@ wait-serial "started browser" 60
 wait-serial "is sandboxed: it reads only the system image, fontconfig's cache" 60
 wait-serial "confined, was refused /home: not there for it" 10
 wait-serial "is sandboxed: it reads only the system image and the devices" 60
-wait-serial "confined, was refused /home/user/" 10
+wait-serial "confined, was refused /home/" 10
 wait-serial "confined, may not reach the service 'vfs'" 10
 wait 12
 shot target/veda/browser-1-page.png

@@ -92,6 +92,14 @@ void engine_view_destroy(engine_view view);
 void engine_view_load(engine_view view, const char *uri);
 void engine_view_reload(engine_view view, int bypass_cache);
 void engine_view_stop(engine_view view);
+/* Asks the page of `view` whether it may close: ENGINE_EVENT_CLOSE says it
+ * may (at once where the page has nothing to say or does not answer), after
+ * the user agreed to leave where the page asks (ENGINE_DIALOG_LEAVE), and
+ * nothing follows where the user stays. */
+void engine_view_try_close(engine_view view);
+/* Asks for the menu of what has the keyboard in the page (the Menu key,
+ * Shift+F10): ENGINE_EVENT_CONTEXT_MENU follows, as for the pointer's. */
+void engine_view_context_menu_key(engine_view view);
 /* Back (-1) or forward (1) in its history. */
 void engine_view_go(engine_view view, int steps);
 
@@ -191,7 +199,9 @@ enum engine_event_kind {
 	ENGINE_EVENT_FRAME = 1,
 	/* text: its title. */
 	ENGINE_EVENT_TITLE,
-	/* text: its address. */
+	/* text: its address; number[0]: 1 if it is the address of a page on
+	 * its way, which the view does not show yet (it shows the page
+	 * before), 0 if it is the address of the page shown. */
 	ENGINE_EVENT_URI,
 	/* number[0]: ENGINE_LOAD_*. */
 	ENGINE_EVENT_LOAD,
@@ -227,7 +237,9 @@ enum engine_event_kind {
 	/* A request: number[0]: ENGINE_DIALOG_*, text: the message, text2:
 	 * a prompt's text to begin with. */
 	ENGINE_EVENT_DIALOG,
-	/* A request: number[0]: ENGINE_PERMISSION_*, text: the site. */
+	/* A request: number[0]: ENGINE_PERMISSION_*, text: the site that asks
+	 * (for ENGINE_PERMISSION_STORAGE the one whose part of the page asks
+	 * for its cookies and data, otherwise the page's). */
 	ENGINE_EVENT_PERMISSION,
 	/* A request: text: the host, text2: the realm, number[0]: 1 for a
 	 * proxy. */
@@ -245,8 +257,9 @@ enum engine_event_kind {
 	ENGINE_EVENT_CONTEXT_MENU,
 	/* The page closed the menu of `request`. */
 	ENGINE_EVENT_MENU_CLOSED,
-	/* A request: a download: text: its address, text2: the name it
-	 * suggests, number[0]: its size if known (else -1). */
+	/* A request: a download, of the view's page if it began in one (else
+	 * of view 0): text: its address, text2: the name it suggests,
+	 * number[0]: its size if known (else -1). */
 	ENGINE_EVENT_DOWNLOAD,
 	/* `request`'s download has number[0] bytes (value: the fraction). */
 	ENGINE_EVENT_DOWNLOAD_PROGRESS,
@@ -262,6 +275,17 @@ enum engine_event_kind {
 	ENGINE_EVENT_CLIPBOARD,
 	/* The page shows content that came unencrypted. */
 	ENGINE_EVENT_INSECURE_CONTENT,
+	/* The user asked for a link of the page in a tab of its own (the
+	 * middle button on it, or Ctrl and a click): text: its address,
+	 * number[0]: 1 if the tab is to be shown at once (Shift was held
+	 * too). The page stays where it is. */
+	ENGINE_EVENT_OPEN_LINK,
+	/* text: what the element under the pointer says of itself (its
+	 * `title`), to show as a tooltip; empty: nothing. */
+	ENGINE_EVENT_TOOLTIP,
+	/* The page asked to print itself (`window.print()`), which nothing
+	 * does yet: the user is told so. */
+	ENGINE_EVENT_PRINT,
 };
 
 enum engine_load {

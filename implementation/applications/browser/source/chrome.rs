@@ -24,6 +24,9 @@ pub const STRIP: i32 = 38;
 pub const TOOLBAR: i32 = 46;
 const NARROWEST_TAB: i32 = 72;
 const WIDEST_TAB: i32 = 236;
+/// The width of each of the arrows that scroll a strip with more tabs
+/// than fit.
+const ARROW: i32 = 28;
 
 /// `text` cut to `width` pixels with an ellipsis.
 pub fn fit(ui: &Ui, text: &str, font: Font, size: f32, width: i32) -> String {
@@ -57,9 +60,28 @@ fn tab_strip(b: &mut Browser, ui: &mut Ui, strip: Rect) {
     let t = ui.theme().clone();
     let n = b.tabs.len();
     let width = tab_width(n, strip.w - 56, NARROWEST_TAB, WIDEST_TAB);
-    // As many as fit; the shown one always among them.
-    let fits = ((strip.w - 56) / width.max(1)).max(1) as usize;
-    let first = if b.tabs.shown() >= fits { b.tabs.shown() + 1 - fits } else { 0 };
+    // As many as fit. With more, the strip scrolls: its arrows take some
+    // of its room.
+    let room = if n as i32 * width > strip.w - 56 { strip.w - 56 - 2 * ARROW } else { strip.w - 56 };
+    let fits = (room / width.max(1)).max(1) as usize;
+    let scrolls = n > fits;
+    // It scrolls to the shown tab when another is shown, and with the
+    // wheel and its arrows: every tab can be reached with the pointer.
+    let last = n - fits.min(n);
+    let mut first = b.strip_first.min(last);
+    let shown_id = b.current().map(|t| t.id);
+    if b.strip_shown != shown_id {
+        b.strip_shown = shown_id;
+        let shown = b.tabs.shown();
+        if shown < first {
+            first = shown;
+        } else if shown >= first + fits {
+            first = shown + 1 - fits;
+        }
+    }
+    if scrolls && ui.hovered(strip) && ui.input.scroll.1 != 0 {
+        first = (first as i32 - ui.input.scroll.1).clamp(0, last as i32) as usize;
+    }
     let mut x = 8;
     let mut close = None;
     let mut show = None;
@@ -81,9 +103,12 @@ fn tab_strip(b: &mut Browser, ui: &mut Ui, strip: Rect) {
         if tab.private && shown {
             ui.canvas.fill_rect(Rect::new(r.x + 6, r.y, r.w - 12, 2), Color::rgb(0xa0, 0x70, 0xe0));
         }
-        // Its icon, a spinner while it loads.
+        // Its icon, a spinner while it loads; a mark while its page waits
+        // to ask something (it asks when its tab is shown).
         let icon = Rect::new(r.x + 10, r.y + (r.h - 16) / 2, 16, 16);
-        if tab.loading {
+        if !shown && tab.view.is_some_and(|v| b.asks(v)) {
+            ui.icon(icon, Icon::Info, 15.0, t.accent);
+        } else if tab.loading {
             ui.spinner(icon.x + 8, icon.y + 8, 6.0);
         } else if let Some(bitmap) = &tab.icon {
             ui.canvas.draw_bitmap(bitmap, icon.x, icon.y, 255);
@@ -113,6 +138,22 @@ fn tab_strip(b: &mut Browser, ui: &mut Ui, strip: Rect) {
         }
         x += width;
     }
+    if scrolls {
+        // The tabs before and after those that fit.
+        for (icon, tip, to) in [
+            (Icon::ChevronLeft, "Earlier tabs", first.saturating_sub(1)),
+            (Icon::ChevronRight, "Later tabs", (first + 1).min(last)),
+        ] {
+            let r = Rect::new(x + 2, 8, ARROW - 2, 26);
+            if to == first {
+                ui.icon(r, icon, 16.0, t.text_faint);
+            } else if ui.icon_button(r, icon, tip) {
+                first = to;
+            }
+            x += ARROW;
+        }
+    }
+    b.strip_first = first;
     let plus = Rect::new(x + 2, 8, 30, 26);
     if ui.icon_button(plus, Icon::Plus, "New tab (Ctrl+T)") {
         b.new_tab(false);
@@ -129,8 +170,11 @@ fn toolbar(b: &mut Browser, ui: &mut Ui, bar: Rect) {
     let t = ui.theme().clone();
     let y = bar.y + (bar.h - 32) / 2;
     let button = |x: i32| Rect::new(x, y, 32, 32);
-    let (can_back, can_forward, loading) =
-        b.current().map_or((false, false, false), |tab| (tab.can_back, tab.can_forward, tab.loading));
+    // Back from a page that could not be loaded is back to the page it was
+    // to be loaded from, if there is one.
+    let (can_back, can_forward, loading) = b
+        .current()
+        .map_or((false, false, false), |tab| (tab.can_back || tab.beneath().is_some(), tab.can_forward, tab.loading));
     let mut x = 8;
     if can_back && ui.icon_button(button(x), Icon::ChevronLeft, "Back (Alt+Left)") {
         b.back();
@@ -163,6 +207,7 @@ fn toolbar(b: &mut Browser, ui: &mut Ui, bar: Rect) {
     let field = Rect::new(x, bar.y + 7, (downloads_button.x - 10 - x).max(120), bar.h - 14);
     address_bar(b, ui, field);
     let active = b.downloads.iter().filter(|d| d.end.is_none()).count();
+    b.downloads_rect = downloads_button;
     if ui.icon_button(downloads_button, Icon::Download, "Downloads (Ctrl+J)") {
         b.downloads_open = !b.downloads_open;
     }
@@ -180,8 +225,7 @@ fn toolbar(b: &mut Browser, ui: &mut Ui, bar: Rect) {
 fn address_bar(b: &mut Browser, ui: &mut Ui, field: Rect) {
     let t = ui.theme().clone();
     let tab = b.current();
-    let security = tab.map_or(Security::Local, |t| t.security);
-    let mixed = tab.is_some_and(|t| t.mixed_content);
+    let (security, mixed) = tab.map_or((Security::Local, false), Tab::connection);
     let is_new = tab.is_none_or(Tab::is_new);
     let bookmarked = tab.is_some_and(|t| !t.is_new() && b.store.bookmarks.contains(&t.url));
     let private = tab.is_some_and(|t| t.private);
@@ -342,17 +386,25 @@ fn suggestions(b: &mut Browser, ui: &mut Ui) {
 fn downloads_panel(b: &mut Browser, ui: &mut Ui) {
     let t = ui.theme().clone();
     let w = 380;
-    let rows = b.downloads.len().clamp(1, 6) as i32;
-    let panel = Rect::new(ui.width - w - 12, STRIP + TOOLBAR - 2, w, 52 + rows * 54);
+    // As many as six at once; more scroll, so that each can be seen (and
+    // stopped, while it is under way).
+    const ROW: i32 = 54;
+    let rows = b.downloads.len().max(1) as i32;
+    let shown = rows.min(6) * ROW;
+    let panel = Rect::new(ui.width - w - 12, STRIP + TOOLBAR - 2, w, 52 + shown);
     ui.cover(panel);
     b.overlays.push(panel);
     ui.canvas.draw_shadow(panel.translate(0, 4), 10, 16, Color::rgba(0, 0, 0, 120));
     ui.canvas.fill_rounded_rect(panel, t.radius_large, t.surface);
     ui.canvas.stroke_rounded_rect(panel, t.radius_large, 1.0, t.border_strong);
     let inner = panel.inset(14, 10, 14, 10);
-    ui.label(Rect::new(inner.x, inner.y, inner.w - 80, 28), "Downloads", Font::Bold, t.font_size, t.text, Align::Left);
+    ui.label(Rect::new(inner.x, inner.y, inner.w - 120, 28), "Downloads", Font::Bold, t.font_size, t.text, Align::Left);
+    // Where they are: the folder, in Files.
+    if ui.icon_button(Rect::new(inner.right() - 30, inner.y - 1, 28, 28), Icon::Folder, "Show the Downloads folder") {
+        b.show_downloads_folder();
+    }
     let finished = b.downloads.iter().any(|d| d.end.is_some());
-    if finished && ui.button(Rect::new(inner.right() - 70, inner.y, 70, 26), "Clear") {
+    if finished && ui.button(Rect::new(inner.right() - 106, inner.y, 70, 26), "Clear") {
         b.downloads.retain(|d| d.end.is_none());
     }
     if b.downloads.is_empty() {
@@ -365,42 +417,64 @@ fn downloads_panel(b: &mut Browser, ui: &mut Ui) {
             Align::Left,
         );
     }
-    let mut cancel = None;
-    for (i, d) in b.downloads.iter().rev().take(6).enumerate() {
-        let r = Rect::new(inner.x, inner.y + 36 + 54 * i as i32, inner.w, 50);
-        let name = fit(ui, &d.name, Font::Regular, t.font_size, r.w - 50);
-        ui.icon(Rect::new(r.x, r.y + 6, 20, 20), Icon::File, 16.0, t.text_dim);
-        ui.label(Rect::new(r.x + 28, r.y, r.w - 60, 24), &name, Font::Regular, t.font_size, t.text, Align::Left);
-        let status = match &d.end {
-            None => match d.size {
-                Some(size) => format!("{} of {}", downloads::size(d.received), downloads::size(size)),
-                None => downloads::size(d.received),
-            },
-            Some(crate::engine::DownloadEnd::Done) => format!("{} — in Downloads", downloads::size(d.received)),
-            Some(crate::engine::DownloadEnd::Cancelled) => "Cancelled".into(),
-            Some(crate::engine::DownloadEnd::Failed(why)) => format!("Failed: {why}"),
-        };
-        let status = fit(ui, &status, Font::Regular, t.small_size, r.w - 60);
-        ui.label(
-            Rect::new(r.x + 28, r.y + 22, r.w - 60, 20),
-            &status,
-            Font::Regular,
-            t.small_size,
-            t.text_dim,
-            Align::Left,
-        );
-        if d.end.is_none() {
-            ui.progress(Rect::new(r.x + 28, r.y + 44, r.w - 70, 3), d.fraction as f32);
-            if ui.icon_button(Rect::new(r.right() - 28, r.y + 8, 26, 26), Icon::Close, "Cancel") {
-                cancel = Some(d.request);
+    let list = Rect::new(inner.x, inner.y + 36, inner.w, shown.min(panel.bottom() - inner.y - 40));
+    let downloads = &b.downloads;
+    let cancel = ui.scroll_area(list, "downloads", downloads.len() as i32 * ROW, |ui, offset| {
+        let mut cancel = None;
+        // What is under way takes less room for the scroll bar, if any.
+        let width = if downloads.len() > 6 { list.w - 12 } else { list.w };
+        for (i, d) in downloads.iter().rev().enumerate() {
+            let r = Rect::new(list.x, list.y + ROW * i as i32 - offset, width, 50);
+            if r.bottom() < list.y || r.y > list.bottom() {
+                continue;
+            }
+            let name = fit(ui, &d.name, Font::Regular, t.font_size, r.w - 60);
+            ui.icon(Rect::new(r.x, r.y + 6, 20, 20), Icon::File, 16.0, t.text_dim);
+            ui.label(Rect::new(r.x + 28, r.y, r.w - 60, 24), &name, Font::Regular, t.font_size, t.text, Align::Left);
+            let status = match &d.end {
+                None => match d.size {
+                    Some(size) => format!("{} of {}", downloads::size(d.received), downloads::size(size)),
+                    None => downloads::size(d.received),
+                },
+                Some(crate::engine::DownloadEnd::Done) => format!("{} — in Downloads", downloads::size(d.received)),
+                Some(crate::engine::DownloadEnd::Cancelled) => "Cancelled".into(),
+                Some(crate::engine::DownloadEnd::Failed(why)) => format!("Failed: {why}"),
+            };
+            let status = fit(ui, &status, Font::Regular, t.small_size, r.w - 60);
+            ui.label(
+                Rect::new(r.x + 28, r.y + 22, r.w - 60, 20),
+                &status,
+                Font::Regular,
+                t.small_size,
+                t.text_dim,
+                Align::Left,
+            );
+            if d.end.is_none() {
+                ui.progress(Rect::new(r.x + 28, r.y + 44, r.w - 70, 3), d.fraction as f32);
+                // Each its own button: the same place is another's as the
+                // list scrolls.
+                let id = ui.id(&format!("download-cancel-{:?}", d.request));
+                let at = Rect::new(r.right() - 28, r.y + 8, 26, 26);
+                let resp = ui.interact(id, at);
+                if resp.hovered {
+                    ui.canvas.fill_rounded_rect(at, t.radius, t.control_hover);
+                    ui.tooltip(id, at, "Cancel");
+                }
+                ui.icon(at, Icon::Close, 16.0, if resp.hovered { t.text } else { t.text_dim });
+                if resp.clicked {
+                    cancel = Some(d.request);
+                }
             }
         }
-    }
+        cancel
+    });
     if let Some(request) = cancel {
         b.engine.download_cancel(request);
     }
-    // A click elsewhere closes it.
-    if ui.input.pressed[0] && ui.input.pointer.is_some_and(|(x, y)| !panel.contains(x, y)) {
+    // A click elsewhere closes it: but on its button, which closes it
+    // itself as the click ends (closed at the press, it would open again).
+    let button = b.downloads_rect;
+    if ui.input.pressed[0] && ui.input.pointer.is_some_and(|(x, y)| !panel.contains(x, y) && !button.contains(x, y)) {
         b.downloads_open = false;
     }
 }
@@ -437,8 +511,8 @@ fn main_menu(b: &mut Browser, ui: &mut Ui) {
             ui.focus_text_input("address");
         }
         2 => b.reopen_closed(),
-        4 => b.modal = Some(Modal::History { query: String::new() }),
-        5 => b.modal = Some(Modal::Bookmarks { query: String::new() }),
+        4 => b.show_modal(Modal::History { query: String::new() }),
+        5 => b.show_modal(Modal::Bookmarks { query: String::new() }),
         6 => b.downloads_open = true,
         8 => {
             b.find = Some((String::new(), false));
@@ -449,8 +523,8 @@ fn main_menu(b: &mut Browser, ui: &mut Ui) {
         10 => b.zoom(Some(false)),
         11 => b.zoom(None),
         12 => b.toggle_fullscreen(),
-        14 => b.modal = Some(Modal::settings(&b.store.settings)),
-        15 => b.modal = Some(Modal::About),
+        14 => b.show_modal(Modal::settings(&b.store.settings)),
+        15 => b.show_modal(Modal::About),
         _ => {}
     }
 }

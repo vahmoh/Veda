@@ -31,6 +31,11 @@ mic-silence 1
 agent-connected 120
 wait-serial "state: Listening" 30
 agent-call app_actions '{"app":"browser"}' 60
+# It started in the background, as the applications the agent needs do, and
+# the script watches its window and types in its pages: it comes to the
+# front.
+agent-call open_app '{"app":"browser"}' 30
+agent-result brought_to_front
 agent-call use_app '{"app":"browser","action":"open","arguments":{"address":"http://{web}/files/veda-download.txt"}}' 30
 wait-serial "is sandboxed: it reads only the system image and the devices" 60
 wait 5

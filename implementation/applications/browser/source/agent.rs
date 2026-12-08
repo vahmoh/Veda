@@ -188,7 +188,9 @@ pub fn invoke(b: &mut Browser, action: &str, args: &Value) -> Result<Value, Stri
         }
         "close_tab" => {
             let i = tab_index(b, arg_opt_int(args, "index")?)?;
-            b.close_tab(i);
+            // The agent's word closes it: no page is asked, as none could
+            // be answered.
+            b.drop_tab(i);
             Ok(json!({ "tabs": b.tabs.len() }))
         }
         "read_page" => {

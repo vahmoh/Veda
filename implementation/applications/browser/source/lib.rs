@@ -16,6 +16,8 @@
 //! * [`settings`]: what the browser remembers of the user's choices.
 //! * [`session`]: the tabs open, to open again.
 //! * [`downloads`]: what a downloaded file is called on disk.
+//! * [`scripts`]: the world's scripts in the interface: the fonts for
+//!   them, and text written from right to left in the order it is read.
 //!
 //! What it keeps in files ([`history`], [`bookmarks`], [`settings`],
 //! [`session`]) is lines of text, a record a line, fields apart by tabs
@@ -32,6 +34,7 @@ pub mod bookmarks;
 pub mod downloads;
 pub mod history;
 pub mod keys;
+pub mod scripts;
 pub mod search;
 pub mod session;
 pub mod settings;

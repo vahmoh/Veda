@@ -21,7 +21,9 @@ pub fn file_name(suggested: &str, url: &str) -> String {
         .and_then(|(_, rest)| rest.split(['?', '#']).next())
         .and_then(|rest| rest.rsplit('/').find(|s| !s.is_empty()))
         .unwrap_or("");
-    let raw = if suggested.trim().is_empty() { from_url } else { suggested };
+    // An address spells a name with escapes (`my%20report.pdf`).
+    let from_url = crate::url::unescape(from_url);
+    let raw = if suggested.trim().is_empty() { from_url.as_str() } else { suggested };
     let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
     let mut name: String = base
         .chars()
@@ -33,6 +35,9 @@ pub fn file_name(suggested: &str, url: &str) -> String {
     }
     if name.len() > MAX_NAME {
         let (stem, ext) = split(&name);
+        // An extension is short: a longer one is as much of the name as
+        // the rest, and is cut with it.
+        let (stem, ext) = if ext.len() > 16 { (name.as_str(), "") } else { (stem, ext) };
         let keep = MAX_NAME.saturating_sub(ext.len());
         let mut cut = keep.min(stem.len());
         while !stem.is_char_boundary(cut) {
@@ -88,9 +93,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_long_name_is_cut_whatever_its_dots() {
+        let long = format!("a.{}", "b".repeat(400));
+        assert_eq!(file_name(&long, "").len(), MAX_NAME);
+        let long = format!("{}.pdf", "é".repeat(300));
+        let name = file_name(&long, "");
+        assert!(name.len() <= MAX_NAME && name.ends_with(".pdf"));
+    }
+
+    #[test]
     fn names_are_safe() {
         assert_eq!(file_name("report.pdf", "https://a/x"), "report.pdf");
         assert_eq!(file_name("", "https://example.com/files/data.csv?x=1"), "data.csv");
+        assert_eq!(file_name("", "https://example.com/my%20report%20%E2%82%AC.pdf"), "my report €.pdf");
+        assert_eq!(file_name("", "https://example.com/a/..%2F..%2Fetc%2Fpasswd"), "passwd");
+        assert_eq!(file_name("", "https://example.com/%2E%2Ehidden%0A"), "hidden_");
         assert_eq!(file_name("../../etc/passwd", ""), "passwd");
         assert_eq!(file_name("..hidden", ""), "hidden");
         assert_eq!(file_name("a\nb\u{7}c.txt", ""), "a_b_c.txt");

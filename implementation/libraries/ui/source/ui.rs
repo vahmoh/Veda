@@ -265,6 +265,15 @@ pub struct UiState {
     /// Item of the open menu highlighted with the keyboard, and the pointer
     /// position at that moment (moving the pointer hands over to the mouse).
     pub menu_key: Option<(usize, Option<(i32, i32)>)>,
+    /// How far the open context menu is scrolled (pixels): it has more
+    /// items than the window has room for.
+    pub(crate) menu_scroll: i32,
+    /// The open context menu is to show its highlighted item
+    /// ([`Ui::highlight_menu_item`]).
+    pub(crate) menu_reveal: bool,
+    /// A release of the button chooses the open context menu's item under
+    /// it: not while the button that opened the menu is still down.
+    pub(crate) menu_armed: bool,
     /// Overlay rectangles drawn last frame (they capture the pointer).
     pub overlays: Vec<Rect>,
     /// A modal dialog was shown last frame: it has the keyboard, and
@@ -307,7 +316,7 @@ impl Context {
 
 /// Deferred drawing for overlays (menus, tooltips) after the main pass.
 pub(crate) enum Overlay {
-    Menu { rect: Rect, items: Vec<crate::menu::MenuItem>, hovered: Option<usize> },
+    Menu { rect: Rect, items: Vec<crate::menu::MenuItem>, hovered: Option<usize>, scroll: i32 },
     Tooltip { rect: Rect, text: String },
 }
 
@@ -685,7 +694,9 @@ impl<'a> Ui<'a> {
         let overlays = core::mem::take(&mut self.overlays);
         for o in overlays {
             match o {
-                Overlay::Menu { rect, items, hovered } => crate::menu::draw_dropdown(self, rect, &items, hovered),
+                Overlay::Menu { rect, items, hovered, scroll } => {
+                    crate::menu::draw_dropdown(self, rect, &items, hovered, scroll)
+                }
                 Overlay::Tooltip { rect, text } => {
                     let th = self.ctx.theme.clone();
                     self.canvas.draw_shadow(rect, 6, 8, Color::rgba(0, 0, 0, 90));

@@ -126,39 +126,55 @@ impl SharedText {
 
     /// See [`Text::measure`].
     pub fn measure(&self, font: usize, size: f32, text: &str) -> f32 {
-        self.with(|t| t.measure(font, size, text))
+        self.covered(text, |t| t.measure(font, size, text))
+    }
+
+    /// Runs `f` with the text context, once the program has brought the
+    /// fonts `text` needs ([`Text::cover`]: the browser's, for its pages'
+    /// titles in the world's scripts).
+    fn covered<R>(&self, text: &str, f: impl FnOnce(&mut Text) -> R) -> R {
+        self.with(|t| {
+            t.cover(text);
+            f(t)
+        })
     }
 
     /// See [`Text::index_for_x`].
     pub fn index_for_x(&self, font: usize, size: f32, text: &str, x: f32) -> usize {
-        self.with(|t| t.index_for_x(font, size, text, x))
+        self.covered(text, |t| t.index_for_x(font, size, text, x))
     }
 
     /// See [`Text::x_for_index`].
     pub fn x_for_index(&self, font: usize, size: f32, text: &str, index: usize) -> f32 {
-        self.with(|t| t.x_for_index(font, size, text, index))
+        self.covered(text, |t| t.x_for_index(font, size, text, index))
     }
 
     /// See [`Text::wrap`].
     pub fn wrap(&self, font: usize, size: f32, text: &str, max_width: f32) -> Vec<Range<usize>> {
-        self.with(|t| t.wrap(font, size, text, max_width))
+        self.covered(text, |t| t.wrap(font, size, text, max_width))
     }
 
     /// See [`Text::draw`].
     #[allow(clippy::too_many_arguments)]
     pub fn draw(&self, c: &mut Canvas, font: usize, size: f32, x: f32, y: f32, text: &str, color: Color) -> f32 {
-        self.with(|t| t.draw(c, font, size, x, y, text, color))
+        self.covered(text, |t| t.draw(c, font, size, x, y, text, color))
+    }
+
+    /// See [`Text::draw_shown`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_shown(&self, c: &mut Canvas, font: usize, size: f32, x: f32, y: f32, text: &str, color: Color) -> f32 {
+        self.covered(text, |t| t.draw_shown(c, font, size, x, y, text, color))
     }
 
     /// See [`Text::ellipsize`].
     pub fn ellipsize(&self, font: usize, size: f32, text: &str, max_width: f32) -> String {
-        self.with(|t| t.ellipsize(font, size, text, max_width))
+        self.covered(text, |t| t.ellipsize(font, size, text, max_width))
     }
 
     /// See [`Text::draw_in`].
     #[allow(clippy::too_many_arguments)]
     pub fn draw_in(&self, c: &mut Canvas, font: usize, size: f32, r: Rect, text: &str, color: Color, align: Align) {
-        self.with(|t| t.draw_in(c, font, size, r, text, color, align))
+        self.covered(text, |t| t.draw_in(c, font, size, r, text, color, align))
     }
 
     /// See [`Text::draw_wrapped`].
@@ -173,7 +189,7 @@ impl SharedText {
         color: Color,
         align: Align,
     ) -> i32 {
-        self.with(|t| t.draw_wrapped(c, font, size, r, text, color, align))
+        self.covered(text, |t| t.draw_wrapped(c, font, size, r, text, color, align))
     }
 }
 

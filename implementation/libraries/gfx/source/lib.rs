@@ -38,7 +38,7 @@ pub use color::Color;
 pub use geom::{Damage, Rect};
 pub use raster::{FillRule, LineCap, LineJoin, Path, StrokeStyle, Transform};
 pub use shadow::ShadowTemplate;
-pub use text::{Align, LineMetrics, Text};
+pub use text::{Align, LineMetrics, Scripts, Text};
 
 #[cfg(test)]
 mod tests {

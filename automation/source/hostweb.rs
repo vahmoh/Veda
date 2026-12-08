@@ -50,6 +50,25 @@ const PAGE: &str = "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf
 const SECOND: &str = "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Second page</title></head>\n\
 <body><h1>The second page</h1><p>The link was followed.</p></body></html>\n";
 
+/// A page that sends itself, a second after it has loaded, to a page that
+/// never comes (`/away`, to `/never`): the browser's address bar has this
+/// page's address, the one it shows, all the while.
+const AWAY: &str = "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Away</title></head>\n\
+<body><h1>A page on its way elsewhere</h1><p id=\"state\">Still here.</p>\n\
+<script>setTimeout(() => { document.getElementById('state').textContent = 'Still here, going.'; \
+location.href = '/never'; }, 1000);</script>\n</body></html>\n";
+
+/// A page that asks something of the user three seconds after it has
+/// loaded (`/asks`), by which time a script has another tab in front.
+const ASKS: &str = "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Asks</title></head>\n\
+<body><h1>A page that asks</h1><p id=\"state\">Not asked yet.</p>\n\
+<script>setTimeout(() => { alert('A word from the page behind'); \
+document.getElementById('state').textContent = 'Asked and answered.'; }, 3000);</script>\n</body></html>\n";
+
+/// How long `/never` keeps a browser waiting before the connection closes
+/// with nothing said.
+const NEVER: Duration = Duration::from_secs(45);
+
 /// What a page sees of the local time (`/zone`): the time zone, as
 /// JavaScript names it, and its offset from UTC.
 const ZONE: &str = "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Time zone</title></head>\n\
@@ -211,15 +230,22 @@ const waiting = setInterval(() => {
 
 /// A sound file in an `<audio>` element (`/audio`): the tone
 /// (`/media/tone.wav`), played on the first click or key; its script says
-/// how far it played.
+/// how far it played, and which of the web's kinds of sound the browser
+/// says it plays (`canPlayType`), each of which it has a decoder for.
 const AUDIO: &str = r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Audio</title>
 <style>body { font-family: sans-serif; margin: 24px 40px; }</style>
 </head><body><h1>Audio</h1>
 <audio id="audio" src="/media/tone.wav" preload="auto" controls></audio>
 <p id="state">Click or press a key to play.</p>
+<p id="kinds"></p>
 <script>
 const audio = document.getElementById('audio'), state = document.getElementById('state');
+const kinds = [['Ogg Vorbis', 'audio/ogg; codecs="vorbis"'], ['Ogg Opus', 'audio/ogg; codecs="opus"'],
+    ['WebM Vorbis', 'audio/webm; codecs="vorbis"'], ['WebM Opus', 'audio/webm; codecs="opus"'],
+    ['MP4 AAC', 'audio/mp4; codecs="mp4a.40.2"'], ['MP3', 'audio/mpeg'], ['FLAC', 'audio/flac'], ['WAV', 'audio/wav']];
+document.getElementById('kinds').textContent = 'Plays: '
+    + kinds.map(([name, type]) => `${name} ${audio.canPlayType(type) || 'no'}`).join(', ');
 let asked = false;
 function play() {
     if (asked)
@@ -964,7 +990,7 @@ fn package_files() -> &'static std::collections::BTreeMap<String, Vec<u8>> {
 }
 
 /// Answers one request: `GET /hello`, the browser's pages (`/page`,
-/// `/second`, `/zone`, `/cookie`, `/preferences`, `/scripts`, `/video`,
+/// `/second`, `/away`, `/asks`, `/zone`, `/cookie`, `/preferences`, `/scripts`, `/video`,
 /// `/audio`, `/mse`, `/webaudio`, `/webaudio-stream`, `/upload`,
 /// `/storage`, `/hog`, `/webgl`, `/wasm-memory`),
 /// their media (`/media/countdown.webm`, `/media/tone.wav`), a file to
@@ -972,7 +998,8 @@ fn package_files() -> &'static std::collections::BTreeMap<String, Vec<u8>> {
 /// packages' repositories (`/packages/...`), the stand-in for NVIDIA's
 /// installer (`/nvidia/driver.run`), the stand-in for a language model
 /// (`/models/stand-in.gguf`) and the models this computer has a copy of
-/// (`/models/NAME`), or else nothing found.
+/// (`/models/NAME`), or else nothing found; `/drop` and `/never` are
+/// answered with nothing at all.
 fn answer(mut stream: TcpStream) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
@@ -985,11 +1012,23 @@ fn answer(mut stream: TcpStream) {
         }
     }
     let path = head.strip_prefix(b"GET ").and_then(|rest| rest.split(|&b| b == b' ').next()).unwrap_or_default();
+    // Pages that do not come: one whose connection closes with nothing
+    // said, at once (`/drop`) or after a long wait (`/never`).
+    match path {
+        b"/drop" => return,
+        b"/never" => {
+            std::thread::sleep(NEVER);
+            return;
+        }
+        _ => {}
+    }
     let html = "text/html; charset=utf-8";
     let found: Option<(&str, Cow<'static, [u8]>)> = match path {
         b"/hello" => Some(("text/plain", HELLO.as_bytes().into())),
         b"/page" => Some((html, PAGE.as_bytes().into())),
         b"/second" => Some((html, SECOND.as_bytes().into())),
+        b"/away" => Some((html, AWAY.as_bytes().into())),
+        b"/asks" => Some((html, ASKS.as_bytes().into())),
         b"/zone" => Some((html, ZONE.as_bytes().into())),
         b"/cookie" => Some((html, COOKIE.as_bytes().into())),
         b"/preferences" => Some((html, PREFERENCES.as_bytes().into())),
@@ -1109,6 +1148,8 @@ mod tests {
         for (path, text) in [
             ("/page", "Scripts do not run."),
             ("/second", "The link was followed."),
+            ("/away", "location.href = '/never'"),
+            ("/asks", "A word from the page behind"),
             ("/zone", "Zone "),
             ("/cookie", "seen=yes"),
             ("/preferences", "prefers-reduced-motion"),
@@ -1131,6 +1172,7 @@ mod tests {
             assert!(page.starts_with("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"), "{page}");
             assert!(page.contains(text), "{path}: {page}");
         }
+        assert_eq!(get(port, "/drop"), "", "a connection closed with nothing said");
         let download = get(port, "/files/veda-download.txt");
         assert!(download.starts_with("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"), "{download}");
         assert!(download.ends_with(DOWNLOAD), "{download}");

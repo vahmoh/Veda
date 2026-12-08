@@ -11,7 +11,7 @@
 //! too, when the page has the keyboard: the browser's shortcuts first
 //! (Ctrl+T, Ctrl+L...), which a page never sees.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use abi::RawHandle;
 use browser::address;
@@ -23,6 +23,7 @@ use browser::tabs::Tabs;
 use browser::url;
 use gfx::Rect;
 use proto::display::{WindowEvent, WindowState};
+use proto::init::launcher;
 use proto::input::keys as code;
 use ui::{App, Ui};
 
@@ -109,12 +110,43 @@ pub struct Browser {
     /// Finding in the page: what is found, and whether the case counts.
     pub find: Option<(String, bool)>,
     pub modal: Option<Modal>,
+    /// The view whose page asks what `modal` shows, if a page does (and not
+    /// the browser: its history, its settings).
+    pub asking: Option<ViewId>,
+    /// What pages asked while something else was up: asked in turn, each
+    /// once the one before is answered, so that none goes unanswered (its
+    /// page would wait for ever).
+    asks: VecDeque<(ViewId, Modal)>,
+    /// The views whose tabs the user closed, until their pages say they may
+    /// go ([`Browser::close_tab`]).
+    closing: Vec<ViewId>,
+    /// The downloads pages began on their own after their first, which wait
+    /// for the user to say whether their site may download several files
+    /// ([`Browser::several`]): the view, and what the engine said of each.
+    held: Vec<(ViewId, Request, String, String, Option<u64>)>,
+    /// The window closes once the pages of these views said they may, asked
+    /// at this time ([`App::close_requested`]); and they all did: it closes
+    /// with the frame.
+    quitting: Option<(Vec<ViewId>, u64)>,
+    quit: bool,
     pub page_menu: Option<PageMenu>,
     pub downloads_open: bool,
+    /// The first tab the strip draws, when it has more than fit, and the
+    /// tab that was shown as it was last drawn (its id): the strip scrolls
+    /// to the shown tab when another is.
+    pub strip_first: usize,
+    pub strip_shown: Option<u64>,
     /// What a page copied, for the clipboard at the next frame.
     copied: Option<String>,
     /// The window state to ask for at the next frame.
     want_state: Option<WindowState>,
+    /// The window comes to the front at the next frame: another program
+    /// gave the browser something to open.
+    want_front: bool,
+    /// The window's state as the browser last saw it, and the one it had
+    /// before it was full screen, which it has again after.
+    window_state: WindowState,
+    before_fullscreen: WindowState,
     pub window_focused: bool,
     /// The window is full screen because a page asked.
     pub fullscreen: bool,
@@ -122,6 +154,8 @@ pub struct Browser {
     pub page_rect: Rect,
     /// The address bar's, as last drawn.
     pub address_rect: Rect,
+    /// The downloads' button's, as last drawn.
+    pub downloads_rect: Rect,
     /// What the browser drew over the page this frame (its menus and
     /// panels): the page gets no pointer there.
     pub overlays: Vec<Rect>,
@@ -132,12 +166,20 @@ pub struct Browser {
     /// focus (active, focused).
     told_shown: Option<ViewId>,
     told_focus: Option<(ViewId, bool, bool)>,
-    /// Keys whose presses were the browser's: their releases are too.
+    /// Keys whose presses were the browser's: their releases are too, and
+    /// so are their repeats, whatever is held by then.
     swallowed: Vec<u16>,
+    /// Keys the page saw go down: in which view, and as what. It sees the
+    /// same key come up, wherever the keyboard is by then, and the release
+    /// of no other (one that went down in the address bar, say).
+    page_keys: Vec<(u16, ViewId, keys::Key)>,
     pub scripts: BTreeMap<u64, Script>,
     next_script: u64,
     /// A note shown for a moment at the bottom, and until when.
     pub toast: Option<(String, u64)>,
+    /// The browser opened its tabs again as it started, and when it will
+    /// have started well ([`Store::started`]).
+    starting: Option<u64>,
 }
 
 /// What the user agent adds of the browser's own.
@@ -158,30 +200,75 @@ impl Browser {
             focus: Focus::Address,
             find: None,
             modal: None,
+            asking: None,
+            asks: VecDeque::new(),
+            closing: Vec::new(),
+            held: Vec::new(),
+            quitting: None,
+            quit: false,
             page_menu: None,
             downloads_open: false,
+            strip_first: 0,
+            strip_shown: None,
             copied: None,
             want_state: None,
+            want_front: false,
+            window_state: WindowState::Normal,
+            before_fullscreen: WindowState::Normal,
             window_focused: true,
             fullscreen: false,
             page_rect: Rect::new(0, 0, 0, 0),
             address_rect: Rect::new(0, 0, 0, 0),
+            downloads_rect: Rect::new(0, 0, 0, 0),
             overlays: Vec::new(),
             captured: [false; 3],
             pointer: None,
             told_shown: None,
             told_focus: None,
             swallowed: Vec::new(),
+            page_keys: Vec::new(),
             scripts: BTreeMap::new(),
             next_script: 1,
             toast: None,
+            starting: None,
         };
-        if urls.is_empty() && b.store.settings.restore {
-            let session = Store::session();
-            for t in &session.tabs {
-                b.open(Some(&t.url), false, false, false);
+        // Tabs the browser had when it stopped without closing (it failed,
+        // or the machine lost its power) are not lost with it: where they
+        // are not opened again, they are the tabs closed last.
+        let stopped = Store::running() && !b.store.session().tabs.is_empty();
+        let again = urls.is_empty() && b.store.settings.restore && !b.store.session().tabs.is_empty();
+        if stopped && !again {
+            b.closed =
+                b.store.session().tabs.iter().rev().take(25).rev().map(|t| (t.url.clone(), t.title.clone())).collect();
+            b.note_at_start(
+                "The browser did not close last time: Ctrl+Shift+T opens the tabs you had open, one by one",
+            );
+        }
+        if again {
+            let session = b.store.session().clone();
+            if Store::starting() < store::FAILED_STARTS {
+                // Each loads its page when it is first shown.
+                for t in &session.tabs {
+                    let mut tab = Tab::new(b.next_tab, false, b.store.settings.zoom);
+                    b.next_tab += 1;
+                    tab.url = t.url.clone();
+                    tab.title = t.title.clone();
+                    tab.asleep = true;
+                    b.tabs.open(tab, false, false);
+                }
+                b.tabs.show(session.shown);
+                b.starting = Some(Self::now() + store::STARTED_AFTER_NS);
+            } else {
+                // The browser stopped, more than once in a row, while it
+                // opened them: it starts without them, and they are the
+                // tabs closed last, for the user to open again one by one.
+                eprintln!(
+                    "browser: the tabs that were open are not opened again: the browser stopped as it opened them"
+                );
+                b.closed = session.tabs.iter().rev().take(25).rev().map(|t| (t.url.clone(), t.title.clone())).collect();
+                b.note_at_start("The tabs you had open were not opened again: Ctrl+Shift+T opens them one by one");
+                Store::started();
             }
-            b.tabs.show(session.shown);
         }
         for u in urls {
             b.open(Some(u), false, false, true);
@@ -189,6 +276,7 @@ impl Browser {
         if b.tabs.is_empty() {
             b.new_tab(false);
         }
+        b.wake();
         b.focus = if b.current().is_some_and(Tab::is_new) { Focus::Address } else { Focus::Page };
         b.sync_address();
         b
@@ -230,6 +318,12 @@ impl Browser {
         self.toast = Some((text.into(), Self::now() + 3_000_000_000));
     }
 
+    /// A note as the browser starts, which stays long enough to be read once
+    /// its window is there.
+    fn note_at_start(&mut self, text: &str) {
+        self.toast = Some((text.into(), Self::now() + 10_000_000_000));
+    }
+
     // --- tabs -----------------------------------------------------------
 
     /// Opens a tab: at `url`, or the home page; next to the shown one (a
@@ -249,7 +343,9 @@ impl Browser {
             self.go(i, &target);
         }
         if show {
-            self.sync_address();
+            // Another tab is shown: what was the one before's (its find
+            // bar, the full screen, what its page asked) is not this one's.
+            self.after_switch();
         }
         i
     }
@@ -260,13 +356,30 @@ impl Browser {
         self.focus_address(None);
     }
 
+    /// The user closes tab `i`. Its page is asked first: one that would
+    /// lose what the user did there asks whether to leave it
+    /// ([`engine::Dialog::Leave`]), and the tab closes when the engine says
+    /// the page may go ([`Event::Close`]: at once where the page has
+    /// nothing to say or does not answer), not where the user stays. A tab
+    /// with no page of the engine's closes at once.
     pub fn close_tab(&mut self, i: usize) {
+        match self.tabs.get(i).and_then(|t| t.view) {
+            Some(view) => {
+                if !self.closing.contains(&view) {
+                    self.closing.push(view);
+                }
+                self.engine.try_close(view);
+            }
+            None => self.drop_tab(i),
+        }
+    }
+
+    /// Tab `i` closes, whatever its page would say (the page closed itself,
+    /// agreed to be closed, or the agent closes it).
+    pub fn drop_tab(&mut self, i: usize) {
         let Some(tab) = self.tabs.close(i) else { return };
         if let Some(view) = tab.view {
-            self.engine.destroy_view(view);
-            if self.told_shown == Some(view) {
-                self.told_shown = None;
-            }
+            self.forget_view(view);
         }
         if let Some(menu) = self.page_menu.take() {
             self.engine.menu_reply(menu.request, None);
@@ -281,6 +394,52 @@ impl Browser {
             self.new_tab(false);
         }
         self.after_switch();
+    }
+
+    /// A tab's view goes: the engine's, and what the browser holds of it
+    /// (what its page asked, which the engine ends with it).
+    fn forget_view(&mut self, view: ViewId) {
+        self.several(view, "", None);
+        self.engine.destroy_view(view);
+        if self.told_shown == Some(view) {
+            self.told_shown = None;
+            self.told_focus = None;
+        }
+        self.asks.retain(|(v, _)| *v != view);
+        if self.asking == Some(view) {
+            self.asking = None;
+            self.modal = None;
+        }
+        self.closing.retain(|v| *v != view);
+        self.may_close(view);
+    }
+
+    /// The page of `view` may close, or is gone: the window that waits for
+    /// its pages to say so ([`App::close_requested`]) waits for one fewer,
+    /// and closes after the last.
+    fn may_close(&mut self, view: ViewId) {
+        if let Some((waiting, _)) = &mut self.quitting {
+            waiting.retain(|v| *v != view);
+            self.quit |= waiting.is_empty();
+        }
+    }
+
+    /// The user stays on a page that asked whether to leave it: its tab
+    /// stays, and so does the window if it was closing, with every tab it
+    /// has (the pages that still wait to ask the same are told to stay
+    /// too).
+    pub fn stay(&mut self) {
+        if let Some(view) = self.asking {
+            self.closing.retain(|v| *v != view);
+        }
+        if self.quitting.take().is_some() {
+            self.closing.clear();
+            let (leaves, others) = std::mem::take(&mut self.asks).into_iter().partition(|(_, m)| m.leaves());
+            self.asks = others;
+            for (_, modal) in leaves {
+                self.dismiss(modal);
+            }
+        }
     }
 
     pub fn reopen_closed(&mut self) {
@@ -301,8 +460,31 @@ impl Browser {
         self.after_switch();
     }
 
+    /// The shown tab's page is loaded, if the tab waited to be shown for
+    /// that ([`Tab::asleep`]).
+    fn wake(&mut self) {
+        if let Some(tab) = self.tabs.current_mut()
+            && std::mem::take(&mut tab.asleep)
+        {
+            let url = tab.url.clone();
+            let i = self.tabs.shown();
+            self.go(i, &url);
+        }
+    }
+
     /// The shown tab changed: the address bar and the keyboard follow.
     fn after_switch(&mut self) {
+        self.wake();
+        // What the page of the tab left was asking waits until its tab is
+        // shown again: a question is never shown over another page.
+        if let Some(view) = self.asking
+            && self.current().and_then(|t| t.view) != Some(view)
+        {
+            self.asking = None;
+            if let Some(modal) = self.modal.take() {
+                self.asks.push_front((view, modal));
+            }
+        }
         self.address.editing = false;
         self.sync_address();
         self.find = None;
@@ -324,6 +506,10 @@ impl Browser {
     }
 
     pub fn focus_address(&mut self, text: Option<&str>) {
+        // Full screen has no address bar to type in.
+        if self.fullscreen {
+            self.leave_fullscreen();
+        }
         self.focus = Focus::Address;
         self.address.editing = true;
         match text {
@@ -369,6 +555,8 @@ impl Browser {
             tab.loading = true;
             tab.progress = 0.05;
             tab.network_seen = self.network.changes;
+            tab.asked = true;
+            tab.went();
         }
         self.engine.load(view, target);
     }
@@ -388,14 +576,37 @@ impl Browser {
     }
 
     pub fn back(&mut self) {
-        if let Some(v) = self.current().and_then(|t| t.view) {
-            self.engine.go(v, -1);
-        }
+        self.step(-1);
     }
 
     pub fn forward(&mut self) {
-        if let Some(v) = self.current().and_then(|t| t.view) {
-            self.engine.go(v, 1);
+        self.step(1);
+    }
+
+    /// The shown tab goes `steps` pages back (negative) or forward in its
+    /// history.
+    fn step(&mut self, steps: i32) {
+        let Some(tab) = self.tabs.current_mut() else { return };
+        // Back from a page that could not be loaded is back to the page it
+        // was to be loaded from, which the view still holds: the engine's
+        // history, which never held the page that failed, is where it was.
+        if steps < 0
+            && let Some(held) = tab.beneath().map(str::to_string)
+        {
+            if let Some(Problem::Untrusted { request, .. }) = tab.problem.take() {
+                self.engine.tls_reply(request, false);
+            }
+            tab.url = held;
+            tab.loading = false;
+            self.sync_address();
+            return;
+        }
+        if let Some(v) = tab.view {
+            // Where the user sends the tab shows from the start, as an
+            // address typed does.
+            tab.asked = if steps < 0 { tab.can_back } else { tab.can_forward };
+            tab.went();
+            self.engine.go(v, steps);
         }
     }
 
@@ -408,8 +619,18 @@ impl Browser {
                 let i = self.tabs.shown();
                 self.go(i, &uri);
             }
+            // And so does the page about a certificate, which is asked
+            // about again if it is still not trusted (the view's own page
+            // is the one before, not this one's).
+            (Some(Problem::Untrusted { request, uri, .. }), _) => {
+                let (request, uri) = (*request, uri.clone());
+                self.engine.tls_reply(request, false);
+                let i = self.tabs.shown();
+                self.go(i, &uri);
+            }
             (_, Some(v)) => {
                 tab.problem = None;
+                tab.went();
                 self.engine.reload(v, bypass_cache);
             }
             _ => {}
@@ -448,9 +669,17 @@ impl Browser {
                 if let Some(tab) = self.tabs.get_mut(i)
                     && let Some(view) = tab.view.take()
                 {
-                    self.engine.destroy_view(view);
                     let zoom = tab.zoom;
                     *tab = Tab::new(tab.id, tab.private, zoom);
+                    self.forget_view(view);
+                    // What was the page's goes with it.
+                    if let Some(menu) = self.page_menu.take() {
+                        self.engine.menu_reply(menu.request, None);
+                    }
+                    self.find = None;
+                    if self.fullscreen {
+                        self.leave_fullscreen();
+                    }
                 }
                 self.focus_address(Some(""));
             }
@@ -516,14 +745,37 @@ impl Browser {
     }
 
     fn leave_fullscreen(&mut self) {
-        self.fullscreen = false;
+        // The window is as it was before (`end_frame`).
         self.want_state = Some(WindowState::Normal);
+        self.left_fullscreen();
+    }
+
+    /// The window is full screen no more: neither is the browser, nor any
+    /// page that was.
+    fn left_fullscreen(&mut self) {
+        self.fullscreen = false;
         for t in self.tabs.iter_mut() {
             if std::mem::take(&mut t.fullscreen)
                 && let Some(v) = t.view
             {
                 self.engine.fullscreen(v, false);
             }
+        }
+    }
+
+    /// Follows the window's state, which the window system changes too
+    /// (Super+Down takes a window out of full screen): the browser is not
+    /// left without its tabs and toolbar in a window, nor a page thinking
+    /// it fills the screen.
+    fn track_window(&mut self, ui: &Ui) {
+        let state = ui.window_state();
+        // Minimised, it is still what it was, and is again when it is back.
+        if state == WindowState::Minimized {
+            return;
+        }
+        let was = std::mem::replace(&mut self.window_state, state);
+        if was == WindowState::Fullscreen && state != was && self.fullscreen && self.want_state.is_none() {
+            self.left_fullscreen();
         }
     }
 
@@ -583,10 +835,12 @@ impl Browser {
         let shown_view = self.current().and_then(|t| t.view);
         match &event {
             Event::Title(view, title) => {
+                // The title is that of the page the view holds, whatever
+                // address the tab is on its way to.
                 let (url, private) = match self.tab_of(*view) {
                     Some(t) => {
                         t.apply(&event);
-                        (t.url.clone(), t.private)
+                        (t.committed.clone().unwrap_or_else(|| t.url.clone()), t.private)
                     }
                     None => return,
                 };
@@ -607,7 +861,7 @@ impl Browser {
                     self.sync_address();
                 }
             }
-            Event::Uri(view, _) | Event::LoadFailed { view, .. } | Event::TlsError { view, .. } => {
+            Event::Uri { view, .. } | Event::LoadFailed { view, .. } | Event::TlsError { view, .. } => {
                 if let Some(t) = self.tab_of(*view) {
                     t.apply(&event);
                 }
@@ -632,12 +886,36 @@ impl Browser {
                 self.next_tab += 1;
                 tab.view = Some(*view);
                 tab.url = String::new();
+                // Its blank page is its opener's to write in: where the
+                // opener sends it is shown once that page has come.
+                tab.committed = Some(String::new());
                 self.tabs.open(tab, at_opener, true);
                 self.after_switch();
             }
+            Event::OpenLink { view, uri, shown } => {
+                // Next to its page's tab if that is the one shown, and as
+                // private as it is.
+                let Some(opener) = self.index_of(*view) else { return };
+                let private = self.tabs.get(opener).is_some_and(|t| t.private);
+                let tab = Tab::new(self.next_tab, private, self.store.settings.zoom);
+                self.next_tab += 1;
+                let i = self.tabs.open(tab, opener == self.tabs.shown(), *shown);
+                // The link's address as it is: what the address bar's text
+                // means is not asked of it.
+                self.go(i, uri);
+                if *shown {
+                    self.after_switch();
+                    self.focus = Focus::Page;
+                }
+            }
             Event::Close(view) => {
-                if let Some(i) = self.index_of(*view) {
-                    self.close_tab(i);
+                // The page may go: it closed itself, or was asked whether
+                // its tab may close, or the window with all its tabs, which
+                // stay until every page has answered.
+                if self.quitting.is_some() {
+                    self.may_close(*view);
+                } else if let Some(i) = self.index_of(*view) {
+                    self.drop_tab(i);
                 }
             }
             Event::Fullscreen(view, on) => {
@@ -656,30 +934,53 @@ impl Browser {
                 }
             }
             Event::Dialog { view, request, kind, message, default } => {
-                self.show_view(*view);
-                self.modal = Some(Modal::dialog(*request, *kind, message, default, self.site_of(*view)));
+                // A page told to show no more dialogs is answered as if
+                // each were dismissed (leaving it is still the user's to
+                // say); from its second on, the user may tell it so.
+                let leave = *kind == engine::Dialog::Leave;
+                let said = self.tab_of(*view).map(|tab| {
+                    let hushed = tab.hushed && !leave;
+                    let again = tab.dialogs > 0 && !leave;
+                    if !hushed {
+                        tab.dialogs = tab.dialogs.saturating_add(1);
+                    }
+                    (hushed, again)
+                });
+                // A page asked whether to leave it because the user closes
+                // its tab, or the window, asks in front: the answer is
+                // awaited.
+                let wanted =
+                    self.closing.contains(view) || self.quitting.as_ref().is_some_and(|(w, _)| w.contains(view));
+                if leave
+                    && wanted
+                    && let Some(i) = self.index_of(*view)
+                {
+                    self.show_tab(i);
+                }
+                match said {
+                    Some((false, again)) => {
+                        let site = self.site_of(*view);
+                        self.ask(*view, Modal::dialog(*request, *kind, message, default, site, again));
+                    }
+                    Some((true, _)) | None => self.engine.dialog_reply(*request, false, None),
+                }
             }
             Event::Permission { view, request, kind, site } => {
                 // What Veda cannot give a page is refused at once: its
                 // location, notifications, cameras and microphones.
                 use engine::Permission as P;
                 match kind {
-                    P::Storage => {
-                        self.show_view(*view);
-                        self.modal = Some(Modal::permission(*request, *kind, site));
-                    }
+                    P::Storage => self.ask(*view, Modal::permission(*request, *kind, site)),
                     P::Geolocation | P::Notifications | P::DeviceInfo | P::Media | P::Other => {
                         self.engine.permission_reply(*request, false)
                     }
                 }
             }
             Event::Auth { view, request, host, realm, proxy } => {
-                self.show_view(*view);
-                self.modal = Some(Modal::auth(*request, host, realm, *proxy));
+                self.ask(*view, Modal::auth(*request, host, realm, *proxy));
             }
             Event::FileChooser { view, request, multiple, .. } => {
-                self.show_view(*view);
-                self.modal = Some(Modal::files(*request, *multiple));
+                self.ask(*view, Modal::files(*request, *multiple));
             }
             Event::OptionMenu { view, request, items, at } => {
                 if shown_view != Some(*view) {
@@ -695,15 +996,25 @@ impl Browser {
                     self.engine.menu_reply(*request, None);
                     return;
                 }
-                let at = self.pointer.unwrap_or((self.page_rect.x + 8, self.page_rect.y + 8));
+                // At the pointer, which asked for it; asked for from the
+                // keyboard with the pointer elsewhere, at the page's corner.
+                let on_page = |&(x, y): &(i32, i32)| self.page_rect.contains(x, y);
+                let at = self.pointer.filter(on_page).unwrap_or((self.page_rect.x + 8, self.page_rect.y + 8));
                 self.open_page_menu(*request, items.clone(), at, false);
+            }
+            Event::Print(view) => {
+                if shown_view == Some(*view) {
+                    self.note("Printing is not available yet");
+                }
             }
             Event::MenuClosed(request) => {
                 if self.page_menu.as_ref().is_some_and(|m| m.request == *request) {
                     self.page_menu = None;
                 }
             }
-            Event::Download { request, uri, suggested, size } => self.download(*request, uri, suggested, *size),
+            Event::Download { view, request, uri, suggested, size } => {
+                self.download_of(*view, *request, uri, suggested, *size)
+            }
             Event::DownloadProgress { request, received, fraction } => {
                 if let Some(d) = self.downloads.iter_mut().find(|d| d.request == *request) {
                     d.received = *received;
@@ -737,6 +1048,7 @@ impl Browser {
             | Event::Cursor(view, _)
             | Event::Icon { view, .. }
             | Event::Hover(view, _)
+            | Event::Tooltip(view, _)
             | Event::Crashed(view, _)
             | Event::Found(view, _)
             | Event::InsecureContent(view) => {
@@ -749,15 +1061,84 @@ impl Browser {
 
     /// The host of `view`'s page, for a dialog to say whose it is.
     fn site_of(&mut self, view: ViewId) -> String {
-        self.tab_of(view).map(|t| url::short(&t.url)).unwrap_or_default()
+        self.tab_of(view).map(|t| t.site()).unwrap_or_default()
     }
 
-    /// Shows the tab of `view`, which asks the user something.
-    fn show_view(&mut self, view: ViewId) {
-        if let Some(i) = self.index_of(view)
-            && i != self.tabs.shown()
+    /// How many questions of pages wait at most: one more is answered as
+    /// if it were dismissed.
+    const ASKS: usize = 32;
+
+    /// How long a window that closes waits for its pages to say it may, or
+    /// to ask the user: WebKit answers for a page that does not within a
+    /// twentieth of a second.
+    const QUIT_WAIT_NS: u64 = 2_000_000_000;
+
+    /// The page of `view` asks the user something (`modal`): now, if its
+    /// tab is the one shown and nothing else is up, or once that is so. A
+    /// page in a tab behind does not bring itself to the front by asking:
+    /// its tab is marked ([`Browser::asks`]), and asks when the user comes
+    /// to it. Each question is answered, sooner or later (or goes with its
+    /// tab): a page waits for its answer.
+    fn ask(&mut self, view: ViewId, modal: Modal) {
+        let shown = self.current().and_then(|t| t.view) == Some(view);
+        if self.modal.is_none() && shown {
+            self.asking = Some(view);
+            self.modal = Some(modal);
+        } else if self.asks.len() < Self::ASKS {
+            self.asks.push_back((view, modal));
+        } else {
+            self.dismiss(modal);
+        }
+    }
+
+    /// Whether the page of `view` waits to ask the user something.
+    pub fn asks(&self, view: ViewId) -> bool {
+        self.asks.iter().any(|(v, _)| *v == view)
+    }
+
+    /// Answers what a page asked as if the user had dismissed it.
+    fn dismiss(&mut self, modal: Modal) {
+        match modal {
+            Modal::Dialog { request, .. } => self.engine.dialog_reply(request, false, None),
+            Modal::Permission { request, .. } => self.engine.permission_reply(request, false),
+            Modal::Downloads { view, .. } => self.several(view, "", None),
+            Modal::Auth { request, .. } => self.engine.auth_reply(request, None),
+            Modal::Files { request, .. } => self.engine.files_reply(request, &[]),
+            Modal::History { .. } | Modal::Bookmarks { .. } | Modal::Settings(_) | Modal::About => {}
+        }
+    }
+
+    /// Nothing is up any more: the next question of the shown tab's page
+    /// is, if one waits (`true`).
+    fn next_ask(&mut self) -> bool {
+        if self.modal.is_some() {
+            return false;
+        }
+        self.asking = None;
+        let Some(shown) = self.current().and_then(|t| t.view) else { return false };
+        let Some(i) = self.asks.iter().position(|(v, _)| *v == shown) else { return false };
+        let Some((view, modal)) = self.asks.remove(i) else { return false };
+        self.asking = Some(view);
+        self.modal = Some(modal);
+        true
+    }
+
+    /// Shows a window of the browser's own (its history, its settings). What
+    /// a page asks meanwhile waits, and so does what one was asking.
+    pub fn show_modal(&mut self, modal: Modal) {
+        if let (Some(view), Some(old)) = (self.asking.take(), self.modal.take()) {
+            self.asks.push_front((view, old));
+        }
+        self.modal = Some(modal);
+    }
+
+    /// The user answered the dialog of the page that asks, and told it to
+    /// ask no more.
+    pub fn hush(&mut self) {
+        if let Some(view) = self.asking
+            && let Some(tab) = self.tab_of(view)
         {
-            self.show_tab(i);
+            tab.hushed = true;
         }
     }
 
@@ -766,6 +1147,67 @@ impl Browser {
             self.engine.menu_reply(old.request, None);
         }
         self.page_menu = Some(PageMenu { request, items, at, options, opened: false });
+    }
+
+    /// How many downloads wait at most for the user to say whether their
+    /// sites may download several files: one more is given up.
+    const HELD: usize = 64;
+
+    /// The engine has a download, of the page of `view` if it began in one.
+    /// A page's first since the user did something in it (or sent the tab
+    /// there) is the user's, as far as the browser can tell, and begins;
+    /// more are the page's own, and a page could fill the disk with them:
+    /// the user is asked once whether the site may download several files,
+    /// and they wait for the answer.
+    fn download_of(&mut self, view: Option<ViewId>, request: Request, uri: &str, suggested: &str, size: Option<u64>) {
+        let Some((view, tab)) = view.and_then(|v| Some((v, self.tab_of(v)?))) else {
+            return self.download(request, uri, suggested, size);
+        };
+        let first = tab.downloads == 0;
+        tab.downloads = tab.downloads.saturating_add(1);
+        match (first, tab.several) {
+            (true, _) | (false, Some(true)) => self.download(request, uri, suggested, size),
+            (false, Some(false)) => self.engine.download_reply(request, None),
+            (false, None) if self.held.len() >= Self::HELD => self.engine.download_reply(request, None),
+            (false, None) => {
+                let asked = self.held.iter().any(|h| h.0 == view);
+                self.held.push((view, request, uri.to_string(), suggested.to_string(), size));
+                if !asked {
+                    let site = self.site_of(view);
+                    self.ask(view, Modal::Downloads { view, site });
+                }
+            }
+        }
+    }
+
+    /// The user said whether `site`, whose page `view` has, may download
+    /// several files on its own (`None`: nothing; the question went with
+    /// its page): the downloads that waited for the answer begin, or are
+    /// given up, and the tab keeps the answer while it is on that site.
+    pub fn several(&mut self, view: ViewId, site: &str, allow: Option<bool>) {
+        if allow.is_some()
+            && let Some(tab) = self.tab_of(view)
+            && tab.site() == site
+        {
+            tab.several = allow;
+        }
+        let (theirs, rest) = std::mem::take(&mut self.held).into_iter().partition(|h| h.0 == view);
+        self.held = rest;
+        for (_, request, uri, suggested, size) in theirs {
+            if allow == Some(true) {
+                self.download(request, &uri, &suggested, size);
+            } else {
+                self.engine.download_reply(request, None);
+            }
+        }
+    }
+
+    /// The user did something in the shown page (a press, a key, a choice
+    /// from its menu): the download that follows is theirs.
+    pub fn acted(&mut self) {
+        if let Some(tab) = self.tabs.current_mut() {
+            tab.downloads = 0;
+        }
     }
 
     /// A download begins: it goes to the Downloads folder, under a name
@@ -781,6 +1223,34 @@ impl Browser {
         self.engine.download_reply(request, Some(&path));
         self.note(format!("Downloading {name}"));
         self.downloads.push(Download { request, name, path, received: 0, size, fraction: 0.0, end: None });
+        // The list keeps the latest: of more, the oldest that have ended
+        // go from it (their files stay where they are).
+        let mut over = self.downloads.len().saturating_sub(Self::DOWNLOADS_LISTED);
+        self.downloads.retain(|d| {
+            let goes = over > 0 && d.end.is_some();
+            over -= usize::from(goes);
+            !goes
+        });
+    }
+
+    /// How many downloads the list keeps.
+    const DOWNLOADS_LISTED: usize = 200;
+
+    /// Shows the folder downloads go to, in Files.
+    pub fn show_downloads_folder(&mut self) {
+        let dir = store::downloads_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let shown = proto::connect(launcher::NAME)
+            .ok()
+            .and_then(|channel| {
+                launcher::Client::new(channel).launch_app("files".into(), vec![dir.to_string_lossy().into_owned()]).ok()
+            })
+            .is_some_and(|started| started.is_ok());
+        if shown {
+            self.downloads_open = false;
+        } else {
+            self.note("Files could not be opened");
+        }
     }
 
     // --- input to the page ------------------------------------------------
@@ -792,19 +1262,39 @@ impl Browser {
         let menus = self.modal.is_some() || self.page_menu.is_some();
         for ev in &events {
             match ev {
-                WindowEvent::Focus { focused } => self.window_focused = *focused,
-                WindowEvent::Key { code, pressed, modifiers, text, .. } => {
-                    if *pressed && self.shortcut(*code, *modifiers, ui) {
-                        self.swallowed.push(*code);
+                WindowEvent::Focus { focused } => {
+                    self.window_focused = *focused;
+                    if *focused {
+                        // What was copied in another window meanwhile is
+                        // what a page pastes.
+                        self.sync_clipboard(ui);
+                    } else {
+                        // The keys held come up in another window.
+                        self.release_keys();
+                    }
+                }
+                WindowEvent::Key { code, pressed: true, repeat, modifiers, text } => {
+                    if *repeat && self.swallowed.contains(code) {
+                        // The browser's still, whatever is held with it by
+                        // now: it never turns into typing in the page.
+                        if Self::steps(*code) {
+                            self.shortcut(*code, *modifiers, true, ui);
+                        }
                         continue;
                     }
-                    if !*pressed && let Some(i) = self.swallowed.iter().position(|c| c == code) {
-                        self.swallowed.swap_remove(i);
+                    if self.shortcut(*code, *modifiers, *repeat, ui) {
+                        if !self.swallowed.contains(code) {
+                            self.swallowed.push(*code);
+                        }
                         continue;
                     }
                     if self.focus == Focus::Page && !menus {
-                        self.key_to_page(*code, *pressed, *modifiers, text, ui);
+                        self.key_to_page(*code, *modifiers, text, ui);
                     }
+                }
+                WindowEvent::Key { code, pressed: false, modifiers, .. } => {
+                    self.swallowed.retain(|c| c != code);
+                    self.key_up_to_page(*code, *modifiers);
                 }
                 WindowEvent::PointerMove { x, y } => {
                     self.pointer = Some((*x, *y));
@@ -814,6 +1304,11 @@ impl Browser {
                 }
                 WindowEvent::PointerButton { x, y, button, pressed, clicks } => {
                     self.pointer = Some((*x, *y));
+                    // The page's menu, which the right button opens, may
+                    // paste.
+                    if *pressed && *button == 1 && !menus {
+                        self.sync_clipboard(ui);
+                    }
                     if !menus || !*pressed {
                         self.pointer_to_page(*x, *y, Some((*button, *pressed, *clicks)), ui.input.modifiers);
                     }
@@ -830,8 +1325,15 @@ impl Browser {
                         continue;
                     }
                     let Some((x, y)) = self.pointer.filter(|&(x, y)| self.page_rect.contains(x, y)) else { continue };
-                    let Some(v) = self.page_view() else { continue };
                     let m = ui.input.modifiers;
+                    // Ctrl and the wheel zoom the page, a step a notch.
+                    if m & keys::modifiers::CTRL != 0 && *dy != 0 {
+                        for _ in 0..dy.unsigned_abs().min(4) {
+                            self.zoom(Some(*dy > 0));
+                        }
+                        continue;
+                    }
+                    let Some(v) = self.page_view() else { continue };
                     // Horizontal turns are to the right, Veda's way, and
                     // left, WebKit's; Shift turns the wheel sideways.
                     let (mut sx, mut sy) = (-f64::from(*dx), f64::from(*dy));
@@ -870,6 +1372,7 @@ impl Browser {
                 // 1, 3 and 2.
                 let button = [1, 3, 2][i];
                 if pressed && inside {
+                    self.acted();
                     self.captured[i] = true;
                     if self.focus != Focus::Page {
                         self.focus = Focus::Page;
@@ -891,26 +1394,101 @@ impl Browser {
         }
     }
 
-    fn key_to_page(&mut self, code: u16, pressed: bool, modifiers: u32, text: &str, ui: &mut Ui) {
+    /// The engine's clipboard, which pages paste from, becomes the
+    /// system's, if that has text: the window system shows it to the window
+    /// that has the keyboard alone, so the engine's is brought up to date
+    /// as the window gets the keyboard, and before a page may paste.
+    fn sync_clipboard(&mut self, ui: &mut Ui) {
+        let text = ui.clipboard();
+        if !text.is_empty() {
+            self.engine.clipboard(&text);
+        }
+    }
+
+    /// A key goes down in the page (or repeats there).
+    fn key_to_page(&mut self, code: u16, modifiers: u32, text: &str, ui: &mut Ui) {
         let Some(view) = self.page_view() else { return };
         // A paste pastes the system's clipboard.
         let ctrl = modifiers & keys::modifiers::CTRL != 0;
         let shift = modifiers & keys::modifiers::SHIFT != 0;
-        if pressed && ((ctrl && code == code::V) || (shift && code == code::INSERT)) {
+        if (ctrl && code == code::V) || (shift && code == code::INSERT) {
             let text = ui.clipboard();
             self.engine.clipboard(&text);
         }
         let k = keys::key(code, text, modifiers);
-        self.engine.key(view, pressed, k.keycode, k.keysym, modifiers);
+        // A key that went down in another view (the tab changed under it)
+        // comes up there first.
+        if let Some(i) = self.page_keys.iter().position(|(c, v, _)| *c == code && *v != view) {
+            let (_, old, was) = self.page_keys.swap_remove(i);
+            self.engine.key(old, false, was.keycode, was.keysym, modifiers);
+        }
+        let repeats = match self.page_keys.iter_mut().find(|(c, ..)| *c == code) {
+            Some(held) => {
+                held.2 = k;
+                true
+            }
+            None => {
+                self.page_keys.push((code, view, k));
+                false
+            }
+        };
+        if !repeats {
+            self.acted();
+        }
+        self.engine.key(view, true, k.keycode, k.keysym, modifiers);
+        // The Menu key, and Shift+F10, ask for the menu of what has the
+        // keyboard in the page, as the pointer's other button does for
+        // what it is on.
+        if !repeats && (code == code::COMPOSE || (shift && code == code::F10)) {
+            self.engine.context_menu_key(view);
+        }
     }
 
-    /// The browser's own shortcuts; `true` if `code` was one.
-    fn shortcut(&mut self, code: u16, modifiers: u32, ui: &mut Ui) -> bool {
+    /// A key comes up: the page that saw it go down sees it, as the key it
+    /// went down as (a release types nothing to tell it by).
+    fn key_up_to_page(&mut self, code: u16, modifiers: u32) {
+        if let Some(i) = self.page_keys.iter().position(|(c, ..)| *c == code) {
+            let (_, view, k) = self.page_keys.swap_remove(i);
+            self.engine.key(view, false, k.keycode, k.keysym, modifiers);
+        }
+    }
+
+    /// The keys held are held no more, as far as the browser will hear (its
+    /// window lost the keyboard): the pages that saw them go down see them
+    /// come up.
+    fn release_keys(&mut self) {
+        for (_, view, k) in std::mem::take(&mut self.page_keys) {
+            self.engine.key(view, false, k.keycode, k.keysym, 0);
+        }
+        self.swallowed.clear();
+    }
+
+    /// Whether the shortcut of `code` is one a key held repeats: those that
+    /// go step by step (the next tab, a step of zoom, the next match).
+    /// Another is done once however long its key is held: Ctrl+D held would
+    /// keep and forget a bookmark by turns, Ctrl+W close every tab.
+    fn steps(code: u16) -> bool {
+        matches!(
+            code,
+            code::TAB
+                | code::PAGEDOWN
+                | code::PAGEUP
+                | code::EQUAL
+                | code::KPPLUS
+                | code::MINUS
+                | code::KPMINUS
+                | code::G
+        )
+    }
+
+    /// The browser's own shortcuts; `true` if `code` was one. A key held
+    /// (`repeat`) repeats only those that go step by step ([`Self::steps`]).
+    fn shortcut(&mut self, code: u16, modifiers: u32, repeat: bool, ui: &mut Ui) -> bool {
         use keys::modifiers as m;
         let ctrl = modifiers & m::CTRL != 0;
         let shift = modifiers & m::SHIFT != 0;
         let alt = modifiers & m::ALT != 0;
-        if self.modal.is_some() {
+        if self.modal.is_some() || (repeat && !Self::steps(code)) {
             return false;
         }
         match (code, ctrl, shift, alt) {
@@ -931,8 +1509,11 @@ impl Browser {
             }
             (code::R, true, s, false) => self.reload(s),
             (code::F5, false, s, false) => self.reload(s),
+            (code::F5, true, _, false) => self.reload(true),
             (code::ESC, false, false, false) => {
-                if self.find.is_some() {
+                if self.downloads_open {
+                    self.downloads_open = false;
+                } else if self.find.is_some() {
                     self.close_find();
                 } else if self.fullscreen {
                     self.leave_fullscreen();
@@ -970,11 +1551,18 @@ impl Browser {
             (code::KEY_0, true, false, false) | (code::KP0, true, false, false) => self.zoom(None),
             (code::F11, false, false, false) => self.toggle_fullscreen(),
             (code::D, true, false, false) => self.toggle_bookmark(),
-            (code::H, true, false, false) => self.modal = Some(Modal::History { query: String::new() }),
+            (code::H, true, false, false) => self.show_modal(Modal::History { query: String::new() }),
             (code::O, true, true, false) | (code::B, true, true, false) => {
-                self.modal = Some(Modal::Bookmarks { query: String::new() })
+                self.show_modal(Modal::Bookmarks { query: String::new() })
             }
-            (code::J, true, false, false) => self.downloads_open = !self.downloads_open,
+            (code::J, true, false, false) => {
+                // The downloads open from the toolbar, which full screen
+                // has not.
+                if self.fullscreen {
+                    self.leave_fullscreen();
+                }
+                self.downloads_open = !self.downloads_open;
+            }
             _ => return false,
         }
         true
@@ -1019,19 +1607,65 @@ impl Browser {
         if let Some(text) = self.copied.take() {
             ui.set_clipboard(&text);
         }
+        // What a page asked while another question was up is asked now
+        // that it is answered: in the next frame, which follows at once.
+        if self.next_ask() {
+            ui.repaint();
+        }
+        // The window closes once its pages said it may; a page that neither
+        // says so nor asks the user in good time is not waited for.
+        if let Some((_, since)) = self.quitting {
+            let asked = self.modal.iter().chain(self.asks.iter().map(|(_, m)| m)).any(Modal::leaves);
+            let late = since.saturating_add(Self::QUIT_WAIT_NS);
+            if !asked && Self::now() >= late {
+                self.quit = true;
+            } else if !asked {
+                ui.repaint_at(late);
+            }
+        }
+        if self.quit {
+            ui.close_window();
+        }
         if let Some(state) = self.want_state.take() {
+            let now = ui.window_state();
+            let state = match state {
+                WindowState::Fullscreen => {
+                    if now != WindowState::Fullscreen {
+                        self.before_fullscreen = if now == WindowState::Maximized { now } else { WindowState::Normal };
+                    }
+                    state
+                }
+                // Out of full screen: maximised again, if it was.
+                _ => self.before_fullscreen,
+            };
             ui.set_window_state(state);
+        }
+        if std::mem::take(&mut self.want_front) {
+            ui.activate();
         }
         let now = Self::now();
         if self.network.rewatch(now) {
             self.retry_unreached();
         }
-        let title = match self.current() {
-            Some(t) if t.private => format!("{} — Private browsing", t.name()),
-            Some(t) => format!("{} — Browser", t.name()),
-            None => "Browser".into(),
+        // The window's title is drawn by the window system, with the
+        // interface's own fonts: a page's title in a script they lack (the
+        // tab shows it, in Noto's) gives way to its site's name there.
+        let named = |t: &Tab| Some(t.name()).filter(|name| crate::fonts::plain(name)).unwrap_or_else(|| t.site());
+        let title = match self.current().map(|t| (t.private, named(t))) {
+            Some((true, name)) if !name.is_empty() => format!("{name} — Private browsing"),
+            Some((true, _)) => "Private browsing".into(),
+            Some((false, name)) if !name.is_empty() => format!("{name} — Browser"),
+            _ => "Browser".into(),
         };
         ui.set_title(&title);
+        // The tabs to open again are kept as they change, not only as the
+        // browser closes: it may stop without closing.
+        let session = self.session();
+        self.store.keep_session(session, now);
+        if self.starting.is_some_and(|at| now >= at) {
+            self.starting = None;
+            Store::started();
+        }
         self.store.save(now, false);
         // What moves on its own: a load's spinner, a toast, a write due, the
         // network service to watch again.
@@ -1045,28 +1679,33 @@ impl Browser {
         if let Some(at) = self.network.rewatch_due() {
             next = Some(next.map_or(at, |n| n.min(at)));
         }
+        if let Some(at) = self.starting {
+            next = Some(next.map_or(at, |n| n.min(at)));
+        }
         if let Some(at) = next {
             ui.repaint_at(at);
         }
     }
 
+    /// The tabs to open again: those of the web that are not private.
+    fn session(&self) -> Session {
+        let kept = |t: &&Tab| !t.private && !t.is_new() && url::is_web(&t.url);
+        let tabs: Vec<SavedTab> =
+            self.tabs.iter().filter(kept).map(|t| SavedTab { url: t.url.clone(), title: t.title.clone() }).collect();
+        let shown =
+            self.current().map_or(0, |cur| self.tabs.iter().filter(kept).position(|t| t.id == cur.id).unwrap_or(0));
+        Session { tabs, shown }
+    }
+
     /// What closes with the window: the tabs to open again, the files.
     pub fn save_all(&mut self) {
-        let tabs: Vec<SavedTab> = self
-            .tabs
-            .iter()
-            .filter(|t| !t.private && !t.is_new() && url::is_web(&t.url))
-            .map(|t| SavedTab { url: t.url.clone(), title: t.title.clone() })
-            .collect();
-        let shown = self.current().map_or(0, |cur| {
-            self.tabs
-                .iter()
-                .filter(|t| !t.private && !t.is_new() && url::is_web(&t.url))
-                .position(|t| t.id == cur.id)
-                .unwrap_or(0)
-        });
-        Store::save_session(&Session { tabs, shown });
-        self.store.save(Self::now(), true);
+        let now = Self::now();
+        let session = self.session();
+        self.store.keep_session(session, now);
+        self.store.save(now, true);
+        // It closes as it should: its next start opens its tabs again.
+        Store::started();
+        Store::ended();
     }
 
     /// Clears what the browser and its engine keep: `history`, and
@@ -1097,6 +1736,7 @@ impl App for Browser {
             self.toast = None;
         }
         self.engine_events();
+        self.track_window(ui);
         self.input(ui);
         crate::chrome::draw(self, ui);
         crate::page::draw(self, ui);
@@ -1137,13 +1777,27 @@ impl App for Browser {
                 self.open(Some(u), false, false, true);
                 self.focus = Focus::Page;
             }
-            self.want_state = self.want_state.or(Some(WindowState::Normal));
+            // The window comes to the front, as it is (maximised, if it
+            // is).
+            self.want_front = true;
         }
     }
 
+    /// The window closes once every page said it may, as a tab does
+    /// ([`Browser::close_tab`]): a page that would lose what the user did
+    /// there asks first, and the window stays with all its tabs if the user
+    /// stays on one. Asked to close again meanwhile, it closes.
     fn close_requested(&mut self) -> bool {
-        self.save_all();
-        true
+        let views: Vec<ViewId> = self.tabs.iter().filter_map(|t| t.view).collect();
+        if self.quit || self.quitting.is_some() || views.is_empty() {
+            self.save_all();
+            return true;
+        }
+        for view in &views {
+            self.engine.try_close(*view);
+        }
+        self.quitting = Some((views, Self::now()));
+        false
     }
 
     fn paints_every_pixel(&self) -> bool {

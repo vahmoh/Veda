@@ -143,13 +143,21 @@ impl<'a> Ui<'a> {
 
     /// Shows `text` below `anchor` after the pointer rests on it briefly
     /// (call it while the pointer is over `anchor`: a frame without the
-    /// call ends the rest).
+    /// call ends the rest). A press puts it away until the pointer has left
+    /// `anchor` and come back, so that it does not cover what the press
+    /// opened there (a panel, a menu).
     pub fn tooltip(&mut self, id: Id, anchor: Rect, text: &str) {
+        /// The time a tooltip that a press put away rests since.
+        const AWAY: u64 = u64::MAX;
         if text.is_empty() {
             return;
         }
         let now = self.now();
         self.tooltip_asked = true;
+        if self.input.pressed.iter().chain(&self.input.down).any(|&b| b) {
+            self.state.tooltip = Some((id, AWAY));
+            return;
+        }
         let since = match self.state.tooltip {
             Some((tid, t)) if tid == id => t,
             _ => {
@@ -157,6 +165,9 @@ impl<'a> Ui<'a> {
                 now
             }
         };
+        if since == AWAY {
+            return;
+        }
         if now.saturating_sub(since) < 600_000_000 {
             self.repaint_at(since + 600_000_000);
             return;

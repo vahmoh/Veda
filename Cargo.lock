@@ -380,6 +380,7 @@ dependencies = [
  "abi",
  "apps-common",
  "egl",
+ "font",
  "gfx",
  "ipc",
  "net",

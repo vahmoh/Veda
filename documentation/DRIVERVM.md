@@ -432,9 +432,12 @@ are Veda's too: both follow the TSC.
 `gpu`, in which `gl` sends virgl's commands, on Mesa's Gallium driver
 over the GPU's Linux driver: iris on i915, virgl on QEMU's virtio-gpu
 (which renders on the host's GPU), or softpipe for tests. Each connection
-gets a context and shared memory, bounded per process and in total: 8
-connections and 256 MiB of contexts' memory a process, 64 and 1 GiB in
-all; past them it refuses a context (`gl::veda::NoGpu` says why). The
+gets a context and shared memory, bounded per process and in total: 16
+connections and 512 MiB of contexts' memory a process (a program with
+its own processes counts as one: the browser's pages' processes take a
+connection each to composite, and one more where a page draws with
+WebGL), 64 and 1 GiB in all; past them it refuses a context
+(`gl::veda::NoGpu` says why). The
 decoder (`decoder/`, C) checks every command before Gallium carries it
 out, and adapts shaders to each driver's conventions
 (`decoder/conventions.c`). The renderer polls a watch per connection (65

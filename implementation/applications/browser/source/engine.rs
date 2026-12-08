@@ -77,6 +77,8 @@ mod ffi {
         pub fn engine_view_load(view: u32, uri: *const c_char);
         pub fn engine_view_reload(view: u32, bypass_cache: c_int);
         pub fn engine_view_stop(view: u32);
+        pub fn engine_view_try_close(view: u32);
+        pub fn engine_view_context_menu_key(view: u32);
         pub fn engine_view_go(view: u32, steps: c_int);
         pub fn engine_view_resize(view: u32, width: c_int, height: c_int, scale: f64);
         pub fn engine_view_show(view: u32, shown: c_int);
@@ -246,6 +248,22 @@ impl Engine {
     pub fn stop(&self, view: ViewId) {
         // SAFETY: plain values.
         unsafe { ffi::engine_view_stop(view.0) }
+    }
+
+    /// Asks the page of `view` whether it may close: [`Event::Close`] says
+    /// it may, at once where the page has nothing to say (or does not
+    /// answer), and once the user agreed where the page asks to be left
+    /// ([`Dialog::Leave`]); nothing follows where the user stays.
+    pub fn try_close(&self, view: ViewId) {
+        // SAFETY: plain values.
+        unsafe { ffi::engine_view_try_close(view.0) }
+    }
+
+    /// Asks for the menu of what has the keyboard in the page of `view`
+    /// (the Menu key, Shift+F10): [`Event::ContextMenu`] follows.
+    pub fn context_menu_key(&self, view: ViewId) {
+        // SAFETY: plain values.
+        unsafe { ffi::engine_view_context_menu_key(view.0) }
     }
 
     pub fn go(&self, view: ViewId, steps: i32) {
@@ -530,7 +548,13 @@ pub enum Event {
     /// than before or none.
     Frame(ViewId),
     Title(ViewId, String),
-    Uri(ViewId, String),
+    /// The page's address: of the page the view shows, or (`awaited`) of
+    /// one on its way, which it does not show yet.
+    Uri {
+        view: ViewId,
+        uri: String,
+        awaited: bool,
+    },
     Load(ViewId, Load),
     Progress(ViewId, f64),
     History {
@@ -563,6 +587,11 @@ pub enum Event {
         pixels: Vec<u32>,
     },
     Hover(ViewId, Option<String>),
+    /// What the element under the pointer says of itself (its `title`), to
+    /// show as a tooltip; none: nothing.
+    Tooltip(ViewId, Option<String>),
+    /// The page of the view asked to print itself, which nothing does yet.
+    Print(ViewId),
     NewView {
         view: ViewId,
         opener: ViewId,
@@ -612,6 +641,8 @@ pub enum Event {
     },
     MenuClosed(Request),
     Download {
+        /// The view whose page began it, if one did.
+        view: Option<ViewId>,
         request: Request,
         uri: String,
         suggested: String,
@@ -636,6 +667,14 @@ pub enum Event {
     },
     Clipboard(String),
     InsecureContent(ViewId),
+    /// The user asked for a link of `view`'s page in a tab of its own (the
+    /// middle button, or Ctrl and a click): behind the page, or `shown` at
+    /// once (with Shift).
+    OpenLink {
+        view: ViewId,
+        uri: String,
+        shown: bool,
+    },
 }
 
 /// The text of a C string, if there is one.
@@ -676,7 +715,7 @@ impl Event {
         Some(match e.kind {
             1 => Event::Frame(view),
             2 => Event::Title(view, s()),
-            3 => Event::Uri(view, s()),
+            3 => Event::Uri { view, uri: s(), awaited: n[0] != 0 },
             4 => Event::Load(
                 view,
                 match n[0] {
@@ -788,6 +827,7 @@ impl Event {
             },
             23 => Event::MenuClosed(request),
             24 => Event::Download {
+                view: (e.view != 0).then_some(view),
                 request,
                 uri: s(),
                 suggested: s2(),
@@ -814,6 +854,9 @@ impl Event {
             },
             29 => Event::Clipboard(s()),
             30 => Event::InsecureContent(view),
+            31 => Event::OpenLink { view, uri: s(), shown: n[0] != 0 },
+            32 => Event::Tooltip(view, text(e.text).filter(|t| !t.trim().is_empty())),
+            33 => Event::Print(view),
             _ => return None,
         })
     }

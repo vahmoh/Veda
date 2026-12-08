@@ -4,6 +4,7 @@
 //! Text rendering: a font collection plus a glyph cache, drawing onto a
 //! [`Canvas`] with subpixel positioning.
 
+use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -45,11 +46,30 @@ pub mod font_files {
     pub const LATO: &str = "/system/fonts/Lato-Regular.ttf";
 }
 
+/// What a program does for text in the scripts the interface's fonts lack
+/// ([`Text::set_scripts`]): the interface's own text is Latin, Greek and
+/// Cyrillic, laid out a character at a time from left to right, and a
+/// program that shows the world's text (the browser: its pages' titles)
+/// brings the fonts and the order for it.
+#[derive(Clone, Copy)]
+pub struct Scripts {
+    /// Adds the fonts `text` needs ([`Text::add_font`]): called before text
+    /// that is not all ASCII is measured or drawn ([`Text::cover`]).
+    pub fonts: fn(&mut Text, text: &str),
+    /// A label's line as it is drawn ([`Text::draw_in`],
+    /// [`Text::draw_wrapped`]): in the order it is read on the screen, say,
+    /// where part of it is written from right to left. `None` leaves the
+    /// line as it is. Text that is edited is drawn as it is ([`Text::draw`]),
+    /// each character where the caret's place says.
+    pub shown: fn(line: &str) -> Option<String>,
+}
+
 /// Fonts plus a glyph cache.
 pub struct Text {
     fonts: FontCollection<'static>,
     cache: GlyphCache,
     scratch: Vec<PositionedGlyph>,
+    scripts: Option<Scripts>,
 }
 
 // Programs share one text context between their threads (behind a lock):
@@ -67,7 +87,7 @@ impl Default for Text {
 
 impl Text {
     pub fn new() -> Text {
-        Text { fonts: FontCollection::new(), cache: GlyphCache::new(4 << 20), scratch: Vec::new() }
+        Text { fonts: FontCollection::new(), cache: GlyphCache::new(4 << 20), scratch: Vec::new(), scripts: None }
     }
 
     /// A text context with the fonts of the files `paths` (see
@@ -88,8 +108,40 @@ impl Text {
     /// `Vec` with `Vec::leak` if needed). Returns its index. Fonts added
     /// later act as fallbacks for characters missing from earlier ones.
     pub fn add_font(&mut self, data: &'static [u8]) -> Option<usize> {
-        let font = Font::from_bytes(data).ok()?;
+        self.add_font_of(data, 0)
+    }
+
+    /// Adds font number `index` of a collection (a `.ttc`; 0 is a plain
+    /// font file's only one), as [`Text::add_font`] does.
+    pub fn add_font_of(&mut self, data: &'static [u8], index: u32) -> Option<usize> {
+        let font = Font::from_collection(data, index).ok()?;
         Some(self.fonts.add(font))
+    }
+
+    /// Has the program bring what text in the world's other scripts needs
+    /// ([`Scripts`]).
+    pub fn set_scripts(&mut self, scripts: Scripts) {
+        self.scripts = Some(scripts);
+    }
+
+    /// Has the program add the fonts `text` needs, where it said how
+    /// ([`Text::set_scripts`]) and the text is not all ASCII, which the
+    /// interface's fonts have. For whoever measures or draws text that may
+    /// be in any script, before it does.
+    pub fn cover(&mut self, text: &str) {
+        if !text.is_ascii()
+            && let Some(scripts) = self.scripts
+        {
+            (scripts.fonts)(self, text);
+        }
+    }
+
+    /// A label's line as it is drawn ([`Scripts::shown`]).
+    fn shown<'t>(&self, line: &'t str) -> Cow<'t, str> {
+        match self.scripts {
+            Some(scripts) if !line.is_ascii() => (scripts.shown)(line).map_or(Cow::Borrowed(line), Cow::Owned),
+            _ => Cow::Borrowed(line),
+        }
     }
 
     pub fn font_count(&self) -> usize {
@@ -154,6 +206,23 @@ impl Text {
         width
     }
 
+    /// Draws one line as a label shows it ([`Scripts::shown`]), and as
+    /// [`Text::draw`] does otherwise: text that is read and not edited, in
+    /// a text box without the caret, say.
+    pub fn draw_shown(
+        &mut self,
+        c: &mut Canvas,
+        font: usize,
+        size: f32,
+        x: f32,
+        y: f32,
+        text: &str,
+        color: Color,
+    ) -> f32 {
+        let line = self.shown(text);
+        self.draw(c, font, size, x, y, &line, color)
+    }
+
     /// Truncates `text` with an ellipsis so that it fits `max_width`.
     pub fn ellipsize(&self, font: usize, size: f32, text: &str, max_width: f32) -> String {
         if self.measure(font, size, text) <= max_width {
@@ -174,7 +243,10 @@ impl Text {
     /// horizontally, truncated with an ellipsis if necessary.
     pub fn draw_in(&mut self, c: &mut Canvas, font: usize, size: f32, r: Rect, text: &str, color: Color, align: Align) {
         let m = self.metrics(font, size);
+        // What fits is found in the text as it is written: cut short, its
+        // ellipsis is at the end of what is read, wherever that is drawn.
         let fitted = self.ellipsize(font, size, text, r.w as f32);
+        let fitted = self.shown(&fitted);
         let w = self.measure(font, size, &fitted);
         let x = match align {
             Align::Left => r.x as f32,
@@ -205,7 +277,8 @@ impl Text {
         let lines = self.wrap(font, size, text, r.w as f32);
         let mut y = r.y as f32 + m.ascent;
         for range in lines {
-            let line = text[range].trim_end();
+            let line = self.shown(text[range].trim_end());
+            let line = &*line;
             let w = self.measure(font, size, line);
             let x = match align {
                 Align::Left => r.x as f32,

@@ -5,9 +5,13 @@
 //! the pages visited, the bookmarks and the tabs to open again
 //! (`~/.local/share/browser`), each written whole, in one step
 //! (`apps_common::store`), a moment after it changes and as the browser
-//! closes. The engine keeps cookies, storage and the like beside them
-//! (`engine/`), its cache in `~/.cache/browser`, and its temporary files
-//! in `/tmp/browser`.
+//! closes: a browser that stops without closing (the power went, it
+//! crashed) loses no more than that moment's changes, its tabs no more
+//! than its history. Whether it stopped that way while opening its tabs
+//! again is kept too ([`Store::starting`]), so that tabs which cannot be
+//! opened are not opened again at every start. The engine keeps cookies,
+//! storage and the like beside them (`engine/`), its cache in
+//! `~/.cache/browser`, and its temporary files in `/tmp/browser`.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,6 +27,12 @@ use proto::vfs;
 const MAX_FILE: usize = 16 << 20;
 /// How long after a change the file is written (ns).
 const SAVE_AFTER_NS: u64 = 2_000_000_000;
+/// How long after it was written a file that pages change on their own
+/// (the history, with their titles; the tabs to open again, with their
+/// addresses) is written again at the soonest (ns): a page that changes
+/// its title every second does not have the disk written every other
+/// second for as long as it is open.
+const SAVE_AGAIN_AFTER_NS: u64 = 30_000_000_000;
 
 /// The home of the account the browser runs as (`HOME`, as `init` gives
 /// it), where its settings, history and downloads are.
@@ -105,15 +115,36 @@ pub enum Kept {
     Settings,
     History,
     Bookmarks,
+    Session,
 }
+
+/// How many starts in a row may stop, without the browser closing, while
+/// it opens its tabs again, before it starts without them.
+pub const FAILED_STARTS: u32 = 2;
+/// How long after it started the browser has started well (ns): what
+/// stops it later is not its tabs opening again.
+pub const STARTED_AFTER_NS: u64 = 20_000_000_000;
 
 pub struct Store {
     pub settings: Settings,
     pub history: History,
     pub bookmarks: Bookmarks,
-    /// What changed since it was written, and when it is to be.
-    dirty: [bool; 3],
-    due: Option<u64>,
+    /// The tabs to open again, as their file has them or is to.
+    session: Session,
+    /// When each ([`Kept`]) is to be written, if it changed since it was.
+    due: [Option<u64>; 4],
+    /// When each was last written.
+    written: [Option<u64>; 4],
+}
+
+/// The file that says the browser is opening its tabs again: how many
+/// starts in a row have, without one closing or starting well since.
+fn starting_file() -> PathBuf {
+    data_dir().join("starting")
+}
+
+fn running_file() -> PathBuf {
+    data_dir().join("running")
 }
 
 impl Store {
@@ -122,45 +153,89 @@ impl Store {
             settings: Settings::parse(&read(&config_dir().join("settings"))),
             history: History::parse(&read(&data_dir().join("history"))),
             bookmarks: Bookmarks::parse(&read(&data_dir().join("bookmarks"))),
-            dirty: [false; 3],
-            due: None,
+            session: Session::parse(&read(&data_dir().join("session"))),
+            due: [None; 4],
+            written: [None; 4],
         }
+    }
+
+    /// The browser opens its tabs again: how many starts in a row did
+    /// before this one and stopped at it (none closed, or started well,
+    /// since), this one counted from now on. At [`FAILED_STARTS`], the tabs
+    /// are better left unopened.
+    pub fn starting() -> u32 {
+        let before = read(&starting_file()).trim().parse().unwrap_or(0u32);
+        write(&starting_file(), &before.saturating_add(1).to_string());
+        before
+    }
+
+    /// The browser started well, or closes: its next start opens its tabs
+    /// again.
+    pub fn started() {
+        let _ = std::fs::remove_file(starting_file());
+    }
+
+    /// The browser runs from now on: whether it still did when it last
+    /// stopped (it did not close: it failed, or the machine lost its power),
+    /// so that the tabs it kept are not tabs the user left.
+    pub fn running() -> bool {
+        let stopped = running_file().exists();
+        if !stopped {
+            write(&running_file(), "");
+        }
+        stopped
+    }
+
+    /// The browser closes as it should.
+    pub fn ended() {
+        let _ = std::fs::remove_file(running_file());
     }
 
     /// `what` changed at `now`: it is written soon.
     pub fn changed(&mut self, what: Kept, now: u64) {
-        self.dirty[what as usize] = true;
-        self.due.get_or_insert(now + SAVE_AFTER_NS);
+        let again = match what {
+            Kept::History | Kept::Session => SAVE_AGAIN_AFTER_NS,
+            Kept::Settings | Kept::Bookmarks => 0,
+        };
+        let at = (now + SAVE_AFTER_NS).max(self.written[what as usize].map_or(0, |w| w.saturating_add(again)));
+        self.due[what as usize].get_or_insert(at);
     }
 
     /// When the next write is due.
     pub fn due(&self) -> Option<u64> {
-        self.due
+        self.due.iter().flatten().min().copied()
     }
 
-    /// Writes what changed if it is time (`now`), or whatever `now` is
-    /// if `all`.
+    /// Writes what changed and is due at `now`, or whatever changed if
+    /// `all`.
     pub fn save(&mut self, now: u64, all: bool) {
-        if !all && self.due.is_none_or(|d| now < d) {
-            return;
-        }
-        self.due = None;
-        if std::mem::take(&mut self.dirty[Kept::Settings as usize]) {
-            write(&config_dir().join("settings"), &self.settings.serialize());
-        }
-        if std::mem::take(&mut self.dirty[Kept::History as usize]) {
-            write(&data_dir().join("history"), &self.history.serialize());
-        }
-        if std::mem::take(&mut self.dirty[Kept::Bookmarks as usize]) {
-            write(&data_dir().join("bookmarks"), &self.bookmarks.serialize());
+        for what in [Kept::Settings, Kept::History, Kept::Bookmarks, Kept::Session] {
+            let i = what as usize;
+            if !self.due[i].is_some_and(|at| all || now >= at) {
+                continue;
+            }
+            self.due[i] = None;
+            self.written[i] = Some(now);
+            match what {
+                Kept::Settings => write(&config_dir().join("settings"), &self.settings.serialize()),
+                Kept::History => write(&data_dir().join("history"), &self.history.serialize()),
+                Kept::Bookmarks => write(&data_dir().join("bookmarks"), &self.bookmarks.serialize()),
+                Kept::Session => write(&data_dir().join("session"), &self.session.serialize()),
+            }
         }
     }
 
-    pub fn session() -> Session {
-        Session::parse(&read(&data_dir().join("session")))
+    /// The tabs to open again, as the browser last kept them.
+    pub fn session(&self) -> &Session {
+        &self.session
     }
 
-    pub fn save_session(session: &Session) {
-        write(&data_dir().join("session"), &session.serialize());
+    /// The tabs to open again are `session` at `now`: written soon, if
+    /// they are others than before.
+    pub fn keep_session(&mut self, session: Session, now: u64) {
+        if session != self.session {
+            self.session = session;
+            self.changed(Kept::Session, now);
+        }
     }
 }

@@ -20,10 +20,16 @@ its scheme goes as typed (spaces in its path are escaped), a host
 HTTP for this machine, a network's own names and bare addresses, and
 anything else is searched for with the chosen search engine (DuckDuckGo,
 Startpage, Brave Search, Google, Bing, Ecosia or Wikipedia). A
-`javascript:` address typed there is searched for, never run. As the page
-loads the bar shows its address from the start, the host, with what its
-connection is: encrypted, not encrypted, or with a certificate the user
-let through.
+`javascript:` address typed there is searched for, never run. The bar
+shows the address of the page the tab shows from its start, the host, with
+what its connection is: encrypted, not encrypted, or with a certificate
+the user let through. An address the user sent the tab to (typed, a
+bookmark, a link opened in a tab of its own) shows from the moment they
+did, without a padlock until its page has come; where a page sends itself
+(a link followed, a script) shows once that page has come, never over the
+page still shown, which could pass for it. A name and password before the
+host (`https://bank.example@elsewhere.example/`) are not shown, and what a
+path spells in any language shows as people read it, not as `%E6%97%A5`.
 
 | Keys | What they do |
 |------|--------------|
@@ -32,18 +38,44 @@ let through.
 | Ctrl+Tab, Ctrl+Page Down, Ctrl+1 to 9 | The next tab (Shift: the one before); a tab by its place (9: the last) |
 | Ctrl+L, Alt+D, F6 | The address bar, its text selected |
 | Alt+Left, Alt+Right, Alt+Home | Back, forward, the home page |
-| Ctrl+R, F5 | Reload (Shift: without the cache); Esc stops loading |
+| Ctrl+R, F5 | Reload (Shift, or Ctrl+F5: without the cache); Esc stops loading |
 | Ctrl+F, F3, Ctrl+G | Find in the page; the next match (Shift: the one before) |
-| Ctrl+=, Ctrl+-, Ctrl+0 | Zoom in, out, back to the setting's |
+| Ctrl+=, Ctrl+-, Ctrl+0, Ctrl and the wheel | Zoom in, out, back to the setting's |
 | Ctrl+D, Ctrl+H, Ctrl+Shift+O, Ctrl+J | Bookmark the page; history; bookmarks; downloads |
-| F11 | Full screen |
+| F11 | Full screen (the window is as it was before, maximised or not, when it is left) |
+| Ctrl and a click on a link, or the middle button | The link in a tab of its own, behind the page (Shift too: shown at once) |
+| The Menu key, Shift+F10 | The page's menu for what has the keyboard there, as the pointer's other button opens it for what it is on |
+
+A key held repeats the shortcuts that go step by step (the next tab, a
+step of zoom, the next match); the others are done once, however long the
+key is held. A page hears a key come up only if it heard it go down, and
+as the same key (Shift+Tab is Tab with Shift, as pages expect it). With
+more tabs than the strip has room for, the wheel over the strip and the
+arrows at its end bring the others. Tabs opened behind a page stand after
+it in the order they were opened in. What an element of a page says of
+itself (its `title`) shows as a tooltip once the pointer rests on it.
+
+Closing a tab asks its page first: one that would lose what the user did
+there (a form half filled in, which the page says with `beforeunload`)
+asks "Leave this page?", and the tab stays if the user says so. Closing
+the window asks every tab's page the same; the window stays, with all its
+tabs, if the user stays on any of them, and closes without them after two
+seconds if a page does not answer at all.
 
 **Settings** (the menu at the right of the toolbar) choose the search
 engine, the home page (the new tab page, or a page), whether the tabs open
 when the browser closed open again as it starts, whether cookies from
 sites other than the page's are refused (they are, by default), pages'
 zoom and hardware acceleration ([Drawing pages](#drawing-pages)), and
-clear the history, cookies and site data, or the cache.
+clear the history, cookies and site data, or the cache. The tabs to open
+again are kept as they change (written half a minute apart at most), not
+only as the browser closes, so a browser that stopped without closing (the
+power went) opens them too; each loads its page when it is first shown.
+If the browser stops twice in a row while it opens them, it starts without
+them, and Ctrl+Shift+T opens them one by one. Where the setting is off, a
+browser that stopped without closing says so as it next starts, and
+Ctrl+Shift+T opens the tabs it had, one by one, as it does tabs the user
+closed.
 
 **Private tabs** keep nothing: their cookies, storage and cache are in
 memory and go when the last private tab closes (the next starts with
@@ -54,9 +86,34 @@ again.
 confirmation or prompt, leaving a page that asks, signing in to a site,
 a file to upload, a site's wish to know the location, show notifications
 or keep data, and a certificate that is not trusted (going on needs a
-click that says so). Downloads go to `~/Downloads` under the name the site
-gives, made unique, and so does what a tab cannot show; a PDF it shows, in
-WebKit's PDF viewer (PDF.js).
+click that says so). Each is asked over its own page: one of a tab behind
+waits, its tab marked, until the user comes to that tab, and several are
+asked in turn, each answered. From a page's second dialog on, the dialog
+offers to let the page show no more (until the user sends the tab
+elsewhere); a long message scrolls. Downloads go to `~/Downloads` under
+the name the site gives (an address's escapes spelled out), made unique,
+and so does what a tab cannot show; a PDF it shows, in WebKit's PDF viewer
+(PDF.js). The downloads' panel lists them, the latest first, and opens
+their folder in Files. A page's first download since the user did
+something in it (a click, a key, a choice from its menu) begins at once;
+more are the page's own doing, and a page could fill the disk with them,
+so the user is asked once whether the site may download several files:
+they wait for the answer, begin if it is yes, and are given up if it is
+no, as later ones are while the tab stays on that site (a click there
+still downloads what was clicked). A page that asks to print itself
+(`window.print()`) is told nothing, and the browser says that printing is
+not available yet.
+
+**The world's scripts** show in the browser's own interface as in its
+pages: a page's title in its tab, its address, the entries of its menus
+(`<select>`) and what its dialogs say are drawn with Noto's fonts, which
+the system has for pages, each read the first time text needs it
+(`source/fonts.rs`), and what is written from right to left (Arabic,
+Persian, Hebrew) is drawn in the order it is read, Arabic's letters joined
+(`source/scripts.rs`). The address is so while it is not being edited;
+edited, each character is where the caret's place says. The window's
+title, which the window system draws with the interface's own fonts,
+names the site where they lack the page's title.
 
 **The voice agent** has the browser's actions: going to an address or
 searching, back, forward, reload and stop, opening, showing and closing
@@ -66,7 +123,8 @@ the user about first. They run the same code as the toolbar and keys, so
 the window shows what the agent does ([The agent](AGENT.md)).
 
 One browser runs at a time: starting it again (`browser ADDRESS...`) gives
-the running one the addresses, in new tabs. It keeps its settings in
+the running one the addresses, in new tabs, and its window comes to the
+front as it is. It keeps its settings in
 `~/.config/browser`, the history, bookmarks, the session and the engine's
 cookies and storage in `~/.local/share/browser`, its cache in
 `~/.cache/browser` (a sixteenth of the free room there as it starts, and
@@ -307,7 +365,16 @@ and the process paints its pages on the CPU, as with the setting off. The
 log says why, then what the process does (`egl: no context
 (EGL_BAD_ALLOC): WHY; OpenGL ES renders on the GPU or not at all`, `Web
 process N paints its pages on the CPU: the GPU gave it no OpenGL ES
-context`); the processes started after it ask again. Measured in QEMU (4
+context`); the processes started after it ask again. The browser and its
+web processes are one program to the GPU's service, which gives a program
+16 connections: a web process takes one to composite its pages and
+another for WebGL, so the pages of eight sites that all draw with WebGL
+are composited at once, of more that do not, and those beyond paint on
+the CPU, without WebGL, until tabs close. For
+that, the browser keeps no web process whose pages are gone (WebKit would
+keep up to 32 for their sites, five minutes each: Veda's patch turns its
+process cache off): an idle one held its connections, and after a few
+sites visited in one tab the next had none. Measured in QEMU (4
 processors, the browser's window 1088x596, a GPU through virgl on the
 host's Intel Xe), before frames were read back and drawn only where they
 changed (below):
@@ -529,7 +596,12 @@ and plays it.
   (`media-decoder`): AV1 (dav1d), VP9, VP8 and H.264 pictures; Opus, Vorbis,
   AAC, MP3 and FLAC sound, and PCM in WAV. `canPlayType` and
   `MediaSource.isTypeSupported` answer what these can, as WebKit asks
-  GStreamer's registry. The processor decodes (there is no hardware
+  GStreamer's registry. Vorbis is FFmpeg's decoder too, which gst-libav
+  leaves to libvorbis's (Veda has none): the port's patch registers it,
+  and gives it the stream's headers as it takes them
+  ([the ports](../implementation/ports/README.md)). Theora and HEVC
+  pictures are not decoded: such a video plays its sound over a blank
+  picture. The processor decodes (there is no hardware
   decoder), with threads of the decoder's own.
 * **Linked in**: Veda links programs statically and loads no code, so
   GStreamer has no plugins to find. Its core, built for static programs,
@@ -780,12 +852,13 @@ ports of WebKit give the network process a sandbox extension:
 | `verification/ui/browser-out-of-memory.vts` | A page that takes all the memory it can (`/hog`), as a game that loads more than the machine has: the kernel ends its web process, the first to go, and no other process; the tab says the page used too much memory, not that it crashed, and the browser shows the next page asked for |
 | `verification/ui/browser-gpu-gone.vts` | The GPU gone while the browser composites on it (the driver VM's renderer, on softpipe, ended for good: `veda.stop`): a tab opened then has its web process given no context, `egl` refusing one in software and saying why, and its page painted on the CPU, the same, pixel for pixel, as it was composited |
 | `verification/agent/app-browser.vts` | The agent's actions, with the stand-in for the Voice Agent API: opening and reading pages (their scripts ran), the keyboard on a page the agent opened, back, tabs, finding, zooming, bookmarking, the time zone pages see and their seeing no preference for reduced motion (`/preferences`), a PDF shown in WebKit's viewer (its text found there), and private tabs forgetting cookies; the pages' web processes and the network process sandboxed, as above, and GLib never complaining |
+| `verification/agent/app-browser-address.vts` | What the address bar says of where a tab is: another fragment of the page shown loads nothing; a page that sends itself to one that never comes (`/away`) keeps its own address and name while the tab loads and as the user stops it; where the user sends the tab shows at once; back from a page that could not be loaded (`/drop`) is back to the page it was asked from; and a page that asks something from a tab behind (`/asks`) stays behind until the user comes to it |
 | `verification/agent/app-browser-files.vts` | The network process and the user's files: a download saved in Downloads and opened from there (`file://`); a picture chosen for a page to upload read whole, through its copy, never the picture itself; a page in Documents opened (`file://`) in a tab of its own, its folder lent to the network process, the picture beside it shown and one in Pictures, which the page reaches for outside its folder, refused, and a page's own navigation to Pictures failing, and its link to Pictures in a new window (`target=_blank`) failing alike, in its tab, no window opened and its process going on, Pictures never lent; the folder taken back as the tab closes, which a window one of its pages opened outlasts, and forgotten for every web process: the network process refuses the window the picture, never reading it; a window that another page there opened with a frame of a page of the folder in it keeping the folder lent as that page's tab closes (it shows the picture), the frame's page going to a fragment and pushing a state, its process going on, and the folder taken back as the window closes; the page opened again, its folder lent again, for it alone: the first window, whose process was allowed the folder before, refused the picture again, and its own navigation to a page of the folder failing, saying so, the page unread; a site's IndexedDB kept as the browser starts again, and the temporary files gone as it closed |
 | `verification/c/posix.c` | The POSIX layer's `timerfd`, memory files (their memory as a handle for a Veda service, with the descriptor's rights), suspending threads, the system image's files mapped in place and time zones, among the rest; and `<veda/sandbox.h>`: a child confines itself as a web process does (places to read and to change, one service, no processes or new executable memory), is refused all it gave up, keeps the rest (code written into memory made executable before runs), and starts a child that is confined alike; and loans: a place lent to a confined child, which reads it and what is inside it, changes none of it, finds nothing beside it, and takes the loan once, with its own secret and for its own place, as a sandboxed program lends nothing and nothing holding the home folder is lent; and taken back: the place gone from a confined child that took it, but for the file it has open there, a loan taken back before it is taken taking nothing; and `<veda/memory.h>`'s memory classes: a process moves only towards the most expendable, as its child moves itself, and a child that ended by itself was not ended for memory |
 | `filesystem`'s unit tests (`cargo test -p filesystem`) | What a confined connection's view reaches: its places, the way to them, what listings show, confining again only narrower, a place borrowed reaching nothing less and taken back reaching nothing more, each loan's place its own, confining again keeping what was borrowed; and loans: taken once, for their place, lapsing, a few for each lender, taken back by their lender alone, and ending with their lender's connection |
 | `verification/ui/browser-media.vts` | Media on the host's video page (`/video`): a click plays the countdown (videogen's, AV1 and FLAC in WebM) with its sound, which the audio service plays through a stream of the page's to the end, never short; the machine's sound output has its beeps |
 | `verification/ui/browser-web-audio.vts` | Web Audio as a WebAssembly game plays it (`/webaudio-stream`: short buffers queued 100 ms ahead every 25 ms, as Emscripten's OpenAL does): ten seconds of a tone the machine's sound output has without a gap, the sink never saying the page's sound comes late |
-| `verification/agent/app-browser-media.vts` | The media pages' own checks, which the agent reads: Web Audio (`/webaudio`: an oscillator its analyser hears, a sound file decoded and played), a sound file in an `<audio>` element (`/audio`), the countdown played to its end with every picture shown and its first colours right, drawn into a canvas (`/video`), and the same through Media Source Extensions (`/mse`) |
+| `verification/agent/app-browser-media.vts` | The media pages' own checks, which the agent reads: Web Audio (`/webaudio`: an oscillator its analyser hears, a sound file decoded and played), a sound file in an `<audio>` element (`/audio`), whose page says which kinds of sound the browser plays (Vorbis and Opus in Ogg and WebM among them), the countdown played to its end with every picture shown and its first colours right, drawn into a canvas (`/video`), and the same through Media Source Extensions (`/mse`) |
 | `verification/agent/app-browser-wasm.vts` | WebAssembly memories grown 100 MiB at a time to 600 MiB (`/wasm-memory`), with a maximum and without, in a machine of 1 GiB, whose page's own checks the agent reads: each keeps its last word at every step, its buffer as large as it, and an access past its end throws; nothing is copied as it grows, which would hold it twice and end the page's process for memory |
 | `verification/agent/app-browser-webgl.vts` | WebGL's page's own checks, which the agent reads (`/webgl`), on the GPU (QEMU's, through virgl): WebGL 1's quarters drawn with a shader, read back in their colours, antialiased, WebGL 2's texture drawn through a framebuffer (`texelFetch`), and its multisampled framebuffer with depth and stencil, resolved, each read back, buffers given no data drawing zeros (a new one, and one given storage anew after its data was drawn), and a sky drawn with a shader of noise and loops moving every frame, on the screen too |
 | `automation`'s unit tests (`cargo test -p automation hostweb`) | The host's test pages, their media sent whole or in the byte ranges asked for, the file to download, and the PDF, whose table says where each of its objects is |
@@ -814,7 +887,23 @@ without it.
   once, but for a file it was reading there, which stays open until it
   has read it.
 * **Spelling** is not checked, and there are no developer tools,
-  extensions or printing.
+  extensions or printing (a page that asks to print is answered with a
+  note that says so), nor a view of a page's source (`view-source:`).
+* **Forms**: dates, times and colours (`<input type="date">` and the
+  like) are typed as text: WPE has no pickers for them. One file is
+  chosen at a time for a page.
+* **The pointer** has the window system's shapes: where a page asks for
+  one it lacks (`not-allowed`, `help`, `zoom-in`, `wait`), the arrow
+  shows. Pages cannot lock the pointer (`requestPointerLock`), which
+  games that look around with the mouse need.
+* **The interface's text** is not shaped as pages' text is (HarfBuzz's):
+  beyond the order of text written from right to left and Arabic's joined
+  letters, each character is drawn where it is written, so the Indic
+  scripts' conjuncts and the vowel signs that go before their consonants
+  are readable and not right in a tab's title or a menu, and emoji there
+  are boxes (the interface draws no colour fonts). A line that starts
+  from the right is still aligned as the others. The window system has
+  none of this: a window's title in such a script is its site's name.
 * **PDFs**: the agent reads none of a PDF's text, which is in its
   viewer's frame, not the page's, though finding finds it there.
 * **The GPU** is chosen as the browser starts (above), and a web process

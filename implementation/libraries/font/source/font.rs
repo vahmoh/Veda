@@ -166,6 +166,21 @@ fn u16_at(table: &[u8], offset: usize) -> Option<u16> {
     Some(u16::from_be_bytes(table.get(offset..offset + 2)?.try_into().ok()?))
 }
 
+/// A variable font at its regular weight (400, or the nearest it has),
+/// whatever weight its file starts from: Noto Sans CJK's and Noto Sans
+/// Hebrew's is their thinnest.
+#[cfg(feature = "variable")]
+fn regular(mut face: Face<'_>) -> Face<'_> {
+    const REGULAR: f32 = 400.0;
+    let weight = Tag::from_bytes(b"wght");
+    if let Some(axis) = face.variation_axes().into_iter().find(|axis| axis.tag == weight)
+        && (axis.def_value - REGULAR).abs() > 0.5
+    {
+        face.set_variation(weight, REGULAR.clamp(axis.min_value, axis.max_value));
+    }
+    face
+}
+
 impl<'a> Font<'a> {
     /// Parses a font file (`.ttf`/`.otf`; for collections the first font).
     pub fn from_bytes(data: &'a [u8]) -> Result<Font<'a>, FontError> {
@@ -192,6 +207,8 @@ impl<'a> Font<'a> {
             FaceParsingError::NoHheaTable => FontError::MissingTable(*b"hhea"),
             FaceParsingError::NoMaxpTable => FontError::MissingTable(*b"maxp"),
         })?;
+        #[cfg(feature = "variable")]
+        let face = regular(face);
         let tables = face.tables();
         if tables.hmtx.is_none() {
             return Err(FontError::MissingTable(*b"hmtx"));
@@ -269,10 +286,14 @@ impl<'a> Font<'a> {
             m.strikeout_size = m.underline_thickness;
         }
 
-        // Outlines
+        // Outlines. CFF2's are a variable font's (Noto Sans CJK's).
+        #[cfg(feature = "variable")]
+        let cff2 = tables.cff2.is_some();
+        #[cfg(not(feature = "variable"))]
+        let cff2 = false;
         let format = if tables.glyf.is_some() {
             OutlineFormat::TrueType
-        } else if tables.cff.is_some() {
+        } else if tables.cff.is_some() || cff2 {
             OutlineFormat::Cff
         } else {
             return Err(FontError::MissingTable(*b"glyf"));

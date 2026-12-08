@@ -333,8 +333,21 @@ impl<'a> Ui<'a> {
                 placeholder,
                 t.text_faint,
             );
-        } else {
+        } else if focused {
             self.ctx.text.draw(
+                &mut self.canvas,
+                font,
+                size,
+                text_x as f32 - st.scroll,
+                baseline.floor_px(),
+                &disp,
+                t.text,
+            );
+        } else {
+            // Not being edited, the text is as a label shows it: what a
+            // program draws in the order it is read ([`gfx::Scripts`]), a
+            // caret has no place in.
+            self.ctx.text.draw_shown(
                 &mut self.canvas,
                 font,
                 size,

@@ -11,11 +11,15 @@ use alloc::vec::Vec;
 pub struct Tabs<T> {
     tabs: Vec<T>,
     shown: usize,
+    /// How many tabs right after the shown one were opened from its page
+    /// while it stayed shown: the next one goes after them, so that they
+    /// stand in the order they were opened in.
+    opened: usize,
 }
 
 impl<T> Default for Tabs<T> {
     fn default() -> Self {
-        Tabs { tabs: Vec::new(), shown: 0 }
+        Tabs { tabs: Vec::new(), shown: 0, opened: 0 }
     }
 }
 
@@ -66,16 +70,22 @@ impl<T> Tabs<T> {
         self.tabs.iter().position(f)
     }
 
-    /// Adds `tab`: next to the shown one (a page opened from it), or at
-    /// the end; it is shown if `show`, or if it is the only one. Returns
-    /// where it is.
+    /// Adds `tab`: next to the shown one (a page opened from it; after
+    /// those opened from it before, if it stays shown), or at the end; it
+    /// is shown if `show`, or if it is the only one. Returns where it is.
     pub fn open(&mut self, tab: T, next_to_shown: bool, show: bool) -> usize {
-        let at = if next_to_shown && !self.tabs.is_empty() { self.shown + 1 } else { self.tabs.len() };
+        let show = show || self.tabs.is_empty();
+        let at = match (next_to_shown && !self.tabs.is_empty(), show) {
+            (true, true) => self.shown + 1,
+            (true, false) => (self.shown + 1 + self.opened).min(self.tabs.len()),
+            (false, _) => self.tabs.len(),
+        };
         self.tabs.insert(at, tab);
-        if show || self.tabs.len() == 1 {
+        if show {
             self.shown = at;
-        } else if at <= self.shown {
-            self.shown += 1;
+            self.opened = 0;
+        } else if next_to_shown {
+            self.opened += 1;
         }
         at
     }
@@ -87,6 +97,11 @@ impl<T> Tabs<T> {
             return None;
         }
         let tab = self.tabs.remove(i);
+        if i == self.shown {
+            self.opened = 0;
+        } else if i > self.shown && i <= self.shown + self.opened {
+            self.opened -= 1;
+        }
         if i < self.shown || (i == self.shown && self.shown == self.tabs.len() && self.shown > 0) {
             self.shown -= 1;
         }
@@ -97,6 +112,9 @@ impl<T> Tabs<T> {
     pub fn show(&mut self, i: usize) -> bool {
         let ok = i < self.tabs.len();
         if ok {
+            if i != self.shown {
+                self.opened = 0;
+            }
             self.shown = i;
         }
         ok
@@ -107,6 +125,7 @@ impl<T> Tabs<T> {
         let n = self.tabs.len();
         if n > 1 {
             self.shown = if forward { (self.shown + 1) % n } else { (self.shown + n - 1) % n };
+            self.opened = 0;
         }
     }
 
@@ -118,6 +137,7 @@ impl<T> Tabs<T> {
         }
         let tab = self.tabs.remove(from);
         self.tabs.insert(to, tab);
+        self.opened = 0;
         self.shown = if self.shown == from {
             to
         } else if from < self.shown && self.shown <= to {
@@ -163,6 +183,22 @@ mod tests {
         // A page opened from the shown tab goes next to it, behind it.
         assert_eq!(t.open('x', true, false), 1);
         assert_eq!((t.shown(), names(&t)), (0, "axbc".into()));
+        // Those opened from it next stand after it, in the order they
+        // were opened in; one of them closed, the next takes its place.
+        assert_eq!(t.open('y', true, false), 2);
+        assert_eq!(t.open('z', true, false), 3);
+        assert_eq!((t.shown(), names(&t)), (0, "axyzbc".into()));
+        assert_eq!(t.close(2), Some('y'));
+        assert_eq!(t.open('w', true, false), 3);
+        assert_eq!(names(&t), "axzwbc");
+        // One opened in front stands right after its opener; so does the
+        // first opened from the tab once another has been shown.
+        assert_eq!(t.open('f', true, true), 1);
+        assert_eq!((t.shown(), names(&t)), (1, "afxzwbc".into()));
+        t.show(0);
+        assert_eq!(t.open('g', true, false), 1);
+        assert_eq!(names(&t), "agfxzwbc");
+        let mut t = tabs(&['a', 'x', 'b', 'c']);
         // A new tab goes at the end, in front.
         assert_eq!(t.open('n', false, true), 4);
         assert_eq!(*t.current().unwrap(), 'n');

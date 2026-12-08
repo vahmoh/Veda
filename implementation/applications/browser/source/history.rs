@@ -9,6 +9,7 @@
 //! Its file has a line a page: when it was visited last (seconds since
 //! 1970), how often, its address and its title.
 
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -128,24 +129,31 @@ impl History {
     }
 
     /// The sites visited most, as of `now`, each by its page visited
-    /// most: what the new tab offers.
+    /// most: what the new tab offers, in every frame it draws, so each
+    /// page is looked at once and its site found by its name.
     pub fn top(&self, now: u64, limit: usize) -> Vec<&Entry> {
-        // Each site's visits (all its pages'), and its page visited most.
-        let mut sites: Vec<(Option<&str>, u64, &Entry)> = Vec::new();
-        for e in &self.entries {
-            let (host, f) = (url::host(&e.url), e.frecency(now));
-            match sites.iter_mut().find(|s| s.0 == host) {
-                Some(site) => {
-                    site.1 += f;
-                    if f > site.2.frecency(now) {
-                        site.2 = e;
-                    }
-                }
-                None => sites.push((host, f, e)),
+        /// A site: its visits (all its pages'), its page visited most (how
+        /// much, and which), and the first of its pages (the latest).
+        struct Site {
+            visits: u64,
+            most: u64,
+            page: usize,
+            first: usize,
+        }
+        let mut sites: BTreeMap<Option<&str>, Site> = BTreeMap::new();
+        for (i, e) in self.entries.iter().enumerate() {
+            let f = e.frecency(now);
+            let site = sites.entry(url::host(&e.url)).or_insert(Site { visits: 0, most: f, page: i, first: i });
+            site.visits += f;
+            if f > site.most {
+                site.most = f;
+                site.page = i;
             }
         }
-        sites.sort_by_key(|s| core::cmp::Reverse(s.1));
-        sites.into_iter().take(limit).map(|s| s.2).collect()
+        // Of two visited as much, the one visited latest first.
+        let mut sites: Vec<Site> = sites.into_values().collect();
+        sites.sort_by(|a, b| b.visits.cmp(&a.visits).then(a.first.cmp(&b.first)));
+        sites.into_iter().take(limit).filter_map(|s| self.entries.get(s.page)).collect()
     }
 }
 

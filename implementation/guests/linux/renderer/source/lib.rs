@@ -65,11 +65,13 @@ const HEADER: usize = 4096;
 const COMMANDS: usize = 1024 * 1024;
 const MIN_SHARED: u64 = 1024 * 1024;
 const MAX_SHARED: u64 = 64 * 1024 * 1024;
-/// The most connections, of all processes, and of one.
+/// The most connections, of all processes, and of one: the browser's
+/// processes are one program, and each of its pages' processes takes a
+/// connection to composite them and another where a page draws with WebGL.
 const MAX_CLIENTS: usize = 64;
-const PROCESS_CLIENTS: usize = 8;
+const PROCESS_CLIENTS: usize = 16;
 /// The most bytes of contexts' memory of one process, and of all.
-const PROCESS_MEMORY: u64 = 256 << 20;
+const PROCESS_MEMORY: u64 = 512 << 20;
 const TOTAL_MEMORY: u64 = 1 << 30;
 /// The most pieces of memory from outside a process gives to render into
 /// or sample (a display's pictures, the window system's subsurfaces'

@@ -40,6 +40,7 @@ pub fn draw(b: &mut Browser, ui: &mut Ui) {
     hovered_link(b, ui, area);
     toast(b, ui, area);
     crate::chrome::overlays(b, ui);
+    tooltip(b, ui, area);
     page_menu(b, ui);
 }
 
@@ -202,13 +203,22 @@ fn problem_page(b: &mut Browser, ui: &mut Ui, area: Rect, problem: &Problem) {
                 why.push("its encryption is too weak");
             }
             let why = if why.is_empty() { "it could not be checked".to_string() } else { why.join(", ") };
+            // A certificate is good between two days: a computer whose
+            // clock is wrong (its battery ran down) finds every site's out
+            // of them.
+            let clock = if errors & (tls::EXPIRED | tls::NOT_ACTIVATED) != 0 {
+                let today = browser::text::date(runtime::time::unix_time_ns() / 1_000_000_000);
+                format!(" This computer's clock says today is {today}: if it is not, set the date right and try again.")
+            } else {
+                String::new()
+            };
             (
                 Icon::Lock,
                 t.danger,
                 "This connection is not private".into(),
                 format!(
                     "{host}'s certificate cannot be trusted: {why}. Someone may be pretending to be {host} \
-                     to read what you send it, such as passwords or card numbers."
+                     to read what you send it, such as passwords or card numbers.{clock}"
                 ),
             )
         }
@@ -232,14 +242,22 @@ fn problem_page(b: &mut Browser, ui: &mut Ui, area: Rect, problem: &Problem) {
         Problem::Untrusted { request, host, .. } => {
             let request = *request;
             if ui.button_full(Rect::new(x, y, 160, 38), None, "Back to safety", ButtonKind::Primary) {
-                b.engine.tls_reply(request, false);
-                if let Some(tab) = b.tabs.current_mut() {
-                    tab.problem = None;
-                }
-                if b.current().is_some_and(|t| t.can_back) {
+                // To the page the link was on, if it was a page's link,
+                // which the view still holds; else to the page before, or
+                // home.
+                let (beneath, can_back) = b.current().map_or((false, false), |t| (t.beneath().is_some(), t.can_back));
+                if beneath {
                     b.back();
                 } else {
-                    b.home();
+                    b.engine.tls_reply(request, false);
+                    if let Some(tab) = b.tabs.current_mut() {
+                        tab.problem = None;
+                    }
+                    if can_back {
+                        b.back();
+                    } else {
+                        b.home();
+                    }
                 }
             }
             let label = format!("Go on to {host} anyway");
@@ -249,6 +267,7 @@ fn problem_page(b: &mut Browser, ui: &mut Ui, area: Rect, problem: &Problem) {
                 if let Some(tab) = b.tabs.current_mut() {
                     tab.problem = None;
                     tab.loading = true;
+                    tab.asked = true;
                 }
             }
         }
@@ -322,17 +341,39 @@ fn find_bar(b: &mut Browser, ui: &mut Ui, area: Rect) {
 
 /// Where the link under the pointer goes, at the page's foot.
 fn hovered_link(b: &mut Browser, ui: &mut Ui, area: Rect) {
-    let Some(link) = b.current().and_then(|t| t.hovered.clone()) else { return };
+    // A link of the page shown: not of one under the browser's own page
+    // (a load failed), where the pointer is on no link the user sees.
+    let Some(link) = b.current().filter(|t| t.problem.is_none()).and_then(|t| t.hovered.clone()) else { return };
     if !b.pointer.is_some_and(|(x, y)| area.contains(x, y)) {
         return;
     }
     let t = ui.theme().clone();
     let text = fit(ui, &url::display(&link), Font::Regular, t.small_size, area.w / 2);
-    let w = ui.measure(&text, Font::Regular, t.small_size) as i32 + 20;
+    // Wide enough for the whole of it: a part of a pixel less, and the
+    // label would cut its end off again.
+    let w = ui.measure(&text, Font::Regular, t.small_size).ceil() as i32 + 21;
     let r = Rect::new(area.x + 4, area.bottom() - 28, w, 24);
     ui.canvas.fill_rounded_rect(r, t.radius, t.surface.with_alpha(240));
     ui.canvas.stroke_rounded_rect(r, t.radius, 1.0, t.border);
     ui.label(r.inset(10, 0, 10, 0), &text, Font::Regular, t.small_size, t.text_dim, Align::Left);
+}
+
+/// What the element under the pointer says of itself (its `title`), once
+/// the pointer has rested there: a line of it, beneath the pointer.
+fn tooltip(b: &mut Browser, ui: &mut Ui, area: Rect) {
+    if b.modal.is_some() || b.page_menu.is_some() {
+        return;
+    }
+    let Some(text) = b.current().filter(|t| t.problem.is_none()).and_then(|t| t.tooltip.as_deref()) else { return };
+    let on_page = |&(x, y): &(i32, i32)| area.contains(x, y) && !b.overlays.iter().any(|o| o.contains(x, y));
+    let Some((x, y)) = b.pointer.filter(on_page) else { return };
+    let size = ui.theme().small_size;
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = fit(ui, &line, Font::Regular, size, (area.w / 2).max(160));
+    // Wherever the pointer moves to, it rests anew before the tooltip
+    // shows.
+    let id = ui.id("page-tooltip") ^ ((x as u64) << 32) ^ (y as u64 & 0xffff_ffff);
+    ui.tooltip(id, Rect::new(x - 8, y, 16, 20), &line);
 }
 
 fn toast(b: &mut Browser, ui: &mut Ui, area: Rect) {
@@ -370,6 +411,13 @@ fn page_menu(b: &mut Browser, ui: &mut Ui) {
     const ID: &str = "page-menu";
     if !menu.opened {
         ui.open_context_menu(ID, menu.at.0, menu.at.1);
+        // A `<select>`'s options open at the one chosen, which a list
+        // longer than the window scrolls to.
+        if menu.options
+            && let Some(chosen) = menu.items.iter().position(|item| item.selected)
+        {
+            ui.highlight_menu_item(chosen);
+        }
         menu.opened = true;
     }
     let items: Vec<MenuItem> = menu
@@ -392,6 +440,7 @@ fn page_menu(b: &mut Browser, ui: &mut Ui) {
     // Esc closes it too.
     let escaped = ui.input.key(code::ESC);
     if let Some(i) = chosen {
+        b.acted();
         b.engine.menu_reply(request, Some(i));
         b.page_menu = None;
     } else if ui.state.context_menu.is_none() || escaped {

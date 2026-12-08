@@ -1787,9 +1787,47 @@
  WEBKIT_API gboolean
  webkit_settings_get_enable_back_forward_navigation_gestures    (WebKitSettings *settings);
  
+--- a/Source/WebKit/UIProcess/API/glib/WebKitUIClient.cpp
++++ b/Source/WebKit/UIProcess/API/glib/WebKitUIClient.cpp
+@@ -54,6 +54,19 @@
+ 
+ using namespace WebKit;
+ 
++#if OS(VEDA)
++// Veda's: nothing prints there yet, and its browser says so to whoever
++// asked a page to print (the page's button, window.print()), where WPE
++// would leave them looking at nothing happening.
++static void (*vedaPrintHandler)(WebKitWebView*);
++
++extern "C" __attribute__((visibility("default"))) void webkit_veda_set_print_handler(void (*)(WebKitWebView*));
++void webkit_veda_set_print_handler(void (*handler)(WebKitWebView*))
++{
++    vedaPrintHandler = handler;
++}
++#endif
++
+ class UIClient;
+ 
+ namespace WTF {
+@@ -331,6 +344,15 @@
+         completionHandler();
+     }
+ #endif
++
++#if OS(VEDA)
++    void printFrame(WebPageProxy&, WebFrameProxy&, const WebCore::FloatSize&, CompletionHandler<void()>&& completionHandler) final
++    {
++        if (vedaPrintHandler)
++            vedaPrintHandler(m_webView);
++        completionHandler();
++    }
++#endif
+ 
+     bool canRunModal() const final { return true; }
+ 
 --- a/Source/WebKit/UIProcess/API/glib/WebKitWebContext.cpp
 +++ b/Source/WebKit/UIProcess/API/glib/WebKitWebContext.cpp
-@@ -430,13 +430,14 @@
+@@ -430,14 +430,23 @@
  {
      G_OBJECT_CLASS(webkit_web_context_parent_class)->constructed(object);
  
@@ -1803,9 +1841,18 @@
 +    GUniquePtr<char> bundleFilename(g_build_filename(injectedBundleDirectory(), INJECTED_BUNDLE_FILENAME, nullptr));
      configuration->setInjectedBundlePath(FileSystem::stringFromFileSystemRepresentation(bundleFilename.get()));
 +#endif
++#if OS(VEDA)
++    // No web process is kept for its site once its pages are gone (WebKit
++    // would keep up to 32 of them, five minutes each): an idle one would
++    // hold its connection to the GPU's service, of which a program has few,
++    // and its memory, and the pages opened next would have neither.
++    configuration->setUsesWebProcessCache(false);
++#else
      configuration->setUsesWebProcessCache(true);
++#endif
  #if PLATFORM(GTK) && !USE(GTK4)
      configuration->setProcessSwapsOnNavigation(priv->psonEnabled);
+ #else
 --- a/Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp
 +++ b/Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp
 @@ -99,6 +99,10 @@
@@ -1889,6 +1936,52 @@
      getPage(webView).goToBackForwardItem(*webkitBackForwardListItemGetItem(listItem));
  }
  
+@@ -6146,3 +6171,15 @@
+     return webView->priv->pageIcons.get();
+ }
+ #endif
++
++#if OS(VEDA) && ENABLE(CONTEXT_MENUS)
++// Veda's: the menu of what has the keyboard in the page (the Menu key,
++// Shift+F10), which GTK's widget asks for itself and WPE leaves to whoever
++// shows the view.
++extern "C" __attribute__((visibility("default"))) void webkit_veda_web_view_context_menu_for_key(WebKitWebView*);
++void webkit_veda_web_view_context_menu_for_key(WebKitWebView* webView)
++{
++    g_return_if_fail(WEBKIT_IS_WEB_VIEW(webView));
++    getPage(webView).handleContextMenuKeyEvent();
++}
++#endif
+--- a/Source/WebKit/UIProcess/API/wpe/PageClientImpl.cpp
++++ b/Source/WebKit/UIProcess/API/wpe/PageClientImpl.cpp
+@@ -162,9 +162,27 @@
+ {
+ }
+ 
++#if OS(VEDA) && ENABLE(WPE_PLATFORM)
++// Veda's: WPE shows no tooltips; the browser does, told what the element
++// under the pointer says of itself (its title), or that it says nothing.
++static void (*vedaToolTipHandler)(WPEView*, const char*);
++
++extern "C" __attribute__((visibility("default"))) void webkit_veda_set_tooltip_handler(void (*)(WPEView*, const char*));
++void webkit_veda_set_tooltip_handler(void (*handler)(WPEView*, const char*))
++{
++    vedaToolTipHandler = handler;
++}
++
++void PageClientImpl::toolTipChanged(const String&, const String& toolTip)
++{
++    if (vedaToolTipHandler && m_view.wpeView())
++        vedaToolTipHandler(m_view.wpeView(), toolTip.utf8().data());
++}
++#else
+ void PageClientImpl::toolTipChanged(const String&, const String&)
+ {
+ }
++#endif
+ 
+ void PageClientImpl::didCommitLoadForMainFrame(const String&, bool)
+ {
 --- a/Source/WebKit/UIProcess/glib/WebProcessPoolGLib.cpp
 +++ b/Source/WebKit/UIProcess/glib/WebProcessPoolGLib.cpp
 @@ -161,7 +161,7 @@

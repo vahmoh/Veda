@@ -1180,7 +1180,11 @@ Frames are drawn only when input arrives or an animation asks for one.
 - **Only what changed is presented.** A window compares each frame with
   the one on screen and presents only the bands of rows that differ.
 - **One text context per process** (`ui::SharedText`): the fonts are
-  parsed once, and their glyphs rasterised into one cache.
+  parsed once, and their glyphs rasterised into one cache. The
+  interface's fonts are Latin, Greek and Cyrillic, a character drawn
+  after the one before it; a program that shows text in the world's other
+  scripts brings the fonts and the order for it (`gfx::Scripts`: the
+  browser, for its pages' titles).
 - **Drawing costs what shows.** Paths are rasterised against the clip
   rectangle alone, and what drawing keeps lasts from frame to frame
   (`gfx::DrawCache`). The loops over pixels stay scalar, since QEMU's TCG

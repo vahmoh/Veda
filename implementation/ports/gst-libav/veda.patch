@@ -1,3 +1,88 @@
+--- a/ext/libav/gstavauddec.c
++++ b/ext/libav/gstavauddec.c
+@@ -894,8 +894,10 @@
+     /* MP1 : Use MP3 for decoding */
+     /* MP2 : Use MP3 for decoding */
+     /* Theora: Use libtheora based theoradec */
+-    if (!strcmp (in_plugin->name, "vorbis") ||
+-        !strcmp (in_plugin->name, "wavpack") ||
++    /* But not Vorbis on Veda, which has no libvorbis for vorbisdec: FFmpeg's
++     * decoder is its Vorbis decoder, told the stream's headers as it takes
++     * them (gst_ffmpeg_caps_with_codecid). */
++    if (!strcmp (in_plugin->name, "wavpack") ||
+         !strcmp (in_plugin->name, "mp1") ||
+         !strcmp (in_plugin->name, "mp2") ||
+         !strcmp (in_plugin->name, "libfaad") ||
+--- a/ext/libav/gstavcodecmap.c
++++ b/ext/libav/gstavcodecmap.c
+@@ -1258,6 +1258,7 @@
+     case AV_CODEC_ID_ALAC:
+     case AV_CODEC_ID_FLAC:
+     case AV_CODEC_ID_OPUS:
++    case AV_CODEC_ID_VORBIS:
+     case AV_CODEC_ID_S302M:
+     case AV_CODEC_ID_BMP:
+     case AV_CODEC_ID_TTA:
+@@ -2831,6 +2832,13 @@
+       }
+       break;
+ 
++    case AV_CODEC_ID_VORBIS:
++      /* Veda's: FFmpeg's decoder is its Vorbis decoder (gstavauddec.c). */
++      if (!encode) {
++        caps = gst_caps_new_empty_simple ("audio/x-vorbis");
++      }
++      break;
++
+     case AV_CODEC_ID_OPUS:
+       /* Note that ffmpeg has no encoder yet, but just for safety. In the
+        * encoder case, we want to add things like samplerate, channels... */
+@@ -3972,6 +3980,45 @@
+       GST_DEBUG ("have codec data of size %" G_GSIZE_FORMAT, map.size);
+ 
+       gst_buffer_unmap (buf, &map);
++    } else if (codec_id == AV_CODEC_ID_VORBIS
++        && (value = gst_structure_get_value (str, "streamheader"))
++        && GST_VALUE_HOLDS_ARRAY (value)
++        && gst_value_array_get_size (value) == 3) {
++      /* Veda's: Vorbis' three headers, which the demuxers put in the caps
++       * each on its own, as FFmpeg's decoder takes them: in one, laced as
++       * Xiph's are (a 2, the lengths of the first two in bytes of 255 and
++       * one of less, then the headers). */
++      gsize sizes[3], total = 0, size, at = 0, n;
++      GstBuffer *headers[3];
++      guint i;
++
++      for (i = 0; i < 3; i++) {
++        const GValue *header = gst_value_array_get_value (value, i);
++
++        headers[i] = GST_VALUE_HOLDS_BUFFER (header) ?
++            gst_value_get_buffer (header) : NULL;
++        sizes[i] = headers[i] ? gst_buffer_get_size (headers[i]) : 0;
++        total += sizes[i];
++      }
++      context->extradata = NULL;
++      context->extradata_size = 0;
++      if (headers[0] && headers[1] && headers[2] && total < G_MAXINT / 2) {
++        size = 3 + sizes[0] / 255 + sizes[1] / 255 + total;
++        context->extradata =
++            av_mallocz (GST_ROUND_UP_16 (size + AV_INPUT_BUFFER_PADDING_SIZE));
++        context->extradata[at++] = 2;
++        for (i = 0; i < 2; i++) {
++          for (n = sizes[i]; n >= 255; n -= 255)
++            context->extradata[at++] = 255;
++          context->extradata[at++] = (guint8) n;
++        }
++        for (i = 0; i < 3; i++) {
++          gst_buffer_extract (headers[i], 0, context->extradata + at, sizes[i]);
++          at += sizes[i];
++        }
++        context->extradata_size = (int) at;
++        GST_DEBUG ("have Vorbis headers of size %" G_GSIZE_FORMAT, at);
++      }
+     } else {
+       context->extradata = NULL;
+       context->extradata_size = 0;
 --- a/ext/libav/gstavviddec.c
 +++ b/ext/libav/gstavviddec.c
 @@ -2056,6 +2056,12 @@

@@ -5,7 +5,8 @@
 # whose scripts say how they played, each started by a key (pages play
 # sound only once the user has done something on them): Web Audio (a tone
 # that its analyser hears, and a sound file it decodes and plays), the
-# sound file in an <audio> element, the countdown video (AV1 and FLAC in
+# sound file in an <audio> element, whose page says the kinds of sound the
+# browser plays, Vorbis in Ogg and WebM among them, the countdown video (AV1 and FLAC in
 # WebM) to its end, every picture shown and the colour of the first ones
 # drawn into a canvas, and the same video through Media Source Extensions,
 # appended a piece at a time. The page is read every few seconds, which
@@ -24,6 +25,11 @@ agent-connected 120
 wait-serial "state: Listening" 30
 agent-call app_actions '{"app":"browser"}' 60
 wait-serial "browser offers" 10
+# It started in the background, as the applications the agent needs do, and
+# the script watches its window and types in its pages: it comes to the
+# front.
+agent-call open_app '{"app":"browser"}' 30
+agent-result brought_to_front
 agent-call use_app '{"app":"browser","action":"open","arguments":{"address":"http://{web}/webaudio"}}' 30
 wait 3
 key spc
@@ -37,6 +43,7 @@ key spc
 wait 3
 agent-call use_app '{"app":"browser","action":"read_page"}' 60
 agent-result "Audio played: 1.0 s"
+agent-result "Ogg Vorbis probably, Ogg Opus probably, WebM Vorbis probably, WebM Opus probably"
 agent-interrupt
 agent-call use_app '{"app":"browser","action":"open","arguments":{"address":"{web}/video"}}' 30
 wait 4
