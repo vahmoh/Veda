@@ -844,6 +844,8 @@ fn main() -> i32 {
         requested_waiting: false,
     };
     init.system_apps = apps::load(&init.initrd);
+    let lists_install = boot::lists_install(&init);
+    init.system_apps.retain(|app| app.id != boot::INSTALL || lists_install);
     init.apps = init.system_apps.clone();
     println!("{} application(s) installed", init.apps.len());
     boot::start_system(&mut init);

@@ -42,6 +42,7 @@ mod qmp;
 mod runner;
 mod script;
 mod system;
+mod target;
 mod toolchain;
 mod util;
 mod voice;

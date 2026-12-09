@@ -864,7 +864,8 @@ fn main() {
         (None, Vectors::None) => None,
     }
     .filter(|program| std::fs::metadata(program).is_ok_and(|m| m.is_file()));
-    let shelf: Arc<Mutex<Box<dyn Shelf>>> = Arc::new(Mutex::new(shelf::open(options.in_memory)));
+    let shelf: Arc<Mutex<Box<dyn Shelf>>> =
+        Arc::new(Mutex::new(shelf::open(options.in_memory, options.disk.as_deref())));
     let board = Event::create().ok().map(|event| Arc::new(Board { done: Mutex::new(Vec::new()), event }));
     let Some(board) = board else {
         println!("cannot make an event: the service does not start");

@@ -3,7 +3,10 @@
 
 //! Persistence of the user's home directory on the home disk.
 //!
-//! The disk with serial number [`HOME_DISK_SERIAL`] holds snapshots of
+//! The home disk is the home partition of an installed Veda, which its
+//! boot configuration names (`home=`, documentation/INSTALLING.md), or
+//! else the disk with the serial number `proto::block::HOME_DISK`, which a
+//! development machine gives Veda whole. It holds snapshots of
 //! `/home` ([`filesystem::snapshot`]) in two slots, each a header
 //! sector followed by the snapshot. A save writes the slot not holding the
 //! newest snapshot, its data first and its header last, each made durable
@@ -28,8 +31,6 @@ use runtime::println;
 use filesystem::snapshot::{self, Samples, Sink, Source};
 use filesystem::tree::Tree;
 
-/// Serial number of the disk that holds the home directory.
-pub const HOME_DISK_SERIAL: &str = "veda-home";
 const MAGIC: [u8; 8] = *b"VHOMEFS1";
 const SECTOR: usize = 512;
 /// First sector of slot 0 (the start of the disk is left alone).
@@ -66,10 +67,11 @@ struct Header {
 }
 
 impl Store {
-    /// Connects to the home disk, waiting a few seconds for its driver.
-    /// Returns `None` if there is no usable home disk.
-    pub fn connect() -> Option<Store> {
-        let name = blk::service_name(HOME_DISK_SERIAL);
+    /// Connects to the home disk (the service `partition`, if an
+    /// installation named its home partition), waiting a few seconds for
+    /// its driver. Returns `None` if there is no usable home disk.
+    pub fn connect(partition: Option<&str>) -> Option<Store> {
+        let name = partition.map_or_else(|| blk::service_name(blk::HOME_DISK), alloc::string::String::from);
         let start = runtime::time::now_ns();
         loop {
             let names = proto::with_registry(|r| r.list()).ok().and_then(|r| r.ok()).unwrap_or_default();

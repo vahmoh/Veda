@@ -1,0 +1,71 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# Veda installed beside a Linux, in the free space of its disk: the disk
+# is as a Linux leaves one, with a GRUB (the host's, built for the test)
+# on its EFI system partition and in the firmware's order. The installer
+# proposes the free space, and nothing of Linux's changes: the host finds
+# its partitions, its data and its GRUB as they were, and no fault with
+# the partition table and the file systems.
+# With the stick out, the firmware starts Veda's loader first, which
+# offers the other system; choosing it restarts the computer into GRUB.
+# GRUB's menu has Veda in it, from the entry Veda's installer left for
+# GRUB (what `add-to-grub.sh` puts into a Linux's menu), and starts
+# Veda's loader, which then starts Veda without a menu of its own.
+live
+input usb
+target-disk 24576 linux
+requires disk-tools
+fail-on "PANIC"
+wait-serial "menu: Try without installing starts in 10 s" 30
+qmp send-key '{"keys":[{"type":"qcode","data":"down"}]}'
+wait-serial "menu: Install Veda selected" 10
+qmp send-key '{"keys":[{"type":"qcode","data":"ret"}]}'
+wait-serial "menu: Install Veda chosen" 10
+wait-serial "desktop ready" 120
+wait-serial "install: 1 disk(s) to install on" 120
+wait 3
+shot target/veda/install-beside-choose.png
+# Enter asks, and Enter begins: nothing on the disk is lost.
+key ret
+wait-serial "install: asked: Install Veda?" 10
+wait 2
+shot target/veda/install-beside-ask.png
+key ret
+wait-serial "installer: installing on veda-target (Beside)" 20
+wait-serial "installer: Veda is installed on" 600
+wait-serial "install: Veda is installed" 20
+wait 2
+shot target/veda/install-beside-done.png
+expect-target-sound
+expect-target-kept
+# Enter restarts the computer: the stick's loader tells the firmware of
+# the installed Veda, and starts it.
+key ret
+restarted 120
+wait-serial "desktop ready" 180
+expect-serial "installed: the firmware starts Veda as Boot"
+expect-serial "first of its systems"
+expect-serial "installed: Veda was installed: starting it from the disk"
+expect-serial "home directory new, on the home disk"
+# The stick is taken out. The firmware starts Veda's loader, whose menu
+# has the other system.
+qmp device_del '{"id":"stick"}'
+wait 2
+reset
+wait-serial "menu: Veda starts in 5 s" 30
+wait 1
+shot target/veda/install-beside-menu.png
+qmp send-key '{"keys":[{"type":"qcode","data":"down"}]}'
+wait-serial "menu: ubuntu selected" 10
+qmp send-key '{"keys":[{"type":"qcode","data":"ret"}]}'
+wait-serial "installed: restarting into ubuntu" 10
+# GRUB, and from its menu Veda.
+restarted 90
+expect-serial "GRUB of the test's Linux"
+expect-serial "GRUB has an entry for Veda"
+wait-serial "desktop ready" 180
+reject-serial "menu: Veda starts"
+expect-serial "installed: Veda's system is on partition"
+expect-target-sound
+expect-target-kept

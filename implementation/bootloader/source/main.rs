@@ -5,8 +5,13 @@
 //!
 //! Responsibilities, in order:
 //!
-//! 1. read `\VEDA\BOOT.CFG` from the boot volume,
-//! 2. show the boot menu, if it asks for one ([`menu`]),
+//! 1. find the system: on the volume the loader was started from (a USB
+//!    stick's, a disk image's), or, for an installed Veda, on the
+//!    partition its installation names ([`installed`]); and tell the
+//!    firmware of a Veda installed since a loader last ran,
+//! 2. read `\VEDA\BOOT.CFG` there, and show the boot menu if it asks for
+//!    one, or if an installed Veda shares the computer with other systems
+//!    ([`menu`]),
 //! 3. pick and set a graphics mode (of the display's own shape, where the
 //!    firmware gives its EDID) and clear the screen: it stays blank until
 //!    the window system's splash fades in,
@@ -18,6 +23,11 @@
 //! 7. exit boot services, translate the firmware memory map into the
 //!    [`bootinfo`] format, and
 //! 8. switch to the new address space and jump to the kernel.
+//!
+//! A loader that cannot start an installed Veda hands the computer back to
+//! its firmware, which goes on with the next system it starts: a Veda
+//! that is damaged, or whose partitions were removed, does not keep a
+//! person from the other systems on the computer.
 
 #![no_std]
 #![no_main]
@@ -30,6 +40,7 @@ mod architecture;
 mod architecture;
 mod blank;
 mod config;
+mod installed;
 mod menu;
 mod uefi;
 
@@ -52,8 +63,17 @@ use bootinfo::{
 };
 use uefi::{memory_type as mt, *};
 
+/// What says in the loader's file that it is Veda's: an installation
+/// replaces a loader where the firmware looks for one by itself only if
+/// it holds this (`bootorder::MARK`). The build checks that it is there:
+/// the loader reads it when it starts, so that the linker keeps it.
+static MARK: [u8; bootorder::MARK.len()] = *bootorder::MARK.as_bytes().first_chunk().unwrap();
+
 const PAGE: u64 = 4096;
 const BOOT_STACK_SIZE: u64 = 128 * 1024;
+/// How long a message stays before the loader hands the computer back to
+/// its firmware (microseconds).
+const MESSAGE_STALL: usize = 6_000_000;
 /// Most separately recorded allocations handed to the kernel.
 const MAX_TAGS: usize = 256;
 /// Most variables the loader takes from the firmware: more than any keeps,
@@ -141,6 +161,13 @@ struct Firmware {
     st: &'static SystemTable,
     bs: &'static BootServices,
     tags: core::cell::RefCell<Tags>,
+    /// Whether a start that fails hands the computer back to the firmware:
+    /// an installed Veda's, as long as the firmware's boot services are
+    /// there to go back to.
+    returns: core::cell::Cell<bool>,
+    /// Whether the controllers of the computer's disks have been
+    /// connected (`installed`), which is done once.
+    disks_connected: core::cell::Cell<bool>,
 }
 
 impl Firmware {
@@ -248,12 +275,29 @@ impl Firmware {
     fn boot_volume(&self) -> Result<*mut FileProtocol> {
         let loaded: *mut LoadedImage = self.protocol(self.image, &LOADED_IMAGE_PROTOCOL)?;
         // SAFETY: the firmware returned a valid LoadedImage protocol.
-        let device = unsafe { (*loaded).device_handle };
+        self.volume(unsafe { (*loaded).device_handle }).map_err(|_| "cannot open boot volume")
+    }
+
+    /// Opens the root directory of the volume `device`.
+    fn volume(&self, device: Handle) -> Result<*mut FileProtocol> {
         let fs: *mut SimpleFileSystem = self.protocol(device, &SIMPLE_FILE_SYSTEM_PROTOCOL)?;
         let mut root = ptr::null_mut();
         // SAFETY: valid protocol pointer.
         let s = unsafe { ((*fs).open_volume)(fs, &mut root) };
-        if is_error(s) { Err("cannot open boot volume") } else { Ok(root) }
+        if is_error(s) || root.is_null() { Err("cannot open volume") } else { Ok(root) }
+    }
+
+    /// The boot configuration on the volume `root`, or the one of a
+    /// volume without.
+    fn config(&self, root: *mut FileProtocol) -> Result<config::Config> {
+        Ok(match self.read_file(root, "\\VEDA\\BOOT.CFG", None)? {
+            Some(r) => {
+                // SAFETY: the file was read into r.base with r.size bytes.
+                let bytes = unsafe { core::slice::from_raw_parts(r.base as *const u8, r.size as usize) };
+                config::Config::parse(core::str::from_utf8(bytes).unwrap_or(""))
+            }
+            None => config::Config::default(),
+        })
     }
 
     /// Reads a whole file into newly allocated pages (recorded as `tag`).
@@ -716,23 +760,78 @@ fn memory_map_size(fw: &Firmware) -> (usize, usize) {
     (size, desc_size.max(core::mem::size_of::<MemoryDescriptor>()))
 }
 
+/// The system of the installed Veda `here`, whose loader this is: its
+/// partition's root directory and its boot configuration. Tells the
+/// firmware of it first, if no loader has; and where it starts first and
+/// the firmware started it, lets the person choose another system.
+fn start_installed(fw: &Firmware, here: &installed::Found) -> Result<(*mut FileProtocol, config::Config)> {
+    fw.returns.set(true);
+    log!("installed: Veda's system is on partition {}", here.config.system);
+    installed::register(fw, here);
+    if !here.config.first {
+        log!("installed: Veda does not start first: no menu");
+    } else if installed::chained(fw) {
+        log!("installed: another system's loader started this one: no menu");
+    } else {
+        installed::choose(fw, here);
+    }
+    let root = installed::system(fw, &here.config.system)
+        .ok_or("the partition with Veda's system is not on this computer's disks")?;
+    Ok((root, fw.config(root)?))
+}
+
+/// The system on the volume this loader was started from: a USB stick's
+/// live system, with its menu, or a disk image's. The stick's loader also
+/// tells the firmware of the Vedas installed on the computer's disks, and
+/// starts the one an installation from it has just made.
+fn start_from_here(fw: &Firmware) -> Result<(*mut FileProtocol, config::Config)> {
+    let root = fw.boot_volume()?;
+    let mut cfg = fw.config(root)?;
+    let Some(seconds) = cfg.menu else { return Ok((root, cfg)) };
+
+    let found = installed::find(fw);
+    let count = found.iter().flatten().count();
+    for installed in found.iter().flatten() {
+        installed::register(fw, installed);
+    }
+    let disk = match installed::fresh(fw, &found) {
+        Some(new) => {
+            log!("installed: Veda was installed: starting it from the disk");
+            Some(new)
+        }
+        None => match menu::show(fw, "Veda", &menu::LIVE[..if count == 0 { 2 } else { 3 }], seconds) {
+            menu::INSTALL => {
+                // The installer starts with the system, which is told what
+                // its boot configuration says of the screen.
+                let mut resolution = config::Text::<40>::new();
+                if !cfg.add("install") {
+                    log!("menu: the command line has no room to install");
+                } else if let Some((w, h)) = cfg.resolution
+                    && resolution.set(format_args!("install.resolution={w}x{h}"))
+                {
+                    cfg.add(resolution.as_str());
+                }
+                installed::begin(fw, &found);
+                None
+            }
+            menu::DISK => found.iter().flatten().next().copied(),
+            _ => None,
+        },
+    };
+    let Some(disk) = disk else { return Ok((root, cfg)) };
+    let root = installed::system(fw, &disk.config.system)
+        .ok_or("the partition with Veda's system is not on this computer's disks")?;
+    Ok((root, fw.config(root)?))
+}
+
 fn boot(fw: &Firmware) -> Result<core::convert::Infallible> {
     // SAFETY: disabling the 5 minute firmware watchdog.
     unsafe { (fw.bs.set_watchdog_timer)(0, 0, 0, ptr::null()) };
 
-    let root = fw.boot_volume()?;
-    let cfg = match fw.read_file(root, "\\VEDA\\BOOT.CFG", None)? {
-        Some(r) => {
-            // SAFETY: the file was read into r.base with r.size bytes.
-            let bytes = unsafe { core::slice::from_raw_parts(r.base as *const u8, r.size as usize) };
-            config::Config::parse(core::str::from_utf8(bytes).unwrap_or(""))
-        }
-        None => config::Config::default(),
+    let (root, cfg) = match installed::here(fw) {
+        Some(here) => start_installed(fw, &here)?,
+        None => start_from_here(fw)?,
     };
-
-    if let Some(seconds) = cfg.menu {
-        menu::show(fw, seconds);
-    }
 
     let (framebuffer, screen) = setup_graphics(fw, cfg.resolution)?;
     log!(
@@ -786,7 +885,9 @@ fn boot(fw: &Firmware) -> Result<core::convert::Infallible> {
     let root = space.root();
     log!("page tables at {:#x}, direct map limit {:#x}", root, phys_limit);
 
-    // ExitBootServices: no firmware calls (including printing) after this.
+    // ExitBootServices: no firmware calls (including printing) after this,
+    // and no firmware to go back to.
+    fw.returns.set(false);
     let mut map_size;
     let mut desc_size_out = 0usize;
     let mut attempts = 0;
@@ -913,18 +1014,31 @@ extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
     let st: &'static SystemTable = unsafe { &*st };
     architecture::serial::init(st);
     log!("Veda boot loader {}", env!("CARGO_PKG_VERSION"));
+    // SAFETY: a byte of the loader's own.
+    let _ = unsafe { ptr::read_volatile(MARK.as_ptr()) };
     // SAFETY: boot services are valid until ExitBootServices.
     let fw = Firmware {
         image,
         st,
         bs: unsafe { &*st.boot_services },
         tags: core::cell::RefCell::new(Tags { list: [(0, 0, MemoryKind::Reserved); MAX_TAGS], len: 0 }),
+        returns: core::cell::Cell::new(false),
+        disks_connected: core::cell::Cell::new(false),
     };
     let Err(err) = boot(&fw);
     log!("fatal: {err}");
     fw.print("\nVeda could not start: ");
     fw.print(err);
     fw.print("\n");
+    if fw.returns.get() {
+        // An installed Veda: the firmware goes on with the next system it
+        // starts, once the message was there to read.
+        log!("handing the computer back to its firmware");
+        fw.print("The computer goes on with the next system it starts.\n");
+        // SAFETY: stalling is always safe during boot services.
+        unsafe { (fw.bs.stall)(MESSAGE_STALL) };
+        return LOAD_ERROR;
+    }
     loop {
         // SAFETY: stall is always safe to call during boot services.
         unsafe { (fw.bs.stall)(1_000_000) };

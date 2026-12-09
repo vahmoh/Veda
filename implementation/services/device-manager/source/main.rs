@@ -100,7 +100,10 @@ const CLASS_DRIVERS: &[(u8, u8, u8, &str)] = &[
 ];
 
 /// Disk drivers. A live system (started with `live`) starts none of them:
-/// it runs from memory and never touches the computer's disks.
+/// it runs from memory and never touches the computer's disks. One that is
+/// to install Veda (`live install`) starts them: the installer is the one
+/// program that reaches a disk there, and writes nothing until the person
+/// has said where (documentation/INSTALLING.md).
 const DISK_DRIVERS: [&str; 1] = ["nvme"];
 
 /// What the firmware's AML may spend in all as the devices are placed and
@@ -1311,7 +1314,8 @@ fn main() -> i32 {
         lines: RefCell::new(BTreeMap::new()),
     };
     let args = runtime::env::args();
-    let live = args.iter().any(|a| a == "live");
+    // A live system leaves the disks alone, unless it is to install Veda.
+    let live = args.iter().any(|a| a == "live") && !args.iter().any(|a| a == "install");
     // The driver VM's options: `driver-virtual-machine`,
     // `driver-virtual-machine=off`, and its own as
     // `driver-virtual-machine.NAME=VALUE`.

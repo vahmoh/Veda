@@ -1,0 +1,59 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# Veda installed in place of a Linux, whose disk is erased: the installer
+# proposes the free space beside it, and erases only what the person
+# chose to erase and said to know: Enter alone does not begin, the box
+# has to be ticked. Afterwards the firmware still has its entry for the
+# Linux that is gone; Veda's loader finds nothing to start by it, and
+# shows no menu for it.
+# (OVMF takes such an entry out by itself where QEMU gives it an order
+# to start from; the run takes the order away, so that the firmware is
+# as a PC's.)
+live
+input usb
+target-disk 24576 linux
+requires disk-tools
+fail-on "PANIC"
+wait-serial "menu: Try without installing starts in 10 s" 30
+qmp send-key '{"keys":[{"type":"qcode","data":"down"}]}'
+wait-serial "menu: Install Veda selected" 10
+qmp send-key '{"keys":[{"type":"qcode","data":"ret"}]}'
+wait-serial "desktop ready" 120
+wait-serial "install: 1 disk(s) to install on" 120
+wait 3
+key down
+wait-serial "install: chosen: Whole" 10
+wait 2
+shot target/veda/install-erase-choose.png
+key ret
+wait-serial "install: asked: Erase the disk?" 10
+wait 2
+shot target/veda/install-erase-ask.png
+# Not without the tick.
+key ret
+wait 2
+reject-serial "installer: installing on"
+key spc
+wait 1
+shot target/veda/install-erase-ticked.png
+key ret
+wait-serial "installer: installing on veda-target (Whole)" 20
+wait-serial "installer: Veda is installed on" 600
+wait-serial "install: Veda is installed" 20
+wait 2
+expect-target-sound
+qmp qom-set '{"path":"/machine/peripheral/stick","property":"bootindex","value":-1}'
+qmp qom-set '{"path":"/machine/peripheral/computer-disk","property":"bootindex","value":-1}'
+key ret
+restarted 120
+wait-serial "desktop ready" 180
+expect-serial "installed: Veda was installed: starting it from the disk"
+expect-serial "home directory new, on the home disk"
+qmp device_del '{"id":"stick"}'
+wait 2
+reset
+wait-serial "desktop ready" 180
+expect-serial "installed: ubuntu (Boot0007) is not on the computer's disks: not offered"
+reject-serial "menu:"
+expect-serial "home directory restored from the home disk"

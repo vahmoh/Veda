@@ -26,6 +26,8 @@ serde_json = { workspace = true }
 crc32fast = { workspace = true }
 tungstenite = { workspace = true }
 bootinfo = { workspace = true }
+# What says a loader is Veda's: the build checks that the loader has it.
+bootorder = { workspace = true }
 libc = { workspace = true }
 # The system image's repositories: its packages, their indexes and the key
 # that signs them, made from the system's random number generator.

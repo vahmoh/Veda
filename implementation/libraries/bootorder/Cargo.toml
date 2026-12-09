@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+[package]
+name = "bootorder"
+description = "What a UEFI firmware keeps about the systems a computer starts, without the firmware: its boot options and their order read and changed, and what an installed Veda's loader goes by"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "source/lib.rs"
+
+[lints]
+workspace = true

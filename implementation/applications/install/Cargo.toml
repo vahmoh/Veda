@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+[package]
+name = "install"
+description = "Install Veda: where on the computer's disks Veda goes, beside the systems already there or in their place, and how far the installation is"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# What the application decides without its window, tested on the host:
+# the ways it offers for a disk and which it proposes, the room Veda takes,
+# the picture of a disk, and what it says before and after.
+[lib]
+path = "source/lib.rs"
+
+[[bin]]
+name = "install"
+path = "source/main.rs"
+test = false
+bench = false
+
+[dependencies]
+proto = { workspace = true }
+ipc = { workspace = true }
+gfx = { workspace = true }
+ui = { workspace = true }
+
+# `runtime` on Veda's targets alone: its `runtime` feature (the program's
+# entry point, allocator and panic handler) would clash with std's in the
+# library's tests on the host ("Library crates" in
+# documentation/CODING.md).
+[target.'cfg(any(target_os = "veda", target_env = "musl"))'.dependencies]
+runtime = { workspace = true }
+
+[lints]
+workspace = true

@@ -50,7 +50,7 @@ In Veda's terms:
 | Images | `zune-jpeg` (a port), `zune-png`, `zune-bmp`, `zune-inflate`, `qoi`, `fast_image_resize`, `bytemuck`, `jpeg-encoder`, `miniz_oxide` | Decoding and scaling pictures; encoding them (JPEG, and PNG's deflate); packages' and indexes' deflate |
 | Linux | `linux-raw-sys`; `rustix`, `libc` | The Linux ABI the POSIX layer gives musl; the driver VM's programs' system calls |
 | Under `std` in Veda | `libc`, `getrandom`, `rustix`, `errno`, `tokio`, `mio`, `socket2`, `libloading` (ports that know Veda's target), `tempfile` | The C library, random bytes, system calls, temporary files, tokio (on epoll, eventfd and sockets) and loading libraries at run time, for crates on `std`; `verification/stdcrates` and `verification/plugins` check them |
-| Build machine only | `png`, `rav1e`, `md-5`, `tungstenite` | Test output, and a second decoder for the PNGs Veda writes; sample videos; the stand-in for Deepgram's Voice Agent API |
+| Build machine only | `png`, `rav1e`, `md-5`, `tungstenite`, `fatfs` | Test output, and a second decoder for the PNGs Veda writes; sample videos; the stand-in for Deepgram's Voice Agent API; in the installer's tests, the FAT file systems other systems leave on a disk, and a second reader of what the installer's own FAT code wrote |
 
 C and C++ come as ports too: GCC, binutils and musl (the toolchain),
 FFmpeg and dav1d (video decoding), Mesa (the driver VM's renderer), Linux
@@ -183,6 +183,7 @@ libpsl and libidn2 ([curl on Veda](CURL.md)).
 | `audio`'s voice activity detector | earshot 1.2: to be evaluated on recorded speech before replacing a tuned detector |
 | `videogen`'s FLAC encoder, Matroska muxer and YUV conversion | flacenc: older RustCrypto and `heapless` generations; webm-iterable: no Rust Matroska writer is mature; yuvutils-rs: Veda's YUV is exact on its test colours |
 | `automation`'s disk images, QMP client and command line | fatfs: cannot set hidden sectors; hadris-iso: young; gpt: random GUIDs by default, where Veda's images are reproducible; qapi: generated types for eight commands; cpio, lexopt: weighed too |
+| `disks` (GUID partition tables, where an installation goes), `installer::fat` (adding Veda's files to an EFI system partition), `bootorder` (the firmware's boot entries) | gpt, gptman: read and write a table, but repair or rewrite what they do not understand, where an installer must refuse it, and neither writes the backup first; fatfs: `std` or a block cache of its own, no check of a file system before it writes to it, and no way to say in words why a partition is refused (it reads what Veda's code wrote, in the tests); uefi: the loader has its own small bindings, and boot entries are parsed without an allocator |
 | The asset generators' noise | fastnoise-lite: the generators' own noise is the look of Veda's wallpapers and photos |
 | The screensavers' noise and coarse pictures (`screensaver`'s library) | fastnoise-lite: its noise types and settings are chosen at each call, in loops over every pixel of every frame, where Perlin's noise in a few lines, inlined, does; the coarse picture's enlarging and dithering is `gfx`'s scaling with eight more bits and a dither in its last step |
 | The compositor's keyboard layout | pc-keyboard 0.9: US only today; it can decode other layouts once a layout setting exists |

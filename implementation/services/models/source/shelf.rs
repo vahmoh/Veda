@@ -4,10 +4,12 @@
 //! Where the models are kept: on the model disk, or in memory on a
 //! computer that has none.
 //!
-//! **The model disk** is the disk whose serial number is `veda-models`
-//! (`proto::block::MODEL_DISK`), which its driver lets this service alone
-//! read and write. It is kept in the format of [`models::store`], which
-//! goes on with a fetch where a power cut or a restart ended it.
+//! **The model disk** is the model partition of an installed Veda, which
+//! the boot configuration names (`models.disk=`), or else the disk whose
+//! serial number is `veda-models` (`proto::block::MODEL_DISK`): either is
+//! this service's alone to read and write, as its driver sees to. It is
+//! kept in the format of [`models::store`], which goes on with a fetch
+//! where a power cut or a restart ended it.
 //!
 //! **In memory**, each model is a file of anonymous memory of its own
 //! (`memfd_create`): gone when the computer is switched off, and when
@@ -79,10 +81,11 @@ struct BlockDisk {
 }
 
 impl BlockDisk {
-    /// Connects to the model disk; `None` if the computer has none that
-    /// the store can be kept on.
-    fn connect() -> Option<BlockDisk> {
-        let name = blk::service_name(blk::MODEL_DISK);
+    /// Connects to the model disk (the service `partition` if an
+    /// installation named one); `None` if the computer has none that the
+    /// store can be kept on.
+    fn connect(partition: Option<&str>) -> Option<BlockDisk> {
+        let name = partition.map_or_else(|| blk::service_name(blk::MODEL_DISK), String::from);
         let until = runtime::time::deadline_after(ATTACH);
         loop {
             let names = proto::with_registry(|r| r.list()).ok().and_then(Result::ok).unwrap_or_default();
@@ -303,10 +306,11 @@ impl Shelf for Memory {
     }
 }
 
-/// The shelf of this computer: the model disk if it has one (and
-/// `in_memory` does not say otherwise), else memory.
-pub fn open(in_memory: bool) -> Box<dyn Shelf> {
-    if !in_memory && let Some(disk) = BlockDisk::connect() {
+/// The shelf of this computer: the model disk if it has one (the service
+/// `partition`, where an installation named its model partition) and
+/// `in_memory` does not say otherwise, else memory.
+pub fn open(in_memory: bool, partition: Option<&str>) -> Box<dyn Shelf> {
+    if !in_memory && let Some(disk) = BlockDisk::connect(partition) {
         let blocks = disk.blocks();
         match store::Store::open(disk) {
             Ok(store) => {

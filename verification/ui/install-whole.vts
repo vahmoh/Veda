@@ -1,0 +1,70 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# Veda installed on a new disk, from the stick: *Install Veda* in the
+# stick's menu starts Veda with the installer and its window, which is
+# worked from the keyboard; the disk is erased only once that is said to
+# be known. The host then finds no fault with the disk's partition table
+# and file systems. At the restart the stick's loader makes the installed
+# Veda one of the firmware's systems and starts it from the disk; with
+# the stick out of the machine, the firmware starts it by itself, and its
+# home directory is the one on the disk.
+live
+input usb
+target-disk 24576
+requires disk-tools
+fail-on "PANIC"
+wait-serial "menu: Try without installing starts in 10 s" 30
+qmp send-key '{"keys":[{"type":"qcode","data":"down"}]}'
+wait-serial "menu: Install Veda selected" 10
+qmp send-key '{"keys":[{"type":"qcode","data":"ret"}]}'
+wait-serial "menu: Install Veda chosen" 10
+wait-serial "desktop ready" 120
+wait-serial "disk(s) to install on" 120
+wait 3
+shot target/veda/install-whole-choose.png
+# Enter asks, and Enter begins: the disk holds nothing that is lost.
+key ret
+wait-serial "install: asked: Install Veda?" 10
+wait 2
+shot target/veda/install-whole-ask.png
+key ret
+wait-serial "installer: installing on" 20
+wait 2
+shot target/veda/install-whole-installing.png
+wait-serial "installer: Veda is installed on" 600
+wait-serial "install: Veda is installed" 20
+wait 2
+shot target/veda/install-whole-done.png
+expect-target-sound
+# Enter restarts the computer.
+key ret
+restarted 120
+wait-serial "desktop ready" 180
+expect-serial "installed: the firmware starts Veda as Boot"
+expect-serial "installed: Veda was installed: starting it from the disk"
+expect-serial "of disk veda-target: Veda's home"
+expect-serial "home directory new, on the home disk"
+reject-serial "init: started installer"
+reject-serial "init: started install "
+# Something for the home directory to keep.
+key meta_l
+wait 2
+type "terminal"
+key ret
+wait-serial "started terminal" 30
+wait 4
+type "echo kept > Desktop/Note.txt && exit"
+key ret
+wait 5
+# The stick is taken out, and the computer starts again: the firmware
+# starts Veda by itself, as the first of its systems.
+qmp device_del '{"id":"stick"}'
+wait 2
+reset
+wait-serial "desktop ready" 180
+expect-serial "installed: Veda's system is on partition"
+expect-serial "home directory restored from the home disk"
+reject-serial "menu:"
+reject-serial "installed: the firmware starts Veda as"
+shot target/veda/install-whole-installed.png

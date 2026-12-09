@@ -143,6 +143,10 @@ speaks; see [Language models](documentation/MODELS.md).
 Start it in UEFI mode, with VT-x and VT-d on and Secure Boot off, and choose
 **Try without installing** in its boot menu. It runs from memory and leaves
 the PC's disks alone; see [what it supports](documentation/DRIVERVM.md#status).
+**Install Veda** in the same menu puts it on the PC's disk, on its own or
+beside Windows and Linux, which it leaves as they are; its loader offers
+the other systems, and GRUB's menu can start it. See
+[Installing Veda](documentation/INSTALLING.md).
 
 **On ARM64:** add `--architecture arm64` to any command, on any build
 machine. It needs `qemu-system-arm` and `qemu-efi-aarch64`, and builds its
@@ -237,6 +241,7 @@ a stand-in for Deepgram, so they are offline, deterministic and free.
 | [Agentic Mode](documentation/AGENTIC.md) | The workspace where you work by talking or typing to the agent: the conversation, its steps, the stage, and how it is built |
 | [Accounts](documentation/ACCOUNTS.md) | Several people on one computer: accounts, passwords, signing in and out, homes, and who may do what |
 | [Architecture](documentation/ARCHITECTURE.md) | How the system fits together |
+| [Installing Veda](documentation/INSTALLING.md) | Installing on a disk, alone or beside Windows and Linux: starting the computer afterwards, GRUB, what is on the disk, how a disk is written safely, and the limits |
 | [The driver VM](documentation/DRIVERVM.md) | The hypervisor, the IOMMU and Linux's drivers |
 | [NVIDIA's cards and CUDA](documentation/NVIDIA.md) | NVIDIA's driver in a virtual machine of its own, fetching it, and running programs on a card; what works and what is still to come |
 | [Language models](documentation/MODELS.md) | Models that run on this computer: which suit it, fetching and keeping them, the engine on the processors and on NVIDIA's cards, and the agent in writing |

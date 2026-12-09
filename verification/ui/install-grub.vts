@@ -1,0 +1,61 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# Veda installed beside a Linux whose GRUB stays what the computer starts
+# (install-beside.vts has the disk, and Veda first): F in the installer's
+# window puts Veda last of the firmware's systems, and Left gives it less
+# than all the free space. With the stick out, the firmware starts GRUB
+# as before; GRUB's menu has Veda in it, from the entry Veda's installer
+# left for GRUB, and starts Veda's loader, which shows no menu of its
+# own. Nothing of Linux's has changed.
+live
+input usb
+target-disk 24576 linux
+requires disk-tools
+fail-on "PANIC"
+wait-serial "menu: Try without installing starts in 10 s" 30
+qmp send-key '{"keys":[{"type":"qcode","data":"down"}]}'
+wait-serial "menu: Install Veda selected" 10
+qmp send-key '{"keys":[{"type":"qcode","data":"ret"}]}'
+wait-serial "menu: Install Veda chosen" 10
+wait-serial "desktop ready" 120
+wait-serial "install: 1 disk(s) to install on" 120
+wait 3
+key f
+wait-serial "first: false" 10
+key left
+key left
+wait-serial-count "install: chosen: Beside" 3 10
+wait 2
+shot target/veda/install-grub-choose.png
+key ret
+wait-serial "install: asked: Install Veda?" 10
+key ret
+wait-serial "installer: installing on veda-target (Beside)" 20
+wait-serial "installer: Veda is installed on" 600
+wait-serial "install: Veda is installed" 20
+wait 2
+shot target/veda/install-grub-done.png
+expect-target-sound
+expect-target-kept
+key ret
+restarted 120
+wait-serial "desktop ready" 180
+expect-serial "last of its systems"
+expect-serial "installed: Veda was installed: starting it from the disk"
+expect-serial "home directory new, on the home disk"
+# The stick is taken out: the firmware starts GRUB, and GRUB Veda.
+qmp device_del '{"id":"stick"}'
+wait 2
+# (GRUB takes its time to draw its menu on the firmware's console: longer
+# than `reset` waits for Veda's loader.)
+qmp system_reset
+restarted 120
+expect-serial "GRUB of the test's Linux"
+expect-serial "GRUB has an entry for Veda"
+wait-serial "desktop ready" 180
+expect-serial "installed: Veda's system is on partition"
+expect-serial "home directory restored from the home disk"
+reject-serial "menu: Veda starts"
+expect-target-sound
+expect-target-kept

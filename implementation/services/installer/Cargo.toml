@@ -1,0 +1,48 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+[package]
+name = "installer"
+description = "The installer: puts Veda on a disk of the computer, beside the systems already there or in their place"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# What the installer decides and writes, tested on the host against disks
+# in memory: what a disk holds, where Veda goes on it, the file systems it
+# makes, what it adds to the partition the computer starts from, and the
+# order that leaves the disk whole whenever the power goes.
+[lib]
+path = "source/lib.rs"
+
+[[bin]]
+name = "installer"
+path = "source/main.rs"
+test = false
+bench = false
+
+[dependencies]
+abi = { workspace = true }
+ipc = { workspace = true }
+proto = { workspace = true }
+disks = { workspace = true }
+# What the loader goes by: the installer writes it.
+bootorder = { workspace = true }
+initrd = { workspace = true }
+
+# `runtime` on Veda's targets alone: its `runtime` feature (the program's
+# entry point, allocator and panic handler) would clash with std's in the
+# library's tests on the host ("Library crates" in
+# documentation/CODING.md).
+[target.'cfg(any(target_os = "veda", target_env = "musl"))'.dependencies]
+runtime = { workspace = true }
+
+[dev-dependencies]
+# The archive's builder, for the system images the tests install.
+initrd = { workspace = true, features = ["std"] }
+# Another hand's FAT code: the tests make the file systems other systems
+# leave with it, and read with it what the installer's own code wrote.
+fatfs = { workspace = true }
+
+[lints]
+workspace = true

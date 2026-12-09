@@ -16,6 +16,7 @@ bench = false
 
 [dependencies]
 bootinfo = { workspace = true }
+bootorder = { workspace = true }
 elf = { workspace = true }
 
 [lints]

@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# An installation beside a Linux, stopped while it is under way (Esc):
+# the disk is then what it was, which the host checks: the partition
+# table without Veda's partitions, Linux's partitions, data and GRUB as
+# they were. The window looks at the disk again, and a second
+# installation runs to its end.
+live
+input usb
+target-disk 24576 linux
+requires disk-tools
+fail-on "PANIC"
+wait-serial "menu: Try without installing starts in 10 s" 30
+qmp send-key '{"keys":[{"type":"qcode","data":"down"}]}'
+wait-serial "menu: Install Veda selected" 10
+qmp send-key '{"keys":[{"type":"qcode","data":"ret"}]}'
+wait-serial "desktop ready" 120
+wait-serial "install: 1 disk(s) to install on" 120
+wait 3
+key ret
+wait-serial "install: asked: Install Veda?" 10
+key ret
+wait-serial "installer: installing on veda-target (Beside)" 20
+key esc
+wait-serial "install: asking for the installation to stop" 10
+wait-serial "installer: the installation on veda-target did not finish" 60
+wait-serial "install: Veda was not installed" 20
+wait 2
+shot target/veda/install-stop-stopped.png
+reject-serial "installer: Veda is installed on"
+expect-target-sound
+expect-target-kept
+# Enter looks at the disk again; then as before.
+key ret
+wait-serial-count "install: 1 disk(s) to install on" 2 60
+wait 3
+key ret
+wait-serial-count "install: asked: Install Veda?" 2 10
+key ret
+wait-serial "installer: Veda is installed on" 600
+wait-serial "install: Veda is installed" 20
+expect-target-sound
+expect-target-kept

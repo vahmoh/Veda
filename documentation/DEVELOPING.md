@@ -185,10 +185,41 @@ a `live` line, on a machine with a disk for it to leave alone
 
 It starts with the boot menu, which `menu=` in its `BOOT.CFG` asks for:
 **Try without installing** starts it, by itself once 10 seconds have
-passed without a key, and **Install Veda** does nothing yet. So a script's
+passed without a key, and **Install Veda** starts it to be installed
+([Installing Veda](INSTALLING.md)). So a script's
 `live` boot takes those 10 seconds. The menu's keys are the firmware's, so
 a script sends them with `qmp send-key`, as `key` waits for Veda's
 keyboard (`verification/ui/live-menu.vts`).
+
+**Installing in QEMU.** A script's `target-disk MIB [linux]` gives the
+machine an NVMe disk to install on, in place of the home disk: new and
+empty, or as a Linux leaves one, with an EFI system partition, a
+partition of Linux's with data in it, free space, and a GRUB the host's
+`grub-mkstandalone` builds, on the partition and in the firmware's order
+(`automation/source/target.rs`). The scripts
+(`verification/ui/install-*.vts`) choose *Install Veda* in the stick's
+menu and work the installer's window from the keyboard; `restarted N`
+waits for the restart the installer asks for, and
+`qmp device_del '{"id":"stick"}'` takes the stick out, so that the next
+`reset` starts what the firmware starts by itself. `expect-target-sound`
+has the host's `sgdisk -v` and `fsck.vfat` check the disk's partition
+table and FAT file systems, and `expect-target-kept` checks that what was
+Linux's is what it was. They need `sgdisk`, `sfdisk`, `fsck.vfat` and
+`grub-mkstandalone` with its modules on the build machine (Debian's and
+Ubuntu's `gdisk`, `fdisk`, `dosfstools`, `grub2-common` and
+`grub-efi-amd64-bin`), and are skipped without them
+(`requires disk-tools`):
+
+```sh
+cargo automation scripts verification/ui/install-*.vts
+```
+
+OVMF keeps, of the firmware's boot entries, those on the devices QEMU
+names in its start order, and puts them in that order at every start: the
+stick first while it is in. So the installed Veda is first of the
+firmware's systems, as its loader put it, once the stick is out; and a
+script that needs the firmware to keep an entry whose system is gone
+takes QEMU's order away first (`install-erase.vts`).
 
 The stick keeps the logs of the last eight starts, synced every second, so
 they hold what happened even when the screen showed nothing:

@@ -23,6 +23,7 @@ pub mod fs;
 pub mod gpu;
 pub mod init;
 pub mod input;
+pub mod installer;
 pub mod instance;
 pub mod lock;
 pub mod media;

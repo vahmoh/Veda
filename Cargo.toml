@@ -44,8 +44,11 @@ members = [
     "implementation/libraries/iommu",
     "implementation/libraries/nvidia",
     "implementation/libraries/packages",
+    "implementation/libraries/disks",
+    "implementation/libraries/bootorder",
     "implementation/services/init",
     "implementation/services/accounts",
+    "implementation/services/installer",
     "implementation/services/media-decoder",
     "implementation/services/filesystem",
     "implementation/services/device-manager",
@@ -69,6 +72,7 @@ members = [
     "implementation/applications/interceptor",
     "implementation/applications/common",
     "implementation/applications/calculator",
+    "implementation/applications/install",
     "implementation/applications/paint",
     "implementation/applications/browser",
     "implementation/applications/pkg",
@@ -170,6 +174,8 @@ hv = { path = "implementation/libraries/hv" }
 iommu = { path = "implementation/libraries/iommu" }
 nvidia = { path = "implementation/libraries/nvidia" }
 packages = { path = "implementation/libraries/packages" }
+disks = { path = "implementation/libraries/disks" }
+bootorder = { path = "implementation/libraries/bootorder" }
 guest-sys = { path = "implementation/guests/linux/sys" }
 guest-files = { path = "implementation/guests/linux/files" }
 guest-netlink = { path = "implementation/guests/linux/netlink" }
@@ -343,6 +349,11 @@ miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-a
 # its fastest code when it is compiled (slicing by 16 tables on a plain
 # x86-64, the CRC instructions on an ARM64 that has them for certain).
 crc32fast = { version = "1.5.2", default-features = false }
+# Another hand's FAT code, for the installer's tests alone
+# (implementation/services/installer): they make with it the file systems
+# other systems leave on the partition a computer starts from, and read with
+# it what the installer's own FAT code wrote. Nothing of it is in Veda.
+fatfs = { version = "0.3.6", default-features = false, features = ["std", "alloc"] }
 # Zstandard decompression, for `nvidia`'s `installer` feature alone: the
 # archive in NVIDIA's driver installer is one zstd stream, unpacked as it is
 # read (implementation/libraries/nvidia). The decoder in Rust that the

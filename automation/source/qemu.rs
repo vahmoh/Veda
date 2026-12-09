@@ -292,6 +292,10 @@ pub struct VmConfig {
     /// Disk image the models service keeps language models on (serial
     /// `veda-models`).
     pub model_disk: Option<PathBuf>,
+    /// Disk image a test installs Veda on (serial `veda-target`): the
+    /// computer's own disk, which the firmware starts nothing from until
+    /// something is installed on it.
+    pub target_disk: Option<PathBuf>,
     /// The boot image is the live system's ISO on a USB stick (read-only,
     /// unless `usb_stick_writable`), not the boot disk.
     pub usb_stick: bool,
@@ -353,6 +357,7 @@ impl Default for VmConfig {
             boot_format: "raw",
             home_disk: None,
             model_disk: None,
+            target_disk: None,
             usb_stick: false,
             usb_stick_writable: false,
             acpi_tables: Vec::new(),
@@ -449,6 +454,12 @@ pub fn prepare_model_disk(path: &Path, bytes: u64, fresh: bool) -> Result {
     Ok(())
 }
 
+/// The live system's stick, as QEMU names the device: a script takes it
+/// out of the machine by it (`qmp device_del '{"id":"stick"}'`).
+pub const STICK_ID: &str = "stick";
+/// The disk a test installs Veda on, as QEMU names the device.
+pub const TARGET_ID: &str = "computer-disk";
+
 /// Builds the QEMU command line for booting `disk`.
 pub fn command(install: &QemuInstall, disk: &Path, vars: &Path, cfg: &VmConfig) -> Result<Command> {
     let machine = &architecture::current().qemu;
@@ -512,7 +523,7 @@ pub fn command(install: &QemuInstall, disk: &Path, vars: &Path, cfg: &VmConfig) 
         // As a PC sees a stick the ISO was written to.
         let readonly = if cfg.usb_stick_writable { "" } else { "readonly=on," };
         cmd.args(["-drive", &format!("id=disk0,if=none,format=raw,{readonly}file={}", option_path(disk))]);
-        cmd.args(["-device", "usb-storage,bus=xhci.0,drive=disk0,bootindex=0,removable=on"]);
+        cmd.args(["-device", &format!("usb-storage,id={STICK_ID},bus=xhci.0,drive=disk0,bootindex=0,removable=on")]);
     } else {
         // Each disk on an NVM Express controller of its own, as on most PCs.
         let format = cfg.boot_format;
@@ -526,6 +537,14 @@ pub fn command(install: &QemuInstall, disk: &Path, vars: &Path, cfg: &VmConfig) 
     if let Some(models) = &cfg.model_disk {
         cmd.args(["-drive", &format!("id=models,if=none,format=raw,file={}", option_path(models))]);
         cmd.args(["-device", "nvme,drive=models,serial=veda-models"]);
+    }
+    if let Some(target) = &cfg.target_disk {
+        cmd.args(["-drive", &format!("id=target,if=none,format=raw,file={}", option_path(target))]);
+        // Second of what the firmware starts from, after the stick. OVMF
+        // keeps, of the firmware's boot entries, those on the devices QEMU
+        // names in its order: without a place in it, the entry of the
+        // Linux on this disk would be gone at the first start.
+        cmd.args(["-device", &format!("nvme,id={TARGET_ID},drive=target,serial=veda-target,bootindex=1")]);
     }
     match cfg.input {
         InputDevices::Standard => {

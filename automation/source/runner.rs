@@ -78,12 +78,16 @@ const HOST_TESTED: &[(&str, &[&str])] = &[
     ("iommu", &[]),
     ("nvidia", &["installer"]),
     ("packages", &["std"]),
+    ("disks", &[]),
+    ("bootorder", &[]),
+    ("installer", &[]),
     ("interceptor", &[]),
     ("videos", &[]),
     ("terminal", &[]),
     ("apps-common", &[]),
     ("music", &[]),
     ("calculator", &[]),
+    ("install", &[]),
     ("paint", &[]),
     ("browser", &[]),
     ("compositor", &[]),
@@ -386,6 +390,11 @@ fn unrunnable(script: &Script, gl_gpu: impl Fn() -> bool) -> Option<String> {
     if script.boot.requires.contains(&Requirement::Models) && !crate::models::built() {
         return Some("needs the engine that runs language models: `cargo automation models`".into());
     }
+    if script.boot.requires.contains(&Requirement::DiskTools)
+        && let Some(why) = crate::target::missing_tools()
+    {
+        return Some(why);
+    }
     if script.boot.requires.contains(&Requirement::Curl) && !crate::curl::built() {
         return Some("needs curl: `cargo automation toolchain`".into());
     }
@@ -665,9 +674,18 @@ fn script_on(o: &Options, script: &Script, prebuilt: Option<&Path>) -> Result {
         vm.usb_stick_writable = boot.live == Some(Live::Writable);
     }
     // Every scripted run starts with a new, empty home disk, which the live
-    // system leaves alone, as it does a PC's disks.
-    qemu::prepare_home_disk(&home, true)?;
-    vm.home_disk = Some(home.clone());
+    // system leaves alone, as it does a PC's disks; or with the disk Veda
+    // is installed on, the computer's own, which then has Veda's home.
+    match boot.target_disk {
+        Some(target) => {
+            vm.firmware_variables.extend(crate::target::prepare(target)?);
+            vm.target_disk = Some(crate::target::path());
+        }
+        None => {
+            qemu::prepare_home_disk(&home, true)?;
+            vm.home_disk = Some(home.clone());
+        }
+    }
     if let Some(mib) = boot.model_disk {
         let models = util::out_dir().join("test-models.img");
         qemu::prepare_model_disk(&models, u64::from(mib) << 20, true)?;
@@ -676,7 +694,7 @@ fn script_on(o: &Options, script: &Script, prebuilt: Option<&Path>) -> Result {
     let result = automate::run_script(&install, &disk, vm, script, mic, agent);
     drop(web);
     // A secret typed in (an API key Settings stored) is not left on a disk.
-    if script.types_secret() {
+    if script.types_secret() && home.exists() {
         util::remove_file(&home)?;
     }
     let log = result?;

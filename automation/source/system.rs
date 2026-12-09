@@ -287,9 +287,25 @@ pub fn build(o: &Options) -> Result<System> {
         }
         initrd.add(&format!("apps/{name}"), text.into_bytes());
     }
-    let initrd = initrd.build();
     let bootloader = util::read(&artifacts.bootloader)?;
+    // What an installation knows a loader of Veda's by, where the firmware
+    // looks for one by itself: a loader without it would not be replaced
+    // by the next installation, and the installer refuses to install one.
+    let mark = bootorder::MARK.as_bytes();
+    if !bootloader.windows(mark.len()).any(|part| part == mark) {
+        return Err(format!(
+            "{} does not say that it is Veda's loader (bootorder::MARK)",
+            artifacts.bootloader.display()
+        ));
+    }
     let kernel = shipped(&artifacts.kernel, None)?;
+    // What the installer writes to a disk beside the image itself: the
+    // loader and the kernel the image is started by (/system/installer).
+    if built.iter().any(|b| b == "/system/bin/installer") {
+        initrd.add("installer/loader.efi", bootloader.clone());
+        initrd.add("installer/kernel.elf", kernel.clone());
+    }
+    let initrd = initrd.build();
     Ok(System { bootloader, kernel, initrd })
 }
 
@@ -367,6 +383,11 @@ pub fn boot_config(o: &Options, live: bool) -> Result<String> {
     Ok(format!("# Veda boot configuration (read by the UEFI loader)\nresolution={w}x{h}\n{menu}cmdline={cmdline}\n"))
 }
 
+/// The room the live system's command line leaves for what the loader
+/// adds to it where the person chooses to install: `install`, and the
+/// screen's resolution for the installed system.
+const INSTALL_WORDS: usize = " install install.resolution=99999x99999".len();
+
 /// The kernel command line of `given`: on the live system with `live`
 /// first; elsewhere with the host's time zone `tz`, unless it gives one.
 fn cmdline(given: &str, live: bool, tz: Option<&str>) -> Result<String> {
@@ -389,6 +410,14 @@ fn cmdline(given: &str, live: bool, tz: Option<&str>) -> Result<String> {
             "the kernel command line is {} bytes, more than the {} the loader takes (bootinfo::CMDLINE_MAX): {cmdline}",
             cmdline.len(),
             bootinfo::CMDLINE_MAX
+        ));
+    }
+    if live && cmdline.len() > bootinfo::CMDLINE_MAX - INSTALL_WORDS {
+        return Err(format!(
+            "the live system's kernel command line is {} bytes, which leaves the loader no room for the {} \
+             it adds to install Veda: {cmdline}",
+            cmdline.len(),
+            INSTALL_WORDS
         ));
     }
     Ok(cmdline)
@@ -484,6 +513,11 @@ mod tests {
         assert!(error.contains("258 bytes, more than the 256"), "{error}");
         // The time zone the build adds counts too.
         assert!(cmdline(&at_most, false, Some("+01:00")).is_err());
+        // The live system's leaves room for what the loader adds to install.
+        let room = bootinfo::CMDLINE_MAX - INSTALL_WORDS - "live ".len();
+        assert_eq!(cmdline(&"x".repeat(room), true, None).unwrap().len(), bootinfo::CMDLINE_MAX - INSTALL_WORDS);
+        let error = cmdline(&"x".repeat(room + 1), true, None).unwrap_err();
+        assert!(error.contains("no room"), "{error}");
     }
 
     #[test]

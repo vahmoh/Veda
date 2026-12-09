@@ -192,7 +192,10 @@ A model is a very large file that never changes. Veda's own files are in
 memory and `/home` is one snapshot of at most a gigabyte
 ([Architecture](ARCHITECTURE.md)): neither is a place for it. Models are
 kept on **the model disk**, a disk (or partition) the models service has
-to itself, the one whose serial number is `veda-models`
+to itself: an installed Veda's model partition, which its boot
+configuration names by its GUID (`models.disk=`,
+[Installing Veda](INSTALLING.md#what-is-on-the-disk)), or the disk whose
+serial number is `veda-models`
 (`models::store`). Its format is the least that keeps a few such files
 safely: an index written twice with a checksum and a count, each file one
 run of blocks. A fetch that a power cut or a restart ends goes on from

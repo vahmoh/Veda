@@ -15,6 +15,7 @@ pub type Status = usize;
 
 pub const SUCCESS: Status = 0;
 const ERROR_BIT: usize = 1 << (usize::BITS - 1);
+pub const LOAD_ERROR: Status = ERROR_BIT | 1;
 pub const INVALID_PARAMETER: Status = ERROR_BIT | 2;
 pub const BUFFER_TOO_SMALL: Status = ERROR_BIT | 5;
 pub const NOT_FOUND: Status = ERROR_BIT | 14;
@@ -53,6 +54,30 @@ pub const EDID_ACTIVE_PROTOCOL: Guid =
     Guid(0xbd8c1056, 0x9f36, 0x44ec, [0x92, 0xa8, 0xa6, 0x33, 0x7f, 0x81, 0x79, 0x86]);
 pub const EDID_DISCOVERED_PROTOCOL: Guid =
     Guid(0x1c0c34f6, 0xd380, 0x41fa, [0xa0, 0x49, 0x8a, 0xd0, 0x6c, 0x1a, 0x66, 0xaa]);
+
+pub const DEVICE_PATH_PROTOCOL: Guid =
+    Guid(0x09576e91, 0x6d3f, 0x11d2, [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
+pub const PCI_IO_PROTOCOL: Guid = Guid(0x4cf5b200, 0x68b8, 0x4ca5, [0x9e, 0xec, 0xb2, 0x3e, 0x3f, 0x50, 0x02, 0x9a]);
+
+/// `EFI_PCI_IO_PROTOCOL`, as far as reading a device's configuration
+/// space.
+#[repr(C)]
+pub struct PciIo {
+    pub poll_mem: usize,
+    pub poll_io: usize,
+    pub mem: [usize; 2],
+    pub io: [usize; 2],
+    /// `Pci.Read(This, Width, Offset, Count, Buffer)`.
+    pub pci_read: unsafe extern "efiapi" fn(*mut PciIo, u32, u32, usize, *mut c_void) -> Status,
+}
+
+/// `EfiPciIoWidthUint8`.
+pub const PCI_WIDTH_BYTE: u32 = 0;
+
+/// The vendor of the variables the specification defines (`BootOrder`).
+pub const GLOBAL_VARIABLE: Guid = Guid(0x8be4df61, 0x93ca, 0x11d2, [0xaa, 0x0d, 0x00, 0xe0, 0x98, 0x03, 0x2b, 0x8c]);
+/// The vendor of the variables Veda's loader keeps for itself.
+pub const VEDA_VARIABLE: Guid = Guid(0xa7b2c5b1, 0x2c47, 0x4a1f, [0xa2, 0x06, 0xbc, 0x49, 0x42, 0xa1, 0x72, 0xf8]);
 
 /// `LocateHandleBuffer`'s search for the handles with a protocol.
 pub const BY_PROTOCOL: u32 = 2;
@@ -164,7 +189,9 @@ pub struct BootServices {
     pub get_next_monotonic_count: usize,
     pub stall: unsafe extern "efiapi" fn(usize) -> Status,
     pub set_watchdog_timer: unsafe extern "efiapi" fn(usize, u64, usize, *const u16) -> Status,
-    pub connect_controller: usize,
+    /// `ConnectController(ControllerHandle, DriverImageHandle,
+    /// RemainingDevicePath, Recursive)`.
+    pub connect_controller: unsafe extern "efiapi" fn(Handle, *const Handle, *const c_void, u8) -> Status,
     pub disconnect_controller: usize,
     pub open_protocol: usize,
     pub close_protocol: usize,
@@ -207,7 +234,16 @@ pub struct RuntimeServices {
     pub get_variable: unsafe extern "efiapi" fn(*const u16, *const Guid, *mut u32, *mut usize, *mut c_void) -> Status,
     /// `GetNextVariableName(VariableNameSize, VariableName, VendorGuid)`.
     pub get_next_variable_name: unsafe extern "efiapi" fn(*mut usize, *mut u16, *mut Guid) -> Status,
+    /// `SetVariable(VariableName, VendorGuid, Attributes, DataSize, Data)`.
+    pub set_variable: unsafe extern "efiapi" fn(*const u16, *const Guid, u32, usize, *const c_void) -> Status,
+    pub get_next_high_monotonic_count: usize,
+    /// `ResetSystem(ResetType, ResetStatus, DataSize, ResetData)`: it does
+    /// not return, on firmware that is as the specification has it.
+    pub reset_system: unsafe extern "efiapi" fn(u32, Status, usize, *const c_void),
 }
+
+/// `ResetSystem`'s reset of the whole computer, as if it were switched on.
+pub const RESET_COLD: u32 = 0;
 
 /// `EFI_INPUT_KEY`: a key without a character has a scan code instead.
 #[repr(C)]

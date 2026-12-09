@@ -1,0 +1,78 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# Veda installed anew over the Veda on a disk: its system is written
+# again, and its home is kept. The stick's menu offers to start the Veda
+# on the computer once there is one, and starts it. Started to install
+# again, the installer proposes to install anew, which keeps what the
+# home directory holds: the installed Veda restores it afterwards.
+live
+input usb
+target-disk 24576
+requires disk-tools
+fail-on "PANIC"
+wait-serial "menu: Try without installing starts in 10 s" 30
+qmp send-key '{"keys":[{"type":"qcode","data":"down"}]}'
+wait-serial "menu: Install Veda selected" 10
+qmp send-key '{"keys":[{"type":"qcode","data":"ret"}]}'
+wait-serial "desktop ready" 120
+wait-serial "install: 1 disk(s) to install on" 120
+wait 3
+key ret
+wait-serial "install: asked: Install Veda?" 10
+key ret
+wait-serial "installer: Veda is installed on" 600
+wait-serial "install: Veda is installed" 20
+wait 2
+key ret
+restarted 120
+wait-serial "desktop ready" 180
+expect-serial "installed: Veda was installed: starting it from the disk"
+expect-serial "home directory new, on the home disk"
+# Something for the home directory to keep.
+key meta_l
+wait 2
+type "terminal"
+key ret
+wait-serial "started terminal" 30
+wait 4
+type "echo kept > Desktop/Note.txt && exit"
+key ret
+wait 5
+# The stick's menu has the Veda on the computer now, and starts it.
+reset
+wait-serial "menu: Try without installing starts in 10 s" 30
+qmp send-key '{"keys":[{"type":"qcode","data":"down"}]}'
+wait-serial "menu: Install Veda selected" 10
+qmp send-key '{"keys":[{"type":"qcode","data":"down"}]}'
+wait-serial "menu: Start the Veda on this computer selected" 10
+shot target/veda/install-renew-menu.png
+qmp send-key '{"keys":[{"type":"qcode","data":"ret"}]}'
+wait-serial "menu: Start the Veda on this computer chosen" 10
+wait-serial "desktop ready" 180
+expect-serial "home directory restored from the home disk"
+reject-serial "installed: the firmware starts Veda as"
+# Installed anew: the home is kept.
+reset
+wait-serial "menu: Try without installing starts in 10 s" 30
+qmp send-key '{"keys":[{"type":"qcode","data":"down"}]}'
+wait-serial "menu: Install Veda selected" 10
+qmp send-key '{"keys":[{"type":"qcode","data":"ret"}]}'
+wait-serial "desktop ready" 120
+wait-serial "install: 1 disk(s) to install on" 120
+wait 3
+shot target/veda/install-renew-choose.png
+key ret
+wait-serial "install: asked: Install Veda anew?" 10
+key ret
+wait-serial "installer: installing on veda-target (Renew)" 20
+wait-serial "installer: Veda is installed on" 600
+wait-serial "install: Veda is installed" 20
+wait 2
+expect-target-sound
+key ret
+restarted 120
+wait-serial "desktop ready" 180
+expect-serial "installed: Veda was installed: starting it from the disk"
+expect-serial "home directory restored from the home disk"
+reject-serial "home directory new"

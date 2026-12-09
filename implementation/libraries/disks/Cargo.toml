@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+[package]
+name = "disks"
+description = "A disk shared with other operating systems, without the disk: GUID partition tables read, checked and changed, the partitions Veda keeps on one, and where an installation puts them"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "source/lib.rs"
+
+[dependencies]
+crc32fast = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,17 +1,18 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The boot menu: what to do with a Veda that is not installed. `menu=` in
-//! `BOOT.CFG` asks for it, as the live system's does.
+//! The boot menu: what to do with a Veda that is not installed (`menu=`
+//! in `BOOT.CFG` asks for it, as the live system's does), and which system
+//! to start where an installed Veda starts first (`crate::installed`).
 //!
 //! It comes before the loader does anything to the screen, on the firmware's
 //! text console and keyboard, which every PC has and which take no font or
 //! driver of the loader's. The loader then sets its own mode and clears the
 //! screen (`blank`) as it does without a menu, whatever the menu left there.
 //!
-//! The first entry starts by itself once the seconds `menu=` gives have
-//! passed without a key: a machine nobody is at, or whose keyboard the
-//! firmware does not read, starts all the same.
+//! The first entry starts by itself once the seconds given have passed
+//! without a key: a machine nobody is at, or whose keyboard the firmware
+//! does not read, starts all the same.
 
 use core::fmt::{self, Write as _};
 
@@ -21,18 +22,22 @@ use crate::uefi::{
     TEXT_WHITE, is_error,
 };
 
-/// What the menu offers. Trying Veda goes on to start the system, which is
-/// live as `BOOT.CFG`'s command line says; nothing installs it yet.
-const TRY: usize = 0;
-const INSTALL: usize = 1;
-const ENTRIES: [&str; 2] = ["Try without installing", "Install Veda"];
+/// What the menu of a Veda that is not installed offers. Trying Veda goes
+/// on to start the system, which is live as `BOOT.CFG`'s command line
+/// says; installing it starts the same system with the installer. Where a
+/// Veda is installed on the computer's disks, a third entry starts that.
+/// The first entry is the one that starts by itself.
+pub const INSTALL: usize = 1;
+pub const DISK: usize = 2;
+pub const LIVE: [&str; 3] = ["Try without installing", "Install Veda", "Start the Veda on this computer"];
 
-/// The menu's size on the console, and where its lines are in it.
+/// The menu's width on the console, and the most bytes of an entry's
+/// text.
 const WIDTH: usize = 40;
-const HEIGHT: usize = 7;
+pub const MOST_ENTRY: usize = WIDTH - 2;
+/// Where the entries start in the menu; a line below them comes the hint,
+/// then the countdown.
 const FIRST_ENTRY: usize = 2;
-const HINT: usize = 5;
-const COUNTDOWN: usize = 6;
 
 /// How many times a second the keyboard is looked at.
 const POLLS_PER_SECOND: u64 = 50;
@@ -58,9 +63,9 @@ impl Console<'_> {
         let _ = self.write_fmt(text);
     }
 
-    /// Shows the entries, `selected` highlighted.
-    fn entries(&mut self, selected: usize) {
-        for (i, entry) in ENTRIES.iter().enumerate() {
+    /// Shows `entries`, `selected` highlighted.
+    fn entries(&mut self, entries: &[&str], selected: usize) {
+        for (i, entry) in entries.iter().enumerate() {
             let colours = if i == selected { TEXT_INVERSE } else { TEXT_GREY };
             self.put(0, FIRST_ENTRY + i, colours, format_args!(" {entry:<width$}", width = WIDTH - 1));
         }
@@ -91,16 +96,19 @@ fn console_size(output: *mut SimpleTextOutput) -> (usize, usize) {
     if is_error(s) { (80, 25) } else { (columns, rows) }
 }
 
-/// Shows the menu until the system is to start, for `seconds` at most if no
-/// key is pressed; for as long as it takes once one is.
-pub fn show(fw: &Firmware, seconds: u32) {
+/// Shows the menu `title` of `entries` until one is chosen, which it
+/// returns: the first by itself after `seconds` if no key is pressed; for
+/// as long as it takes once one is.
+pub fn show(fw: &Firmware, title: &str, entries: &[&str], seconds: u32) -> usize {
+    let first = entries.first().copied().unwrap_or("");
     let (input, output) = (fw.st.con_in, fw.st.con_out);
-    if input.is_null() || output.is_null() {
-        crate::log!("menu: the firmware has no console: {} starts", ENTRIES[TRY]);
-        return;
+    if input.is_null() || output.is_null() || entries.is_empty() {
+        crate::log!("menu: the firmware has no console: {} starts", first);
+        return 0;
     }
+    let (hint, countdown_line) = (FIRST_ENTRY + entries.len() + 1, FIRST_ENTRY + entries.len() + 2);
     let (columns, rows) = console_size(output);
-    let (left, top) = (columns.saturating_sub(WIDTH) / 2, rows.saturating_sub(HEIGHT) / 2);
+    let (left, top) = (columns.saturating_sub(WIDTH) / 2, rows.saturating_sub(countdown_line + 1) / 2);
     let mut console = Console { fw, input, output, left, top };
     // SAFETY: the firmware's console. A key still on its way from the
     // firmware's own menus is no answer to this one.
@@ -110,24 +118,24 @@ pub fn show(fw: &Firmware, seconds: u32) {
         ((*output).clear_screen)(output);
         ((*output).enable_cursor)(output, false);
     }
-    console.put(1, 0, TEXT_WHITE, format_args!("Veda"));
-    console.put(1, HINT, TEXT_GREY, format_args!("Up and Down to choose, Enter to start"));
-    let mut selected = TRY;
-    console.entries(selected);
-    crate::log!("menu: {} starts in {} s unless a key is pressed", ENTRIES[TRY], seconds);
+    console.put(1, 0, TEXT_WHITE, format_args!("{title}"));
+    console.put(1, hint, TEXT_GREY, format_args!("Up and Down to choose, Enter to start"));
+    let mut selected = 0;
+    console.entries(entries, selected);
+    crate::log!("menu: {} starts in {} s unless a key is pressed", first, seconds);
 
     // The polls until the first entry starts by itself, as long as no key
     // has been pressed.
     let mut countdown = Some(seconds as u64 * POLLS_PER_SECOND);
     loop {
         if countdown == Some(0) {
-            crate::log!("menu: no key pressed: {} starts", ENTRIES[TRY]);
+            crate::log!("menu: no key pressed: {} starts", first);
             break;
         }
         if let Some(polls) = countdown
             && polls.is_multiple_of(POLLS_PER_SECOND)
         {
-            console.put(1, COUNTDOWN, TEXT_GREY, format_args!("Starting in {} s ", polls / POLLS_PER_SECOND));
+            console.put(1, countdown_line, TEXT_GREY, format_args!("Starting in {} s ", polls / POLLS_PER_SECOND));
         }
         let Some(key) = console.key() else {
             countdown = countdown.map(|polls| polls - 1);
@@ -136,21 +144,19 @@ pub fn show(fw: &Firmware, seconds: u32) {
             continue;
         };
         if countdown.take().is_some() {
-            console.put(0, COUNTDOWN, TEXT_GREY, format_args!("{:width$}", "", width = WIDTH));
+            console.put(0, countdown_line, TEXT_GREY, format_args!("{:width$}", "", width = WIDTH));
         }
         let moved = match key.scan_code {
             SCAN_UP => selected.saturating_sub(1),
-            SCAN_DOWN => (selected + 1).min(ENTRIES.len() - 1),
+            SCAN_DOWN => (selected + 1).min(entries.len() - 1),
             _ => selected,
         };
         if moved != selected {
             selected = moved;
-            console.entries(selected);
-            crate::log!("menu: {} selected", ENTRIES[selected]);
-        } else if key.unicode_char == CARRIAGE_RETURN && selected == INSTALL {
-            crate::log!("menu: {} chosen, which does nothing yet", ENTRIES[selected]);
+            console.entries(entries, selected);
+            crate::log!("menu: {} selected", entries[selected]);
         } else if key.unicode_char == CARRIAGE_RETURN {
-            crate::log!("menu: {} chosen", ENTRIES[selected]);
+            crate::log!("menu: {} chosen", entries[selected]);
             break;
         }
     }
@@ -160,4 +166,5 @@ pub fn show(fw: &Firmware, seconds: u32) {
         ((*output).set_attribute)(output, TEXT_GREY);
         ((*output).clear_screen)(output);
     }
+    selected
 }

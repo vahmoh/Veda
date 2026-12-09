@@ -21,8 +21,9 @@ use crate::{Init, Origin, RunsAs};
 /// window system and the lock screen (which unlocks it), audio, the voice
 /// agent, the desktop shell, and last the screensaver, the package manager,
 /// the compute service and the models service, which nothing of the
-/// desktop's start waits for.
-const SERVICES: [&str; 15] = [
+/// desktop's start waits for; and the installer, where the person chose to
+/// install Veda (`install` on the kernel command line) and nowhere else.
+const SERVICES: [&str; 16] = [
     "filesystem",
     "accounts",
     "network",
@@ -38,6 +39,7 @@ const SERVICES: [&str; 15] = [
     "package-manager",
     "compute",
     "models",
+    "installer",
 ];
 
 /// Services that are started again if they exit. They hold no state other
@@ -53,7 +55,9 @@ const SERVICES: [&str; 15] = [
 /// finds the models it fetched on the model disk and starts the engine
 /// again when a model is next asked something.
 /// (The file system and the device manager are not restarted: one holds
-/// the user's files, the other owns the running drivers.)
+/// the user's files, the other owns the running drivers. Nor is the
+/// installer: one that ended while it wrote to a disk does not begin
+/// again by itself.)
 pub const RESTARTABLE: [&str; 13] = [
     "accounts",
     "compositor",
@@ -70,6 +74,18 @@ pub const RESTARTABLE: [&str; 13] = [
     "models",
 ];
 
+/// The application that installs Veda, and its program in the system
+/// image.
+pub const INSTALL: &str = "install";
+const INSTALL_PROGRAM: &str = "bin/install";
+
+/// Whether *Install Veda* belongs in the list of this start's
+/// applications: it is for a Veda that is not installed (`live`), or is
+/// being installed (`install`).
+pub fn lists_install(init: &Init) -> bool {
+    cmdline(init).split_whitespace().any(|a| a == "live" || a == "install")
+}
+
 fn dup(h: &Option<runtime::Vmo>) -> Option<Handle> {
     h.as_ref().and_then(|v| v.0.duplicate(None).ok())
 }
@@ -82,7 +98,13 @@ fn init_resource(init: &Init, kind: usize, base: u64, size: u64) -> Option<Handl
 fn handles_for(init: &Init, name: &str) -> Vec<(u32, Handle)> {
     let mut out = Vec::new();
     match name {
+        // The file system serves the system image.
         "filesystem" => out.extend(init.initrd_vmo.0.duplicate(None).ok().map(|h| (role::INITRD, h))),
+        // The installer writes it to the disk it installs on: a program on
+        // the standard library, which takes it in a role of its own.
+        "installer" => {
+            out.extend(init.initrd_vmo.0.duplicate(None).ok().map(|h| (proto::installer::IMAGE_ROLE, h)));
+        }
         // Hardware resources to delegate to drivers (but not the root
         // resource), and the system image to load the drivers from.
         "device-manager" => {
@@ -116,7 +138,11 @@ fn handles_for(init: &Init, name: &str) -> Vec<(u32, Handle)> {
 
 /// Starts all system services.
 pub fn start_system(init: &mut Init) {
+    let installing = cmdline(init).split_whitespace().any(|a| a == "install");
     for name in SERVICES {
+        if name == "installer" && !installing {
+            continue;
+        }
         start_service(init, name, true);
     }
 }
@@ -159,6 +185,7 @@ pub fn start_service(init: &mut Init, name: &str, at_boot: bool) {
             .split_whitespace()
             .filter(|a| {
                 *a == "live"
+                    || *a == "install"
                     || *a == "driver-virtual-machine"
                     || a.starts_with("driver-virtual-machine.")
                     || a.starts_with("driver-virtual-machine=")
@@ -169,7 +196,11 @@ pub fn start_service(init: &mut Init, name: &str, at_boot: bool) {
             })
             .map(Into::into)
             .collect(),
-        "filesystem" if has("live") => alloc::vec!["live".into()],
+        // Where `/home` is kept: in memory on a live system, on the home
+        // partition an installation named.
+        "filesystem" => {
+            cmdline.split_whitespace().filter(|a| *a == "live" || a.starts_with("home=")).map(Into::into).collect()
+        }
         "compositor" => {
             let mut args = Vec::new();
             if at_boot {
@@ -180,6 +211,9 @@ pub fn start_service(init: &mut Init, name: &str, at_boot: bool) {
             }
             args
         }
+        // What the installed system's boot configuration takes over from
+        // this one's (`install.resolution=`, `install.words=`).
+        "installer" => cmdline.split_whitespace().filter(|a| a.starts_with("install.")).map(Into::into).collect(),
         "shell" if at_boot && !has("startup-sound=off") => alloc::vec!["startup".into()],
         // With no lock screen to sign in at, the accounts service signs the
         // computer's administrator in itself.
@@ -223,6 +257,15 @@ pub fn start_requested(init: &mut Init) {
                 Ok(_) => {}
                 Err(e) => println!("cannot start {}: {:?}", name, e),
             }
+        }
+    }
+    // Where Veda was started to be installed, the application for it opens
+    // by itself, as the person's own.
+    if cmdline.split_whitespace().any(|a| a == "install") && init.initrd.find(INSTALL_PROGRAM).is_some() {
+        let args = [alloc::string::String::from("installing")];
+        match init.spawn(INSTALL, INSTALL_PROGRAM, &args, Vec::new(), Origin::Launched, runs.clone()) {
+            Ok(_) => {}
+            Err(e) => println!("cannot start {}: {:?}", INSTALL, e),
         }
     }
     if cmdline.split_whitespace().any(|a| a == "systest") {

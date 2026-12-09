@@ -32,6 +32,9 @@
 //! reject-serial "panic"            # fail if it does
 //! fail-on "PANIC"                  # abort later waits as soon as the text appears (anywhere in the log)
 //! reset                            # reboot (disks are kept) until the loader starts; a checkpoint
+//! restarted 120                    # wait until the machine has restarted itself and the loader starts; a checkpoint
+//! expect-target-sound              # fail unless the target disk's partition table and FAT file systems are sound (the host's sgdisk and fsck.vfat check them)
+//! expect-target-kept               # fail unless what was Linux's on the target disk (`target-disk N linux`) is as it was: its partitions, its data, its GRUB
 //! checkpoint                       # later waits and expectations see only output from now on
 //! link wired off                   # unplug (off) or plug in (on) the wired card's cable
 //! qmp device_del '{"id":"kbd2"}'   # a QMP command, such as plugging USB devices in and out
@@ -90,6 +93,8 @@
 //! gpu on                           # QEMU's 3D GPU (`gpu off`: the VGA alone); skipped where QEMU has none
 //! nettest local                    # nettest checks the network against a server of the host's (no Internet)
 //! model-disk 256                   # the machine has a model disk of 256 MiB, new and empty (without it, models are kept in memory)
+//! target-disk 20480 [linux]        # the machine has a disk of 20480 MiB to install Veda on, in place of the home disk: empty, or
+//!                                  # (`linux`) as a Linux leaves one, with GRUB on its EFI system partition, started by the firmware
 //! web-server                       # the host's web server runs: {web} in the command line, typed text and the agent's calls is its address;
 //!                                  # {driver} in the command line is the compute service's options for the stand-in for NVIDIA's installer it serves
 //! agent-asleep                     # boot with the agent asleep (no conversation at start)
@@ -102,6 +107,7 @@
 //! requires web                     # only with the browser (`cargo automation web`); skipped otherwise
 //! requires python                  # only with Python (`cargo automation python`); skipped otherwise
 //! requires models                  # only with the engine that runs language models (`cargo automation models`); skipped otherwise
+//! requires disk-tools              # only where the host has sgdisk and GRUB's grub-mkstandalone; skipped otherwise
 //! requires native-speed            # only where the processors are not emulated (ARM64's are on a PC); skipped otherwise
 //! ```
 
@@ -200,6 +206,8 @@ pub struct Boot {
     /// `model-disk`: the machine has a model disk of so many MiB, new and
     /// empty.
     pub model_disk: Option<u32>,
+    /// `target-disk`: the machine has a disk to install Veda on.
+    pub target_disk: Option<Target>,
     pub agent_asleep: bool,
     pub requires: Vec<Requirement>,
 }
@@ -266,6 +274,9 @@ pub enum Requirement {
     /// (an application's start, as the agent waits for it; a call to the
     /// renderer), which emulation misses.
     NativeSpeed,
+    /// The host's tools that make a disk as another system leaves one:
+    /// `sgdisk` and GRUB's `grub-mkstandalone`.
+    DiskTools,
 }
 
 impl Requirement {
@@ -282,9 +293,27 @@ impl Requirement {
             | Requirement::Python
             | Requirement::Models
             | Requirement::LinuxPrograms
-            | Requirement::NativeSpeed => None,
+            | Requirement::NativeSpeed
+            | Requirement::DiskTools => None,
         }
     }
+}
+
+/// A disk to install Veda on: its size (MiB), and what it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Target {
+    pub mib: u32,
+    pub layout: Layout,
+}
+
+/// What a disk to install on holds at first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    /// Nothing: a new disk.
+    Empty,
+    /// What a Linux leaves: an EFI system partition with GRUB on it, a
+    /// partition of Linux's, and free space; the firmware starts the GRUB.
+    Linux,
 }
 
 /// A point on the screen, as fractions of its width and height.
@@ -356,6 +385,13 @@ pub enum Step {
     RejectSerial(String),
     FailOn(String),
     Reset,
+    /// The machine restarts itself: Veda's boot loader starts again
+    /// within the time.
+    Restarted(Duration),
+    /// The target disk's partition table and FAT file systems are sound.
+    ExpectTargetSound,
+    /// What was Linux's on the target disk is as it was.
+    ExpectTargetKept,
     Checkpoint,
     Link {
         up: bool,
@@ -444,7 +480,7 @@ impl Script {
         // up again, writing their status into memory that is the next
         // start's by then (QEMU frees them since its 75d28444c7, of
         // September 2026): a machine that is reset has the HD Audio card.
-        if steps.iter().any(|(_, s)| *s == Step::Reset) {
+        if steps.iter().any(|(_, s)| matches!(s, Step::Reset | Step::Restarted(_))) {
             match boot.sound.as_deref() {
                 None | Some("hda") => boot.sound = Some("hda".into()),
                 Some(other) => errors.push(format!(
@@ -511,7 +547,7 @@ impl Script {
     /// Whether the script resets the machine, which QEMU must then stay up
     /// across.
     pub fn resets(&self) -> bool {
-        self.any(|s| *s == Step::Reset)
+        self.any(|s| matches!(s, Step::Reset | Step::Restarted(_)))
     }
 
     /// Whether the script types a secret (`type-env`), which the machine
@@ -734,6 +770,9 @@ impl Line {
             "reject-serial" => Step::RejectSerial(self.text("text")?),
             "fail-on" => Step::FailOn(self.text("text")?),
             "reset" => Step::Reset,
+            "restarted" => Step::Restarted(self.seconds(Some(120.0))?),
+            "expect-target-sound" => Step::ExpectTargetSound,
+            "expect-target-kept" => Step::ExpectTargetKept,
             "checkpoint" => Step::Checkpoint,
             "link" => {
                 self.one_of("card", &["wired"])?;
@@ -931,6 +970,7 @@ impl Line {
                         "models",
                         "linux-programs",
                         "native-speed",
+                        "disk-tools",
                     ],
                 )?;
                 boot.requires.push(match what.as_str() {
@@ -943,6 +983,7 @@ impl Line {
                     "models" => Requirement::Models,
                     "linux-programs" => Requirement::LinuxPrograms,
                     "native-speed" => Requirement::NativeSpeed,
+                    "disk-tools" => Requirement::DiskTools,
                     _ => Requirement::RustToolchain,
                 });
                 return Ok(None);
@@ -959,6 +1000,19 @@ impl Line {
                     return Err(format!("{mib} MiB is too little for a model disk"));
                 }
                 boot.model_disk = Some(mib);
+                return Ok(None);
+            }
+            "target-disk" => {
+                once("target-disk")?;
+                let mib: u32 = self.count("a size in MiB")?;
+                if mib < 1024 {
+                    return Err(format!("{mib} MiB is too little for a disk to install on"));
+                }
+                let layout = match self.at < self.words.len() {
+                    true if self.one_of("layout", &["empty", "linux"])? == "linux" => Layout::Linux,
+                    _ => Layout::Empty,
+                };
+                boot.target_disk = Some(Target { mib, layout });
                 return Ok(None);
             }
             other => return Err(format!("unknown command '{other}'")),
@@ -1133,6 +1187,37 @@ mod tests {
         assert!(Script::parse("reset  # and start again\n").unwrap().resets());
         assert!(Script::parse("# reset\n").unwrap().steps.is_empty());
         assert!(Script::parse("reset-later\n").is_err());
+    }
+
+    /// A script that installs Veda: the disk it installs on, the restart
+    /// the installer asks for, and the host's checks of the disk.
+    #[test]
+    fn a_script_installs_on_a_target_disk() {
+        let script = Script::parse("target-disk 24576 linux\nrestarted 90\nexpect-target-sound\nexpect-target-kept\n");
+        let script = script.unwrap();
+        assert_eq!(script.boot.target_disk, Some(Target { mib: 24576, layout: Layout::Linux }));
+        let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
+        let restarted = Step::Restarted(Duration::from_secs(90));
+        assert_eq!(steps, [&restarted, &Step::ExpectTargetSound, &Step::ExpectTargetKept]);
+        // A machine that restarts itself stays up across it, with the
+        // sound card a reset needs.
+        assert!(script.resets());
+        assert_eq!(script.boot.sound.as_deref(), Some("hda"));
+
+        let empty = Script::parse("target-disk 8192\nrestarted\n").unwrap();
+        assert_eq!(empty.boot.target_disk, Some(Target { mib: 8192, layout: Layout::Empty }));
+        assert_eq!(empty.steps[0].1, Step::Restarted(Duration::from_secs(120)));
+        assert_eq!(Script::parse("target-disk 8192 empty\n").unwrap().boot.target_disk, empty.boot.target_disk);
+
+        for (line, why) in [
+            ("target-disk 512", "too little"),
+            ("target-disk 8192 windows", "layout"),
+            ("target-disk 8192\ntarget-disk 8192", "given on line"),
+            ("requires disk-tool", "unknown requirement"),
+        ] {
+            assert!(Script::parse(&format!("{line}\n")).is_err_and(|e| e.contains(why)), "{line}");
+        }
+        assert_eq!(Script::parse("requires disk-tools\n").unwrap().boot.requires, [Requirement::DiskTools]);
     }
 
     #[test]

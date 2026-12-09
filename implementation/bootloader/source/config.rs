@@ -10,7 +10,45 @@
 //! cmdline=log=debug
 //! ```
 
+use core::fmt;
+
 use bootinfo::CMDLINE_MAX;
+
+/// A short text, made without an allocator.
+pub struct Text<const N: usize> {
+    bytes: [u8; N],
+    length: usize,
+}
+
+impl<const N: usize> Text<N> {
+    pub fn new() -> Text<N> {
+        Text { bytes: [0; N], length: 0 }
+    }
+
+    /// Makes it `text`; `false` if that is longer than it holds, and it
+    /// is empty.
+    pub fn set(&mut self, text: fmt::Arguments) -> bool {
+        self.length = 0;
+        let whole = fmt::write(self, text).is_ok();
+        if !whole {
+            self.length = 0;
+        }
+        whole
+    }
+
+    pub fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.bytes[..self.length]).unwrap_or("")
+    }
+}
+
+impl<const N: usize> fmt::Write for Text<N> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let room = self.bytes.get_mut(self.length..self.length + text.len()).ok_or(fmt::Error)?;
+        room.copy_from_slice(text.as_bytes());
+        self.length += text.len();
+        Ok(())
+    }
+}
 
 pub struct Config {
     pub resolution: Option<(u32, u32)>,
@@ -34,6 +72,19 @@ fn parse_resolution(v: &str) -> Option<(u32, u32)> {
 }
 
 impl Config {
+    /// Adds `word` to the kernel command line; `false` if it has no room
+    /// for it, and is as it was.
+    pub fn add(&mut self, word: &str) -> bool {
+        let gap = usize::from(self.cmdline_len > 0);
+        let Some(room) = self.cmdline.get_mut(self.cmdline_len..self.cmdline_len + gap + word.len()) else {
+            return false;
+        };
+        room[..gap].fill(b' ');
+        room[gap..].copy_from_slice(word.as_bytes());
+        self.cmdline_len += gap + word.len();
+        true
+    }
+
     pub fn parse(text: &str) -> Config {
         let mut cfg = Config::default();
         for line in text.lines() {

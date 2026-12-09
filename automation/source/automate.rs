@@ -38,7 +38,7 @@ use crate::checks;
 use crate::mic::{self, MicServer};
 use crate::qemu::{self, QemuInstall, VmConfig};
 use crate::qmp::Qmp;
-use crate::script::{Point, Script, Step};
+use crate::script::{Layout, Point, Script, Step};
 use crate::util::{self, Result};
 
 /// What Veda's boot loader prints first: a machine that was reset has
@@ -371,6 +371,24 @@ impl Session {
         ))
     }
 
+    /// Waits until the machine has restarted itself (a system asked for
+    /// it): until Veda's boot loader starts again, within `timeout`.
+    fn restarted(&mut self, timeout: Duration) -> Result {
+        self.checkpoint();
+        let before = self.checkpoint;
+        self.boot = before;
+        self.pointer = false;
+        self.keyboard = false;
+        if self.appears(before, LOADER_BANNER, timeout)? {
+            return Ok(());
+        }
+        Err(format!(
+            "the machine did not start Veda's boot loader again in {} s; {}",
+            timeout.as_secs(),
+            self.machine.examine()
+        ))
+    }
+
     /// The first pointer action of a boot waits until the guest's tablet is
     /// Veda's: Linux drives it, in the driver VM, which may not have done so
     /// yet when the desktop is ready.
@@ -493,7 +511,7 @@ pub fn run_script(
     let mut extras = Extras { mic, agent, agent_result: String::new(), agent_mark: 0, mic_mark: 0 };
     let mut result = Ok(());
     for (line, step) in &script.steps {
-        if let Err(e) = run_step(&mut s, &mut extras, step, disk) {
+        if let Err(e) = run_step(&mut s, &mut extras, step, disk, script) {
             result = Err(format!("script line {line}: {e}"));
             break;
         }
@@ -507,7 +525,7 @@ pub fn run_script(
 }
 
 /// Takes one step of a script.
-fn run_step(s: &mut Session, x: &mut Extras, step: &Step, disk: &Path) -> Result {
+fn run_step(s: &mut Session, x: &mut Extras, step: &Step, disk: &Path, script: &Script) -> Result {
     match step {
         Step::Wait(time) => std::thread::sleep(*time),
         Step::WaitSerial { text, timeout } => s.wait_serial(text, *timeout)?,
@@ -596,6 +614,15 @@ fn run_step(s: &mut Session, x: &mut Extras, step: &Step, disk: &Path) -> Result
         }
         Step::FailOn(pattern) => s.fail_patterns.push((pattern.clone(), 0)),
         Step::Reset => s.reset()?,
+        Step::Restarted(timeout) => s.restarted(*timeout)?,
+        Step::ExpectTargetSound => match script.boot.target_disk {
+            Some(_) => crate::target::check()?,
+            None => return Err("the machine has no target disk".into()),
+        },
+        Step::ExpectTargetKept => match script.boot.target_disk.map(|target| target.layout) {
+            Some(Layout::Linux) => crate::target::check_kept()?,
+            _ => return Err("the machine has no target disk a Linux is on".into()),
+        },
         Step::Checkpoint => s.checkpoint(),
         Step::Link { up } => s.machine.set_wired_link(*up)?,
         Step::Qmp { command, arguments } => s.machine.qmp.execute(command, arguments.clone()).map(|_| ())?,

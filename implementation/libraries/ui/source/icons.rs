@@ -917,6 +917,7 @@ impl Icon {
             "calculator" | "calc" => Icon::Calculator,
             "brush" | "paint" => Icon::Brush,
             "globe" | "web" | "browser" => Icon::Globe,
+            "download" | "install" => Icon::Download,
             _ => return None,
         })
     }

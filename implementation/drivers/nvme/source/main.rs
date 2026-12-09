@@ -542,6 +542,7 @@ fn main() -> i32 {
                 sector_size: ns.block_size as u32,
                 read_only: false,
                 serial: if serial.is_empty() { String::new() } else { id.clone() },
+                model: model.clone(),
             };
             let description = format!(
                 "{} namespace {}: {} MiB in {}-byte blocks ({}){}",

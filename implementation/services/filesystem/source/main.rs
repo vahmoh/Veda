@@ -1867,10 +1867,26 @@ fn fresh_ram() -> Tree {
     ram
 }
 
+/// Where `/home` is kept, as the service's arguments say (the kernel
+/// command line's).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Home<'a> {
+    /// In memory, without looking for a disk: a live system (`live`).
+    Memory,
+    /// On the home disk a development machine gives Veda, if it has one.
+    Disk,
+    /// On the home partition of an installed Veda (`home=<GUID>`): the
+    /// service its disk's driver serves it as.
+    Partition(&'a str),
+    /// `home=` names no partition: in memory, not on whatever disk there
+    /// may be.
+    Unknown,
+}
+
 /// Builds the file systems: the system image from the initrd, and the home
-/// directory from the home disk or, failing that, the samples. A `live`
-/// system keeps the home directory in memory without looking for a disk.
-fn build(archive: &initrd::Archive<'static>, image: SystemImage, live: bool) -> Fs {
+/// directory from where it is kept or, failing that, the samples.
+fn build(archive: &initrd::Archive<'static>, image: SystemImage, home: Home) -> Fs {
+    let live = home == Home::Memory;
     let mut system = Tree::new(true, device::SYSTEM, runtime::time::unix_time_ns);
     for f in archive.files() {
         if let Ok(comps) = tree::components(f.path) {
@@ -1879,7 +1895,11 @@ fn build(archive: &initrd::Archive<'static>, image: SystemImage, live: bool) -> 
     }
     let system_bytes = system.measure(tree::ROOT).bytes as u64;
     let samples = Samples::new(archive.files().map(|f| (f.path, f.data)));
-    let mut store = if live { None } else { Store::connect() };
+    let mut store = match home {
+        Home::Memory | Home::Unknown => None,
+        Home::Disk => Store::connect(None),
+        Home::Partition(service) => Store::connect(Some(service)),
+    };
     let restored = store.as_mut().and_then(|s| s.load(fresh_ram, &samples));
     let found = restored.is_some();
     // A new home is the first account's, with the samples and the folders
@@ -1903,6 +1923,9 @@ fn build(archive: &initrd::Archive<'static>, image: SystemImage, live: bool) -> 
     let _ = ram.mkdir_all(&[HOME, PRIVATE]);
     let home = match (&store, found) {
         (None, _) if live => "in memory (live system)",
+        (None, _) if matches!(home, Home::Partition(_) | Home::Unknown) => {
+            "in memory (the home partition was not found: nothing is kept)"
+        }
         (None, _) => "in memory (no home disk)",
         (Some(_), true) => "restored from the home disk",
         (Some(_), false) => "new, on the home disk",
@@ -1962,7 +1985,19 @@ fn main() -> i32 {
         return 1;
     };
     let image = SystemImage { vmo: initrd_vmo, bytes };
-    let mut fs = build(&archive, image, runtime::env::args().iter().any(|a| a == "live"));
+    let args = runtime::env::args();
+    let named = args.iter().find_map(|a| a.strip_prefix("home="));
+    let partition = named.and_then(proto::block::partition_service);
+    let home = match (&partition, named) {
+        _ if args.iter().any(|a| a == "live") => Home::Memory,
+        (Some(service), _) => Home::Partition(service),
+        (None, Some(text)) => {
+            println!("home={} names no partition", text);
+            Home::Unknown
+        }
+        (None, None) => Home::Disk,
+    };
+    let mut fs = build(&archive, image, home);
 
     let Ok(listener) = proto::register(vfs::NAME) else {
         println!("cannot register the vfs service");

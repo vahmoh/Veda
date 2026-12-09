@@ -1,9 +1,12 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! What the kernel command line tells the models service, for testing
-//! Veda. A computer in use has none of these: models are fetched from
-//! where they are published, and run by the engine in the system's image.
+//! What the kernel command line tells the models service. One option is
+//! an installed Veda's: `models.disk=<GUID>` names its model partition,
+//! as its installation wrote it in the boot configuration
+//! (documentation/INSTALLING.md). The others are for testing Veda, and a
+//! computer in use has none of them: models are fetched from where they
+//! are published, and run by the engine in the system's image.
 //!
 //! - `models.source=<url>` fetches every model from below `<url>` (its
 //!   file's name after it) in place of where it is published: a server of
@@ -87,6 +90,9 @@ pub struct Options {
     pub engine: Option<String>,
     pub idle_seconds: u64,
     pub in_memory: bool,
+    /// The model partition of an installed Veda: the service its disk's
+    /// driver serves it as (`proto::block::partition_service`).
+    pub disk: Option<String>,
     /// The engine runs in the GPU VM whether or not it has a card to
     /// compute on: on a computer without one, on the GPU VM's processors.
     pub in_gpu_vm: bool,
@@ -100,6 +106,7 @@ impl Default for Options {
             engine: None,
             idle_seconds: IDLE_SECONDS,
             in_memory: false,
+            disk: None,
             in_gpu_vm: false,
         }
     }
@@ -159,6 +166,7 @@ impl Options {
                 }
                 "engine" if value.starts_with('/') => options.engine = Some(value.into()),
                 "idle" => options.idle_seconds = value.parse().map_err(|_| bad())?,
+                "disk" => options.disk = Some(proto::block::partition_service(value).ok_or_else(bad)?),
                 _ => return Err(bad()),
             }
         }
@@ -218,9 +226,23 @@ mod tests {
     }
 
     #[test]
+    fn an_installed_veda_names_its_model_partition() {
+        let options = Options::read([
+            "home=4606ea6e-27fc-401e-88d6-7cd5b30cce85",
+            "models.disk=7CE58C75-2b09-4d19-bc29-9898e54b5137",
+        ])
+        .unwrap_or_else(|e| panic!("{e}"));
+        // As the disk's driver serves it, whatever case it was written in.
+        assert_eq!(options.disk.as_deref(), Some("block/gpt-7ce58c75-2b09-4d19-bc29-9898e54b5137"));
+        assert_eq!(Options { disk: None, ..options }, Options::default());
+    }
+
+    #[test]
     fn what_is_not_understood_is_said() {
         let digest = "0".repeat(64);
         for bad in [
+            "models.disk=veda-models".to_string(),
+            "models.disk=".to_string(),
             "models.source=ftp://x/".to_string(),
             "models.engine=engine".to_string(),
             "models.idle=soon".to_string(),

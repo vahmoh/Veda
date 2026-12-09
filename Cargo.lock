@@ -230,6 +230,7 @@ dependencies = [
  "acpi",
  "audio",
  "bootinfo",
+ "bootorder",
  "build",
  "compute",
  "crc32fast",
@@ -370,8 +371,13 @@ name = "bootloader"
 version = "0.1.0"
 dependencies = [
  "bootinfo",
+ "bootorder",
  "elf",
 ]
+
+[[package]]
+name = "bootorder"
+version = "0.1.0"
 
 [[package]]
 name = "browser"
@@ -774,6 +780,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "disks"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+]
+
+[[package]]
 name = "driver-virtual-machine"
 version = "0.1.0"
 dependencies = [
@@ -946,6 +959,17 @@ name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
+
+[[package]]
+name = "fatfs"
+version = "0.3.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "05669f8e7e2d7badc545c513710f0eba09c2fbef683eb859fd79c46c355048e0"
+dependencies = [
+ "bitflags 1.3.2",
+ "byteorder",
+ "log",
+]
 
 [[package]]
 name = "fdeflate"
@@ -1476,6 +1500,31 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4250ce6452e92010fdf7268ccc5d14faa80bb12fc741938534c58f16804e03c7"
 dependencies = [
  "hybrid-array",
+]
+
+[[package]]
+name = "install"
+version = "0.1.0"
+dependencies = [
+ "gfx",
+ "ipc",
+ "proto",
+ "runtime",
+ "ui",
+]
+
+[[package]]
+name = "installer"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "bootorder",
+ "disks",
+ "fatfs",
+ "initrd",
+ "ipc",
+ "proto",
+ "runtime",
 ]
 
 [[package]]
@@ -2193,6 +2242,7 @@ name = "proto"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "disks",
  "ipc",
  "runtime",
  "zeroize",

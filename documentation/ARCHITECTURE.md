@@ -33,8 +33,12 @@ who may call what, and links to each subsystem's own document.
 1. The firmware (under QEMU, OVMF on AMD64 and AAVMF on ARM64) loads the
    loader (`implementation/bootloader/`) from UEFI's boot path for the
    architecture (`\EFI\BOOT\BOOTX64.EFI` on AMD64, `\EFI\BOOT\BOOTAA64.EFI`
-   on ARM64) on the EFI system partition.
-2. The loader reads `\VEDA\BOOT.CFG`, shows the boot menu if it asks for
+   on ARM64) on the EFI system partition; an installed Veda's, from its
+   own boot entry (`\EFI\veda\vedax64.efi`,
+   [Installing Veda](INSTALLING.md#the-loader-and-the-firmware)).
+2. The loader reads `\VEDA\BOOT.CFG` (an installed Veda's loader, from
+   Veda's system partition, which its `LOADER.CFG` names), shows the boot
+   menu if it asks for
    one, picks a GOP mode near `BOOT.CFG`'s size in the display's own shape,
    and clears the screen through a write-combining mapping. It reads
    `KERNEL.ELF` and `INITRD.IMG`, loads the kernel, builds its page tables
@@ -66,6 +70,7 @@ who may call what, and links to each subsystem's own document.
 | `shell` | the desktop shell | yes |
 | `screensaver` | the screensaver | yes: it tells the window system again when to start it |
 | `package-manager` | installed software: packages and their repositories | yes: it recovers the change it was making |
+| `installer` | installs Veda on a disk; only in a Veda started to install ([Installing Veda](INSTALLING.md)) | no: an installation is not begun twice |
 
 **The startup sequence**
 (`implementation/services/compositor/source/startup.rs`).
@@ -91,7 +96,13 @@ the system's logs (see [the driver VM](DRIVERVM.md)). Its `BOOT.CFG` asks
 for the boot menu (`menu=`, `implementation/bootloader/source/menu.rs`),
 on the firmware's text console and keyboard: **Try without installing**
 starts the live system, by itself once 10 seconds have passed without a
-key, and **Install Veda** does nothing yet. A disk's system has no menu.
+key, and **Install Veda** starts it with `install` on the command line
+too: `device-manager` then starts the disk driver, `init` the `installer`
+service and its window, and the computer's disks are read, and written
+once the person has said so ([Installing Veda](INSTALLING.md)). Once a
+Veda is installed, the menu also offers to start it. A disk image's
+system has no menu; an installed Veda's loader has one of its own, of the
+computer's other systems, where it is the first the firmware starts.
 
 ## The kernel
 
@@ -511,10 +522,18 @@ gives every other device to Linux in [the driver VM](DRIVERVM.md).
 
 - **Disks.** `nvme` (NVM Express) serves each disk
   through the `block` protocol as `block/<serial>`, so the VFS finds a disk
-  by its serial number whatever the controller. One service loop
+  by its serial number whatever the controller, and each of Veda's own
+  partitions on a disk with a GUID partition table as a service of its
+  own, named after the partition's GUID: a connection to one reaches that
+  partition's sectors and no others, and no other system's partition is
+  served at all. One service loop
   (`proto::block::serve`) checks every request (whole sectors, at most
-  32 KiB, on the disk). Only the VFS may use a disk, since raw sectors would
-  bypass its access rules. A request a device does not finish in time fails
+  32 KiB, on the disk or the partition). Each has one user
+  (`proto::block::may_use`): a home is the VFS's alone, since raw sectors
+  would bypass its access rules, the language models' partition the
+  models service's, and a disk whole the installer's, which runs only
+  while Veda is being installed ([Installing Veda](INSTALLING.md)). A
+  request a device does not finish in time fails
   and the device is reset, so that no command left to it writes into memory
   a later one uses.
 - **The VFS** (`filesystem`) serves `/system` read-only from the initrd,
@@ -529,7 +548,9 @@ gives every other device to Linux in [the driver VM](DRIVERVM.md).
   memory takes its size and an eighth more at most: one that outgrows its
   room gets an eighth more than it had, so that a file written a piece at
   a time is copied about eight times its size in all rather than whole at
-  every piece, and one cut well short gives memory back. With a disk whose
+  every piece, and one cut well short gives memory back. With a home
+  partition (an installed Veda's, which its boot configuration names by
+  its GUID, `home=`) or a disk whose
   serial is `veda-home`, `/home` is restored at boot and saved half a
   second after changes to it stop (a change elsewhere, in `/tmp`, saves
   nothing), into
@@ -1593,6 +1614,7 @@ Libraries are crates named after their directory
 | `implementation/libraries/web` | URLs, and HTTP/1.1 and WebSocket clients over TCP or TLS |
 | `implementation/libraries/wlan` | IEEE 802.11 (frames, RSN, handshakes, SAE, station and access point) |
 | `implementation/libraries/bluetooth` | Bluetooth above L2CAP: SDP, AVDTP, the A2DP source, the SBC encoder, the paired devices' file, and the client API ([Bluetooth](BLUETOOTH.md)) |
+| `implementation/libraries/{disks,bootorder}` | what an installed Veda shares a computer by: GUID partition tables and where an installation goes on a disk, and the firmware's boot entries and Veda's loader's configuration, as the loader and the installer read and write them ([Installing Veda](INSTALLING.md)) |
 | `implementation/libraries/packages` | packages: versions and dependencies, the package and index formats and their signatures, the resolver, and the transactions that install and remove packages and recover ([Packages](PACKAGES.md)) |
 | `implementation/services/`, `implementation/drivers/`, `implementation/applications/` | system services (the accounts among them, [Accounts](ACCOUNTS.md)), drivers and applications (the applications with their manifests, `<name>.app`, and what they share in `common`) |
 | `implementation/shell/` | the shell ([The shell](#the-shell)): the splash's picture (`components/welcome`), the desktop shell (`components/desktop`), the lock screen (`components/lock`), the screensaver (`components/screensaver`) and what they share (`libraries`) |
