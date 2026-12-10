@@ -41,7 +41,21 @@ pub fn known_key(key: &str, apps: &BTreeMap<String, AppAgentInfo>) -> bool {
     if app == SYSTEM {
         return action.split_once('.').is_some_and(|(name, op)| tools::may_always_allow(name, op));
     }
-    apps.get(app).is_some_and(|info| info.actions.iter().any(|a| a.name == action && a.risk == Risk::Sensitive))
+    // An application's id may have dots of its own (`org.example.notes`):
+    // the key is its id, a dot and the action's name.
+    apps.iter().filter(|(id, _)| !reserved(id)).any(|(id, info)| {
+        let action = key.strip_prefix(id.as_str()).and_then(|rest| rest.strip_prefix('.'));
+        action.is_some_and(|action| info.actions.iter().any(|a| a.name == action && a.risk == Risk::Sensitive))
+    })
+}
+
+/// Whether the application id `id` is one no application's actions are kept
+/// under: [`SYSTEM`] itself or a name within it (`system.files`). Its
+/// permission keys would be the system functions' own (`system.files` and
+/// `write` make `system.files.write`), so that allowing the one for good
+/// would allow the other; the agent offers nothing of such an application.
+pub fn reserved(id: &str) -> bool {
+    id.strip_prefix(SYSTEM).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
 /// How often one process may offer the agent its abilities
@@ -146,6 +160,32 @@ impl Permissions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_application_shares_the_system_functions_permissions() {
+        use proto::agent::ActionSpec;
+        assert!(reserved("system") && reserved("system.files") && reserved("system.files.more"));
+        assert!(!reserved("systems") && !reserved("files") && !reserved("org.system.files"));
+        let action = |name: &str| ActionSpec {
+            name: name.into(),
+            description: String::new(),
+            params: alloc::vec![],
+            risk: Risk::Sensitive,
+            presentation: proto::agent::Presentation::Background,
+        };
+        let info =
+            |name: &str| AppAgentInfo { summary: String::new(), actions: alloc::vec![action(name)], has_state: false };
+        let mut apps = BTreeMap::new();
+        apps.insert("system.files".to_string(), info("erase"));
+        apps.insert("org.example.notes".to_string(), info("send"));
+        // An application's action is not allowed for good under the
+        // system's name, whatever it calls itself; one with dots in its id
+        // is, under its own.
+        assert!(!known_key("system.files.erase", &apps));
+        assert!(known_key("org.example.notes.send", &apps));
+        assert!(!known_key("org.example.notes.other", &apps) && !known_key("org.example", &apps));
+        assert_eq!(key("org.example.notes", "send"), "org.example.notes.send");
+    }
 
     #[test]
     fn decides_by_risk_and_permission() {

@@ -18,7 +18,7 @@ requires native-speed
 web-server
 model-disk 2048
 memory 8192
-boot-cmdline "run=terminal agent.local models.from={web}"
+boot-cmdline "run=terminal agent.local models.from={web} agent.log-words"
 fail-on "PANIC"
 fail-on "waking ("
 fail-on "agent: call "

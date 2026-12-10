@@ -177,8 +177,22 @@ pub fn may_show(service: bool, home: &str, path: &str) -> bool {
 /// The path of the wallpaper the account of home `home` chose, as the
 /// desktop shell remembers it ([`config`]), if it remembers one. With no
 /// account (`None`: no one is signed in), none.
+///
+/// What is remembered is a file in the account's home, which any of its
+/// programs may write: a path there that the account's own programs may
+/// not have shown ([`may_show`]) is not one it chose, and is passed over,
+/// so that the shell and the lock screen do not open for a program a file
+/// it does not reach itself.
 pub fn remembered(vfs: &proto::vfs::Client, home: Option<&str>) -> Option<String> {
-    crate::read_file(vfs, &config(home?), MAX_PATH).and_then(|b| String::from_utf8(b).ok())
+    let home = home?;
+    let bytes = crate::read_file(vfs, &config(home), MAX_PATH)?;
+    chosen_path(home, bytes)
+}
+
+/// The path the bytes `saved` of an account's remembered wallpaper name,
+/// where the account of home `home` may have it shown.
+fn chosen_path(home: &str, saved: Vec<u8>) -> Option<String> {
+    String::from_utf8(saved).ok().filter(|path| may_show(false, home, path))
 }
 
 /// The wallpaper the account of home `home` chose, for a `w` x `h` screen:
@@ -320,6 +334,19 @@ mod tests {
         // service shows any.
         assert!(!may_show(false, "", "/home/user/a.jpg") && may_show(false, "", "/system/wallpapers/a.jpg"));
         assert!(may_show(true, "", "/home/user/Pictures/a.jpg"));
+    }
+
+    #[test]
+    fn a_remembered_wallpaper_outside_what_the_account_reaches_is_passed_over() {
+        let home = "/home/alex";
+        let kept = |path: &str| chosen_path(home, path.as_bytes().to_vec());
+        assert_eq!(kept("/home/alex/Pictures/sea.jpg").as_deref(), Some("/home/alex/Pictures/sea.jpg"));
+        assert_eq!(kept("/system/wallpapers/hills.jpg").as_deref(), Some("/system/wallpapers/hills.jpg"));
+        assert_eq!(kept(PROCEDURAL).as_deref(), Some(PROCEDURAL));
+        // Another account's picture, and a way round to it.
+        assert_eq!(kept("/home/sam/Pictures/private.jpg"), None);
+        assert_eq!(kept("/home/alex/../sam/Pictures/private.jpg"), None);
+        assert_eq!(chosen_path(home, [0xff, 0xfe].to_vec()), None);
     }
 
     #[test]

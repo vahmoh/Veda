@@ -65,12 +65,20 @@ pub fn destination(op: &str, from: &str, to: &str, is_dir: &dyn Fn(&str) -> bool
     } else {
         writable(to)?
     };
-    if is_dir(&dest) {
+    let dest = if is_dir(&dest) {
         let name = file_name(from);
         if name.is_empty() {
             return Err("that cannot be moved".into());
         }
-        return writable(&join(&dest, name));
+        writable(&join(&dest, name))?
+    } else {
+        dest
+    };
+    // Only the home folder is kept: what is moved out of it (to `/tmp`) is
+    // gone at the next restart, past the Trash and with nothing asked. A
+    // copy there loses nothing.
+    if op != "copy" && is_within(from, "/home") && !is_within(&dest, "/home") {
+        return Err("moving it out of the home folder would lose it at the next restart: copy it instead".into());
     }
     Ok(dest)
 }
@@ -93,6 +101,22 @@ pub fn restore_target(origin: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A move out of the home folder is a deletion at the next restart,
+    /// which nothing asks about: refused, in every form it is asked in.
+    #[test]
+    fn nothing_is_moved_out_of_the_home_folder() {
+        let dir = |p: &str| p == "/tmp" || p == "/tmp/d" || p == "/home/user/Pictures";
+        for (op, to) in [("move", "/tmp/d"), ("move", "/tmp/x"), ("rename", "/tmp/x"), ("rename", "~/../../tmp/x")] {
+            let e = destination(op, "/home/user/Documents", to, &dir).unwrap_err();
+            assert!(e.contains("copy it instead"), "{op} {to}: {e}");
+        }
+        assert_eq!(destination("copy", "/home/user/a.txt", "/tmp/d", &dir).unwrap(), "/tmp/d/a.txt");
+        assert_eq!(destination("move", "/home/user/a.txt", "~/Pictures", &dir).unwrap(), "/home/user/Pictures/a.txt");
+        assert_eq!(destination("move", "/tmp/a.txt", "/tmp/d", &dir).unwrap(), "/tmp/d/a.txt");
+        assert_eq!(destination("move", "/tmp/a.txt", "~/Pictures", &dir).unwrap(), "/home/user/Pictures/a.txt");
+        assert_eq!(destination("rename", "/home/user/a.txt", "b.txt", &dir).unwrap(), "/home/user/b.txt");
+    }
 
     #[test]
     fn private_directories_are_out_of_reach() {

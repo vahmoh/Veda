@@ -135,10 +135,13 @@ impl AgentSim {
 
     /// The kernel command line arguments pointing the agent here, at
     /// `host` (this computer as the guest's network sees it), and with
-    /// `wake` starting a conversation at once.
+    /// `wake` starting a conversation at once. The agent writes the words
+    /// of the conversation to the log (`agent.log-words`), which the
+    /// scripts follow it by; without that it logs none of them.
     pub fn boot_arg(&self, host: &str, wake: bool) -> String {
         format!(
-            "agent.endpoint=ws://{host}:{0}/v1/agent/converse agent.listen=ws://{host}:{0}/v1/listen{1}",
+            "agent.endpoint=ws://{host}:{0}/v1/agent/converse agent.listen=ws://{host}:{0}/v1/listen \
+             agent.log-words{1}",
             self.port,
             if wake { " agent.wake" } else { "" }
         )

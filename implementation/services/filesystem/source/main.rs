@@ -138,6 +138,7 @@ use filesystem::loans::{Loans, TakenBack};
 use filesystem::locks::{self, FileId, Locks, Outcome, Owner, Owners};
 use filesystem::renamed;
 use filesystem::shared_memory::Shm;
+use filesystem::slots::Loaded;
 use filesystem::snapshot::{self, Samples};
 use filesystem::tree::{self, Data, Kind, Node, NodeId, Tree};
 use filesystem::view::{Reach, View};
@@ -1296,7 +1297,12 @@ impl vfs::Server for Session<'_> {
 
     fn open_file(&mut self, path: String, flags: u32) -> Result<(Channel, Stat), FsError> {
         let (m, comps) = self.resolve(&path, Self::need_to_open(flags))?;
-        let may_touch = self.reach(&tree::components(&path)?) == Reach::Write;
+        // What the connection may change by the file's path, it may change
+        // through the file once open (its time, `file::set_modified`): the
+        // view's reach, and whose the place is to change, as `resolve`
+        // asks of a path opened to write.
+        let may_touch = self.reach(&tree::components(&path)?) == Reach::Write
+            && (m != Mount::Ram || self.access().may_change(&comps));
         let owner = self.who.koid;
         self.fs.connections.admit(owner)?;
         let opened = (|| {
@@ -1897,10 +1903,30 @@ fn build(archive: &initrd::Archive<'static>, image: SystemImage, home: Home) -> 
     let samples = Samples::new(archive.files().map(|f| (f.path, f.data)));
     let mut store = match home {
         Home::Memory | Home::Unknown => None,
-        Home::Disk => Store::connect(None),
-        Home::Partition(service) => Store::connect(Some(service)),
+        Home::Disk => persist::connect(None),
+        Home::Partition(service) => persist::connect(Some(service)),
     };
-    let restored = store.as_mut().and_then(|s| s.load(fresh_ram, &samples));
+    let loaded = store.as_mut().map(|s| s.load(fresh_ram, &samples));
+    let (restored, unreadable) = match loaded {
+        Some(load) => {
+            let unreadable = matches!(load.outcome, Loaded::Unreadable);
+            for (slot, why) in &load.ignored {
+                let then = if unreadable { "left as it is" } else { "passed over" };
+                println!("home snapshot in slot {} {}; {}", slot, why, then);
+            }
+            match load.outcome {
+                Loaded::Restored(ram) => (Some(ram), false),
+                _ => (None, unreadable),
+            }
+        }
+        None => (None, false),
+    };
+    // A disk that holds a home which could not be restored is not written:
+    // what it holds may be whole (`filesystem::slots`), and the new home
+    // made below, saved over it, would be the end of it.
+    if unreadable {
+        store = None;
+    }
     let found = restored.is_some();
     // A new home is the first account's, with the samples and the folders
     // every home has; a restored one is as it was kept (the accounts service
@@ -1922,6 +1948,9 @@ fn build(archive: &initrd::Archive<'static>, image: SystemImage, home: Home) -> 
     // otherwise all make at once at boot on a new home.
     let _ = ram.mkdir_all(&[HOME, PRIVATE]);
     let home = match (&store, found) {
+        (None, _) if unreadable => {
+            "in memory (the home disk holds a home that could not be read: it is left as it is, and nothing is kept)"
+        }
         (None, _) if live => "in memory (live system)",
         (None, _) if matches!(home, Home::Partition(_) | Home::Unknown) => {
             "in memory (the home partition was not found: nothing is kept)"

@@ -7,7 +7,8 @@
 //! everything after it fails, and what the file system holds then is what
 //! a computer that lost its power would find at its next start (the VFS
 //! saves `/home` whole, as it was after some change). It can also run out
-//! of room.
+//! of room, and refuse to save while going on otherwise, as the VFS does
+//! when the home disk fails a write.
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -37,6 +38,12 @@ struct State {
     changes: usize,
     /// Bytes the files may hold together, if they are bounded.
     room: Option<usize>,
+    /// Saves still to be refused.
+    refused: usize,
+    /// Whether changes are refused too once a save has been.
+    stops_changes: bool,
+    /// Changes are refused: a save was, and that stops them.
+    stopped: bool,
 }
 
 /// The file system; clones share it.
@@ -70,6 +77,9 @@ impl State {
     fn change(&mut self) -> Result<(), FilesError> {
         if self.off {
             return Err(error(Failure::Other, "the power is off"));
+        }
+        if self.stopped {
+            return Err(error(Failure::Other, "the file system takes no changes"));
         }
         if let Some(left) = &mut self.left {
             if *left == 0 {
@@ -143,6 +153,20 @@ impl MemFiles {
     /// Bounds the bytes its files may hold together.
     pub fn set_room(&self, bytes: usize) {
         self.0.borrow_mut().room = Some(bytes);
+    }
+
+    /// Refuses the next `n` saves, everything else going on as it was;
+    /// with `changes`, every change too from the first save refused,
+    /// until [`MemFiles::mend`].
+    pub fn refuse_saves(&self, n: usize, changes: bool) {
+        let mut s = self.0.borrow_mut();
+        (s.refused, s.stops_changes) = (n, changes);
+    }
+
+    /// Takes saves and changes again.
+    pub fn mend(&self) {
+        let mut s = self.0.borrow_mut();
+        (s.refused, s.stopped) = (0, false);
     }
 
     /// Puts a file at `path`, making its directories.
@@ -292,6 +316,13 @@ impl Files for MemFiles {
     }
 
     fn sync(&mut self) -> Result<(), FilesError> {
-        self.0.borrow().look()
+        let mut s = self.0.borrow_mut();
+        s.look()?;
+        if s.refused > 0 {
+            s.refused -= 1;
+            s.stopped = s.stops_changes;
+            return Err(error(Failure::Other, "the disk did not take it"));
+        }
+        Ok(())
     }
 }

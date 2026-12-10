@@ -620,11 +620,34 @@ impl<M> Wm<M> {
     }
 }
 
+/// The columns of `place` among the columns `x0..x1` of a row of the screen:
+/// where it begins and ends there, or none where it has none of them (a
+/// subsurface placed wholly to a side of the row being drawn).
+pub fn across(place: &Rect, x0: i32, x1: i32) -> Option<(i32, i32)> {
+    let (a, b) = (place.x.max(x0), place.right().min(x1));
+    (a < b).then_some((a, b))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const MAX: (i32, i32) = (1920, 1080);
+
+    #[test]
+    fn a_subsurface_beside_a_row_has_no_columns_of_it() {
+        let place = Rect::new(300, 0, 50, 10);
+        // Within, and cut at either end.
+        assert_eq!(across(&place, 0, 400), Some((300, 350)));
+        assert_eq!(across(&place, 310, 320), Some((310, 320)));
+        assert_eq!(across(&place, 340, 400), Some((340, 350)));
+        // To the right of the row, to its left, and touching it: none, and
+        // never columns outside the row.
+        assert_eq!(across(&place, 0, 100), None);
+        assert_eq!(across(&place, 400, 500), None);
+        assert_eq!(across(&place, 350, 400), None);
+        assert_eq!(across(&Rect::new(10, 0, 0, 10), 0, 100), None);
+    }
 
     fn buffer(w: u32, h: u32) -> Buffers<()> {
         Buffers { layout: layout(w, h, w, MAX, usize::MAX).unwrap(), memory: () }

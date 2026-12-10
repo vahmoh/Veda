@@ -17,6 +17,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use compositor::subsurfaces::across;
 use compositor::switcher::Switcher;
 use compositor::window::{BUTTON_WIDTH, CORNER_RADIUS, Part, TITLE_HEIGHT};
 use compositor::wm::DecorState;
@@ -461,13 +462,15 @@ impl Client<'_, '_, '_> {
     fn row(&self, line: &mut [u32], (x0, y): (i32, i32), scratch: &mut Vec<u32>) {
         let x1 = x0 + line.len() as i32;
         let on_row = |r: &Rect| r.y <= y && y < r.bottom();
-        let part = |r: &Rect| (r.x.max(x0), r.right().min(x1));
+        let part = |r: &Rect| across(r, x0, x1);
         // The window's own pixels where no subsurface is: between them
         // (placements do not overlap).
         let mut spans: [(i32, i32); dp::PLACEMENTS_MAX] = [(0, 0); dp::PLACEMENTS_MAX];
         let mut n = 0;
-        for l in self.layers.iter().filter(|l| on_row(&l.place)).take(spans.len()) {
-            spans[n] = part(&l.place);
+        // (One wholly beside this row has no part in it: counted, it would
+        // name columns the row does not have.)
+        for span in self.layers.iter().filter(|l| on_row(&l.place)).filter_map(|l| part(&l.place)).take(spans.len()) {
+            spans[n] = span;
             n += 1;
         }
         let spans = &mut spans[..n];
@@ -484,10 +487,7 @@ impl Client<'_, '_, '_> {
         }
         // The subsurfaces.
         for l in self.layers.iter().filter(|l| on_row(&l.place)) {
-            let (a, b) = part(&l.place);
-            if a >= b {
-                continue;
-            }
+            let Some((a, b)) = part(&l.place) else { continue };
             let (bx, by) = (a - l.origin.0, y - l.origin.1);
             let reach = match l.pixels {
                 Some(p) if by < p.height() => (p.width() - bx).clamp(0, b - a),
@@ -508,10 +508,7 @@ impl Client<'_, '_, '_> {
         // The window over them, in its overlays (which do not overlap).
         for o in self.overlays.iter().filter(|o| on_row(o)) {
             for l in self.layers.iter().filter(|l| on_row(&l.place)) {
-                let (a, b) = part(&o.intersect(&l.place));
-                if a >= b {
-                    continue;
-                }
+                let Some((a, b)) = part(&o.intersect(&l.place)) else { continue };
                 let k = (b - a) as usize;
                 if scratch.len() < k {
                     scratch.resize(k, 0);

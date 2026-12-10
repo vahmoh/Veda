@@ -44,6 +44,7 @@ use std::sync::Arc;
 use ::agent::deepgram::Role;
 use ::agent::given::Kind;
 use ::agent::local::{self, History, Reply};
+use ::agent::said;
 use ::agent::tools;
 use abi::RawHandle;
 use proto::agent::AgentState;
@@ -365,7 +366,7 @@ impl Agent {
         }
         self.chat.history.assistant(&reply);
         if !reply.text.is_empty() {
-            println!("agent: {}", reply.text.chars().take(200).collect::<String>());
+            println!("agent: {}", said::start(&reply.text, 200));
             let unix = runtime::time::unix_time_ns() / 1_000_000_000;
             self.shared.lock().memory.add_turn(Role::Assistant, &reply.text, unix);
             self.said(Role::Assistant, &reply.text);
@@ -385,7 +386,7 @@ impl Agent {
             return;
         }
         for call in reply.calls {
-            println!("call {} {}", call.name, call.arguments.chars().take(200).collect::<String>());
+            println!("call {} {}", call.name, said::start(&call.arguments, 200));
             let args = call.args();
             if !self.chat.attended && !tools::allowed_unattended(&call.name, &args) {
                 println!("refused: nobody has written in this conversation");

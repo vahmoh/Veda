@@ -317,12 +317,16 @@ its models nor the table.
 What keeps the installer from harming a disk:
 
 * **It reads before it writes, and refuses what it does not wholly
-  understand.** A partition table is changed only if both its copies are
-  there, agree, pass their checksums and reach the disk's end, the
-  protective MBR is a plain one (a hybrid MBR, as Boot Camp made them, is
-  refused), and no partitions overlap (`disks::gpt::Table::open_to_change`).
-  A damaged table is never repaired: the system that uses the disk can
-  do that, knowing what it means by it.
+  understand.** A partition table is changed only if the copy every system
+  goes by is whole and passes its checksums, the backup's place is the
+  disk's end, the protective MBR is a plain one (a hybrid MBR, as Boot
+  Camp made them, is refused), and no partitions overlap
+  (`disks::gpt::Table::open_to_change`). The other copy need not be whole
+  or the same: a write that the power cut short leaves exactly one copy
+  that is, and the installer's own write puts the other right, the whole
+  one staying whole until it is. A table damaged in any other way is never
+  repaired: the system that uses the disk can do that, knowing what it
+  means by it.
 * **It writes only where the table says nothing is**, and checks that
   again as it begins: the disk is read anew, and an installation starts
   only if the disk is still what the person was shown (the survey's

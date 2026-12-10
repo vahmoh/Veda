@@ -8,6 +8,8 @@
 //!   the writable file system (`/home` and `/tmp`) both are, and the pages
 //!   its directories are listed in.
 //! * [`snapshot`]: how `/home` is written to the home disk and read back.
+//! * [`slots`]: the two slots of the home disk that hold its snapshots,
+//!   and when a disk is restored from, started anew or left as it is.
 //! * [`access`]: who may reach each account's home and the system services'
 //!   private directories, which places of the namespace stay where they
 //!   are, and how many connections a program may hold.
@@ -33,6 +35,7 @@ pub mod loans;
 pub mod locks;
 pub mod renamed;
 pub mod shared_memory;
+pub mod slots;
 pub mod snapshot;
 pub mod tree;
 pub mod view;

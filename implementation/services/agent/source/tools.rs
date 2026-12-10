@@ -359,7 +359,9 @@ pub fn risk(name: &str, args: &Value, exists: &dyn Fn(&str) -> bool) -> Risk {
             "empty_trash" => Risk::Destructive,
             // Only writing replaces what is there: copies, moves and renames
             // never do (the file system refuses a destination that exists),
-            // and moving back undoes them.
+            // and moving back undoes them; none takes anything out of the
+            // home folder, where alone it is kept
+            // (`crate::files::destination`).
             "write" if args["path"].as_str().is_some_and(exists) => Risk::Sensitive,
             _ => Risk::Routine,
         },
@@ -503,6 +505,23 @@ fn list(items: &[&str], max: usize) -> String {
         out.push_str(&quoted);
     }
     out
+}
+
+/// The arguments of `args` that the action `spec` declares, and no others:
+/// what an application is given, and what an approval shows. An argument
+/// the action does not declare is one the user was never told the action
+/// takes, so it is neither shown as part of what is approved nor passed on
+/// beside it.
+pub fn declared_args(spec: &ActionSpec, args: &Value) -> Value {
+    let mut kept = serde_json::Map::new();
+    if let Some(given) = args.as_object() {
+        for p in &spec.params {
+            if let Some(v) = given.get(&p.name) {
+                kept.insert(p.name.clone(), v.clone());
+            }
+        }
+    }
+    Value::Object(kept)
 }
 
 /// Arguments of an application's action as they read in an approval
@@ -840,6 +859,23 @@ mod tests {
         assert_eq!(ok(Value::Null), r#"{"ok":true}"#);
         assert_eq!(error("no"), r#"{"ok":false,"error":"no"}"#);
         assert_eq!(describe_args(&json!({ "path": "~/a.txt", "names": ["x", "y"] })), "names: x, y; path: ~/a.txt");
+    }
+
+    #[test]
+    fn an_action_is_given_only_the_arguments_it_declares() {
+        let spec = ActionSpec {
+            name: "delete".into(),
+            description: "Deletes a file".into(),
+            params: vec![param("path", true, &[]), param("mode", false, &[])],
+            risk: Risk::Destructive,
+            presentation: Presentation::Background,
+        };
+        let given = json!({ "path": "~/a.txt", "recursive": true, "also": "~/Documents" });
+        let kept = declared_args(&spec, &given);
+        assert_eq!(kept, json!({ "path": "~/a.txt" }));
+        // What is approved is what is passed on: nothing rides along unseen.
+        assert_eq!(describe_args(&kept), "path: ~/a.txt");
+        assert_eq!(declared_args(&spec, &json!("not arguments")), json!({}));
     }
 
     #[test]

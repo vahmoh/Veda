@@ -20,6 +20,7 @@
 
 use agent::deepgram;
 use agent::notice::Notice;
+use agent::said;
 use agent::tools::{self, Risk};
 use proto::agent::{AgentError, AgentEvent, AgentState, ApprovalRequest, StepState};
 use runtime::println;
@@ -135,7 +136,7 @@ impl Agent {
                 locked
             }
         };
-        println!("result {} {}", name, content.chars().take(200).collect::<String>());
+        println!("result {} {}", name, said::start(&content, 200));
         if self.local() {
             // A model on this computer has it, and goes on (`crate::chat`).
             self.chat_result(&id, &content, ending);
@@ -181,7 +182,7 @@ impl Agent {
         let id = self.next_approval;
         self.next_approval += 1;
         let label = p.action.clone();
-        println!("approval {} requested: {} ({})", id, label, p.detail);
+        println!("approval {} requested: {} ({})", id, said::said(&label), said::said(&p.detail));
         let approval = Approval { id, pending: p, created: runtime::time::now_ns(), step };
         let request = approval.request();
         self.approvals.push(approval);
@@ -210,7 +211,7 @@ impl Agent {
         }
         self.publish();
         let label = a.pending.action.clone();
-        println!("approval {} {}: {}", id, if allow { "allowed" } else { "declined" }, label);
+        println!("approval {} {}: {}", id, if allow { "allowed" } else { "declined" }, said::said(&label));
         if !allow {
             self.step(a.step, StepState::Declined, None);
             self.notice(&Notice::Declined { action: &label });

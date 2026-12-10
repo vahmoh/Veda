@@ -162,7 +162,7 @@ impl Shared {
             && let Some(m) = v.as_object()
         {
             for (id, info) in m.iter() {
-                if let Some(info) = info_from_json(info) {
+                if let Some(info) = info_from_json(info).filter(|_| !policy::reserved(id)) {
                     apps.insert(id.to_string(), tools::sanitize(info));
                 }
             }
@@ -236,7 +236,15 @@ impl Shared {
     }
 
     /// Keeps what application `id` offers ([`tools::sanitize`]d already).
+    ///
+    /// Nothing is kept of an application whose id is the system's own
+    /// ([`policy::reserved`]): its actions would share the system
+    /// functions' permissions.
     pub fn set_app(&mut self, id: &str, info: AppAgentInfo) {
+        if policy::reserved(id) {
+            println!("{id} is the system's name: none of its actions are offered");
+            return;
+        }
         if self.apps.get(id) == Some(&info) {
             return;
         }

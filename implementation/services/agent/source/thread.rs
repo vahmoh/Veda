@@ -40,6 +40,7 @@ use ::agent::deepgram::{self, Role};
 use ::agent::feed::Item;
 use ::agent::given::Kind;
 use ::agent::notice::{self, Notice};
+use ::agent::said;
 use proto::agent::{AgentError, AgentEvent, AgentState, Line, SAY_MAX, Step, StepState};
 use proto::shell::Mode;
 use runtime::println;
@@ -165,7 +166,7 @@ impl Agent {
         }
         let Some(line) = self.feed.typed(text) else { return Err(AgentError::BadConfig) };
         let text = line.text.clone();
-        println!("user (typed): {text}");
+        println!("user (typed): {}", said::said(&text));
         self.tell_line(Some(line));
         let now = runtime::time::now_ns();
         let unix = runtime::time::unix_time_ns() / 1_000_000_000;

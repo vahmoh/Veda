@@ -562,10 +562,12 @@ impl<'a> Ui<'a> {
                 }
                 x -= 10;
             }
-            if ui.input.key(keys::ENTER) {
+            // A press of its own: not the repeats of the key held that
+            // asked the question.
+            if ui.input.pressed(keys::ENTER) {
                 picked = Some(0);
             }
-            if ui.input.key(keys::ESC) {
+            if ui.input.pressed(keys::ESC) {
                 picked = picked.or(Some(buttons.len().saturating_sub(1)));
             }
             picked

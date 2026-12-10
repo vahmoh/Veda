@@ -31,15 +31,19 @@
 //!
 //! The result depends on nothing but the problem: the same problem resolves
 //! the same way every time. Choosing among versions of interdependent
-//! packages is NP-complete in general, so the search is bounded
-//! ([`MAX_STEPS`]): a problem that needs more steps (no real repository's
-//! does) fails rather than keeps the system busy. When no solution exists,
+//! packages is NP-complete in general, so the search is bounded, in the
+//! choices it makes ([`MAX_STEPS`]) and in what it compares to make them
+//! ([`MAX_WORK`], as an index may make each choice dear: thousands of
+//! packages providing one name, each with hundreds of relations): a
+//! problem that needs more (no real repository's does) fails rather than
+//! keeps the system busy. When no solution exists,
 //! the error says why the most preferred attempt failed, in words: what
 //! needed what, and what stood in its way.
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use core::cell::Cell;
 use core::fmt;
 
 use crate::database;
@@ -50,6 +54,11 @@ use crate::requirement::{Provision, Requirement};
 
 /// How many choices a resolution may make.
 pub const MAX_STEPS: usize = 200_000;
+
+/// How many comparisons (of a package or a relation with another) a
+/// resolution may make: some hundred times what an upgrade of a thousand
+/// packages makes, and about a second of a processor.
+pub const MAX_WORK: usize = 100_000_000;
 
 /// An installed package, and the place among the problem's repositories of
 /// the one it came from (none, if that repository is not in use now).
@@ -171,6 +180,9 @@ struct Search<'p, 'a> {
     needs: Vec<Need<'a>>,
     frames: Vec<Frame<'a>>,
     steps: usize,
+    /// Comparisons made, and how many may be.
+    work: Cell<usize>,
+    budget: usize,
     /// Why the first attempt that failed did.
     failure: Option<String>,
 }
@@ -178,17 +190,30 @@ struct Search<'p, 'a> {
 /// Chooses the packages that satisfy `problem`'s world, as the module's
 /// documentation says.
 pub fn resolve(problem: &Problem) -> Result<Solution, Error> {
+    resolve_within(problem, MAX_WORK)
+}
+
+/// [`resolve`], making `budget` comparisons at most.
+fn resolve_within(problem: &Problem, budget: usize) -> Result<Solution, Error> {
     let mut s = Search::new(problem);
+    s.budget = budget;
     s.needs.extend(problem.world.iter().map(|requirement| Need { requirement, by: None }));
     let mut next = 0;
     loop {
-        while next < s.needs.len() && s.met(s.needs[next].requirement) {
+        while next < s.needs.len() && !s.spent() && s.met(s.needs[next].requirement) {
             next += 1;
+        }
+        if s.spent() {
+            return Err(Error::TooHard);
         }
         if next == s.needs.len() {
             return Ok(s.solution());
         }
         let options = s.options(&s.needs[next]);
+        // What a search out of comparisons found is not all there is.
+        if s.spent() {
+            return Err(Error::TooHard);
+        }
         next = if options.is_empty() {
             if s.failure.is_none() {
                 s.failure = Some(s.explain(next));
@@ -263,8 +288,21 @@ impl<'p, 'a> Search<'p, 'a> {
             needs: Vec::new(),
             frames: Vec::new(),
             steps: 0,
+            work: Cell::new(0),
+            budget: MAX_WORK,
             failure: None,
         }
+    }
+
+    /// Counts `n` comparisons.
+    fn charge(&self, n: usize) {
+        self.work.set(self.work.get().saturating_add(n));
+    }
+
+    /// Whether the search has made the comparisons it may: what it then
+    /// finds is not used ([`resolve_within`] fails).
+    fn spent(&self) -> bool {
+        self.work.get() > self.budget
     }
 
     fn candidate(&self, name: &Name, k: usize) -> &Candidate<'a> {
@@ -273,6 +311,7 @@ impl<'p, 'a> Search<'p, 'a> {
 
     /// Whether the system or a package chosen meets `requirement`.
     fn met(&self, requirement: &Requirement) -> bool {
+        self.charge(1 + self.problem.system.len());
         if self.problem.system.iter().any(|p| requirement.met_by_provision(p)) {
             return true;
         }
@@ -282,13 +321,16 @@ impl<'p, 'a> Search<'p, 'a> {
             return true;
         }
         self.providers.get(&requirement.name).is_some_and(|list| {
+            self.charge(list.len());
             list.iter().any(|&(name, k)| self.chosen.get(name) == Some(&k) && self.provides(name, k, requirement))
         })
     }
 
     /// Whether candidate `k` of `name` provides what meets `requirement`.
     fn provides(&self, name: &Name, k: usize, requirement: &Requirement) -> bool {
-        self.candidate(name, k).manifest.provides.iter().any(|p| requirement.met_by_provision(p))
+        let provides = &self.candidate(name, k).manifest.provides;
+        self.charge(provides.len());
+        provides.iter().any(|p| requirement.met_by_provision(p))
     }
 
     fn removing(&self, name: &Name) -> bool {
@@ -298,16 +340,25 @@ impl<'p, 'a> Search<'p, 'a> {
     /// The package (chosen, or the system) that `manifest` would conflict
     /// with, or that would conflict with it.
     fn conflict(&self, manifest: &Manifest) -> Option<String> {
+        self.charge(manifest.conflicts.len().saturating_mul(self.problem.system.len()));
         for r in &manifest.conflicts {
             if let Some(p) = self.problem.system.iter().find(|p| r.met_by_provision(p)) {
                 return Some(alloc::format!("{} conflicts with {p}, which the system has", manifest.label()));
             }
         }
         for (name, &k) in &self.chosen {
+            if self.spent() {
+                break;
+            }
             if **name == manifest.name {
                 continue;
             }
             let other = self.candidate(name, k).manifest;
+            // Each side's conflicts against the other and what it provides.
+            self.charge(
+                1 + manifest.conflicts.len().saturating_mul(1 + other.provides.len())
+                    + other.conflicts.len().saturating_mul(1 + manifest.provides.len()),
+            );
             if manifest.conflicts.iter().any(|r| other.meets(r)) {
                 return Some(alloc::format!("{} conflicts with {}", manifest.label(), other.label()));
             }
@@ -327,6 +378,10 @@ impl<'p, 'a> Search<'p, 'a> {
             && !self.removing(&r.name)
         {
             for (k, c) in list.iter().enumerate() {
+                self.charge(1);
+                if self.spent() {
+                    break;
+                }
                 if r.allows(&c.manifest.version) && self.conflict(c.manifest).is_none() {
                     options.push((*name, k));
                 }
@@ -339,7 +394,9 @@ impl<'p, 'a> Search<'p, 'a> {
                 list.iter()
                     .copied()
                     .filter(|&(name, k)| {
-                        !self.chosen.contains_key(name)
+                        self.charge(1);
+                        !self.spent()
+                            && !self.chosen.contains_key(name)
                             && !self.removing(name)
                             && self.provides(name, k, r)
                             && self.conflict(self.candidate(name, k).manifest).is_none()
@@ -716,6 +773,34 @@ mod tests {
         let case = Case::new(vec![offers(&list)]);
         let e = case.solve(&world, &[], Upgrade::Nothing).unwrap_err();
         assert!(matches!(e, Error::TooHard | Error::Unsatisfiable(_)), "{e}");
+    }
+
+    /// An index can make each choice dear without making many: the
+    /// search counts what it compares, not only what it chooses.
+    #[test]
+    fn a_search_is_bounded_by_what_it_compares() {
+        // A chain of packages, each conflicting with fifty names nobody
+        // has; every choice is compared with all those made before it.
+        const N: usize = 60;
+        let mut list = Vec::new();
+        for i in 0..N {
+            let mut m = manifest(&alloc::format!("p{i} 1.0"));
+            if i + 1 < N {
+                m = m.depends(&alloc::format!("p{}", i + 1));
+            }
+            for c in 0..50 {
+                m = m.conflicts(&alloc::format!("nobody{c}"));
+            }
+            list.push(m);
+        }
+        let case = Case::new(vec![offers(&list)]);
+        let world = reqs(&["p0"]);
+        let problem = case.problem(&world, &[], Upgrade::Nothing);
+        // It resolves, in as many choices as it has packages; with fewer
+        // comparisons allowed than those choices take, it is too hard.
+        assert_eq!(resolve(&problem).unwrap().chosen.len(), N);
+        assert_eq!(resolve_within(&problem, 10_000).unwrap_err(), Error::TooHard);
+        assert!(resolve_within(&problem, 1_000_000).is_ok());
     }
 
     #[test]

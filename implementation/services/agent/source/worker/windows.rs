@@ -46,15 +46,21 @@ pub(super) fn windows_json() -> Option<Value> {
 
 /// What is on the screen, for the prompt, and what works in the
 /// background.
+/// The most of a window's title told to the language model, in characters.
+const MAX_TITLE: usize = 80;
+
 pub fn screen_summary() -> String {
     let Some(list) = app_windows() else { return String::new() };
     let (background, shown): (Vec<&WindowInfo>, Vec<&WindowInfo>) = list.iter().partition(|w| w.headless);
+    // A title is the application's to choose (a web page's, in a browser):
+    // one short line of it, never lines of its own among the instructions.
+    let title = |w: &WindowInfo| ::agent::notice::untrusted_line(&w.title, MAX_TITLE);
     let wins: Vec<String> =
-        shown.iter().map(|w| if w.focused { format!("{} (in front)", w.title) } else { w.title.clone() }).collect();
+        shown.iter().map(|w| if w.focused { format!("{} (in front)", title(w)) } else { title(w) }).collect();
     let mut s =
         if wins.is_empty() { "No windows are open.".into() } else { format!("Open windows: {}.", wins.join(", ")) };
     if !background.is_empty() {
-        let titles: Vec<&str> = background.iter().map(|w| w.title.as_str()).collect();
+        let titles: Vec<String> = background.iter().map(|w| title(w)).collect();
         s.push_str(&format!(" Working in the background: {}.", titles.join(", ")));
     }
     s

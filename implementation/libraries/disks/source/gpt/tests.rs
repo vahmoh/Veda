@@ -495,3 +495,49 @@ fn a_disk_too_small_or_of_odd_sectors_has_no_table() {
     legacy[446 + 4] = 0x83;
     assert_eq!(Mbr::of(&legacy), Mbr::Legacy);
 }
+
+/// A disk some of whose sectors cannot be read.
+struct Unread<'a> {
+    disk: &'a mut Memory,
+    bad: core::ops::Range<u64>,
+}
+
+impl Sectors for Unread<'_> {
+    fn sector_size(&self) -> u32 {
+        self.disk.sector_size()
+    }
+    fn sectors(&self) -> u64 {
+        self.disk.sectors()
+    }
+    fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), DiskError> {
+        let end = lba + (buf.len() as u64).div_ceil(self.disk.sector_size() as u64);
+        if lba < self.bad.end && self.bad.start < end {
+            return Err(DiskError::Io);
+        }
+        self.disk.read(lba, buf)
+    }
+    fn write(&mut self, lba: u64, data: &[u8]) -> Result<(), DiskError> {
+        self.disk.write(lba, data)
+    }
+    fn flush(&mut self) -> Result<(), DiskError> {
+        self.disk.flush()
+    }
+}
+
+#[test]
+fn a_copy_that_cannot_be_read_leaves_the_other() {
+    let mut disk = reference();
+    let whole = Table::open(&mut disk).unwrap().partitions();
+    // The main header's sector, the main entries', and the backup header's.
+    for bad in [1..2, 2..3, SECTORS - 1..SECTORS] {
+        let mut unread = Unread { disk: &mut disk, bad };
+        assert_eq!(Table::open(&mut unread).unwrap().partitions(), whole);
+    }
+    // Neither copy read: the disk's fault is what is told, not that it has
+    // no table (a disk taken for empty is one offered to be erased).
+    let mut unread = Unread { disk: &mut disk, bad: 1..SECTORS };
+    assert!(matches!(Table::open(&mut unread), Err(GptError::Disk(DiskError::Io))));
+    // An installation changes nothing on a disk it cannot read all of.
+    let mut unread = Unread { disk: &mut disk, bad: 1..2 };
+    assert!(matches!(Table::open_to_change(&mut unread), Err(GptError::Disk(DiskError::Io))));
+}

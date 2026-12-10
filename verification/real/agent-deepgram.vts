@@ -11,7 +11,7 @@
 #
 #   cargo automation script verification/real/agent-deepgram.vts
 fail-on "PANIC"
-boot-cmdline "run=settings:agent"
+boot-cmdline "run=settings:agent agent.log-words"
 mic-silence 1
 wait-serial "desktop ready" 120
 wait-serial "started settings" 60

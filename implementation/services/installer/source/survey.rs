@@ -240,6 +240,16 @@ impl Token {
 
 const TOO_SMALL: &str = "The disk is too small for Veda";
 const UNREADABLE: &str = "The disk cannot be read.";
+/// How much of an undivided disk's start is zeros for the disk to count as
+/// empty.
+const BLANK_HEAD: usize = 2 << 20;
+
+/// The whole of a disk of `size` bytes as one part in use, which `label`
+/// names: a disk that Veda cannot say is empty is not shown, or erased, as
+/// one that is.
+fn in_use(size: u64, label: &str) -> Part {
+    Part { owner: Owner::Other, label: label.into(), name: String::new(), start: 0, size, new: false }
+}
 
 /// Why Veda's files cannot go on the EFI system partition in `span`, if
 /// they cannot.
@@ -316,6 +326,15 @@ pub fn survey<D: Sectors>(disk: &mut D, needs: &Needs) -> Survey {
     match Table::open(disk) {
         Ok(read) => {
             out.parts = parts(disk, &read, &[]);
+            // A table with no partitions under an older table that has
+            // some: the older one is the disk's, and its partitions are
+            // what erasing the disk would lose.
+            if read.partitions().is_empty() && Mbr::of(&first) == Mbr::Legacy {
+                let old = old_parts(disk, &first);
+                if !old.is_empty() {
+                    out.parts = old;
+                }
+            }
             token.add(&read.disk_guid().0);
             for p in read.partitions() {
                 token.add(&p.type_guid.0);
@@ -358,18 +377,28 @@ pub fn survey<D: Sectors>(disk: &mut D, needs: &Needs) -> Survey {
         }
         Err(GptError::Disk(_)) => {
             out.table = Divided::Faulty;
+            out.parts = vec![in_use(size, "In use: its partition table cannot be read")];
             out.beside_why = UNREADABLE.into();
         }
         Err(_) => match Mbr::of(&first) {
             Mbr::Legacy => {
                 out.table = Divided::Mbr;
                 out.parts = old_parts(disk, &first);
+                // A table that lists nothing Veda can place is no empty
+                // disk's: a file system that begins like one, or
+                // partitions it does not make out.
+                if out.parts.is_empty() {
+                    out.parts = vec![in_use(size, "In use, not divided as Veda can read")];
+                }
                 out.beside_why = "This disk has the older partition table of BIOS computers (MBR), which Veda does \
                                   not add to. Veda can take the whole disk."
                     .into();
             }
             Mbr::Protective | Mbr::Hybrid => {
                 out.table = Divided::Faulty;
+                // What its partitions hold is still there, for a tool
+                // that can repair the table.
+                out.parts = vec![in_use(size, "In use: its partition table is damaged")];
                 out.beside_why = "The disk's partition table is damaged, and Veda does not change it. A partition \
                                   tool of the system that uses the disk can repair it."
                     .into();
@@ -377,8 +406,11 @@ pub fn survey<D: Sectors>(disk: &mut D, needs: &Needs) -> Survey {
             Mbr::None => {
                 // Not divided. A new disk is zeros where a file system
                 // would begin; anything else is in use, by something Veda
-                // does not know.
-                let mut head = vec![0u8; 65_536];
+                // does not know. File systems that take a disk whole keep
+                // what says so up to a megabyte in (Btrfs, ReiserFS and
+                // UFS at 64 KiB, VMFS at 1 MiB), past where a partition
+                // table would be: the first [`BLANK_HEAD`] bytes are read.
+                let mut head = vec![0u8; BLANK_HEAD];
                 let blank =
                     size >= head.len() as u64 && disk.read(0, &mut head).is_ok() && head.iter().all(|&b| b == 0);
                 let (owner, label) = if blank { (Owner::Free, "Empty") } else { (Owner::Other, "In use, not divided") };
@@ -766,6 +798,38 @@ pub(crate) mod tests {
         assert_eq!(d.systems, ["Linux"]);
         assert!(d.beside.is_some());
         assert_eq!(d.parts[0].name, "EFI System Partition");
+    }
+
+    /// A disk Veda cannot say is empty is never shown as one: erasing it
+    /// then takes what erasing a disk in use does.
+    #[test]
+    fn a_disk_not_known_to_be_empty_is_in_use() {
+        let in_use = |d: &Disk| d.parts.iter().any(|p| p.owner != Owner::Free);
+        // A file system that takes the disk whole and begins 64 KiB in, as
+        // Btrfs does: zeros before it.
+        let mut disk = Sparse::new(512, 128 * GIB / 512);
+        disk.write(65_536 / 512, b"_BHRfS_M".repeat(64).get(..512).unwrap()).unwrap();
+        let d = survey(&mut disk, &NEEDS).disk;
+        assert_eq!(d.table, Divided::None);
+        assert!(in_use(&d) && d.whole, "{:?}", d.parts);
+        // The older table's signature, and nothing it lists that is on the
+        // disk: a file system's first sector, not a table.
+        let mut disk = Sparse::new(512, 128 * GIB / 512);
+        let mut first = [0xEBu8; 512];
+        first[510..].copy_from_slice(&[0x55, 0xAA]);
+        disk.write(0, &first).unwrap();
+        let d = survey(&mut disk, &NEEDS).disk;
+        assert_eq!(d.table, Divided::Mbr);
+        assert!(in_use(&d) && d.whole, "{:?}", d.parts);
+        // A GUID partition table both of whose copies are gone, under its
+        // protective MBR: its partitions' contents are still there.
+        let mut disk = windows_pc(256, 60);
+        let last = disk.sectors() - 1;
+        disk.write(1, &[0u8; 512]).unwrap();
+        disk.write(last, &[0u8; 512]).unwrap();
+        let d = survey(&mut disk, &NEEDS).disk;
+        assert_eq!(d.table, Divided::Faulty);
+        assert!(in_use(&d), "{:?}", d.parts);
     }
 
     #[test]

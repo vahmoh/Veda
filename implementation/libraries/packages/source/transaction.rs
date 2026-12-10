@@ -21,8 +21,10 @@
 //!    written whole under another name, then put in place.
 //! 3. **Moves** the files of the packages that go into `transaction/old`,
 //!    makes and removes directories, and moves the new files into place.
-//! 4. **Commits**: puts the new database in place, in one step. The
-//!    change is made, as a whole, at that moment.
+//! 4. **Commits**: puts the new database in place, in one step, and has
+//!    the file system saved. The change is made, as a whole, at that
+//!    moment. If the save fails, the old database goes back in place and
+//!    the change is rolled back: it failed, and the system is as it was.
 //! 5. **Finishes**: removes `transaction`, the directories emptied, and
 //!    the journal.
 //!
@@ -697,8 +699,20 @@ pub fn apply(
             Ok(after)
         }
         Err(e) => {
-            // Not committed (the database is put in place last): rolled
-            // back now, or at the next start if that fails too.
+            // The database is put in place last, so a change that failed
+            // on its way is not committed. One whose save failed is: the
+            // new database is in place, and the old one goes back before
+            // the files do, so that what is rolled back is what the
+            // database records.
+            let committed = matches!(load(fs, layout), Ok(now) if now.generation == journal.to);
+            if committed && write_whole(fs, &layout.database(), &db.to_bytes()).is_err() {
+                // The old database cannot go back: the change stands, as
+                // the file system has it, saved when the file system
+                // next is.
+                let _ = finish(fs, layout, &journal);
+                return Ok(after);
+            }
+            // Rolled back now, or at the next start if that fails too.
             let _ = roll_back(fs, layout, &journal);
             Err(e)
         }

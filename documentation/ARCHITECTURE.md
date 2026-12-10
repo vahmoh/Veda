@@ -563,7 +563,11 @@ gives every other device to Linux in [the driver VM](DRIVERVM.md).
   nothing), into
   whichever of two checksummed slots does not hold the newest snapshot,
   header last, so an interrupted save never damages the previous one; boot
-  restores the newest snapshot that reads back whole. Unchanged sample
+  restores the newest snapshot that reads back whole. A disk that holds a
+  home which cannot be restored (the disk failed a read, the home does not
+  fit in the computer's memory, both snapshots are damaged) is left as it
+  is: the session's home is in memory, nothing of it is kept, and the log
+  says so; only a disk with no snapshot is a new one. Unchanged sample
   files are stored as references to the system image. The file systems,
   snapshots and access rules are the VFS's library
   (`implementation/services/filesystem/source/lib.rs`), tested on the host.

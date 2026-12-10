@@ -380,6 +380,56 @@ fn every_change_cut_short_is_rolled_back_or_finished() {
     assert!(rolled_back > 0 && finished > 0, "{rolled_back} rolled back, {finished} finished");
 }
 
+/// The home disk fails the save that ends a change, the database already
+/// in place: the change is not made, and nothing of it is left, not the
+/// new database over the old files.
+#[test]
+fn a_change_whose_save_fails_is_not_made() {
+    let (fs, packages) = before_the_change();
+    let start = fs.nodes();
+    let (before_live, before_db) = (live(&fs), transaction::load(&mut fs.clone(), &layout()).unwrap());
+    // Refused once, the rollback's own saves go through; refused every
+    // time, the rollback is ended by the next recovery that can save.
+    for refused in [1, usize::MAX] {
+        let mut fs = MemFiles::from(start.clone());
+        fs.refuse_saves(refused, false);
+        let e = the_change(&mut fs, &packages).unwrap_err();
+        assert!(e.to_string().contains("could not save /home/packages"), "{e}");
+        assert_eq!(transaction::load(&mut fs, &layout()).unwrap(), before_db, "{refused} saves refused");
+        assert_eq!(live(&fs), before_live, "{refused} saves refused");
+        fs.mend();
+        let recovered = transaction::recover(&mut fs, &layout()).unwrap();
+        assert_eq!(recovered, if refused == 1 { Recovery::Nothing } else { Recovery::RolledBack });
+        assert_eq!(transaction::load(&mut fs, &layout()).unwrap(), before_db, "{refused} saves refused");
+        assert_eq!(live(&fs), before_live, "{refused} saves refused");
+        assert!(tidy(&fs), "{:?}", fs.tree("/home/.private/package-manager"));
+        assert_eq!(transaction::verify(&mut fs, &layout(), &before_db, None).unwrap(), []);
+        // And the change can then be made.
+        the_change(&mut fs, &packages).unwrap();
+    }
+}
+
+/// The file system takes nothing more once the save that ends a change
+/// has failed: the old database cannot go back, so the change stands, and
+/// the caller is given the database that records it.
+#[test]
+fn a_change_that_cannot_be_undone_stands() {
+    let (fs, packages) = before_the_change();
+    let start = fs.nodes();
+    let mut whole = MemFiles::from(start.clone());
+    let after_db = the_change(&mut whole, &packages).unwrap();
+    let after_live = live(&whole);
+    let mut fs = MemFiles::from(start);
+    fs.refuse_saves(1, true);
+    assert_eq!(the_change(&mut fs, &packages).unwrap(), after_db);
+    assert_eq!(transaction::load(&mut fs, &layout()).unwrap(), after_db);
+    fs.mend();
+    assert_eq!(transaction::recover(&mut fs, &layout()).unwrap(), Recovery::Finished);
+    assert_eq!(live(&fs), after_live);
+    assert!(tidy(&fs), "{:?}", fs.tree("/home/.private/package-manager"));
+    assert_eq!(transaction::verify(&mut fs, &layout(), &after_db, None).unwrap(), []);
+}
+
 #[test]
 fn a_change_waits_for_recovery() {
     let (mut fs, packages) = before_the_change();

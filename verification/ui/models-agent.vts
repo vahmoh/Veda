@@ -16,7 +16,7 @@
 web-server
 model-disk 64
 memory 4096
-boot-cmdline "run=terminal agent.local {models}"
+boot-cmdline "run=terminal agent.local {models} agent.log-words"
 fail-on "PANIC"
 fail-on "waking ("
 wait-serial "desktop ready" 90

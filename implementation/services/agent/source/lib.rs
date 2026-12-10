@@ -58,6 +58,7 @@ pub mod policy;
 pub mod presence;
 pub mod prompt;
 pub mod quiet;
+pub mod said;
 pub mod tools;
 pub mod wake;
 

@@ -82,7 +82,7 @@ fn load_or_make(path: &Path, make: bool) -> Result<SecretKey> {
     if let Some(dir) = path.parent() {
         util::create_dir_all(dir)?;
     }
-    util::write_atomically(path, key.to_text().as_bytes())?;
+    write_secret(path, key.to_text().as_bytes())?;
     util::status(
         "Made",
         format!(
@@ -91,6 +91,27 @@ fn load_or_make(path: &Path, make: bool) -> Result<SecretKey> {
         ),
     );
     Ok(key)
+}
+
+/// Writes the secret `text` as the file `path`, whole or not at all, for
+/// its owner alone to read: made beside it with that permission from the
+/// start (never, for a moment, with the permissions any new file gets),
+/// then moved into place.
+fn write_secret(path: &Path, text: &[u8]) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let beside = path.with_extension("new");
+    let _ = std::fs::remove_file(&beside);
+    let made = (|| {
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&beside)?;
+        file.write_all(text)?;
+        file.sync_all()?;
+        std::fs::rename(&beside, path)
+    })();
+    made.map_err(|e| {
+        let _ = std::fs::remove_file(&beside);
+        format!("{}: {e}", path.display())
+    })
 }
 
 /// The key that signs the system's repository: a release's, or the build
@@ -337,6 +358,10 @@ mod tests {
         let made = load_or_make(&path, true).unwrap();
         assert_eq!(load_or_make(&path, true).unwrap().public(), made.public());
         assert_eq!(load_or_make(&path, false).unwrap().public(), made.public());
+        // A secret: its owner's alone to read, and nothing left beside it.
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

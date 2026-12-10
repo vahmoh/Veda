@@ -10,7 +10,7 @@
 web-server
 model-disk 64
 memory 4096
-boot-cmdline "run=settings:models {models}"
+boot-cmdline "run=settings:models {models} agent.log-words"
 fail-on "PANIC"
 wait-serial "desktop ready" 90
 wait-serial "models: ready" 60

@@ -29,6 +29,7 @@ use agent::gate::{self, Verdict};
 use agent::given::Kind;
 use agent::notice::Notice;
 use agent::prompt::{self, PromptContext};
+use agent::said;
 use agent::tools;
 use proto::agent::AgentState;
 use proto::shell::Mode;
@@ -422,7 +423,7 @@ impl Agent {
                 self.set_state(AgentState::Listening, "");
             }
             ServerMessage::ConversationText { role: Role::User, content } => {
-                println!("user: {content}");
+                println!("user: {}", said::said(&content));
                 if let Some(s) = &mut self.session {
                     s.last_activity_ns = now;
                     // Words Deepgram heard: someone is there. Not what
@@ -452,10 +453,10 @@ impl Agent {
             ServerMessage::ConversationText { role: Role::Assistant, content } => {
                 if !self.quiet.line(now) {
                     // What it answers to being stopped.
-                    println!("agent (held back): {content}");
+                    println!("agent (held back): {}", said::said(&content));
                     return;
                 }
-                println!("agent: {content}");
+                println!("agent: {}", said::said(&content));
                 if let Some(s) = &mut self.session {
                     s.last_activity_ns = now;
                     // The answer came: its voice is all that is due now,
@@ -521,7 +522,7 @@ impl Agent {
                 }
                 let attended = self.session.as_ref().is_some_and(|s| s.attended);
                 for c in calls.into_iter().filter(|c| c.client_side) {
-                    println!("call {} {}", c.name, c.arguments.chars().take(200).collect::<String>());
+                    println!("call {} {}", c.name, said::start(&c.arguments, 200));
                     let args = c.args();
                     if !attended && !tools::allowed_unattended(&c.name, &args) {
                         println!("refused: nobody has spoken in this conversation");

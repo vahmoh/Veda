@@ -217,6 +217,13 @@ impl Input {
         self.keys.iter().any(|k| k.code == code)
     }
 
+    /// Whether the key `code` went down: [`Input::key`] without the
+    /// repeats of a key held. What answers a question takes this, so that
+    /// the key held that asked it (or one stuck) does not answer it too.
+    pub fn pressed(&self, code: u16) -> bool {
+        self.keys.iter().any(|k| k.code == code && !k.repeat)
+    }
+
     pub fn ctrl(&self) -> bool {
         self.modifiers & modifiers::CTRL != 0
     }

@@ -434,7 +434,9 @@ step (the VFS's `replace`). A change (`packages::transaction`):
    makes and removes directories, and moves the new files into place.
 5. **Commits**: puts the new database in place, in one step, and has the
    VFS save `/home` to the home disk. The change is made, whole, at that
-   moment.
+   moment. If the home disk does not take the save, the old database goes
+   back in place and the change is rolled back, as recovery would: the
+   change fails, and the system is as it was.
 6. **Finishes**: removes `transaction`, the directories emptied and the
    journal, and the downloaded files it installed.
 
@@ -525,7 +527,7 @@ packages install takes memory, and room on the disk.
 | What | Where |
 |------|-------|
 | Versions, requirements, manifests, the package and index formats (damaged, false and endless input), keys, the configuration, the database, the resolver, plans | Unit tests in `implementation/libraries/packages` (`cargo test -p packages --features std`) |
-| Changes: install, upgrade, removal, conflicts, no room, checks of the files; every change cut short at every step, and every recovery at every step of its own | `packages`' `tests.rs`, on a file system in memory that loses its power on cue, and on the build machine's |
+| Changes: install, upgrade, removal, conflicts, no room, checks of the files; every change cut short at every step, and every recovery at every step of its own; a change whose save the disk refuses | `packages`' `tests.rs`, on a file system in memory that loses its power or refuses to save on cue, and on the build machine's |
 | The image's repositories: valid, the same from build to build | `automation`'s tests (`packages.rs`) |
 | Applications' manifests: what they say, the ids and programs left out, the values cut short, the list of every application fitting a message | `init`'s unit tests (`cargo test -p init`) |
 | The protocol's messages, and that the largest answers fit one | `proto`'s tests |

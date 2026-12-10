@@ -10,7 +10,7 @@
 //! left is to erase a disk that holds something, it proposes none: the
 //! person chooses that, and confirms it.
 
-use proto::installer::{Disk, Mode, Outcome, Owner, Part, Request, Room, Stage};
+use proto::installer::{Disk, Mode, Outcome, Owner, Part, Request, Room, Stage, Table};
 
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
@@ -90,9 +90,12 @@ pub fn ways(disk: &Disk) -> Vec<Way> {
     ways
 }
 
-/// Whether `disk` holds anything that erasing it would lose.
+/// Whether `disk` holds anything that erasing it would lose: a part that
+/// is not free, or a partition table (a damaged one, or the older kind)
+/// whatever parts were made out of it. Only a disk known to be empty holds
+/// nothing.
 pub fn holds_something(disk: &Disk) -> bool {
-    disk.parts.iter().any(|part| part.owner != Owner::Free)
+    matches!(disk.table, Table::Faulty | Table::Mbr) || disk.parts.iter().any(|part| part.owner != Owner::Free)
 }
 
 /// The way proposed for `disk`: one that loses nothing. Over a Veda that

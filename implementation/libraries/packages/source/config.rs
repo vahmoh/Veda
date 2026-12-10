@@ -175,8 +175,10 @@ impl Serialize for Url {
 
 impl<'de> Deserialize<'de> for Url {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Url, D::Error> {
-        let text: &str = Deserialize::deserialize(d)?;
-        Url::parse(text).map_err(serde::de::Error::custom)
+        // Owned: an address may hold a character JSON escapes (a `"`),
+        // and a string with an escape cannot be lent from the text read.
+        let text = String::deserialize(d)?;
+        Url::parse(&text).map_err(serde::de::Error::custom)
     }
 }
 
@@ -539,6 +541,17 @@ mod tests {
         // What the user changed of a repository the image no longer has
         // changes nothing.
         assert!(merged.iter().all(|r| r.enabled));
+    }
+
+    /// An address may hold what JSON writes with an escape: the
+    /// configuration the service wrote is still one it can read.
+    #[test]
+    fn an_address_json_escapes_reads_back() {
+        let mut config = UserConfig::new();
+        let mut repository = user("extra");
+        repository.url = Url::parse("https://packages.example.org/a\"b").unwrap();
+        config.add(repository, &[]).unwrap();
+        assert_eq!(UserConfig::parse(&config.to_bytes()).unwrap(), config);
     }
 
     #[test]

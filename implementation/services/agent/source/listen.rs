@@ -52,6 +52,7 @@ use std::rc::Rc;
 use abi::{RawHandle, signals};
 use agent::deepgram;
 use agent::gate::{EchoGate, Verdict};
+use agent::said;
 use agent::wake::{self, Background, Budget};
 use audio::vad::Vad;
 use serde_json::json;
@@ -390,7 +391,7 @@ impl Listener {
             }
         }
         for m in near_misses {
-            println!("heard something like its name, not a call: \"{}\"", m);
+            println!("heard something like its name, not a call: \"{}\"", said::said(&m));
         }
         // A call wakes the agent once the speaker has finished the sentence:
         // the recogniser heard them pause (after just the name, the detector

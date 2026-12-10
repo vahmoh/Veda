@@ -397,6 +397,11 @@ fn run() -> i32 {
         // A test has the agent think with a model on this computer,
         // whatever its settings say (`chat`).
         local |= a == "agent.local";
+        // A test follows the conversation by the log, which otherwise has
+        // none of its words (`said`).
+        if a == "agent.log-words" {
+            ::agent::said::log_words();
+        }
         // How long the applications in the background are kept once the
         // agent is done with them (tests keep them for less).
         if let Some(s) = a.strip_prefix("agent.keep-background=").and_then(|s| s.parse::<u64>().ok()) {

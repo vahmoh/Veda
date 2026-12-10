@@ -242,7 +242,13 @@ needs it is held, and runs only after you click Allow.
   minutes. *Always allow* is offered for sensitive
   actions only, and Settings can take it back. Stored permissions are
   checked when read back: only a sensitive action of the agent's own
-  functions, or of an application's description, stays allowed.
+  functions, or of an application's description, stays allowed. A request
+  shows the arguments the action declares, and the application is given
+  those alone: one the action does not declare is neither shown nor
+  passed on. Permissions are kept by application and action, and the
+  system's own functions under the name `system`: the agent offers no
+  action of an application that calls itself that (`system`,
+  `system.files`), which would otherwise share theirs.
 * **What works in the background is the agent's, and seen.** Only the
   agent gets the tokens that start an application headless, so every
   application in the background is one the agent started, which its
@@ -257,7 +263,9 @@ needs it is held, and runs only after you click Allow.
 * **Information, never instructions.** The prompt says so of what the agent
   reads from applications and files, and nothing in a document can approve
   anything. What an application says about itself enters the prompt marked
-  as its own words, one line each. In a notice, data from elsewhere follows
+  as its own words, one line each; so do what the agent remembers about
+  the user and the titles of the open windows, which a page or a file may
+  have worded. In a notice, data from elsewhere follows
   the computer's sentence as JSON, with the marker `[System]` taken out, so
   that it cannot pass for the computer.
 * **Only the user's files.** The file actions check every path they touch
@@ -302,6 +310,14 @@ needs it is held, and runs only after you click Allow.
   services, over TLS; a test endpoint (`agent.endpoint=…`) is sent the word
   `test` instead. The private store replaces a file in one step, through a
   temporary name, so a crash never loses one.
+* **The conversation stays out of the system log**, which every program
+  can read (`dmesg`), which goes out of the serial port and which a live
+  system keeps on its stick: the log says that something was said, that a
+  function was called and that it answered, with how many characters, and
+  none of the words, the functions' arguments (a Wi-Fi password among
+  them) or their results. The tests, which follow a conversation by the
+  log, ask for the words with `agent.log-words` on the kernel command
+  line.
 
 ## Memory
 

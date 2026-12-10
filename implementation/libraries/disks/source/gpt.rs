@@ -374,13 +374,26 @@ impl Table {
         check_disk(disk)?;
         let last = disk.sectors() - 1;
         let mut reason = None;
+        // A copy the disk does not give is passed over as a damaged one
+        // is, for the other: the second copy is there for the sectors that
+        // go bad as much as for the ones written wrong. Only with no whole
+        // copy is the disk's fault what is told.
+        let mut unread = None;
         for lba in [1, last] {
-            match Header::read(disk, lba)? {
+            let found = match Header::read(disk, lba) {
+                Ok(found) => found,
+                Err(e) => {
+                    unread = unread.or(Some(e));
+                    continue;
+                }
+            };
+            match found {
                 Found::Nothing => {}
                 Found::Bad(why) => reason = reason.or(Some(why)),
-                Found::Good(header) => match header.entries(disk)? {
-                    Err(why) => reason = reason.or(Some(why)),
-                    Ok((_, entries)) => {
+                Found::Good(header) => match header.entries(disk) {
+                    Err(e) => unread = unread.or(Some(e)),
+                    Ok(Err(why)) => reason = reason.or(Some(why)),
+                    Ok(Ok((_, entries))) => {
                         let table = Table {
                             sector_size: disk.sector_size(),
                             sectors: disk.sectors(),
@@ -403,7 +416,10 @@ impl Table {
                 },
             }
         }
-        Err(reason.map_or(GptError::Absent, GptError::Damaged))
+        Err(match unread {
+            Some(e) => GptError::Disk(e),
+            None => reason.map_or(GptError::Absent, GptError::Damaged),
+        })
     }
 
     /// The table of `disk`, for an installation that is to change it: see

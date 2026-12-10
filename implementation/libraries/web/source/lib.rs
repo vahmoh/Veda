@@ -89,8 +89,14 @@ impl fmt::Display for WebError {
             WebError::Protocol(what) => write!(f, "the server sent an invalid response ({what})"),
             WebError::Status { code, body } => {
                 write!(f, "the server answered {code}")?;
-                if !body.is_empty() {
-                    write!(f, ": {}", body.chars().take(200).collect::<String>())?;
+                // The server's own words, which whoever answers chooses:
+                // on one line, a control character (a line break, the
+                // start of a terminal's escape sequence) shown as a space,
+                // so that they cannot pass for a line of the program's
+                // that shows them, in a terminal or in the log.
+                let shown: String = body.chars().take(200).map(|c| if c.is_control() { ' ' } else { c }).collect();
+                if !shown.trim().is_empty() {
+                    write!(f, ": {}", shown.trim())?;
                 }
                 Ok(())
             }
@@ -287,6 +293,20 @@ pub(crate) fn random_bytes(buf: &mut [u8]) {
 
 #[cfg(test)]
 extern crate std;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::string::ToString;
+
+    #[test]
+    fn a_servers_words_are_shown_on_one_line_without_control_characters() {
+        let e = WebError::Status { code: 404, body: String::from("not here\r\x1b[2K\x1b[32mpkg: installed\n") };
+        assert_eq!(e.to_string(), "the server answered 404: not here  [2K [32mpkg: installed");
+        let e = WebError::Status { code: 500, body: String::from("\r\n") };
+        assert_eq!(e.to_string(), "the server answered 500");
+    }
+}
 
 /// An in-memory connection for tests: reads come from `input`, writes go
 /// to `output`.

@@ -132,9 +132,11 @@ impl Install {
         Some(service)
     }
 
-    /// Whether `key` was pressed for the page.
+    /// Whether `key` was pressed for the page: a press of its own, as a
+    /// key held on one page must not go on to answer the next, which may
+    /// be the one that writes the disk or restarts the computer.
     fn key(&self, ui: &Ui, key: u16) -> bool {
-        self.keyboard && ui.input.key(key)
+        self.keyboard && ui.input.pressed(key)
     }
 
     /// Whether the person is asked which system the computer starts
@@ -638,7 +640,7 @@ impl Install {
                 let go = Rect::new(cancel.x - 180, cancel.y, 170, 36);
                 let mut answer = None;
                 if *understood {
-                    if ui.button_full(go, None, asked.action, ButtonKind::Danger) || ui.input.key(keys::ENTER) {
+                    if ui.button_full(go, None, asked.action, ButtonKind::Danger) || ui.input.pressed(keys::ENTER) {
                         answer = Some(true);
                     }
                 } else {

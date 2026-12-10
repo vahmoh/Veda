@@ -743,15 +743,26 @@ impl Service {
             }
             Pending::Create { checked, .. } => {
                 let kind = checked.kind;
+                // What is there already is no new account's: set aside,
+                // before the account is made. An account is never made
+                // over files that cannot be (a removed account's, which
+                // the new one of its name would then own).
+                let home = accounts::database::home_of(&checked.name);
+                // (An account that took the name meanwhile keeps its home:
+                // `create` below refuses the name.)
+                let free = self.db().is_ok_and(|db| db.by_name(&checked.name).is_none());
+                if free && self.store.has_home(&home) {
+                    match self.store.set_aside(&home) {
+                        Ok(to) => println!("{home} was there before its account: set aside as {to}"),
+                        Err(_) => {
+                            println!("{home} is there and cannot be set aside: no account is made over it");
+                            return Reply::refused(ordinal, AccountError::Unavailable);
+                        }
+                    }
+                }
                 let made = self.change(|db| db.create(checked, hashed, now));
                 Reply::Account(made.and_then(|uid| {
                     let home = self.entry(uid)?.home();
-                    // What is there already is no new account's: set aside.
-                    if self.store.has_home(&home)
-                        && let Ok(to) = self.store.set_aside(&home)
-                    {
-                        println!("{home} was there before its account: set aside as {to}");
-                    }
                     if self.store.make_home(&home).is_err() {
                         println!("the home of the new account could not be made: it is made as it signs in");
                     }
@@ -778,6 +789,11 @@ impl Service {
                     });
                     match kept {
                         Some(to) => println!("{by} removed the account {} (its files moved to {to})", gone.name),
+                        None if self.store.has_home(&home) => println!(
+                            "{by} removed the account {}; its files could be neither moved nor removed, and are left \
+                             at {home}, where no account of its name is made over them",
+                            gone.name
+                        ),
                         None => println!("{by} removed the account {} and its files", gone.name),
                     }
                 }))

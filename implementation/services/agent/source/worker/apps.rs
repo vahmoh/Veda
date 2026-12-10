@@ -289,6 +289,7 @@ impl Ctx {
                 let known: Vec<&str> = info.iter().flat_map(|i| i.actions.iter().map(|a| a.name.as_str())).collect();
                 return Err(format!("{} has no action called {action}; it offers: {}", app.name, known.join(", ")));
             };
+            let call_args = tools::declared_args(&spec, &call_args);
             let key = policy::key(&app.id, &action);
             if !approved && self.needs_approval(&key, spec.risk) {
                 return Ok(Outcome::Approval(Pending {
