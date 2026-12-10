@@ -370,6 +370,25 @@ fn after_wakeup(prio: u8, now: u64) {
     }
 }
 
+/// Wakes an idle CPU other than this one, if there is one that has not
+/// been woken already: there is work for an idle CPU to do (frames to
+/// free, `memory::freeing`). With the BKL held.
+pub fn wake_idle() {
+    let me = percpu::cpu_id_or_boot();
+    for p in percpu::online() {
+        if p.cpu_id == me {
+            continue;
+        }
+        // SAFETY: reading another CPU's current thread pointer under the BKL;
+        // it only changes while that CPU holds the BKL.
+        let Some(cur) = (unsafe { (*p.sched.get()).current.as_ref() }) else { continue };
+        if cur.is_idle && !p.resched_pending.swap(true, Ordering::AcqRel) {
+            architecture::smp::reschedule(p.cpu_id);
+            return;
+        }
+    }
+}
+
 /// Wakes a blocked thread. No effect on threads in other states.
 pub fn wake(t: &Arc<Thread>, reason: WakeReason) {
     {
@@ -711,6 +730,9 @@ pub fn timer_interrupt() {
     let now = time::now_ns();
     expire_timeouts(now);
     boost_starved(now);
+    // Frames that wait to be freed go even while no CPU is idle to free
+    // them (`idle_loop`): a step with each timer interrupt.
+    crate::memory::freeing::step();
     if percpu::cpu_id_or_boot() == 0 {
         crate::diagnostics::log::pump_serial();
     }
@@ -966,7 +988,17 @@ pub fn user_exception(frame: &mut TrapFrame) {
 pub fn idle_loop() -> ! {
     loop {
         schedule();
-        // Nothing to run: halt until the next interrupt.
+        // Nothing to run. Frames that wait to be freed are, a step at a
+        // time: between two steps the other CPUs are let into the kernel
+        // and this one takes its interrupts, so a thread made ready
+        // meanwhile runs at once.
+        if crate::memory::freeing::step() {
+            bkl::release();
+            cpu::take_pending_interrupts();
+            bkl::acquire();
+            continue;
+        }
+        // Nothing to do: halt until the next interrupt.
         bkl::release();
         cpu::wait_for_interrupt();
         bkl::acquire();

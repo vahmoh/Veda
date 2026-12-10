@@ -19,7 +19,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use abi::Error;
 
 use super::paging::Cache;
-use super::{PAGE_SIZE, cow, phys, phys_to_virt};
+use super::{PAGE_SIZE, cow, freeing, phys, phys_to_virt};
 use crate::synchronization::SpinLock;
 
 /// Upper bound on a single VMO: 1 TiB, which keeps page indices and
@@ -436,8 +436,16 @@ impl Drop for Vmo {
     fn drop(&mut self) {
         match self.kind {
             VmoKind::Anonymous => {
-                for (_, f) in core::mem::take(&mut *self.pages.lock()) {
-                    cow::release(f);
+                let pages = core::mem::take(&mut *self.pages.lock());
+                if self.shares() {
+                    for (_, f) in pages {
+                        cow::release(f);
+                    }
+                } else {
+                    // Its frames are its own, each of them (only VMOs that
+                    // share have frames others hold): there is no count to
+                    // look up, and many of them are freed a step at a time.
+                    freeing::free(pages);
                 }
             }
             VmoKind::Contiguous { base } => phys::free_contiguous(base, self.size() / PAGE_SIZE),

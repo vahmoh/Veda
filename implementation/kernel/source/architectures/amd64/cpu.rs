@@ -139,7 +139,7 @@ pub fn wait_for_interrupt() {
 /// instruction), then disables them again; their handlers change memory: a
 /// barrier to the compiler.
 #[inline]
-pub(in crate::architecture) fn take_pending_interrupts() {
+pub fn take_pending_interrupts() {
     // SAFETY: STI's shadow covers the NOP; pending interrupts are taken at
     // the NOP's boundary and their handlers return here.
     unsafe { asm!("sti", "nop", "cli", options(nostack)) };

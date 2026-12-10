@@ -4,13 +4,14 @@
 //! When memory runs out ([`abi::memory_class`]): the kernel ends the most
 //! expendable process, of its class the one that holds the most, rather
 //! than the process whose access found no page, which carries on; and a
-//! process moves only towards the most expendable class.
+//! process moves only towards the most expendable class. And a large
+//! object's memory is free as soon as the object is gone.
 
 use alloc::format;
 use alloc::string::{String, ToString};
 
 use abi::{Error, map_flags, memory_class, process_state};
-use runtime::object::Process;
+use runtime::object::{Process, Vmo};
 use runtime::time::Duration;
 use runtime::vm;
 
@@ -68,6 +69,29 @@ fn until(secs: u64, what: &str, mut done: impl FnMut() -> bool) -> TestResult {
 /// The state of `p` (`abi::process_state`), or 0 if it cannot be read.
 fn state(p: &Process) -> u32 {
     p.info().map_or(0, |i| i.state)
+}
+
+/// A large memory object that goes gives its memory back at once, as far as
+/// programs can tell, though the kernel frees its frames a step at a time
+/// (its `memory::freeing`): what is free is what it was before, and as much
+/// is committed again and again, each time more than half of what there is.
+pub fn test_large_object_goes() -> TestResult {
+    /// What the system's other programs may take or give back meanwhile.
+    const SLACK: usize = 16 * MIB;
+    let before = left();
+    if before < 256 * MIB {
+        return Err(format!("only {} MiB left for programs to start with", before / MIB));
+    }
+    // No two of them fit in what is left.
+    let size = (before / 3 * 2) & !(MIB - 1);
+    for round in 1..=3 {
+        let vmo = Vmo::create_committed(size)
+            .map_err(|e| format!("{} MiB are not committed, the {round}. time: {e}", size / MIB))?;
+        check(left() + size <= before + SLACK, "a committed object's memory is not free")?;
+        drop(vmo);
+        check(left() + SLACK >= before, "a large object's memory is free as soon as it is gone")?;
+    }
+    Ok(())
 }
 
 /// An application that takes all but a little of the memory, and a smaller

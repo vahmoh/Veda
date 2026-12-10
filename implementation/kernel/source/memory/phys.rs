@@ -18,10 +18,16 @@
 //! takes all the memory it can is refused more, and a page fault it cannot
 //! be given ends it, before the kernel itself runs short, which would
 //! stop the system.
+//!
+//! The frames of a large object that is gone are freed a step at a time
+//! ([`super::freeing`]). Until then they are free memory to user space, in
+//! what is reported and in what it is given: an allocation for it that
+//! finds too few frames free frees some of those first. The kernel's own
+//! allocations take what is free already: the reserve is there for them.
 
 use bootinfo::{MemoryKind, MemoryRegion};
 
-use super::{PAGE_SIZE, phys_to_virt};
+use super::{PAGE_SIZE, freeing, phys_to_virt};
 use crate::synchronization::SpinLock;
 
 struct Bitmap {
@@ -204,9 +210,16 @@ impl Bitmap {
         (self.total_usable / 64).clamp(2048, 16384)
     }
 
-    /// Whether user space may still have `frames` more frames.
+    /// Whether user space may still have `frames` more frames, of those
+    /// that are free now.
     fn user_may_take(&self, frames: u64) -> bool {
         self.free.saturating_sub(frames) >= self.reserve()
+    }
+
+    /// Whether user space might have `frames` more frames, were those that
+    /// wait to be freed free.
+    fn user_might_take(&self, frames: u64) -> bool {
+        (self.free + freeing::waiting()).saturating_sub(frames) >= self.reserve()
     }
 }
 
@@ -218,22 +231,26 @@ pub fn alloc() -> Option<u64> {
 /// Whether user space may still have `bytes` of memory: false once that
 /// would reach into the kernel's reserve. For memory taken on user space's
 /// behalf from the kernel's heap (buffers for its data, the stacks of its
-/// threads), which has no tier of its own.
+/// threads), which has no tier of its own. The heap takes frames that are
+/// free already, so as many of those that wait are freed first as it
+/// takes, if they are enough.
 pub fn user_may_use(bytes: u64) -> bool {
-    ALLOCATOR.lock().as_ref().is_some_and(|bm| bm.user_may_take(bytes.div_ceil(PAGE_SIZE)))
+    let frames = bytes.div_ceil(PAGE_SIZE);
+    loop {
+        let (may, might) = match ALLOCATOR.lock().as_ref() {
+            Some(bm) => (bm.user_may_take(frames), bm.user_might_take(frames)),
+            None => (false, false),
+        };
+        if may || !might || !freeing::step() {
+            return may;
+        }
+    }
 }
 
 /// Allocates one zero-filled frame for user space's memory (a VMO's page),
 /// outside the kernel's reserve.
 pub fn alloc_user_zeroed() -> Option<u64> {
-    let frame = {
-        let mut guard = ALLOCATOR.lock();
-        let bm = guard.as_mut()?;
-        if !bm.user_may_take(1) {
-            return None;
-        }
-        bm.alloc_one()? * PAGE_SIZE
-    };
+    let frame = alloc_user()?;
     zero_frames(frame, 1);
     Some(frame)
 }
@@ -241,12 +258,19 @@ pub fn alloc_user_zeroed() -> Option<u64> {
 /// Allocates one frame for user space's memory that its caller fills whole
 /// (a copy of another frame), outside the kernel's reserve.
 pub fn alloc_user() -> Option<u64> {
-    let mut guard = ALLOCATOR.lock();
-    let bm = guard.as_mut()?;
-    if !bm.user_may_take(1) {
-        return None;
+    loop {
+        {
+            let mut guard = ALLOCATOR.lock();
+            let bm = guard.as_mut()?;
+            if bm.user_may_take(1) {
+                return Some(bm.alloc_one()? * PAGE_SIZE);
+            }
+        }
+        // Too few frames are free: some of those that wait are freed.
+        if !freeing::step() {
+            return None;
+        }
     }
-    Some(bm.alloc_one()? * PAGE_SIZE)
 }
 
 /// How many frames the allocator covers: every frame of RAM is below
@@ -285,13 +309,25 @@ pub fn alloc_user_contiguous(count: u64, align: u64, max_addr: u64) -> Option<u6
 }
 
 fn contiguous(count: u64, align: u64, max_addr: u64, user: bool) -> Option<u64> {
-    let mut guard = ALLOCATOR.lock();
-    let bm = guard.as_mut()?;
-    if user && !bm.user_may_take(count) {
-        return None;
+    loop {
+        {
+            let mut guard = ALLOCATOR.lock();
+            let bm = guard.as_mut()?;
+            if (!user || bm.user_may_take(count))
+                && let Some(f) = bm.alloc_run(count, (align / PAGE_SIZE).max(1), max_addr / PAGE_SIZE)
+            {
+                return Some(f * PAGE_SIZE);
+            }
+            if !user || !bm.user_might_take(count) {
+                return None;
+            }
+        }
+        // No such run, or too few frames, for user space: there may be once
+        // some of the frames that wait are freed.
+        if !freeing::step() {
+            return None;
+        }
     }
-    let f = bm.alloc_run(count, (align / PAGE_SIZE).max(1), max_addr / PAGE_SIZE)?;
-    Some(f * PAGE_SIZE)
 }
 
 pub fn free(phys: u64) {
@@ -312,16 +348,17 @@ pub fn zero_frames(phys: u64, count: u64) {
     crate::architecture::memory::zero(phys_to_virt(phys), count * PAGE_SIZE);
 }
 
-/// (total usable bytes, free bytes)
+/// (total usable bytes, free bytes): the frames that wait to be freed are
+/// free.
 pub fn stats() -> (u64, u64) {
     match ALLOCATOR.lock().as_ref() {
-        Some(bm) => (bm.total_usable * PAGE_SIZE, bm.free * PAGE_SIZE),
+        Some(bm) => (bm.total_usable * PAGE_SIZE, (bm.free + freeing::waiting()) * PAGE_SIZE),
         None => (0, 0),
     }
 }
 
-/// Bytes of memory user space may still take: what is free beyond the
-/// kernel's reserve, which no process is given.
+/// Bytes of memory user space may still take: what is free, or waits to be
+/// freed, beyond the kernel's reserve, which no process is given.
 pub fn available_to_user() -> u64 {
-    ALLOCATOR.lock().as_ref().map_or(0, |bm| bm.free.saturating_sub(bm.reserve()) * PAGE_SIZE)
+    ALLOCATOR.lock().as_ref().map_or(0, |bm| (bm.free + freeing::waiting()).saturating_sub(bm.reserve()) * PAGE_SIZE)
 }

@@ -67,7 +67,7 @@ pub fn wait_for_interrupt() {
 /// masks them again; their handlers change memory: a barrier to the
 /// compiler.
 #[inline]
-pub(in crate::architecture) fn take_pending_interrupts() {
+pub fn take_pending_interrupts() {
     // SAFETY: pending interrupts are taken and their handlers return here.
     unsafe { asm!("msr daifclr, #2", "isb", "msr daifset, #2", options(nostack)) };
 }

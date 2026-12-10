@@ -111,7 +111,7 @@ computer's other systems, where it is the first the firmware starts.
 | Module | Responsibility |
 |--------|----------------|
 | `architecture` | the processor architecture and its platform, behind one interface (`source/architectures/mod.rs`, each architecture in a directory beside it); on AMD64 the GDT, TSS, IDT and entry paths, APICs, timers, SMP bring-up, TLB shootdowns, page tables, the context switch, VMX and EPT, and the IOMMU (VT-d) |
-| `memory` | frame allocator, page tables, kernel heap, kernel stacks and MMIO windows, VMOs, address spaces and their copies (copy-on-write, `cow`), user copies |
+| `memory` | frame allocator, page tables, kernel heap, kernel stacks and MMIO windows, VMOs, the frames of large ones that wait to be freed (`freeing`), address spaces and their copies (copy-on-write, `cow`), user copies |
 | `scheduler` | processes and threads, priority round-robin scheduling, blocking with timeouts, idle loop, what the kernel keeps for each CPU (`percpu`), and foreign code (`foreign`) |
 | `capability` | handles, through which user space reaches kernel objects, and the objects' signals |
 | `ipc` | channels, sockets, events, ports |
@@ -179,7 +179,14 @@ computer's other systems, where it is the first the firmware starts.
   caller's process go through a full memory barrier before it returns, as
   Linux's `membarrier` does, by the shootdowns' IPI, which flushes nothing
   for it: the C library's dynamic linker orders with it what every thread
-  sees of a library's thread-local storage. The
+  sees of a library's thread-local storage. A large VMO that goes (a
+  virtual machine's memory, hundreds of thousands of frames) is not freed
+  in one go, which would keep every other processor out of the kernel for
+  tenths of a second: its frames wait (`freeing`) and are freed a megabyte
+  at a time, by idle processors, with each timer interrupt where none is
+  idle, and by an allocation for a program that finds too little free.
+  They count as free memory meanwhile, so a process that ends has given its
+  memory back by the time it is seen to have terminated. The
   kernel keeps a reserve of memory (1/64 of it, 8 to 64 MiB) for itself;
   `system_info` counts as free only what programs may still take.
 - **Copies of processes.** A process can make a copy of itself

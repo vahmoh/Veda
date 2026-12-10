@@ -868,7 +868,7 @@ fn main() -> i32 {
         _ => {}
     }
     println!("starting");
-    let tests: [Test; 61] = [
+    let tests: [Test; 62] = [
         ("starved threads run", test_starved_threads_run),
         ("ipc primitives", test_ipc_primitives),
         ("short sleeps", test_short_sleeps),
@@ -929,6 +929,7 @@ fn main() -> i32 {
         ("private directories", policy::test_private_directories),
         ("crash report", test_crash_report),
         ("service restart", test_service_restart),
+        ("a large object's memory", memory::test_large_object_goes),
         // Last: it fills the memory, which the others need not see.
         ("memory running out", memory::test_memory_runs_out),
     ];
