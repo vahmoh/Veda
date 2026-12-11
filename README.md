@@ -111,9 +111,10 @@ sudo apt install qemu-system-x86 qemu-system-gui qemu-system-modules-opengl ovmf
   libgmp-dev libmpfr-dev libmpc-dev python3 python3-mako python3-packaging python3-yaml
 ```
 
-The driver VM also needs KVM's nested virtualization (`kvm_intel nested=1`).
-
 </details>
+
+The driver VM also needs KVM's nested virtualization (`kvm_intel nested=1`);
+see [how to turn it on](documentation/DRIVERVM.md#building).
 
 Then build Veda and boot it:
 
