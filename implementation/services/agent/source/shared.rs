@@ -48,8 +48,10 @@ pub struct Shared {
     pub config_generation: u64,
     /// Incremented whenever the applications' abilities change.
     pub apps_generation: u64,
-    /// Signalled when either changes, so the main loop looks (Settings and
-    /// the worker change them on their own threads).
+    /// Incremented whenever the user changes the memory in Settings.
+    pub memory_generation: u64,
+    /// Signalled when any of these changes, so the main loop looks
+    /// (Settings and the worker change them on their own threads).
     pub changed: Option<Event>,
 }
 
@@ -150,13 +152,39 @@ fn info_from_json(v: &Value) -> Option<AppAgentInfo> {
 
 const APPS: &str = "apps.json";
 
+/// What the agent remembers, as stored. A file that cannot be read is kept
+/// aside ([`store::MEMORY_BROKEN`]), not written over, and the agent starts
+/// afresh. Memories past their last day, and turns too old to recall, go.
+fn load_memory(store: &Store) -> Memory {
+    let mut memory = match store.read(store::MEMORY).map(|t| Memory::parse(&t)) {
+        Some(Ok(m)) => m,
+        Some(Err(e)) => {
+            println!("{e}: kept aside as {}; the agent starts afresh", store::MEMORY_BROKEN);
+            store.keep_aside(store::MEMORY, store::MEMORY_BROKEN);
+            Memory::new()
+        }
+        None if store.exists(store::MEMORY) => {
+            println!("the memory file is not text: kept aside as {}; the agent starts afresh", store::MEMORY_BROKEN);
+            store.keep_aside(store::MEMORY, store::MEMORY_BROKEN);
+            Memory::new()
+        }
+        None => Memory::new(),
+    };
+    let gone = memory.expire(&crate::worker::today());
+    if gone > 0 {
+        println!("{gone} memories past their last day forgotten");
+    }
+    memory.prune_turns(runtime::time::unix_time_ns() / 1_000_000_000);
+    memory
+}
+
 impl Shared {
     /// Loads everything from the private directory.
     pub fn load() -> Shared {
         let store = Store::open();
         let config = store.read(store::CONFIG).map(|t| Config::from_json(&t)).unwrap_or_default();
         let key = store.read(store::KEY).map(|k| k.trim().to_string()).filter(|k| agent::config::valid_key(k));
-        let memory = store.read(store::MEMORY).map(|t| Memory::from_json(&t)).unwrap_or_default();
+        let memory = load_memory(&store);
         let mut apps = BTreeMap::new();
         if let Some(v) = store.read(APPS).and_then(|t| serde_json::from_str::<Value>(&t).ok())
             && let Some(m) = v.as_object()
@@ -196,6 +224,7 @@ impl Shared {
             next_timer,
             config_generation: 0,
             apps_generation: 0,
+            memory_generation: 0,
             changed: Event::create().ok(),
         }
     }
@@ -228,6 +257,15 @@ impl Shared {
     /// Stores what the agent remembers.
     pub fn save_memory(&self) {
         self.store.write(store::MEMORY, &self.memory.to_json());
+    }
+
+    /// Stores what the agent remembers as the user changed it in Settings,
+    /// and tells the main loop, which gives a conversation going on its
+    /// instructions anew: what the user forgot is gone from them at once.
+    pub fn save_memory_changed(&mut self) {
+        self.save_memory();
+        self.memory_generation += 1;
+        self.signal_change();
     }
 
     /// Stores the actions the user always allows.

@@ -1,0 +1,65 @@
+# SPDX-FileCopyrightText: © 2026 Saeed Mohammadi Gahrooei
+# SPDX-License-Identifier: GPL-3.0-only
+
+# What the agent remembers, with a simulated Voice Agent service. It keeps
+# what the user says, with their words, and one memory of the same thing
+# said again; a change takes the memory's place, which keeps what it said
+# before; a secret is refused. After the agent read a file, what it would
+# remember for the rest of the conversation waits for the user's Allow,
+# and says why, unless it is in the user's own words. Forgetting removes
+# exactly what it names: "that" names nothing.
+# Settings → Memory shows it all.
+fail-on "PANIC"
+wait-serial "desktop ready" 120
+mic-silence 1
+agent-connected 120
+wait-serial "state: Listening" 30
+# What the user says, kept with their words.
+agent-text user "I'm vegetarian, by the way"
+agent-call memory '{"operation":"remember","text":"Is vegetarian","category":"preference","subject":"diet"}' 30
+agent-result '"remembered":1'
+# The same again is no second memory.
+agent-call memory '{"operation":"remember","text":"Is vegetarian","category":"preference","subject":"diet"}' 30
+agent-result '"remembered":1'
+agent-result "known already"
+# A change takes the memory's place.
+agent-text user "Actually I eat fish now"
+agent-call memory '{"operation":"update","id":1,"text":"Eats fish but no meat","category":"preference"}' 30
+agent-result '"was":"Is vegetarian"'
+agent-call memory '{"operation":"search","text":"fish"}' 30
+agent-result '"text":"Eats fish but no meat"'
+# Never a secret.
+agent-call memory '{"operation":"remember","text":"My PIN is 4821","category":"fact"}' 30
+agent-result "never kept in memory"
+# After the agent read a file, what it would remember, not in the user's
+# words ("Actually I eat fish now"), waits for the user.
+agent-call files '{"operation":"write","path":"~/Documents/about-me.txt","text":"My sister Ana lives in Porto."}' 30
+agent-result saved
+agent-call files '{"operation":"read","path":"~/Documents/about-me.txt"}' 30
+agent-result "Porto"
+agent-call memory '{"operation":"remember","text":"Sister Ana lives in Porto","category":"person","subject":"sister"}' 30
+agent-result waiting_for_approval
+wait-serial "approval 1 requested" 10
+click 0.825 0.97
+wait 2
+shot target/veda/agent-memory-1-approval.png now
+agent-mark
+click 0.9375 0.8275
+wait-serial "approval 1 allowed" 10
+agent-expect "it was done" 20
+# The file's words are still in the conversation, but what the user says
+# themselves is kept at once.
+agent-text user "My partner is called Sam"
+agent-call memory '{"operation":"remember","text":"Partner is called Sam","category":"person","subject":"partner"}' 30
+agent-result '"remembered":3'
+# Forgetting names exactly what it removes.
+agent-call memory '{"operation":"forget","text":"that"}' 30
+agent-result "nothing matched"
+agent-call memory '{"operation":"forget","id":"3"}' 30
+agent-result '"forgot":["Partner is called Sam"]'
+# Settings → Memory shows what is kept.
+agent-call use_app '{"app":"settings","action":"show_page","arguments":{"page":"memory"}}' 60
+agent-result '"showing":"memory"'
+wait 4
+shot target/veda/agent-memory-2-settings.png
+reject-serial "malformed message"

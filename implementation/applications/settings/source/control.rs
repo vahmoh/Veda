@@ -35,12 +35,13 @@ use crate::{SECTIONS, Section, Settings};
 const CALL_TIMEOUT_NS: u64 = 3_000_000_000;
 const CATALOG_TIMEOUT_NS: u64 = 20_000_000_000;
 
-const PAGES: [&str; 12] = [
+const PAGES: [&str; 13] = [
     "personalization",
     "screensaver",
     "users",
     "lock",
     "agent",
+    "memory",
     "network",
     "bluetooth",
     "display",
@@ -65,7 +66,8 @@ pub fn info() -> AppAgentInfo {
     api::info(
         "System settings: the wallpaper, the screensaver, the accounts and their passwords (which only the user \
          changes), when the screen locks, \
-         the agent's voice, name and language model, network, Bluetooth, display, the graphics cards and NVIDIA's \
+         the agent's voice, name and language model, what the agent remembers about the user (the Memory page, \
+         where only the user changes it), network, Bluetooth, display, the graphics cards and NVIDIA's \
          driver for them (which only the user fetches or removes, agreeing to NVIDIA's licence), system details, \
          and the version and the licences of the system's parts.",
         vec![
@@ -131,6 +133,7 @@ fn section_name(s: Section) -> &'static str {
         Section::Users => "users",
         Section::Lock => "lock",
         Section::Agent => "agent",
+        Section::Memory => "memory",
         Section::Network => "network",
         Section::Bluetooth => "bluetooth",
         Section::Display => "display",

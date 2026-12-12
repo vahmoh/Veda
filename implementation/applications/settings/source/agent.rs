@@ -13,8 +13,10 @@
 //!   recognition model.
 //! * **Listening**: answering to its name, and how long a quiet
 //!   conversation lasts.
-//! * **Memory** and **Always allowed**: what the agent remembers about the
-//!   user and the actions the user allowed for good — both can be removed.
+//! * **Memory**: whether the agent learns and uses what it remembers, and a
+//!   way to the Memory page, where all of it is ([`crate::memory`]).
+//! * **Always allowed**: the actions the user allowed for good, which can
+//!   be asked about again.
 //!
 //! Requests go to the agent service from a background thread (checking the
 //! key and fetching catalogues wait on the network), so the page never
@@ -30,7 +32,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use proto::agent::{AgentConfig, AgentError, AgentStatus, MemoryItem, ModelCatalog, ModelChoice, Permission, agent};
+use proto::agent::{AgentConfig, AgentError, AgentStatus, ModelCatalog, ModelChoice, Permission, agent};
 use runtime::object::Event;
 use ui::{Align, ButtonKind, Color, Font, Icon, Rect, Ui};
 
@@ -42,8 +44,6 @@ enum Request {
     CheckKey,
     Catalog,
     Preview(String),
-    ForgetOne(u64),
-    ForgetAll,
     Revoke(String),
 }
 
@@ -53,7 +53,7 @@ enum Reply {
     State {
         config: AgentConfig,
         status: AgentStatus,
-        memories: Vec<MemoryItem>,
+        memory: Option<MemoryState>,
         permissions: Vec<Permission>,
     },
     ConfigSaved(Result<(), AgentError>),
@@ -181,18 +181,6 @@ fn serve(c: &agent::Client, req: Request, replies: &Sender<Reply>) -> bool {
             }
             Err(_) => return false,
         },
-        Request::ForgetOne(id) => {
-            if c.forget(id).is_err() {
-                return false;
-            }
-            true
-        }
-        Request::ForgetAll => {
-            if c.forget_all().is_err() {
-                return false;
-            }
-            true
-        }
         Request::Revoke(k) => {
             if c.revoke(k).is_err() {
                 return false;
@@ -210,16 +198,24 @@ fn serve(c: &agent::Client, req: Request, replies: &Sender<Reply>) -> bool {
             Err(_) => return false,
         };
         let Ok(status) = c.status() else { return false };
-        let Ok(memories) = c.memories() else { return false };
+        let Ok(memory) = c.memories(0) else { return false };
         let Ok(permissions) = c.permissions() else { return false };
         push(Reply::State {
             config,
             status,
-            memories: memories.unwrap_or_default(),
+            memory: memory.ok().map(|m| MemoryState { total: m.total, learn: m.learn, recall: m.recall }),
             permissions: permissions.unwrap_or_default(),
         });
     }
     true
+}
+
+/// What the Memory card says of the agent's memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MemoryState {
+    total: u32,
+    learn: bool,
+    recall: bool,
 }
 
 /// Which list is unfolded.
@@ -327,7 +323,7 @@ pub struct AgentPage {
     not_ours: bool,
     config: Option<AgentConfig>,
     status: Option<AgentStatus>,
-    memories: Vec<MemoryItem>,
+    memory: Option<MemoryState>,
     permissions: Vec<Permission>,
     catalog: Option<ModelCatalog>,
     catalog_asked: bool,
@@ -342,7 +338,8 @@ pub struct AgentPage {
     name: String,
     open: Option<Open>,
     previewing: Option<String>,
-    confirm_forget: bool,
+    /// The Memory page is to be shown.
+    open_memory: bool,
     error: Option<String>,
     loaded: bool,
     refresh_at: u64,
@@ -384,7 +381,7 @@ impl AgentPage {
             not_ours: false,
             config: None,
             status: None,
-            memories: Vec::new(),
+            memory: None,
             permissions: Vec::new(),
             catalog: None,
             catalog_asked: false,
@@ -397,7 +394,7 @@ impl AgentPage {
             name: String::new(),
             open: None,
             previewing: None,
-            confirm_forget: false,
+            open_memory: false,
             error: None,
             loaded: false,
             refresh_at: 0,
@@ -408,6 +405,11 @@ impl AgentPage {
             reset_name: false,
             now: 0,
         }
+    }
+
+    /// Whether the Memory page is to be shown (asked for once).
+    pub fn take_open_memory(&mut self) -> bool {
+        core::mem::take(&mut self.open_memory)
     }
 
     /// Shows the agent's settings again (they were changed elsewhere).
@@ -444,7 +446,7 @@ impl AgentPage {
                         self.saving = 0;
                         self.sent = Edits::default();
                     }
-                    Reply::State { config, status, memories, permissions } => {
+                    Reply::State { config, status, memory, permissions } => {
                         self.available = true;
                         if !self.loaded || self.reset_name {
                             self.name = config.name.clone();
@@ -458,7 +460,7 @@ impl AgentPage {
                         self.edits.apply(&mut config);
                         self.config = Some(config);
                         self.status = Some(status);
-                        self.memories = memories;
+                        self.memory = memory;
                         self.permissions = permissions;
                         self.loaded = true;
                     }
@@ -632,25 +634,10 @@ impl AgentPage {
 
     /// The page's dialogs (drawn after the scrolled content).
     pub fn overlay(&mut self, ui: &mut Ui) {
-        if let Some(msg) = self.error.clone() {
-            if ui.message_box("Agent", &msg, &["OK"]).is_some() {
-                self.error = None;
-            }
-            return;
-        }
-        if self.confirm_forget {
-            match ui.message_box(
-                "Forget everything?",
-                "The agent will forget everything it has learned about you, its record of your habits and your recent conversations.",
-                &["Forget everything", "Cancel"],
-            ) {
-                Some(0) => {
-                    self.send(Request::ForgetAll);
-                    self.confirm_forget = false;
-                }
-                Some(_) => self.confirm_forget = false,
-                None => {}
-            }
+        if let Some(msg) = self.error.clone()
+            && ui.message_box("Agent", &msg, &["OK"]).is_some()
+        {
+            self.error = None;
         }
     }
 
@@ -1067,45 +1054,52 @@ impl AgentPage {
         y + h + 16
     }
 
+    /// What the agent's memory is like, and the way to the Memory page.
     fn memory_card(&mut self, ui: &mut Ui, x: i32, y: i32, w: i32) -> i32 {
         let t = ui.theme().clone();
-        let n = self.memories.len() as i32;
-        let h = 74 + if n == 0 { 40 } else { n.min(200) * 40 + 54 };
+        let h = 74 + 46;
         let card = Rect::new(x, y, w, h);
         ui.card(card);
-        let name = self.config.as_ref().map_or("The agent", |c| c.name.as_str());
+        let name = self.config.as_ref().map_or("The agent", |c| c.name.as_str()).to_string();
         Self::card_title(
             ui,
             card,
             Icon::Heart,
             "Memory",
-            &format!("What {name} remembers about you. Remove anything you like."),
+            &format!("What {name} remembers about you, and what it may learn."),
         );
         let ix = card.x + 62;
         let iw = w - 62 - 22;
-        let mut row = card.y + 74;
-        if n == 0 {
-            ui.label(Rect::new(ix, row, iw, 30), "Nothing yet.", Font::Regular, t.font_size, t.text_dim, Align::Left);
-            return y + h + 16;
-        }
-        let mut forget = None;
-        let font = ui.ctx.font(Font::Regular);
-        for m in self.memories.iter().take(200) {
-            let rr = Rect::new(ix, row, iw, 36);
-            let text = ui.ctx.text.ellipsize(font, t.font_size, &m.text, (rr.w - 60) as f32);
-            ui.label(Rect::new(rr.x + 4, rr.y, rr.w - 50, 36), &text, Font::Regular, t.font_size, t.text, Align::Left);
-            if ui.icon_button(Rect::new(rr.right() - 38, rr.y + 1, 34, 34), Icon::Close, "Forget this") {
-                forget = Some(m.id);
+        let state = match self.memory {
+            None => String::new(),
+            Some(m) => {
+                let known = match m.total {
+                    0 => String::from("Nothing remembered yet."),
+                    1 => String::from("One memory."),
+                    n => format!("{n} memories."),
+                };
+                match (m.learn, m.recall) {
+                    (_, false) => format!("{known} Not used now."),
+                    (false, true) => format!("{known} Learning is paused."),
+                    (true, true) => format!("{known} Learning from your conversations."),
+                }
             }
-            row += 40;
-        }
-        if let Some(id) = forget {
-            self.send(Request::ForgetOne(id));
-            self.memories.retain(|m| m.id != id);
-            ui.repaint();
-        }
-        if ui.button_full(Rect::new(ix, row + 8, 180, 34), None, "Forget everything", ButtonKind::Danger) {
-            self.confirm_forget = true;
+        };
+        ui.label(
+            Rect::new(ix + 4, card.y + 72, iw - 150, 34),
+            &state,
+            Font::Regular,
+            t.font_size,
+            t.text_dim,
+            Align::Left,
+        );
+        if ui.button_full(
+            Rect::new(card.right() - 22 - 140, card.y + 72, 140, 34),
+            Some(Icon::ChevronRight),
+            "Open Memory",
+            ButtonKind::Secondary,
+        ) {
+            self.open_memory = true;
             ui.repaint();
         }
         y + h + 16

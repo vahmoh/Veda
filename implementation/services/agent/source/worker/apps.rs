@@ -23,7 +23,7 @@
 use abi::RawHandle;
 use agent::background;
 use agent::policy;
-use agent::tools::{self, names};
+use agent::tools::{self, Risk, names};
 use ipc::IpcError;
 use proto::agent::{AppAgentInfo, Presentation, agentapp};
 use proto::init::AppInfo;
@@ -300,6 +300,7 @@ impl Ctx {
                     detail: tools::describe_args(&call_args),
                     risk: spec.risk,
                     key,
+                    always: spec.risk == Risk::Sensitive,
                 }));
             }
             // For the user to see: in front, as the user would have it.

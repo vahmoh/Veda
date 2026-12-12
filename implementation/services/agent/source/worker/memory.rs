@@ -1,48 +1,47 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! `memory`: what the agent remembers about the user. A request to forget
-//! arrives naming its facts by id (made definite before it was classified:
-//! `agent::memory::Memory::pin_forget`), and removes exactly those.
+//! `memory`: what the agent remembers about the user
+//! (`agent::memory::calls`). A call is made definite before it is
+//! classified ([`Ctx::pin_memory`]): a request to forget names its
+//! memories by id, one to remember or update carries what would be kept,
+//! what it changes, the user's words before it and whether it is to be
+//! asked about first (words from outside the system had reached the agent
+//! in this conversation, and it is not in the user's own words). Allowed,
+//! it runs as it was asked about.
 
-use agent::tools;
-use serde_json::{Value, json};
+use agent::memory::{Moment, calls};
+use serde_json::Value;
 
 use super::Ctx;
 
+/// Now, in seconds since 1970.
+fn unix_now() -> u64 {
+    runtime::time::unix_time_ns() / 1_000_000_000
+}
+
 impl Ctx {
-    /// `memory`: remember, search, forget.
+    /// `memory`: remember, update, search, forget, forget everything, pause
+    /// or resume learning. What changes is stored at once.
     pub(super) fn memory(&self, args: &Value) -> Result<Value, String> {
-        let now = runtime::time::unix_time_ns() / 1_000_000_000;
+        let today = super::today();
         let mut sh = self.shared.lock();
-        let r = match args["operation"].as_str().unwrap_or("search") {
-            "remember" => {
-                let text = args["text"].as_str().filter(|t| !t.trim().is_empty()).ok_or("what should I remember?")?;
-                let id = sh.memory.remember(text, args["kind"].as_str().unwrap_or("fact"), now);
-                Ok(json!({ "remembered": id }))
-            }
-            "search" => Ok(Value::Array(
-                sh.memory
-                    .search(args["text"].as_str().unwrap_or(""), 15)
-                    .iter()
-                    .map(|f| json!({ "id": f.id, "text": f.text.as_str() }))
-                    .collect(),
-            )),
-            "forget" => {
-                let gone = sh.memory.forget_ids(&tools::forget_ids(args));
-                if gone.is_empty() {
-                    Err("nothing with that id".into())
-                } else {
-                    Ok(json!({ "forgot": gone.iter().map(|f| Value::from(f.text.as_str())).collect::<Vec<_>>() }))
-                }
-            }
-            "forget_all" => {
-                sh.memory.forget_all();
-                Ok(json!({ "forgot": "everything" }))
-            }
-            other => Err(format!("unknown memory operation {other}")),
-        };
-        sh.save_memory();
+        let said = sh.memory.last_said().to_string();
+        let r = calls::run(&mut sh.memory, args, &Moment { now: unix_now(), today: &today, said: &said });
+        // A search changes only what was used, kept at the next save.
+        if r.is_ok() && args["operation"].as_str() != Some("search") {
+            sh.save_memory();
+        }
         r
+    }
+
+    /// A memory call made definite before it is classified (see the module
+    /// documentation); `outside` if words from outside the system had
+    /// reached the agent in this conversation.
+    pub(super) fn pin_memory(&self, args: &Value, outside: bool) -> Result<Option<Value>, String> {
+        let today = super::today();
+        let sh = self.shared.lock();
+        let at = Moment { now: unix_now(), today: &today, said: sh.memory.last_said() };
+        calls::pin(&sh.memory, args, outside, &at)
     }
 }

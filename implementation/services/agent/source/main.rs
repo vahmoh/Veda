@@ -105,6 +105,13 @@ struct Agent {
     /// The conversation being opened was started by the user (not by a
     /// notice).
     attended: bool,
+    /// Words from outside the system (a file's, an application's) reached
+    /// the language model in this conversation, and stay in what it reads:
+    /// what it would remember is asked about first, unless it is in the
+    /// user's own words (`agent::tools::reads_outside`,
+    /// `agent::memory::calls::pin`). Cleared when a conversation starts
+    /// afresh.
+    outside: bool,
     approvals: Vec<Approval>,
     next_approval: u64,
     /// Results of approved actions go back to the conversation as a notice
@@ -147,6 +154,7 @@ struct Agent {
     on_wake: Vec<(String, Kind)>,
     seen_config: u64,
     seen_apps: u64,
+    seen_memory: u64,
     last_live_ns: u64,
     /// The Voice Agent endpoint (a local simulator in tests).
     endpoint: String,
@@ -489,6 +497,7 @@ fn run() -> i32 {
         session: None,
         chat: chat::Chat::default(),
         attended: false,
+        outside: false,
         approvals: Vec::new(),
         next_approval: 1,
         approved: BTreeMap::new(),
@@ -513,6 +522,7 @@ fn run() -> i32 {
         on_wake: Vec::new(),
         seen_config: 0,
         seen_apps: 0,
+        seen_memory: 0,
         last_live_ns: 0,
         endpoint,
         wake_at_start,

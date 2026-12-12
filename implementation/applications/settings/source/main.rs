@@ -25,7 +25,11 @@
 //!   5 minutes when your account has a password and never without), through
 //!   the lock service ([`lock`]).
 //! * **Agent**: the voice agent: Deepgram API key, name and voice, language
-//!   and speech models, listening, and what it remembers.
+//!   and speech models, listening, and the actions it may do unasked.
+//! * **Memory**: what the agent remembers about you, and whether it learns
+//!   and uses it: every memory, to search, add, change, pin or forget; the
+//!   applications you open most; the recent conversation it keeps
+//!   ([`memory`]).
 //! * **Network & Internet**: Wi-Fi (switch, connection, networks in range,
 //!   saved networks), interfaces and addresses, the firewall (what other
 //!   machines may reach, which applications may use the network, what was
@@ -57,7 +61,7 @@
 //! screensaver; nothing lets it change the firewall, nor fetch or remove
 //! NVIDIA's driver: agreeing to NVIDIA's licence is the person's own act.
 //!
-//! Usage: `settings [personalization|screensaver|users|lock|agent|network|bluetooth|display|graphics|models|system|about]`.
+//! Usage: `settings [personalization|screensaver|users|lock|agent|memory|network|bluetooth|display|graphics|models|system|about]`.
 
 mod about;
 mod agent;
@@ -66,6 +70,7 @@ mod control;
 mod firewall;
 mod graphics;
 mod lock;
+mod memory;
 mod models;
 mod network;
 mod screensaver;
@@ -103,6 +108,7 @@ enum Section {
     Users,
     Lock,
     Agent,
+    Memory,
     Network,
     Bluetooth,
     Display,
@@ -112,12 +118,13 @@ enum Section {
     About,
 }
 
-const SECTIONS: [(Section, &str, Icon, &str); 12] = [
+const SECTIONS: [(Section, &str, Icon, &str); 13] = [
     (Section::Personalization, "Personalization", Icon::Palette, "Wallpaper"),
     (Section::Screensaver, "Screensaver", Icon::Moon, "Idle screen, preview"),
     (Section::Users, "Users", Icon::User, "Accounts, passwords"),
     (Section::Lock, "Lock screen", Icon::Lock, "Locking by itself"),
-    (Section::Agent, "Agent", Icon::Agent, "Voice, model, memory"),
+    (Section::Agent, "Agent", Icon::Agent, "Voice, model, permissions"),
+    (Section::Memory, "Memory", Icon::Heart, "What the agent knows"),
     (Section::Network, "Network & Internet", Icon::Wifi, "Wi-Fi, Ethernet, status"),
     (Section::Bluetooth, "Bluetooth", Icon::Bluetooth, "Headphones, devices"),
     (Section::Display, "Display", Icon::Monitor, "Resolution, work area"),
@@ -163,6 +170,8 @@ struct Settings {
     bt: bluetooth::BluetoothPage,
     /// Started the first time the Agent page is shown.
     agent: Option<agent::AgentPage>,
+    /// Started the first time the Memory page is shown.
+    memories: Option<memory::MemoryPage>,
     /// Started the first time the Lock screen page is shown.
     lock: Option<lock::LockPage>,
     /// Started the first time the Users page is shown.
@@ -338,6 +347,7 @@ impl Settings {
             net: network::NetworkPage::new(),
             bt: bluetooth::BluetoothPage::new(),
             agent: None,
+            memories: None,
             lock: None,
             users: None,
             saver: None,
@@ -369,6 +379,12 @@ impl Settings {
             Section::Agent => {
                 if let Some(p) = &mut self.agent {
                     p.flush();
+                }
+            }
+            // A memory being written, or a question, goes.
+            Section::Memory => {
+                if let Some(p) = &mut self.memories {
+                    p.leave();
                 }
             }
             // What was typed goes.
@@ -1065,6 +1081,10 @@ impl App for Settings {
             let next = self.agent.get_or_insert_with(agent::AgentPage::new).poll(now);
             ui.repaint_at(next);
         }
+        if self.section == Section::Memory {
+            let next = self.memories.get_or_insert_with(memory::MemoryPage::new).poll(now);
+            ui.repaint_at(next);
+        }
         if self.section == Section::Lock {
             self.lock.get_or_insert_with(lock::LockPage::new).poll();
         }
@@ -1097,6 +1117,7 @@ impl App for Settings {
             Section::Users => "content-u",
             Section::Lock => "content-l",
             Section::Agent => "content-g",
+            Section::Memory => "content-y",
             Section::Network => "content-n",
             Section::Bluetooth => "content-b",
             Section::Display => "content-d",
@@ -1114,6 +1135,7 @@ impl App for Settings {
                 Section::Users => self.users.as_mut().map_or(0, |p| p.draw(ui, r)),
                 Section::Lock => self.lock.as_mut().map_or(0, |p| p.draw(ui, r)),
                 Section::Agent => self.agent.as_mut().map_or(0, |p| p.draw(ui, r)),
+                Section::Memory => self.memories.as_mut().map_or(0, |p| p.draw(ui, r)),
                 Section::Network => self.net.draw(ui, r),
                 Section::Bluetooth => self.bt.draw(ui, r),
                 Section::Display => self.display(ui, r),
@@ -1130,6 +1152,15 @@ impl App for Settings {
         }
         if section == Section::Agent
             && let Some(p) = &mut self.agent
+        {
+            p.overlay(ui);
+            // Its Memory card leads to the Memory page.
+            if p.take_open_memory() {
+                self.section = Section::Memory;
+            }
+        }
+        if section == Section::Memory
+            && let Some(p) = &mut self.memories
         {
             p.overlay(ui);
         }
@@ -1206,6 +1237,9 @@ impl App for Settings {
         if let Some(h) = self.agent.as_ref().and_then(|p| p.wait_handle()) {
             v.push((h, abi::signals::SIGNALED));
         }
+        if let Some(h) = self.memories.as_ref().and_then(|p| p.wait_handle()) {
+            v.push((h, abi::signals::SIGNALED));
+        }
         if let Some(h) = self.lock.as_ref().and_then(|p| p.wait_handle()) {
             v.push((h, abi::signals::SIGNALED));
         }
@@ -1228,6 +1262,7 @@ impl App for Settings {
 fn main() {
     let section = match std::env::args().nth(1).map(|s| s.to_ascii_lowercase()) {
         Some(s) if s.starts_with("agent") || s.starts_with("voice") => Section::Agent,
+        Some(s) if s.starts_with("mem") => Section::Memory,
         Some(s) if s.starts_with("user") || s.starts_with("account") || s.starts_with("pass") => Section::Users,
         Some(s) if s.starts_with("lock") => Section::Lock,
         Some(s) if s.starts_with("screen") || s.contains("saver") => Section::Screensaver,

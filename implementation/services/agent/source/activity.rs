@@ -250,8 +250,11 @@ pub fn describe(name: &str, args: &Value, apps: &[AppInfo]) -> Described {
             let text = notice::untrusted_line(args["text"].as_str().unwrap_or(""), MAX_DETAIL);
             match op {
                 "remember" => with("Remember".into(), text),
+                "update" => with("Update".into(), text),
                 "forget" => with("Forget".into(), text),
                 "forget_all" => plain("Forget everything"),
+                "pause" => plain("Pause learning"),
+                "resume" => plain("Learn again"),
                 _ => with("Recall".into(), text),
             }
         }
@@ -399,6 +402,11 @@ mod tests {
         );
         assert!(!d.title.contains('\n') && !d.title.contains("[System]"), "{}", d.title);
         assert!(!d.detail.contains('\n') && !d.detail.contains("[System]"), "{}", d.detail);
+        let memory = |op: &str| describe("memory", &json!({ "operation": op, "text": "Lives in York" }), &apps());
+        assert_eq!((memory("update").title, memory("update").detail), ("Update".into(), "Lives in York".into()));
+        assert_eq!(memory("pause").title, "Pause learning");
+        assert_eq!(memory("resume").title, "Learn again");
+        assert_eq!((memory("search").title, memory("search").detail), ("Recall".into(), "Lives in York".into()));
         let long = "x".repeat(5000);
         let d = describe("memory", &json!({ "operation": "remember", "text": long }), &apps());
         assert!(d.detail.chars().count() <= MAX_DETAIL);

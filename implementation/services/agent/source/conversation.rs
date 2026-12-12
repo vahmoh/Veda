@@ -207,9 +207,10 @@ impl Agent {
     pub(crate) fn prompt_before(&self, line: Option<&str>) -> String {
         let installed = &self.installed;
         let agentic = self.mode == Mode::Agentic;
-        let since = (runtime::time::unix_time_ns() / 1_000_000_000).saturating_sub(RECAP_AGE_S);
-        let (memory, recap, infos, name, first, written) = {
-            let s = self.shared.lock();
+        let unix = runtime::time::unix_time_ns() / 1_000_000_000;
+        let since = unix.saturating_sub(RECAP_AGE_S);
+        let (memory, recap, infos, name, first, written, paused, unused) = {
+            let mut s = self.shared.lock();
             let mut turns = s.memory.recent_turns(if agentic { THREAD_CHARS } else { RECAP_CHARS }, since);
             let begun =
                 line.is_some_and(|line| turns.last().is_some_and(|(role, text)| *role == Role::User && text == line));
@@ -220,13 +221,23 @@ impl Agent {
                 .iter()
                 .map(|(role, text)| format!("{}: {}\n", if *role == Role::User { "User" } else { "You" }, text))
                 .collect();
+            // What the instructions hold of the memory: the profile, what
+            // bears on what was said lately and on what the conversation
+            // begins with (by voice: in writing, what bears on each line
+            // comes with it, `crate::chat`), and more as it fits.
+            let written = s.config.local();
+            s.memory.expire(&worker::today());
+            let recall = s.memory.recall(&format!("{recap}{}", line.unwrap_or("")), written);
+            s.memory.note_used(&recall.relevant, unix);
             (
-                s.memory.prompt_section(),
+                s.memory.prompt_section(&recall),
                 recap,
                 s.apps.clone(),
                 s.config.name.clone(),
-                s.memory.facts.is_empty() && s.memory.turns.len() <= usize::from(begun),
-                s.config.local(),
+                s.memory.items.is_empty() && s.memory.turns.len() <= usize::from(begun),
+                written,
+                !s.memory.settings.learn,
+                !s.memory.settings.recall,
             )
         };
         let apps = prompt::catalog(installed, &infos);
@@ -242,6 +253,8 @@ impl Agent {
             first_meeting: first,
             agentic,
             written,
+            memory_paused: paused,
+            memory_unused: unused,
         })
     }
 
@@ -272,6 +285,7 @@ impl Agent {
     pub(crate) fn connected(&mut self, ws: web::ws::WebSocket<web::Conn>) {
         let now = runtime::time::now_ns();
         let mut s = Session::new(ws, now, core::mem::take(&mut self.attended));
+        self.outside = false;
         self.installed = worker::installed_apps();
         self.prompt_stale = false;
         let settings = self.settings();
@@ -284,12 +298,13 @@ impl Agent {
         for (text, kind) in core::mem::take(&mut self.on_wake) {
             let _ = s.inject(&text, kind);
         }
-        let (gc, ga) = {
+        let (gc, ga, gm) = {
             let sh = self.shared.lock();
-            (sh.config_generation, sh.apps_generation)
+            (sh.config_generation, sh.apps_generation, sh.memory_generation)
         };
         self.seen_config = gc;
         self.seen_apps = ga;
+        self.seen_memory = gm;
         self.session = Some(s);
         // The applications in the background are kept while it goes on.
         self.worker.conversation(true);
@@ -533,7 +548,7 @@ impl Agent {
                     }
                     self.calls_in_flight += 1;
                     self.begin_step(&c.id, &c.name, &args);
-                    self.worker.submit(Job { args, id: c.id, name: c.name, approved: false });
+                    self.worker.submit(Job { args, id: c.id, name: c.name, approved: false, outside: self.outside });
                 }
                 if let Some(s) = &mut self.session {
                     s.answer_due = None;
@@ -817,12 +832,18 @@ impl Agent {
             }
         }
         // Settings or applications changed during a conversation.
-        let (gc, ga) = {
+        let (gc, ga, gm) = {
             let s = self.shared.lock();
-            (s.config_generation, s.apps_generation)
+            (s.config_generation, s.apps_generation, s.memory_generation)
         };
         if ga != self.seen_apps {
             self.installed = worker::installed_apps();
+        }
+        // The user changed the memory in Settings: the instructions hold it
+        // as it is now.
+        if gm != self.seen_memory {
+            self.seen_memory = gm;
+            self.prompt_stale = true;
         }
         if self.session.as_ref().is_some_and(|s| s.ready) {
             if gc != self.seen_config {

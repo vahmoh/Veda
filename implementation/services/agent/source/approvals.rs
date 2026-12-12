@@ -58,7 +58,7 @@ impl Approval {
             action: self.pending.action.clone(),
             detail: self.pending.detail.clone(),
             risk: self.pending.risk,
-            allow_always: self.pending.risk == Risk::Sensitive,
+            allow_always: self.pending.always,
         }
     }
 }
@@ -74,6 +74,13 @@ impl Agent {
     /// is asked for, or an allowed action's outcome is told.
     pub(crate) fn finished(&mut self, done: Done) {
         let Done { id, name, args, outcome } = done;
+        // Words from outside the system reach the model with the result (or
+        // with the notice that tells it), and stay in what it reads: what it
+        // would remember for the rest of the conversation is asked about
+        // first, unless it is in the user's own words.
+        if matches!(outcome, Outcome::Result(_)) && tools::reads_outside(&name, &args) {
+            self.outside = true;
+        }
         if let Some(Allowed { label, step }) = self.approved.remove(&id) {
             // An approved action: tell the agent how it went (a result can
             // be a failure: the file was gone by then, say).
@@ -218,7 +225,7 @@ impl Agent {
             return Ok(());
         }
         self.step(a.step, StepState::Running, None);
-        if always && a.pending.risk == Risk::Sensitive {
+        if always && a.pending.always {
             let mut s = self.shared.lock();
             if s.permissions.allow_always(&a.pending.key, &format!("{}: {}", a.pending.app, label), Risk::Sensitive) {
                 s.save_permissions();
@@ -226,7 +233,8 @@ impl Agent {
         }
         let call_id = format!("approved-{id}");
         self.approved.insert(call_id.clone(), Allowed { label, step: a.step });
-        self.worker.submit(Job { id: call_id, name: a.pending.name, args: a.pending.args, approved: true });
+        let job = Job { id: call_id, name: a.pending.name, args: a.pending.args, approved: true, outside: false };
+        self.worker.submit(job);
         Ok(())
     }
 
