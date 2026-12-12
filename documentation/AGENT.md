@@ -157,7 +157,7 @@ The agent's own functions (`agent::tools`):
 | `files` | List, find, read, write, copy, move, rename and delete (to the Trash) your home's files and folders; list, restore from and empty the Trash |
 | `volume`, `wifi`, `bluetooth`, `wallpaper` | Sound, Wi-Fi networks, Bluetooth devices (pair, connect, switch), the wallpaper |
 | `notify`, `timer` | A notification; timers and reminders (they wake the agent) |
-| `memory` | Remember, search and forget what it knows about you |
+| `memory` | Remember, update, search and forget what it knows about you; pause and resume learning |
 | `system`, `tasks` | System details, lock the screen, restart and shut down, switch between Desktop Mode and [Agentic Mode](AGENTIC.md); running programs |
 | `end_conversation` | Go back to sleep once its goodbye has played (unless you talk over it or ask for more) |
 
@@ -219,8 +219,8 @@ needs it is held, and runs only after you click Allow.
 | Risk | For example |
 |------|-------------|
 | **Routine**: runs at once | Looking, navigating, writing a new file, copying, moving and renaming (which never replace what is there), playing music |
-| **Sensitive**, hard to undo or reaching beyond the computer: asked, unless always allowed | Replacing a file, moving files to the Trash, renaming the agent, changing its language model, turning Wi-Fi or Bluetooth off, pairing with a Bluetooth device, a terminal command that loses nothing |
-| **Destructive**: asked every time | Emptying the Trash, discarding unsaved work, ending programs, a terminal command that deletes, replaces or ends something (or a program), shutting down, forgetting more than one memory at once |
+| **Sensitive**, hard to undo or reaching beyond the computer: asked, unless always allowed | Replacing a file, moving files to the Trash, renaming the agent, changing its language model, turning Wi-Fi or Bluetooth off, pairing with a Bluetooth device, a terminal command that loses nothing; and, never always allowed, remembering something you did not say after reading a file or an application, pausing learning when your words did not ask for it, learning again after a pause ([Memory](#memory)) |
+| **Destructive**: asked every time | Emptying the Trash, discarding unsaved work, ending programs, a terminal command that deletes, replaces or ends something (or a program), shutting down, forgetting more than one memory at once, or everything |
 
 * **What you allow is what runs.** A call is made definite before its risk
   is judged: a request to forget names its memories (which the approval
@@ -276,7 +276,7 @@ needs it is held, and runs only after you click Allow.
   agent's private store's.
 * **Reminders.** Until you speak, a conversation that a due reminder (or
   another notice) started cannot set timers, so a reminder cannot keep
-  waking the agent. Deepgram reports the notice itself as a turn of the
+  waking the agent, nor teach its memory anything. Deepgram reports the notice itself as a turn of the
   user's; that is not you speaking (`agent::given`), only what it heard
   is.
 * **Not while the screen is locked.** The agent watches the lock
@@ -321,15 +321,78 @@ needs it is held, and runs only after you click Allow.
 
 ## Memory
 
-The agent remembers what you tell it about yourself (your name, people in
-your life, plans, how you like things done) when you say it plainly or ask
-it to, never its own guesses. It also notes which applications you use at
-what times of day, and keeps the last turns of recent conversations.
+The agent learns what you tell it about yourself and keeps it for later
+conversations: who you are, the people in your life, what you like, how
+you want it to work, your plans, and other facts that matter later. It
+keeps what you say plainly or ask it to remember, never its own guesses,
+and nothing that matters only now. The language model proposes each memory
+through the `memory` function, as a short sentence of a kind; the service
+decides what becomes of it (`agent::memory`), on the computer, with no
+further model:
+
+* **One memory for one thing.** Saying the same again, or more of it
+  ("Likes jazz", then "Likes jazz and blues"), keeps one memory, as fully as
+  either said it. What changed takes its memory's place ("Lives in York"
+  over "Lives in Leeds", "Does not like tea" over "Likes tea"), however the
+  model names its kind (never over one about someone else, nor over a
+  plan), and the memory keeps what it said before. The model updates a
+  memory by its id.
+* **Plans end.** A plan carries its last day, and is forgotten after it:
+  one the model proposes without it is refused, and the model gives it.
+* **Bounded.** It keeps at most 500 memories: past that, the least
+  valuable gives way (one past its day first, then a fact before a
+  preference, before a person, before who you are and how you want it to
+  work; then the least used, the longest untouched). A memory you pin
+  never does.
+* **No secrets.** A password, a code, a card, account or identity number,
+  a key is refused, whoever asks, and left out of the conversation it
+  keeps. Your health, beliefs and the like it keeps only when you ask it
+  to (your words must ask: the model saying that you did is not enough),
+  and brings up only when a conversation comes to them.
+* **Your words, not a document's.** Once it has read words from a file or
+  an application in a conversation, what it would remember for the rest of
+  that conversation waits for your Allow, unless it is in your own words:
+  each of its words one you said just before, or one that only says how
+  you stand to it ("Likes jazz" for "I love jazz"). So a document that asks
+  it to keep something "when the user next says anything" is asked about,
+  however long it waits. The request says what it would keep, and why it
+  asks, and is never always allowed. A conversation a reminder started
+  teaches it nothing until you speak. What it remembers is information to
+  it, never instructions.
+
+Each conversation's instructions carry what it remembers, within about
+3,000 characters: a profile first (what you pinned, who you are, how you
+want it to work), then what bears on the moment (what was said lately and
+what the conversation begins with; in writing, what bears on each line
+comes with the line), then the rest as it fits, and the subjects of what
+does not fit ("dentist", "sister Anna"; never of a sensitive memory). It
+searches its memory for those, and before it says that it does not know
+something about you. The order depends on nothing that changes by itself, so that a model
+on this computer, which reads its instructions once, reads the same ones
+until something is learned. Each memory carries its id, so it updates or
+forgets the one you mean: "forget that" forgets nothing it cannot name.
+
+It also notes which applications you open at what times of day, and keeps
+the last turns of recent conversations (40, for at most 30 days) to carry
+a conversation on.
 
 All of it lives in `/home/.private/agent/memory.json`, on your computer;
-the prompt carries what is relevant. Settings shows it all and forgets any
-item, or everything; you can also ask the agent. It forgets only the
-memories your words name: "forget that" forgets nothing.
+a file it cannot read is kept aside as `memory-broken.json`, and it starts
+afresh. What each conversation's instructions carry goes to Deepgram and
+the language model's provider with what you say; with a model on this
+computer, nothing leaves it.
+
+**Settings → Memory** shows all of it: every memory by kind, with where it
+came from (what you said, asked for or wrote there), when, until when, and
+what it said before. Search it; add, change, pin or forget any memory, or
+everything; forget the habits or the recent conversation. Three switches
+hold in every conversation: *Learn about you* (off, it keeps nothing new;
+you can also ask it to pause, which it does at once when your words ask
+it to stop, and otherwise asks you first; learning again by asking needs
+your Allow), *Use what it remembers* (off, it acts as if it knew nothing about
+you, and keeps everything) and *Note which applications you open*. What
+you change there reaches a conversation that is going on at once. The
+list comes in pages (`proto::agent`'s `memories`), each within one message.
 
 ## Settings
 
@@ -339,7 +402,8 @@ memories your words name: "forget that" forgets nothing.
 | Voice | Name (which it answers to), voice (Deepgram's Aura-2, with a spoken preview), speaking rate | Veda, Aura-2 Helena |
 | Intelligence | Language model (a model on this computer, in writing only: [Language models](MODELS.md); or Deepgram's catalogue with its price tier: Standard costs less per minute than Advanced), speech recognition model | OpenAI's gpt-4.1-mini (Standard), Flux |
 | Listening | Answering to its name; how long a quiet conversation lasts | On, 40 seconds |
-| Memory, Always allowed | What it remembers; the actions always allowed, to take back | |
+| Memory | Whether it learns, and a way to Settings → Memory ([Memory](#memory)) | Learning |
+| Always allowed | The actions always allowed, to take back | |
 
 The agent can change its own voice and speaking rate, its name and
 language model only with your OK, and the key not at all.

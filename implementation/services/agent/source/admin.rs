@@ -16,9 +16,11 @@ use std::sync::Arc;
 
 use ::agent::config::{self, Config};
 use ::agent::deepgram;
+use ::agent::memory::{self, Moment};
 use abi::{WaitItem, signals};
 use proto::agent::{
-    AgentConfig, AgentError, AgentStatus, MemoryItem, ModelCatalog, ModelChoice, Permission, UiLink, agent,
+    AgentConfig, AgentError, AgentStatus, MemoryEdit, MemoryOverview, ModelCatalog, ModelChoice, Permission, UiLink,
+    agent,
 };
 use proto::audio::{OutputStream, StreamSpec, audio, ring};
 use proto::init::ClientIdentity;
@@ -354,14 +356,8 @@ impl agent::Server for Session<'_> {
         Ok(())
     }
 
-    fn memories(&mut self) -> Result<Vec<MemoryItem>, AgentError> {
-        let s = self.admin.shared.lock();
-        Ok(s.memory
-            .facts
-            .iter()
-            .rev()
-            .map(|f| MemoryItem { id: f.id, text: f.text.clone(), kind: f.kind.clone(), created: f.created })
-            .collect())
+    fn memories(&mut self, before: u64) -> Result<MemoryOverview, AgentError> {
+        Ok(memory::admin::overview(&self.admin.shared.lock().memory, before))
     }
 
     fn forget(&mut self, id: u64) -> Result<(), AgentError> {
@@ -369,15 +365,46 @@ impl agent::Server for Session<'_> {
         if !s.memory.forget(id) {
             return Err(AgentError::NotFound);
         }
-        s.save_memory();
+        s.save_memory_changed();
         Ok(())
     }
 
     fn forget_all(&mut self) -> Result<(), AgentError> {
         let mut s = self.admin.shared.lock();
         s.memory.forget_all();
-        s.save_memory();
+        s.save_memory_changed();
         println!("memory erased");
+        Ok(())
+    }
+
+    fn edit_memory(&mut self, edit: MemoryEdit) -> Result<u64, AgentError> {
+        let today = crate::worker::today();
+        let now = runtime::time::unix_time_ns() / 1_000_000_000;
+        let mut s = self.admin.shared.lock();
+        let id = memory::admin::edit(&mut s.memory, &edit, &Moment { now, today: &today, said: "" })?;
+        s.save_memory_changed();
+        Ok(id)
+    }
+
+    fn set_memory_settings(&mut self, learn: bool, recall: bool, habits: bool) -> Result<(), AgentError> {
+        let mut s = self.admin.shared.lock();
+        s.memory.settings = memory::Settings { learn, recall, habits };
+        s.save_memory_changed();
+        println!("memory: learning {learn}, using memories {recall}, noting habits {habits}");
+        Ok(())
+    }
+
+    fn forget_habits(&mut self) -> Result<(), AgentError> {
+        let mut s = self.admin.shared.lock();
+        s.memory.forget_habits();
+        s.save_memory_changed();
+        Ok(())
+    }
+
+    fn forget_conversation(&mut self) -> Result<(), AgentError> {
+        let mut s = self.admin.shared.lock();
+        s.memory.forget_turns();
+        s.save_memory_changed();
         Ok(())
     }
 

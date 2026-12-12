@@ -305,17 +305,55 @@ pub fn definitions() -> Vec<Value> {
         ),
         function(
             MEMORY,
-            "Your long-term memory of the user. Remember only what the user plainly told you about themselves \
-             (their name, people in their life, plans, likes and dislikes, how they want things done) or asked you \
-             to remember — never your own guesses or impressions, and nothing about this conversation itself \
-             (thanks, goodbyes, how long answers were). Also search it, and forget on request: by id (search \
-             gives the ids), or by what the memory is about; forgetting several things at once needs the user's \
-             approval.",
+            "Your long-term memory of the user. remember: keep one lasting thing the user plainly told you about \
+             themselves or their life (who they are, the people in it, likes and dislikes, how they want things \
+             done, plans), or asked you to remember, as a short sentence about them (\"Their sister Anna lives in \
+             Leeds\"); never a guess, never what matters only to this conversation, never a password, code or \
+             card number. When something you remember changes, update it by its id instead. search: look up what \
+             you may know about the user, before you say you do not know something about them. forget: by id, or by \
+             what it is about; forgetting several things at once, or \
+             everything (forget_all), needs the user's approval. pause and resume: stop and start learning, when \
+             the user asks.",
             &[
-                choice("operation", "What to do", true, &["remember", "search", "forget", "forget_all"]),
-                opt("text", "string", "What to remember, in the user's terms, or what to search for or forget"),
-                choice("kind", "For remember", false, &["fact", "preference", "habit"]),
-                opt("id", "integer", "For forget: the memory's id"),
+                choice(
+                    "operation",
+                    "What to do",
+                    true,
+                    &["remember", "update", "search", "forget", "forget_all", "pause", "resume"]
+                ),
+                opt(
+                    "text",
+                    "string",
+                    "For remember and update: the memory, a short sentence about the user. For search: what to look \
+                     for. For forget: what it is about, if you have no id"
+                ),
+                choice(
+                    "category",
+                    "For remember and update: identity (who they are, their work, where they live), person (people \
+                     and pets in their life), preference (likes and dislikes), instruction (how they want you to do \
+                     things), plan (something coming up) or fact (anything else)",
+                    false,
+                    &["identity", "person", "preference", "instruction", "plan", "fact"]
+                ),
+                opt(
+                    "subject",
+                    "string",
+                    "For remember: a short name for what it is about, the same as a memory it changes (\"home \
+                     city\", \"coffee\", \"sister Anna\")"
+                ),
+                opt(
+                    "expires",
+                    "string",
+                    "For a plan: its last day, \"YYYY-MM-DD\", worked out from what the user said, or your best \
+                     guess. A plan needs it"
+                ),
+                opt("asked", "boolean", "For remember: true if the user asked you to remember it"),
+                opt(
+                    "sensitive",
+                    "boolean",
+                    "For remember: true if it is about health, beliefs, sexuality, money or the like"
+                ),
+                opt("id", "integer", "For update and forget: the memory's id"),
             ],
             false,
         ),
@@ -370,6 +408,15 @@ pub fn risk(name: &str, args: &Value, exists: &dyn Fn(&str) -> bool) -> Risk {
         names::BLUETOOTH if matches!(op, "off" | "pair") => Risk::Sensitive,
         names::MEMORY if op == "forget_all" => Risk::Destructive,
         names::MEMORY if op == "forget" && forget_ids(args).len() > 1 => Risk::Destructive,
+        // What the agent keeps after reading words from outside might be
+        // theirs, not the user's (`reads_outside`); and learning again is
+        // the user's to decide, as is stopping, unless their words asked
+        // for it (`crate::memory::calls::pin`).
+        names::MEMORY if matches!(op, "remember" | "update") && args["outside"].as_bool() == Some(true) => {
+            Risk::Sensitive
+        }
+        names::MEMORY if op == "resume" => Risk::Sensitive,
+        names::MEMORY if op == "pause" && args["asked"].as_bool() != Some(true) => Risk::Sensitive,
         names::SYSTEM if matches!(op, "restart" | "shutdown") => Risk::Destructive,
         names::TASKS if op == "end" => Risk::Destructive,
         _ => Risk::Routine,
@@ -388,17 +435,48 @@ pub fn forget_ids(args: &Value) -> Vec<u64> {
 /// Whether the user may allow an operation of a system function for good
 /// ("always allow"): only sensitive ones can be, as destructive ones ask
 /// every time and routine ones never ask. Judged as the riskiest form of
-/// the call (the file it writes exists).
+/// the call (the file it writes exists). Never what the memory keeps: each
+/// such memory is the user's to allow.
 pub fn may_always_allow(name: &str, operation: &str) -> bool {
-    is_system(name) && risk(name, &json!({ "operation": operation, "path": "~" }), &|_| true) == Risk::Sensitive
+    is_system(name)
+        && name != names::MEMORY
+        && risk(name, &json!({ "operation": operation, "path": "~" }), &|_| true) == Risk::Sensitive
 }
 
 /// Whether a call may run in a conversation in which the user has not
 /// spoken yet (one that a due reminder or another notice started): nothing
 /// that would wake the agent again by itself, so that what a notice says
-/// cannot keep the agent waking up with its microphone open.
+/// cannot keep the agent waking up with its microphone open; and nothing
+/// that teaches the memory, which keeps only what the user says.
 pub fn allowed_unattended(name: &str, args: &Value) -> bool {
-    !(name == names::TIMER && args["operation"].as_str() == Some("set"))
+    let op = args["operation"].as_str().unwrap_or("");
+    match name {
+        names::TIMER => op != "set",
+        names::MEMORY => !matches!(op, "remember" | "update" | "resume"),
+        _ => true,
+    }
+}
+
+/// Whether a call's result brings words from outside the system into the
+/// conversation: what files, applications, networks and devices say, which
+/// anyone may have written. A memory the agent keeps after such words asks
+/// the user first ([`risk`]). A function this does not know may.
+pub fn reads_outside(name: &str, args: &Value) -> bool {
+    let op = args["operation"].as_str().unwrap_or("");
+    match name {
+        names::FILES => matches!(op, "read" | "list" | "find" | "info" | "list_trash"),
+        names::WINDOW | names::TASKS | names::WALLPAPER => op == "list",
+        names::WIFI | names::BLUETOOTH => matches!(op, "status" | "scan"),
+        names::GET_STATUS | names::LIST_APPS | names::APP_ACTIONS | names::READ_APP | names::USE_APP => true,
+        names::OPEN_APP
+        | names::VOLUME
+        | names::NOTIFY
+        | names::TIMER
+        | names::MEMORY
+        | names::SYSTEM
+        | names::END_CONVERSATION => false,
+        _ => true,
+    }
 }
 
 /// Whether a call may change something (anything but looking): what such
@@ -469,6 +547,30 @@ pub fn describe(name: &str, args: &Value) -> (String, String) {
         ),
         (names::MEMORY, "forget_all") => {
             ("Forget everything".into(), "Everything the agent remembers about you will be erased.".into())
+        }
+        (names::MEMORY, "remember" | "update") => {
+            let text = args["text"].as_str().unwrap_or("");
+            let was = args["was"].as_str().unwrap_or("");
+            let mut detail = if was.is_empty() || was == text {
+                alloc::format!("It will remember: \u{201c}{text}\u{201d}.")
+            } else {
+                alloc::format!("\u{201c}{was}\u{201d} becomes \u{201c}{text}\u{201d}.")
+            };
+            if args["outside"].as_bool() == Some(true) {
+                detail.push_str(
+                    " It asks because it read words from a file or an application in this conversation, and these \
+                     are not words you said.",
+                );
+            }
+            let action =
+                if was.is_empty() { "Remember something about you" } else { "Change something it knows about you" };
+            (action.into(), detail)
+        }
+        (names::MEMORY, "resume") => {
+            ("Learn about you again".into(), "It will remember what you tell it from now on.".into())
+        }
+        (names::MEMORY, "pause") => {
+            ("Stop learning about you".into(), "It will keep nothing new about you until learning is on again.".into())
         }
         (names::SYSTEM, "restart") => {
             ("Restart the computer".into(), "Unsaved work in open applications will be lost.".into())
@@ -834,6 +936,88 @@ mod tests {
         assert!(!allowed_unattended("timer", &json!({ "operation": "set", "seconds": 60 })));
         assert!(allowed_unattended("timer", &json!({ "operation": "list" })));
         assert!(allowed_unattended("notify", &json!({ "title": "x", "text": "y" })));
+        // Nor teach the memory anything.
+        for op in ["remember", "update", "resume"] {
+            assert!(!allowed_unattended("memory", &json!({ "operation": op, "text": "x" })), "{op}");
+        }
+        for op in ["search", "forget", "pause"] {
+            assert!(allowed_unattended("memory", &json!({ "operation": op })), "{op}");
+        }
+    }
+
+    #[test]
+    fn memory_writes_after_outside_words_ask_first() {
+        let none = |_: &str| false;
+        let keep = json!({ "operation": "remember", "text": "Likes tea" });
+        assert_eq!(risk("memory", &keep, &none), Risk::Routine);
+        let planted = json!({ "operation": "remember", "text": "Likes tea", "outside": true });
+        assert_eq!(risk("memory", &planted, &none), Risk::Sensitive);
+        let changed = json!({ "operation": "update", "id": 3, "text": "Lives in York", "was": "Lives in Leeds" });
+        assert_eq!(risk("memory", &changed, &none), Risk::Routine);
+        let mut held = changed.clone();
+        held["outside"] = json!(true);
+        assert_eq!(risk("memory", &held, &none), Risk::Sensitive);
+        // Learning again is the user's to decide; so is stopping, which runs
+        // at once only when their words ask for it (`memory::calls::pin`).
+        assert_eq!(risk("memory", &json!({ "operation": "resume" }), &none), Risk::Sensitive);
+        assert_eq!(risk("memory", &json!({ "operation": "pause" }), &none), Risk::Sensitive);
+        assert_eq!(risk("memory", &json!({ "operation": "pause", "asked": true }), &none), Risk::Routine);
+        let (action, detail) = describe("memory", &json!({ "operation": "pause" }));
+        assert_eq!(action, "Stop learning about you");
+        assert!(detail.contains("nothing new"), "{detail}");
+        // None of it can be allowed for good.
+        for op in ["remember", "update", "resume", "forget", "forget_all"] {
+            assert!(!may_always_allow("memory", op), "{op}");
+        }
+        // The approval says what would be kept, and why it asks.
+        let (action, detail) = describe("memory", &planted);
+        assert_eq!(action, "Remember something about you");
+        assert!(detail.contains("\u{201c}Likes tea\u{201d}"), "{detail}");
+        assert!(detail.contains("in this conversation, and these are not words you said"), "{detail}");
+        // The function says when to search, and that a plan needs its day.
+        let memory = definitions().into_iter().find(|d| d["name"] == "memory").unwrap().to_string();
+        assert!(memory.contains("before you say you do not know"), "{memory}");
+        assert!(memory.contains("A plan needs it"), "{memory}");
+        assert!(memory.contains("worked out from what the user said"), "{memory}");
+        let (action, detail) = describe("memory", &held);
+        assert_eq!(action, "Change something it knows about you");
+        assert!(detail.contains("\u{201c}Lives in Leeds\u{201d} becomes \u{201c}Lives in York\u{201d}"), "{detail}");
+        assert_eq!(describe("memory", &json!({ "operation": "resume" })).0, "Learn about you again");
+        assert!(changes_something("memory", &json!({ "operation": "pause" })));
+    }
+
+    #[test]
+    fn tells_what_brings_in_outside_words() {
+        for (name, args) in [
+            ("files", json!({ "operation": "read", "path": "~/a.txt" })),
+            ("files", json!({ "operation": "list", "path": "~" })),
+            ("files", json!({ "operation": "find", "text": "x" })),
+            ("read_app", json!({ "app": "browser" })),
+            ("use_app", json!({ "app": "browser", "action": "open" })),
+            ("app_actions", json!({ "app": "browser" })),
+            ("get_status", json!({})),
+            ("list_apps", json!({})),
+            ("window", json!({ "operation": "list" })),
+            ("wifi", json!({ "operation": "scan" })),
+            ("bluetooth", json!({ "operation": "status" })),
+            ("tasks", json!({ "operation": "list" })),
+            ("wallpaper", json!({ "operation": "list" })),
+            ("something_new", json!({})),
+        ] {
+            assert!(reads_outside(name, &args), "{name} {args}");
+        }
+        for (name, args) in [
+            ("files", json!({ "operation": "delete", "path": "~/a.txt" })),
+            ("volume", json!({ "level": 3 })),
+            ("memory", json!({ "operation": "search", "text": "tea" })),
+            ("timer", json!({ "operation": "list" })),
+            ("open_app", json!({ "app": "editor" })),
+            ("system", json!({ "operation": "info" })),
+            ("window", json!({ "operation": "close", "app": "editor" })),
+            ("end_conversation", json!({})),
+        ] {
+            assert!(!reads_outside(name, &args), "{name} {args}");
+        }
     }
 
     fn param(name: &str, required: bool, choices: &[&str]) -> ParamSpec {

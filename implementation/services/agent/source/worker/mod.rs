@@ -79,12 +79,15 @@ enum Wake {
 }
 
 /// A function call from the language model (`approved` once the user
-/// allowed it).
+/// allowed it; `outside` if words from outside the system, a file's or an
+/// application's, had reached the model in this conversation: see
+/// `agent::tools::reads_outside`).
 pub struct Job {
     pub id: String,
     pub name: String,
     pub args: Value,
     pub approved: bool,
+    pub outside: bool,
 }
 
 /// An action waiting for the user's consent.
@@ -101,6 +104,8 @@ pub struct Pending {
     pub risk: Risk,
     /// Permission key for "always allow".
     pub key: String,
+    /// Whether the user may allow it for good ("always allow").
+    pub always: bool,
 }
 
 /// What became of a call.
@@ -318,6 +323,12 @@ fn show(path: &str) -> String {
     ::files::path::display_path(path)
 }
 
+/// Today's local date as the memory keeps dates ("2026-12-12").
+pub fn today() -> String {
+    let t = DateTime::now();
+    format!("{:04}-{:02}-{:02}", t.year, t.month, t.day)
+}
+
 /// Local date and time as people say it.
 pub fn now_text() -> String {
     let t = DateTime::now();
@@ -365,7 +376,7 @@ impl Ctx {
                     continue;
                 }
             };
-            let outcome = self.call(&job.name, &job.args, job.approved);
+            let outcome = self.call(&job.name, &job.args, job.approved, job.outside);
             self.q.done.lock().push_back(Done { id: job.id, name: job.name, args: job.args, outcome });
             let _ = self.signal.signal();
         }
@@ -438,7 +449,7 @@ impl Ctx {
     }
 
     /// Runs (or classifies) one call.
-    fn call(&mut self, name: &str, args: &Value, approved: bool) -> Outcome {
+    fn call(&mut self, name: &str, args: &Value, approved: bool, outside: bool) -> Outcome {
         self.take_links();
         if name == names::USE_APP {
             return self.use_app(args, approved);
@@ -446,7 +457,7 @@ impl Ctx {
         if !tools::is_system(name) {
             return Outcome::Result(tools::error(&format!("there is no function called {name}")));
         }
-        let pinned = match self.pin(name, args, approved) {
+        let pinned = match self.pin(name, args, approved, outside) {
             Ok(p) => p,
             Err(e) => return Outcome::Result(tools::error(&e)),
         };
@@ -454,7 +465,8 @@ impl Ctx {
         let fs = &self.fs;
         let exists = |p: &str| agent::files::resolve(p).map(|p| fs.exists(&p)).unwrap_or(false);
         let risk = tools::risk(name, args, &exists);
-        let key = policy::key(policy::SYSTEM, &format!("{name}.{}", args["operation"].as_str().unwrap_or("")));
+        let operation = args["operation"].as_str().unwrap_or("");
+        let key = policy::key(policy::SYSTEM, &format!("{name}.{operation}"));
         if !approved && self.needs_approval(&key, risk) {
             let (action, detail) = tools::describe(name, args);
             let app = match name {
@@ -472,6 +484,7 @@ impl Ctx {
                 detail,
                 risk,
                 key,
+                always: risk == Risk::Sensitive && tools::may_always_allow(name, operation),
             });
         }
         let result = match name {
@@ -502,11 +515,12 @@ impl Ctx {
     }
 
     /// The call made definite before it is classified, if it needs to be: a
-    /// request to forget names its memories by id. An allowed call was made
-    /// definite when it was asked about.
-    fn pin(&self, name: &str, args: &Value, approved: bool) -> Result<Option<Value>, String> {
-        if name == names::MEMORY && args["operation"].as_str() == Some("forget") && !approved {
-            return self.shared.lock().memory.pin_forget(args).map(Some).map_err(String::from);
+    /// memory call ([`Ctx::pin_memory`]: a request to forget names its
+    /// memories by id, one to remember carries what would be kept). An
+    /// allowed call was made definite when it was asked about.
+    fn pin(&self, name: &str, args: &Value, approved: bool, outside: bool) -> Result<Option<Value>, String> {
+        if name == names::MEMORY && !approved {
+            return self.pin_memory(args, outside);
         }
         Ok(None)
     }

@@ -179,6 +179,8 @@ fn chars(message: &Value) -> usize {
 /// [`History::request`] writes before the turn's words.
 const NOW: &str = "now";
 const SCREEN: &str = "screen";
+/// And the memories that may bear on it.
+const RECALL: &str = "recall";
 /// The most of what is on the screen that a turn carries.
 const SCREEN_CHARS: usize = 400;
 
@@ -216,8 +218,15 @@ impl History {
     /// the two before the words ([`History::request`]): they are of the
     /// moment, and its instructions, which it reads once and keeps, hold
     /// nothing that is.
-    pub fn written(&mut self, text: &str, now: &str, screen: &str) {
-        self.messages.push(json!({ "role": "user", "content": text, NOW: now, SCREEN: screen }));
+    /// `recall` is a line of memories that may bear on what they wrote
+    /// (`crate::memory::Memory::relevant_line`), or nothing, which such a
+    /// model reads on a line of its own after the moment's.
+    pub fn written(&mut self, text: &str, now: &str, screen: &str, recall: &str) {
+        let mut message = json!({ "role": "user", "content": text, NOW: now, SCREEN: screen });
+        if !recall.is_empty() {
+            message[RECALL] = json!(recall);
+        }
+        self.messages.push(message);
     }
 
     /// The agent's turn: what it said, and the functions it called.
@@ -290,7 +299,13 @@ impl History {
             let content = if tools.is_empty() {
                 text.to_string()
             } else {
-                format!("{}\n{text}", moment(now, message[SCREEN].as_str().unwrap_or_default()))
+                let mut lines = moment(now, message[SCREEN].as_str().unwrap_or_default());
+                if let Some(recall) = message[RECALL].as_str() {
+                    lines.push_str("\n[");
+                    lines.extend(recall.chars().map(|c| if c.is_control() { ' ' } else { c }));
+                    lines.push(']');
+                }
+                format!("{lines}\n{text}")
             };
             messages.push(json!({ "role": "user", "content": content }));
         }
@@ -454,6 +469,22 @@ mod tests {
     }
 
     #[test]
+    fn memories_come_after_the_moment() {
+        let mut history = History::default();
+        let found = "Memories that may bear on this: Is pregnant (id 3).";
+        history.written("Am I pregnant?", "Saturday 12 December 2026, 15:51", "", found);
+        let tools = tools(&[json!({ "name": "get_status", "description": "d", "parameters": {} })]);
+        let sent: Value = serde_json::from_slice(&history.request("Be brief.", &tools)).unwrap_or_default();
+        assert_eq!(
+            sent["messages"][1]["content"],
+            "[Saturday 12 December 2026, 15:51]\n[Memories that may bear on this: Is pregnant (id 3).]\nAm I pregnant?"
+        );
+        // A model that only converses is sent the words alone.
+        let plain: Value = serde_json::from_slice(&history.request("Be brief.", &[])).unwrap_or_default();
+        assert_eq!(plain["messages"][1]["content"], "Am I pregnant?");
+    }
+
+    #[test]
     fn a_model_without_the_functions_is_told_that_it_only_converses() {
         let said = plain("Veda", "Wednesday 9 December 2026, 21:41");
         assert!(said.starts_with("You are Veda, the assistant built into Veda"));
@@ -464,9 +495,9 @@ mod tests {
     #[test]
     fn what_the_user_writes_comes_with_the_moment() {
         let mut history = History::default();
-        history.written("What time is it?", "Wednesday 9 December 2026, 23:05", "Open windows: Terminal — ~.");
+        history.written("What time is it?", "Wednesday 9 December 2026, 23:05", "Open windows: Terminal — ~.", "");
         history.user("[System] A timer is due.");
-        history.written("And now?", "Wednesday 9 December 2026, 23:09", "Open windows: a\nb.");
+        history.written("And now?", "Wednesday 9 December 2026, 23:09", "Open windows: a\nb.", "");
         let sent = |tools: &[Value]| -> Value {
             serde_json::from_slice(&history.request("Be brief.", tools)).unwrap_or_default()
         };
@@ -491,8 +522,8 @@ mod tests {
         assert_eq!(conversing["messages"][1].as_object().map(|m| m.len()), Some(2));
         // What it is kept with counts towards what is kept.
         let mut long = History::default();
-        long.written("a", "now", &"s".repeat(2000));
-        long.written("b", "now", "");
+        long.written("a", "now", &"s".repeat(2000), "");
+        long.written("b", "now", "", "");
         long.trim(1000);
         let left: Value = serde_json::from_slice(&long.request("i", &[])).unwrap_or_default();
         assert_eq!(left["messages"].as_array().map(Vec::len), Some(2));

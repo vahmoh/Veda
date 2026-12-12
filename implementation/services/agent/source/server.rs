@@ -15,7 +15,8 @@
 use ::agent::deepgram;
 use proto::accounts::FIRST_UID;
 use proto::agent::{
-    AgentConfig, AgentError, AgentEvent, AgentStatus, MemoryItem, ModelCatalog, Permission, UiLink, agent,
+    AgentConfig, AgentError, AgentEvent, AgentStatus, MemoryEdit, MemoryOverview, ModelCatalog, Permission, UiLink,
+    agent,
 };
 use proto::init::ClientIdentity;
 use runtime::object::Channel;
@@ -204,7 +205,7 @@ impl agent::Server for Client<'_> {
         Err(AgentError::Denied)
     }
 
-    fn memories(&mut self) -> Result<Vec<MemoryItem>, AgentError> {
+    fn memories(&mut self, _before: u64) -> Result<MemoryOverview, AgentError> {
         Err(AgentError::Denied)
     }
 
@@ -221,6 +222,22 @@ impl agent::Server for Client<'_> {
     }
 
     fn revoke(&mut self, _key: String) -> Result<(), AgentError> {
+        Err(AgentError::Denied)
+    }
+
+    fn edit_memory(&mut self, _edit: MemoryEdit) -> Result<u64, AgentError> {
+        Err(AgentError::Denied)
+    }
+
+    fn set_memory_settings(&mut self, _learn: bool, _recall: bool, _habits: bool) -> Result<(), AgentError> {
+        Err(AgentError::Denied)
+    }
+
+    fn forget_habits(&mut self) -> Result<(), AgentError> {
+        Err(AgentError::Denied)
+    }
+
+    fn forget_conversation(&mut self) -> Result<(), AgentError> {
         Err(AgentError::Denied)
     }
 }

@@ -80,6 +80,9 @@ pub(crate) struct Chat {
     /// ([`local::plain`]).
     instructions: String,
     plain: String,
+    /// The memories the instructions hold, by id: what bears on a line the
+    /// user writes comes with it only if it is not among them.
+    shown: Vec<u64>,
     asking: Option<Asking>,
     answer: Option<Answer>,
     reply: Reply,
@@ -196,6 +199,11 @@ impl Agent {
             self.chat_instructions(Some(text));
             self.chat.attended = false;
             self.chat.ending = false;
+            // Words from outside last as long as what the model reads holds
+            // them: here, until its history starts afresh.
+            if self.chat.history.is_empty() {
+                self.outside = false;
+            }
             self.worker.conversation(true);
         }
         self.chat.attended |= kind == Kind::Users;
@@ -203,8 +211,14 @@ impl Agent {
         self.chat.last_ns = now;
         if kind == Kind::Users {
             // Theirs comes with the moment it was written in: the time,
-            // and what was on the screen.
-            self.chat.history.written(text, &worker::now_text(), &worker::screen_summary());
+            // what was on the screen, and the memories that bear on it.
+            let recall = {
+                let mut s = self.shared.lock();
+                let (line, ids) = s.memory.relevant_line(text, &self.chat.shown);
+                s.memory.note_used(&ids, runtime::time::unix_time_ns() / 1_000_000_000);
+                line
+            };
+            self.chat.history.written(text, &worker::now_text(), &worker::screen_summary(), &recall);
         } else {
             self.chat.history.user(text);
         }
@@ -217,6 +231,9 @@ impl Agent {
     fn chat_instructions(&mut self, line: Option<&str>) {
         self.installed = worker::installed_apps();
         self.chat.instructions = self.prompt_before(line);
+        // In writing, what the instructions hold of the memory does not
+        // depend on the moment (`agent::memory::Memory::recall`).
+        self.chat.shown = self.shared.lock().memory.recall("", true).shown();
         self.chat.plain = local::plain(&self.config().name, &worker::now_text());
         self.prompt_stale = false;
     }
@@ -396,7 +413,7 @@ impl Agent {
             }
             self.calls_in_flight += 1;
             self.begin_step(&call.id, &call.name, &args);
-            self.worker.submit(Job { args, id: call.id, name: call.name, approved: false });
+            self.worker.submit(Job { args, id: call.id, name: call.name, approved: false, outside: self.outside });
         }
         // Every call was refused: the model is told so at once.
         if self.calls_in_flight == 0 {

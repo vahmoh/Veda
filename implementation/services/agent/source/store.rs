@@ -27,6 +27,8 @@ pub const CONFIG: &str = "config.json";
 pub const KEY: &str = "deepgram-key";
 /// What the agent remembers about the user.
 pub const MEMORY: &str = "memory.json";
+/// The memory file as it was when it could not be read, kept aside.
+pub const MEMORY_BROKEN: &str = "memory-broken.json";
 /// The actions the user always allows.
 pub const PERMISSIONS: &str = "permissions.json";
 /// Timers and reminders.
@@ -72,6 +74,27 @@ impl Store {
             Err(_) => return None,
         };
         String::from_utf8(bytes).ok()
+    }
+
+    /// Whether a stored file is there.
+    pub fn exists(&self, name: &str) -> bool {
+        self.fs.exists(&Self::path(name))
+    }
+
+    /// Keeps a stored file that cannot be read aside, as `aside` (in place
+    /// of one kept before), so that what was in it is not lost when the
+    /// file is written anew.
+    pub fn keep_aside(&self, name: &str, aside: &str) -> bool {
+        let result = match self.fs.client() {
+            Some(c) => match c.replace(Self::path(name), Self::path(aside)) {
+                Ok(Ok(())) => return true,
+                Ok(Err(e)) => Error::Fs(e),
+                Err(_) => Error::Ipc,
+            },
+            None => Error::Unavailable,
+        };
+        println!("cannot keep {} aside: {}", name, result);
+        false
     }
 
     /// Replaces a stored file in one step (see the module documentation).

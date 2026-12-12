@@ -439,14 +439,80 @@ message! {
 
 message! {
     /// Something the agent remembers about the user.
-    #[derive(Debug, Clone, PartialEq, Eq)]
+    #[derive(Debug, Clone, PartialEq, Eq, Default)]
     pub struct MemoryItem {
         pub id: u64,
         pub text: String,
-        /// `"fact"`, `"preference"` or `"habit"`.
-        pub kind: String,
-        /// When it was learned (Unix seconds).
+        /// `"identity"`, `"person"`, `"preference"`, `"instruction"`,
+        /// `"plan"` or `"fact"`.
+        pub category: String,
+        /// What it is about, in lower case, or nothing.
+        pub subject: String,
+        /// Where it came from: `"told"` (the agent kept it from what the
+        /// user said), `"asked"` (the user asked for it to be remembered)
+        /// or `"added"` (the user added or changed it in Settings).
+        pub source: String,
+        /// The user's words it came from, or nothing.
+        pub said: String,
+        /// When it was learned and last changed (Unix seconds).
         pub created: u64,
+        pub updated: u64,
+        /// Its last day ("YYYY-MM-DD"), or nothing.
+        pub expires: String,
+        /// Always in the agent's mind, and never given way.
+        pub pinned: bool,
+        /// Used only when a conversation is about it.
+        pub sensitive: bool,
+        /// What it said before its last change, or nothing.
+        pub was: String,
+    }
+}
+
+message! {
+    /// An application the user opens, as the agent counts it.
+    #[derive(Debug, Clone, PartialEq, Eq, Default)]
+    pub struct HabitItem {
+        pub app: String,
+        pub count: u32,
+        /// Openings by hour of the day (local time), 24 of them.
+        pub hours: Vec<u16>,
+    }
+}
+
+message! {
+    /// Everything the agent remembers, and the user's settings for it.
+    #[derive(Debug, Clone, PartialEq, Eq, Default)]
+    pub struct MemoryOverview {
+        /// The memories asked for, the latest first: as many as fit in one
+        /// message (see [`agent::Client::memories`]).
+        pub items: Vec<MemoryItem>,
+        /// How many memories there are in all.
+        pub total: u32,
+        /// The agent keeps new memories.
+        pub learn: bool,
+        /// The agent uses what it remembers.
+        pub recall: bool,
+        /// The agent notes which applications the user opens.
+        pub habits: bool,
+        /// The applications the user opens most, the most opened first.
+        pub apps: Vec<HabitItem>,
+        /// The turns of recent conversations kept.
+        pub turns: u32,
+    }
+}
+
+message! {
+    /// The user's edit of a memory in Settings.
+    #[derive(Debug, Clone, PartialEq, Eq, Default)]
+    pub struct MemoryEdit {
+        /// The memory, or 0 for a new one.
+        pub id: u64,
+        pub text: String,
+        /// As [`MemoryItem::category`].
+        pub category: String,
+        /// Its last day ("YYYY-MM-DD"), or nothing.
+        pub expires: String,
+        pub pinned: bool,
     }
 }
 
@@ -500,6 +566,12 @@ enumeration! {
         /// Deepgram refused the key.
         BadKey = 6,
         Busy = 7,
+        /// What was to be remembered holds a secret (a password, a card
+        /// number...), which the agent never keeps.
+        Secret = 8,
+        /// The memory holds as many memories as it can, all of them pinned:
+        /// one has to be forgotten or unpinned first.
+        Full = 9,
     }
 }
 
@@ -513,6 +585,8 @@ impl core::fmt::Display for AgentError {
             AgentError::NoKey => "no Deepgram API key is set",
             AgentError::BadKey => "Deepgram did not accept the API key",
             AgentError::Busy => "the agent is busy",
+            AgentError::Secret => "it holds a secret, which the agent never remembers",
+            AgentError::Full => "the memory is full of pinned memories",
         })
     }
 }
@@ -566,13 +640,28 @@ protocol! {
         24 => fn catalog() -> Result<ModelCatalog, AgentError>;
         /// Says a sample sentence in a voice.
         25 => fn preview_voice(voice: String) -> Result<(), AgentError>;
-        /// What the agent remembers about the user.
-        26 => fn memories() -> Result<Vec<MemoryItem>, AgentError>;
+        /// What the agent remembers about the user, and the settings for it:
+        /// the memories with ids below `before` (0: from the latest), the
+        /// latest first, as many as fit in one message. The next ones are
+        /// below the last id given, until none come.
+        26 => fn memories(before: u64) -> Result<MemoryOverview, AgentError>;
         27 => fn forget(id: u64) -> Result<(), AgentError>;
+        /// Forgets every memory, the habits and the recent conversation.
         28 => fn forget_all() -> Result<(), AgentError>;
         /// Actions the user always allows.
         29 => fn permissions() -> Result<Vec<Permission>, AgentError>;
         30 => fn revoke(key: String) -> Result<(), AgentError>;
+        /// Adds a memory (`id` 0) or changes one, as the user wrote it;
+        /// returns its id. `Secret` if it holds a secret, `BadConfig` if it
+        /// is empty, its category unknown or its date past, `Full` if every
+        /// memory kept is pinned.
+        31 => fn edit_memory(edit: MemoryEdit) -> Result<u64, AgentError>;
+        /// Whether the agent learns, uses what it remembers, and notes
+        /// habits.
+        32 => fn set_memory_settings(learn: bool, recall: bool, habits: bool) -> Result<(), AgentError>;
+        33 => fn forget_habits() -> Result<(), AgentError>;
+        /// Forgets the recent conversation.
+        34 => fn forget_conversation() -> Result<(), AgentError>;
     }
 }
 
@@ -592,6 +681,47 @@ mod tests {
         let out = T::decode(&mut d).unwrap();
         d.finish().unwrap();
         out
+    }
+
+    #[test]
+    fn memory_travels_whole() {
+        let item = MemoryItem {
+            id: 7,
+            text: "Likes green tea".into(),
+            category: "preference".into(),
+            subject: "tea".into(),
+            source: "asked".into(),
+            said: "remember that I like green tea".into(),
+            created: 5,
+            updated: 6,
+            expires: "2027-01-01".into(),
+            pinned: true,
+            sensitive: false,
+            was: "Likes tea".into(),
+        };
+        let habit = HabitItem { app: "music".into(), count: 3, hours: vec![0; 24] };
+        let overview = MemoryOverview {
+            items: vec![item],
+            total: 1,
+            learn: true,
+            recall: false,
+            habits: true,
+            apps: vec![habit],
+            turns: 12,
+        };
+        assert_eq!(roundtrip(overview.clone()), overview);
+        let edit = MemoryEdit {
+            id: 0,
+            text: "Prefers metric units".into(),
+            category: "instruction".into(),
+            expires: String::new(),
+            pinned: true,
+        };
+        assert_eq!(roundtrip(edit.clone()), edit);
+        assert_eq!(roundtrip(AgentError::Secret), AgentError::Secret);
+        assert!(alloc::format!("{}", AgentError::Secret).contains("secret"));
+        assert_eq!(roundtrip(AgentError::Full), AgentError::Full);
+        assert!(alloc::format!("{}", AgentError::Full).contains("full"));
     }
 
     #[test]
