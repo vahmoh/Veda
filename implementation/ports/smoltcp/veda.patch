@@ -971,19 +971,23 @@
                  Some(addr) => ip_repr.dst_addr() == addr,
                  None => true,
              };
-@@ -1705,7 +1759,10 @@
+@@ -1705,7 +1759,14 @@
  
          let window_start = self.remote_seq_no + self.rx_buffer.len();
          let window_end = if let Some(last_ack) = self.remote_last_ack {
 -            last_ack + ((self.remote_last_win as usize) << self.remote_win_shift)
 +            // Veda: the window last advertised, or the furthest one
-+            // advertised, if that goes further (see `remote_max_edge`).
++            // advertised, if that goes further (see `remote_max_edge`); but
++            // never past what the buffer holds. A SYN's window is not
++            // scaled, and the edge worked out from it as if it were goes
++            // twice as far: octets past the buffer would be taken into it.
 +            let edge = last_ack + ((self.remote_last_win as usize) << self.remote_win_shift);
-+            self.remote_max_edge.map_or(edge, |max| max.max(edge))
++            let edge = self.remote_max_edge.map_or(edge, |max| max.max(edge));
++            edge.min(self.remote_seq_no + self.rx_buffer.capacity())
          } else {
              window_start
          };
-@@ -2289,9 +2346,40 @@
+@@ -2289,9 +2350,40 @@
          }
      }
  
@@ -1025,7 +1029,7 @@
              (_, _) => false,
          }
      }
-@@ -2470,6 +2558,8 @@
+@@ -2470,6 +2562,8 @@
          if self.timed_out(cx.now()) {
              // If a timeout expires, we should abort the connection.
              net_debug!("timeout exceeded");
@@ -1034,7 +1038,7 @@
              self.set_state(State::Closed);
          } else if self.timer.should_retransmit(cx.now()) {
              if let Timer::Retransmit { .. } = self.timer {
-@@ -2826,6 +2916,7 @@
+@@ -2826,6 +2920,7 @@
              .max(repr.seq_number + repr.segment_len());
          self.remote_last_ack = repr.ack_number;
          self.remote_last_win = repr.window_len;
@@ -1042,7 +1046,7 @@
  
          if repr.segment_len() > 0 {
              self.rtte
-@@ -2887,7 +2978,9 @@
+@@ -2887,7 +2982,9 @@
              let timeout_poll_at = match (self.remote_last_ts, self.timeout) {
                  // If we're transmitting or retransmitting data, we need to poll at the moment
                  // when the timeout would expire.
@@ -1053,7 +1057,7 @@
                  // Otherwise we have no timeout.
                  (_, _) => PollAt::Ingress,
              };
-@@ -4754,6 +4847,59 @@
+@@ -4754,6 +4851,119 @@
      }
  
      #[test]
@@ -1110,10 +1114,70 @@
 +    }
 +
 +    #[test]
++    fn test_syn_received_takes_no_more_than_the_buffer_holds() {
++        // Veda: a SYN-ACK's window is not scaled (RFC 7323, 2.2): with a
++        // buffer of 64 KiB and a scale of 1 it offers 65535 octets, which
++        // an edge worked out as a scaled window would double. Whatever was
++        // advertised, what goes past the buffer is dropped, never taken.
++        let mut s = socket_with_buffer_sizes(64, 65536);
++        s.state = State::Listen;
++        s.listen_endpoint = LISTEN_END;
++        send!(
++            s,
++            TcpRepr {
++                control: TcpControl::Syn,
++                seq_number: REMOTE_SEQ,
++                ack_number: None,
++                window_scale: Some(0),
++                ..SEND_TEMPL
++            }
++        );
++        recv!(
++            s,
++            [TcpRepr {
++                control: TcpControl::Syn,
++                seq_number: LOCAL_SEQ,
++                ack_number: Some(REMOTE_SEQ + 1),
++                max_seg_size: Some(BASE_MSS),
++                window_scale: Some(1),
++                window_len: 65535,
++                ..RECV_TEMPL
++            }]
++        );
++        send!(
++            s,
++            TcpRepr {
++                seq_number: REMOTE_SEQ + 1,
++                ack_number: Some(LOCAL_SEQ + 1),
++                ..SEND_TEMPL
++            }
++        );
++        assert_eq!(s.state(), State::Established);
++        // Twice what the buffer holds, at once: nothing read, and nothing
++        // acknowledged between the segments.
++        let segment = vec![b'x'; 1460];
++        let mut sent = 0;
++        while sent < 2 * 65536 {
++            send(
++                &mut s,
++                Instant::from_millis(0),
++                &TcpRepr {
++                    seq_number: REMOTE_SEQ + 1 + sent,
++                    ack_number: Some(LOCAL_SEQ + 1),
++                    payload: &segment,
++                    ..SEND_TEMPL
++                },
++            );
++            sent += segment.len();
++        }
++        assert_eq!(s.rx_buffer.len(), 65536);
++    }
++
++    #[test]
      fn test_established_send() {
          let mut s = socket_established();
          // First roundtrip after establishing.
-@@ -5421,6 +5567,8 @@
+@@ -5421,6 +5631,8 @@
              }
          );
          assert_eq!(s.state, State::Closed);
@@ -1122,7 +1186,7 @@
      }
  
      #[test]
-@@ -8599,6 +8747,10 @@
+@@ -8599,6 +8811,10 @@
              ..RECV_TEMPL
          }));
          assert_eq!(s.state, State::Closed);
@@ -1133,7 +1197,7 @@
      }
  
      #[test]
-@@ -8606,10 +8758,8 @@
+@@ -8606,10 +8822,8 @@
          let mut s = socket_established();
          s.set_timeout(Some(Duration::from_millis(2000)));
          recv_nothing!(s, time 250);
@@ -1146,7 +1210,7 @@
          s.send_slice(b"abcdef").unwrap();
          assert_eq!(s.socket.poll_at(&mut s.cx), PollAt::Now);
          recv!(s, time 255, Ok(TcpRepr {
-@@ -8639,6 +8789,102 @@
+@@ -8639,6 +8853,102 @@
              ..RECV_TEMPL
          }));
          assert_eq!(s.state, State::Closed);
@@ -1249,7 +1313,7 @@
      }
  
      #[test]
-@@ -8686,6 +8932,7 @@
+@@ -8686,6 +8996,7 @@
          }));
          recv_nothing!(s, time 205);
          assert_eq!(s.state, State::Closed);
@@ -1257,7 +1321,7 @@
      }
  
      #[test]
-@@ -8705,6 +8952,7 @@
+@@ -8705,6 +9016,7 @@
              ..RECV_TEMPL
          }));
          assert_eq!(s.state, State::Closed);
@@ -1265,7 +1329,7 @@
      }
  
      #[test]
-@@ -8724,6 +8972,7 @@
+@@ -8724,6 +9036,7 @@
              ..RECV_TEMPL
          }));
          assert_eq!(s.state, State::Closed);
@@ -1273,7 +1337,7 @@
      }
  
      #[test]
-@@ -8740,6 +8989,8 @@
+@@ -8740,6 +9053,8 @@
              ..RECV_TEMPL
          }));
          assert_eq!(s.socket.poll_at(&mut s.cx), PollAt::Ingress);
@@ -1282,7 +1346,7 @@
      }
  
      // =========================================================================================//
-@@ -9547,6 +9798,50 @@
+@@ -9547,6 +9862,50 @@
          assert!(!s.socket.accepts(&mut s.cx, &ip_repr_wrong_dst, &tcp_repr));
      }
  

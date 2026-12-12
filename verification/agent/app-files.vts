@@ -64,7 +64,7 @@ agent-result '"selected":["Glass Orb.png","Lighthouse.jpg"]'
 agent-call use_app '{"app":"files","action":"rename","arguments":{"path":"~/Pictures/Trips/Lighthouse.jpg","new_name":"Beacon.jpg"}}' 30
 agent-result waiting_for_approval
 wait-serial "approval 2 requested" 10
-wait 1
+wait 2
 agent-mark
 click 0.9375 0.8275
 wait-serial "approval 2 allowed" 10
@@ -74,7 +74,7 @@ wait-serial "files: renamed /home/user/Pictures/Trips/Lighthouse.jpg to Beacon.j
 agent-call use_app '{"app":"files","action":"move","arguments":{"paths":"~/Pictures/Trips/Beacon.jpg","to":"~/Documents"}}' 30
 agent-result waiting_for_approval
 wait-serial "approval 3 requested" 10
-wait 1
+wait 2
 agent-mark
 click 0.9375 0.8275
 wait-serial "approval 3 allowed" 10
@@ -89,7 +89,7 @@ agent-result waiting_for_approval
 wait-serial "approval 4 requested" 10
 agent-call use_app '{"app":"files","action":"go","arguments":{"to":"up"}}' 30
 agent-result '"showing":"~"'
-wait 1
+wait 2
 agent-mark
 click 0.9375 0.8275
 wait-serial "approval 4 allowed" 10
@@ -103,7 +103,7 @@ agent-result '"folder":"~/Pictures"'
 # An approved action needs full paths: a bare name could mean any folder.
 agent-call use_app '{"app":"files","action":"rename","arguments":{"path":"Glass Orb.png","new_name":"Orb.png"}}' 30
 wait-serial "approval 5 requested" 10
-wait 1
+wait 2
 agent-mark
 click 0.9375 0.8275
 wait-serial "approval 5 allowed" 10

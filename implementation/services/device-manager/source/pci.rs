@@ -422,6 +422,31 @@ impl ConfigSpace {
             .find(|&a| self.is_bridge(a) && self.read(a, BRIDGE_SECONDARY_BUS, 1) == u32::from(bus))
     }
 
+    /// Whether DMA from function `a` reaches the IOMMU with the function's
+    /// own requester id, by which alone the IOMMU confines it to a VM's
+    /// memory: every bridge above it, among `functions`, is a PCI Express
+    /// root port or a port of a PCI Express switch, which pass the id on.
+    /// Any other (one to or from conventional PCI or PCI-X, or one of
+    /// conventional PCI itself, which has no PCI Express capability) puts
+    /// an id of its own on what comes from below it, or that of the bus on
+    /// its other side, which the IOMMU leaves to the host: the device's
+    /// DMA, at the guest's addresses, would reach the host's memory there.
+    pub fn dma_is_its_own(&self, a: Address, functions: &[Address]) -> bool {
+        /// The PCI Express capability's device/port types (bits 7:4 of its
+        /// register at 2) of a root port and of a switch's upstream and
+        /// downstream ports.
+        const PASS_THE_ID_ON: [u32; 3] = [0x4, 0x5, 0x6];
+        let mut bus = a.bus;
+        for _ in 0..255 {
+            let Some(bridge) = self.bridge_to(bus, functions).filter(|b| b.bus != bus) else { return true };
+            match self.capability(bridge, CAP_PCI_EXPRESS) {
+                Some(at) if PASS_THE_ID_ON.contains(&((self.read(bridge, at + 2, 2) >> 4) & 0xF)) => bus = bridge.bus,
+                _ => return false,
+            }
+        }
+        false
+    }
+
     /// Where function `a` is, for the firmware's namespace: the bridges
     /// above it among `functions`, up to a bus that none of them leads to,
     /// which is a root bus.

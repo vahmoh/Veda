@@ -70,12 +70,12 @@ impl History {
         History { entries }
     }
 
-    /// Its file.
+    /// Its file: the latest pages, as many as it holds
+    /// ([`text::push_record`]).
     pub fn serialize(&self) -> String {
         let mut out = String::new();
         for e in &self.entries {
-            out.push_str(&text::line(&[&e.last.to_string(), &e.visits.to_string(), &e.url, &e.title]));
-            out.push('\n');
+            text::push_record(&mut out, &[&e.last.to_string(), &e.visits.to_string(), &e.url, &e.title]);
         }
         out
     }
@@ -208,6 +208,31 @@ mod tests {
         assert!(h.remove("https://b.example/") && !h.remove("https://b.example/"));
         h.clear_since(0);
         assert!(h.entries().is_empty());
+    }
+
+    #[test]
+    fn a_page_cannot_make_the_file_too_large_to_read_back() {
+        let mut h = History::default();
+        h.visit("https://a.example/", "A", DAY);
+        h.visit("https://huge.example/", "B", 2 * DAY);
+        // A page made its title as long as the file may be.
+        let title = "x".repeat(17 << 20);
+        h.retitle("https://huge.example/", &title);
+        let file = h.serialize();
+        assert!(file.len() < text::MAX_WRITTEN);
+        let again = History::parse(&file);
+        assert_eq!(again.entries().len(), 1, "the page's record is not written, the others are");
+        assert_eq!(again.entries()[0].url, "https://a.example/");
+        // Many long addresses: as many of the latest as fit.
+        let mut h = History::default();
+        for i in 0..MAX_ENTRIES {
+            h.visit(&alloc::format!("https://a.example/{i}/{}", "y".repeat(8000)), "", i as u64);
+        }
+        let file = h.serialize();
+        assert!(file.len() < text::MAX_WRITTEN);
+        let again = History::parse(&file);
+        assert!(again.entries().len() > 1000);
+        assert!(again.entries()[0].url.starts_with(&alloc::format!("https://a.example/{}/", MAX_ENTRIES - 1)));
     }
 
     #[test]

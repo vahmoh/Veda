@@ -44,6 +44,9 @@ const TOAST_NS: u64 = 2_400_000_000;
 const NEW_SIZE: (i32, i32) = (960, 540);
 /// The extensions the Open dialog shows.
 const OPENS: [&str; 7] = ["png", "jpg", "jpeg", "jfif", "bmp", "dib", "qoi"];
+/// The extensions Paint writes (`codec::format_of`'s): a name the Save As
+/// dialog is given without one of them is saved as a PNG.
+const SAVES: [&str; 8] = ["png", "jpg", "jpeg", "jfif", "jpe", "bmp", "dib", "qoi"];
 
 /// What to do once a question about unsaved changes is answered (and the picture saved, if
 /// that was the answer).
@@ -246,7 +249,9 @@ impl PaintApp {
     fn save_as(&mut self, then: Then) {
         let name = codec::file_name(self.doc.path.as_deref(), self.doc.format);
         let dir = if self.dir().starts_with("/system") { ::files::path::pictures() } else { self.dir() };
-        let dialog = FileDialog::save("Save picture", &dir, &name);
+        // The dialog asks before replacing the file that is written: with
+        // the extension Paint gives a name typed without one.
+        let dialog = FileDialog::save("Save picture", &dir, &name).with_extensions(&SAVES, "png");
         self.modal = Some(Modal::SaveAs { dialog, then });
     }
 
@@ -260,7 +265,7 @@ impl PaintApp {
             return self.message("Couldn't save the picture", "Paint could not start its file worker.".into());
         };
         let (picture, version) = self.doc.snapshot();
-        files.save(&path, picture, format, version);
+        files.save(&path, picture, format, self.doc.id(), version);
         self.busy = Some(format!("Saving {}", ::files::path::file_name(&path)));
         self.after_save = then;
     }
@@ -283,12 +288,20 @@ impl PaintApp {
                     Err(e) => self
                         .message("Couldn't open the picture", format!("{}: {e}.", ::files::path::display_path(&path))),
                 },
-                Done::Saved { path, format, version, result } => match result {
+                Done::Saved { path, format, doc, version, result } => match result {
                     Ok(_) => {
-                        self.doc.saved_version(version, &path, format);
-                        self.show_toast(&format!("Saved {}", ::files::path::file_name(&path)), now);
+                        // Another picture may have taken the saved one's place meanwhile
+                        // (opened or started): the file is not that one's, and what was to
+                        // follow the save (quitting, say) was for the picture saved.
                         let then = core::mem::replace(&mut self.after_save, Then::Nothing);
-                        self.after(then);
+                        let same = doc == self.doc.id();
+                        if same {
+                            self.doc.saved_version(version, &path, format);
+                        }
+                        self.show_toast(&format!("Saved {}", ::files::path::file_name(&path)), now);
+                        if same {
+                            self.after(then);
+                        }
                     }
                     Err(e) => {
                         self.after_save = Then::Nothing;

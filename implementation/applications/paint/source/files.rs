@@ -27,13 +27,13 @@ const JPEG_QUALITY: u8 = 92;
 /// What the worker is asked to do.
 enum Job {
     Open { path: String, max_pixels: u64 },
-    Save { path: String, picture: Bitmap, format: Format, version: u64 },
+    Save { path: String, picture: Bitmap, format: Format, doc: u64, version: u64 },
 }
 
 /// What it did.
 pub enum Done {
     Opened { path: String, result: Result<Opened, String> },
-    Saved { path: String, format: Format, version: u64, result: Result<usize, String> },
+    Saved { path: String, format: Format, doc: u64, version: u64, result: Result<usize, String> },
 }
 
 /// The window's side of the worker.
@@ -81,9 +81,9 @@ impl Files {
         self.ask(Job::Open { path: path.into(), max_pixels });
     }
 
-    /// Encodes `picture` (the document's `version`) in `format` and writes it to `path`.
-    pub fn save(&self, path: &str, picture: Bitmap, format: Format, version: u64) {
-        self.ask(Job::Save { path: path.into(), picture, format, version });
+    /// Encodes `picture` (document `doc`'s `version`) in `format` and writes it to `path`.
+    pub fn save(&self, path: &str, picture: Bitmap, format: Format, doc: u64, version: u64) {
+        self.ask(Job::Save { path: path.into(), picture, format, doc, version });
     }
 
     /// What finished since the last call.
@@ -131,7 +131,7 @@ fn work(fs: &files::Fs, job: Job) -> Done {
             }
             Done::Opened { path, result }
         }
-        Job::Save { path, picture, format, version } => {
+        Job::Save { path, picture, format, doc, version } => {
             let result = codec::encode(&picture, format, JPEG_QUALITY)
                 .map_err(|e| e.to_string())
                 .and_then(|bytes| fs.write(&path, &bytes).map(|()| bytes.len()).map_err(|e| e.to_string()));
@@ -139,7 +139,7 @@ fn work(fs: &files::Fs, job: Job) -> Done {
                 Ok(n) => println!("saved {path} ({n} bytes, {}) in {} ms", format.name(), ms()),
                 Err(e) => println!("cannot save {path}: {e}"),
             }
-            Done::Saved { path, format, version, result }
+            Done::Saved { path, format, doc, version, result }
         }
     }
 }

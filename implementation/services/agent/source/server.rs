@@ -25,6 +25,14 @@ use runtime::println;
 use crate::Agent;
 use crate::ui::Ui;
 
+/// Connections of the programs that are not system services, all of
+/// them and one: the main loop waits on each, and the kernel on no more
+/// than `abi::WAIT_MANY_MAX` handles at once (past that, the loop would
+/// wait on none, and serve nobody again).
+const MAX_CONNS: usize = 256;
+const MAX_CONNS_PER_PROCESS: usize = 16;
+const _: () = assert!(MAX_CONNS + 64 < abi::WAIT_MANY_MAX);
+
 /// A client connection.
 pub struct Conn {
     pub channel: Channel,
@@ -39,6 +47,12 @@ impl Agent {
         while let Some((channel, who)) = proto::accept_with_identity(listener) {
             if who.app && who.name == "settings" && who.uid == FIRST_UID {
                 self.settings.add(channel, who);
+                continue;
+            }
+            let theirs = self.conns.values().filter(|c| c.who.koid == who.koid).count();
+            let others = self.conns.values().filter(|c| !c.who.service).count();
+            if !who.service && (others >= MAX_CONNS || theirs >= MAX_CONNS_PER_PROCESS) {
+                println!("{} has too many connections; refused one", who.name);
                 continue;
             }
             self.next_key += 1;
@@ -104,9 +118,11 @@ impl agent::Server for Client<'_> {
         println!("interface attached");
         self.agent.publish();
         // The conversation as it stands, then the approvals that were
-        // waiting when the shell (re)started.
+        // waiting when the shell (re)started: none while the screen is
+        // locked, which withdraws them.
         self.agent.replay();
-        let requests: Vec<_> = self.agent.approvals.iter().map(|a| a.request()).collect();
+        let requests: Vec<_> =
+            if self.agent.locked { Vec::new() } else { self.agent.approvals.iter().map(|a| a.request()).collect() };
         if let Some(ui) = &self.agent.ui {
             for request in requests {
                 ui.send(AgentEvent::Approval { request });

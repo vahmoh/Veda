@@ -37,7 +37,7 @@ agent-result "echo hello from the agent > note.txt && ls -w\nnote.txt"
 # A long command keeps running in the background; the agent stops it.
 agent-call use_app '{"app":"terminal","action":"run_command","arguments":{"command":"echo waiting; sleep 60; echo not reached"}}' 30
 wait-serial "approval 2 requested" 10
-wait 1
+wait 2
 agent-mark
 click 0.9375 0.8275
 wait-serial "approval 2 allowed" 10
@@ -57,7 +57,7 @@ agent-result "no command is running"
 # A Wi-Fi password in a command line does not reach the agent.
 agent-call use_app '{"app":"terminal","action":"run_command","arguments":{"command":"wifi connect Home secret-password-1"}}' 30
 wait-serial "approval 3 requested" 10
-wait 1
+wait 2
 agent-mark
 click 0.9375 0.8275
 wait-serial "approval 3 allowed" 10
@@ -68,7 +68,7 @@ agent-result "wifi connect Home ********"
 # A command line longer than the approval shows is refused.
 agent-call use_app '{"app":"terminal","action":"run_command","arguments":{"command":"echo 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789"}}' 30
 wait-serial "approval 4 requested" 10
-wait 1
+wait 2
 agent-mark
 click 0.9375 0.8275
 wait-serial "approval 4 allowed" 10
@@ -82,7 +82,7 @@ agent-call use_app '{"app":"terminal","action":"set_text_size","arguments":{"poi
 agent-result '"text_size":20'
 agent-call use_app '{"app":"terminal","action":"run_command","arguments":{"command":"cat note.txt"}}' 30
 wait-serial "approval 5 requested" 10
-wait 1
+wait 2
 agent-mark
 click 0.9375 0.8275
 wait-serial "approval 5 allowed" 10

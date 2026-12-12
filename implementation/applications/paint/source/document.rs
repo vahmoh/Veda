@@ -11,6 +11,7 @@
 //! under way and keeps it ([`Document::commit`]); Undo takes it back ([`Document::cancel`]).
 
 use alloc::string::String;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use gfx::{Bitmap, Canvas, Color, Filter, Rect, Text};
 use image::Format;
@@ -57,6 +58,8 @@ enum Live {
 
 /// A picture being edited.
 pub struct Document {
+    /// Which picture this is, of those Paint has had ([`Document::id`]).
+    id: u64,
     picture: Bitmap,
     history: History,
     /// Its file, once opened from or saved to one.
@@ -71,6 +74,9 @@ pub struct Document {
     last_point: Option<(f32, f32)>,
 }
 
+/// The next picture's [`Document::id`].
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
 impl Document {
     /// A new `w` by `h` picture of `background`, keeping its history within `budget` bytes.
     pub fn new(w: i32, h: i32, background: Color, budget: usize) -> Document {
@@ -84,6 +90,7 @@ impl Document {
         let mut history = History::new(budget);
         history.clear();
         Document {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             picture,
             history,
             path,
@@ -129,6 +136,12 @@ impl Document {
     pub fn snapshot(&mut self) -> (Bitmap, u64) {
         self.commit();
         (self.picture.clone(), self.history.version())
+    }
+
+    /// Which picture this is: one Paint saves on its worker may give its place to another
+    /// (opened or started meanwhile) before the save is done, and the file is not the other's.
+    pub fn id(&self) -> u64 {
+        self.id
     }
 
     /// The picture numbered `version` (from [`Document::snapshot`]) is now in `path`, in
@@ -711,6 +724,13 @@ mod tests {
 
     fn doc() -> Document {
         Document::new(100, 80, Color::WHITE, 64 << 20)
+    }
+
+    #[test]
+    fn every_picture_is_another() {
+        let (a, b) = (doc(), doc());
+        let opened = Document::from_picture(Bitmap::new(4, 4), Some("/home/user/a.png".into()), Format::Png, 1 << 20);
+        assert!(a.id() != b.id() && opened.id() != a.id() && opened.id() != b.id());
     }
 
     fn brush() -> brush::Style {

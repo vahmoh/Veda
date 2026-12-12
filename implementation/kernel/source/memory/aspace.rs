@@ -14,6 +14,7 @@
 use alloc::collections::btree_map::Entry;
 use alloc::collections::{BTreeMap, BTreeSet, LinkedList};
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 
 use abi::Error;
 
@@ -534,8 +535,13 @@ impl AddressSpace {
         // which never shrinks): only memory can be missing. A write makes
         // the page the VMO's own (a copy of a frame another VMO holds too);
         // a read maps such a frame read-only, until it is written.
+        // The frame the VMO had for the page, where a write copies it.
+        let mut copied = None;
         let frame = if write && flags.writable {
-            m.vmo.page_for_write(offset)
+            let before = m.vmo.page(offset, false);
+            let frame = m.vmo.page_for_write(offset);
+            copied = before.filter(|&old| frame.is_some_and(|new| new != old));
+            frame
         } else {
             let frame = m.vmo.page(offset, true);
             if frame.is_some_and(|f| m.vmo.is_shared(f)) {
@@ -544,6 +550,27 @@ impl AddressSpace {
             frame
         };
         let Some(frame) = frame else { return Fault::OutOfMemory };
+        // The VMO's other mappings here that lead to the frame a copy
+        // replaced lose it, and fault the copy in as this one did: else
+        // they would not see what is written here, and would still read
+        // the old frame once its last other holder (the VMO of a copy of
+        // this process) let it go and it was given to anyone. Only a VMO
+        // referenced more than once has other mappings.
+        let mut others = Vec::new();
+        if let Some(old) = copied
+            && Arc::strong_count(&m.vmo) > 1
+        {
+            for o in map.values() {
+                if !Arc::ptr_eq(&o.vmo, &m.vmo) || offset < o.vmo_offset || offset - o.vmo_offset >= o.len {
+                    continue;
+                }
+                let at = o.start + (offset - o.vmo_offset);
+                if at != va && paging::translate(self.root, at).is_some_and(|(to, _)| page_align_down(to) == old) {
+                    paging::unmap(self.root, at);
+                    others.push(at);
+                }
+            }
+        }
         // A copy replaces the frame the page had: no processor may read the
         // old one through what its TLB remembers once the copy is written.
         // Nor may one still take the page for read-only once a write made
@@ -559,6 +586,9 @@ impl AddressSpace {
         drop(map);
         if stale {
             crate::architecture::tlb::shootdown_space(self.root, va, PAGE_SIZE);
+        }
+        for at in others {
+            crate::architecture::tlb::shootdown_space(self.root, at, PAGE_SIZE);
         }
         Fault::Resolved
     }

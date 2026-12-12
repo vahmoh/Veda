@@ -1433,6 +1433,18 @@ fn main() -> i32 {
                 println!("{:04x}:{:04x} cannot go to the {}: not an endpoint", info.vendor, info.device, kind.name());
                 continue;
             }
+            // Nor one whose DMA the IOMMU would take for another's: it
+            // would reach the host's memory.
+            if !mgr.config.dma_is_its_own(a, &functions) {
+                println!(
+                    "{:04x}:{:04x} cannot go to the {}: it is behind a bridge of conventional PCI, which puts another \
+                     id on its DMA than its own",
+                    info.vendor,
+                    info.device,
+                    kind.name()
+                );
+                continue;
+            }
             println!(
                 "{:04x}:{:04x} at {:02x}:{:02x}.{} goes to the {}",
                 info.vendor,

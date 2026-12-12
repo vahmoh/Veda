@@ -242,6 +242,50 @@ pub fn test_fork() -> TestResult {
     test_restrictions_inherited()
 }
 
+/// What [`test_mapped_twice`]'s copy does: says on `ch` what the page
+/// holds, then waits to be told to end, keeping it until then.
+fn holding(ch: RawHandle, readable: usize) -> ! {
+    if !send(ch, u32::from(peek(readable))) || receive(ch) != Some(0) {
+        end(1);
+    }
+    end(0)
+}
+
+/// A page of memory this process alone has, mapped twice: written through
+/// one mapping once a copy of this process shares it, the page is copied,
+/// and the other mapping reads what was written, not the frame the copy
+/// keeps (which is anyone's once the copy has gone).
+pub fn test_mapped_twice() -> TestResult {
+    let rw = map_flags::READ | map_flags::WRITE;
+    let vmo = Vmo::create(PAGE).map_err(s)?;
+    let writable = vm::map(None, &vmo, 0, PAGE, 0, rw).map_err(s)?;
+    let readable = vm::map(None, &vmo, 0, PAGE, 0, map_flags::READ).map_err(s)?;
+    drop(vmo);
+    poke(writable, 1);
+    check(peek(readable) == 1, "a page mapped twice reads what was written through the other mapping")?;
+    let (mine, theirs) = Channel::create().map_err(s)?;
+    let child = match runtime::process::fork(&[theirs.raw()]) {
+        Ok(Some(child)) => child,
+        Ok(None) => holding(theirs.raw(), readable),
+        Err(e) => return Err(format!("process_fork: {e}")),
+    };
+    // It is the copy's now.
+    let _ = theirs.0.into_raw();
+    let result = (|| {
+        check(receive(mine.raw()) == Some(1), "the copy has the page as it was")?;
+        poke(writable, 2);
+        check(peek(readable) == 2, "a page mapped twice, copied as it is written, reads what was written")?;
+        check(send(mine.raw(), 0), "the copy told to end")?;
+        let ended = child.0.wait(signals::TERMINATED, runtime::time::now_ns() + 20_000_000_000).map_err(s)?;
+        check(ended & signals::TERMINATED != 0 && child.info().map_err(s)?.exit_code == 0, "the copy ended well")?;
+        check(peek(readable) == 2 && peek(writable) == 2, "the page is this process's still, once the copy has gone")
+    })();
+    let _ = child.kill();
+    vm::unmap(None, writable, PAGE).map_err(s)?;
+    vm::unmap(None, readable, PAGE).map_err(s)?;
+    result
+}
+
 /// Pages of private memory that [`test_inherit`]'s copy has in each way
 /// (see [`Inherited`]), before the range wiped for it.
 const PAGES: usize = 6;

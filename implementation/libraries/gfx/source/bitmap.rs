@@ -34,7 +34,7 @@ impl core::fmt::Debug for Bitmap {
 impl Bitmap {
     pub fn new(width: i32, height: i32) -> Bitmap {
         let (w, h) = (width.max(0), height.max(0));
-        Bitmap { width: w, height: h, pixels: vec![0; (w * h) as usize] }
+        Bitmap { width: w, height: h, pixels: vec![0; w as usize * h as usize] }
     }
 
     pub fn filled(width: i32, height: i32, px: u32) -> Bitmap {
@@ -83,16 +83,20 @@ impl Bitmap {
         out
     }
 
-    /// Scales to cover `w` x `h` (cropping the overflow, keeping the aspect).
+    /// Scales to cover `w` x `h` (cropping the overflow, keeping the
+    /// aspect): the middle of the picture with the aspect of `w` x `h`,
+    /// scaled to it. The picture is never scaled whole, which for one far
+    /// wider or taller than `w` x `h` (a strip of 16384x1) would take more
+    /// memory than there is.
     pub fn cover(&self, w: i32, h: i32) -> Bitmap {
-        if self.width == 0 || self.height == 0 {
+        if self.width == 0 || self.height == 0 || w <= 0 || h <= 0 {
             return Bitmap::new(w, h);
         }
-        let scale = (w as f32 / self.width as f32).max(h as f32 / self.height as f32);
-        let sw = ((self.width as f32 * scale) as i32).max(w);
-        let sh = ((self.height as f32 * scale) as i32).max(h);
-        let scaled = self.resized(sw, sh);
-        scaled.crop(Rect::new((sw - w) / 2, (sh - h) / 2, w, h))
+        let (sw, sh, tw, th) = (self.width as i64, self.height as i64, w as i64, h as i64);
+        // As tall as the picture, if it is the wider, else as wide.
+        let (cw, ch) = if sw * th > tw * sh { ((sh * tw / th).max(1), sh) } else { (sw, (sw * th / tw).max(1)) };
+        let middle = Rect::new(((sw - cw) / 2) as i32, ((sh - ch) / 2) as i32, cw as i32, ch as i32);
+        self.crop(middle).resized(w, h)
     }
 
     pub fn crop(&self, r: Rect) -> Bitmap {
@@ -286,6 +290,38 @@ mod tests {
             *p = premultiply(a << 24 | (i * 37 % 256) << 16 | (i * 11 % 256) << 8 | (i * 3 % 256));
         }
         b
+    }
+
+    #[test]
+    fn covering_scales_only_the_middle() {
+        // A strip far wider than the screen: its middle, as tall as it is.
+        let strip = Bitmap::filled(16384, 1, 0xff00_00ff);
+        let wall = strip.cover(1920, 1080);
+        assert_eq!((wall.width, wall.height, wall.pixels.len()), (1920, 1080, 1920 * 1080));
+        assert!(wall.pixels.iter().all(|&p| p == 0xff00_00ff));
+        // And far taller.
+        let column = Bitmap::filled(1, 16384, 0xffff_0000);
+        let wall = column.cover(1280, 800);
+        assert_eq!((wall.width, wall.height), (1280, 800));
+        assert!(wall.pixels.iter().all(|&p| p == 0xffff_0000));
+        // A picture of the screen's aspect is scaled whole; one wider
+        // loses as much of its left as of its right.
+        let band = |x: i32| match x {
+            0..10 => 0xff00_0000,
+            10..30 => 0xffff_ffff,
+            _ => 0xff00_ff00,
+        };
+        let mut b = Bitmap::new(40, 10);
+        for y in 0..10 {
+            for x in 0..40 {
+                b.pixels[(y * 40 + x) as usize] = band(x);
+            }
+        }
+        let c = b.cover(20, 10);
+        assert_eq!((c.width, c.height), (20, 10));
+        assert!(c.pixels.iter().all(|&p| p == 0xffff_ffff), "the middle of the picture");
+        assert_eq!(b.cover(4, 1).pixels.len(), 4);
+        assert_eq!(b.cover(0, 5).pixels.len(), 0);
     }
 
     #[test]

@@ -41,8 +41,7 @@ impl Bookmarks {
     pub fn serialize(&self) -> String {
         let mut out = String::new();
         for b in &self.list {
-            out.push_str(&text::line(&[&b.url, &b.title]));
-            out.push('\n');
+            text::push_record(&mut out, &[&b.url, &b.title]);
         }
         out
     }

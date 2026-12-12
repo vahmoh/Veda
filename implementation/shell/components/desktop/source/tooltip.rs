@@ -35,10 +35,12 @@ pub struct Tooltip {
 }
 
 impl Tooltip {
-    /// Opens a tooltip for `tip` on a screen of `screen` size.
+    /// Opens a tooltip for `tip` on a screen of `screen` size: no wider
+    /// than the screen, a longer label (a window's title may be long) cut
+    /// short.
     pub fn open(display: &Display, screen: Rect, tip: &Tip) -> Option<Tooltip> {
-        let w = tip.text_width + 2 * PAD;
-        let x = (tip.anchor_x - w / 2).clamp(6, screen.w - w - 6);
+        let w = (tip.text_width + 2 * PAD).min(screen.w - 12).max(2 * PAD);
+        let x = (tip.anchor_x - w / 2).clamp(6, (screen.w - w - 6).max(6));
         let y = screen.h - taskbar::HEIGHT - HEIGHT - 8;
         let mut spec = WindowSpec::new("Tooltip", w as u32, HEIGHT as u32);
         spec.kind = WindowKind::Notification;
@@ -66,7 +68,9 @@ impl Tooltip {
             ui.canvas.clear(Color::TRANSPARENT);
             ui.canvas.fill_rounded_rect(r, 7.0, Color::hex(0x2B2B33));
             ui.canvas.stroke_rounded_rect(r, 7.0, 1.0, Color::rgba(255, 255, 255, 34));
-            ui.label(r, label, Font::Regular, 13.0, t.text, Align::Center);
+            let font = ui.ctx.font(Font::Regular);
+            let shown = ui.ctx.text.ellipsize(font, 13.0, label, (r.w - 2 * PAD) as f32);
+            ui.label(r, &shown, Font::Regular, 13.0, t.text, Align::Center);
         });
     }
 }

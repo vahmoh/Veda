@@ -25,7 +25,8 @@
 //! had before it had accounts. In another account's session it neither
 //! listens nor talks, as while the screen is locked, so that nothing of the
 //! first account's (what it remembers, its files, the conversation its
-//! interface shows: `crate::thread`) reaches another, and nothing of
+//! interface shows: `crate::thread`, the approvals it asked for, which it
+//! withdraws as the screen locks) reaches another, and nothing of
 //! another's is written to it. It asks
 //! `init` whose session it is as the screen unlocks ([`serves_session`]):
 //! a session begins and ends only while the screen is locked.
@@ -171,6 +172,7 @@ impl Agent {
         self.locked = locked;
         if locked {
             println!("the screen is locked: not listening");
+            self.withdraw_approvals();
             if self.session.is_some() || self.connector.is_some() {
                 self.end_conversation(None);
             }

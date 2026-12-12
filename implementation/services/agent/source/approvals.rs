@@ -17,6 +17,10 @@
 //! ([`crate::thread`]), which comes further here as the call does: held
 //! while the user is asked, running again once they allow it, and over as
 //! it is done, fails, is declined or is dropped.
+//!
+//! Only the account the agent serves answers its requests: they are
+//! withdrawn as the screen locks, and none is asked or answered while it
+//! is ([`crate::lock`]).
 
 use agent::deepgram;
 use agent::notice::Notice;
@@ -185,6 +189,12 @@ impl Agent {
             self.step(step, StepState::Failed, Some("The screen is not available to ask you"));
             return tools::error("this needs the user's approval on screen, but the screen is not available");
         }
+        // Nobody answers for the account the agent serves while the
+        // screen is locked, nor in another account's session.
+        if self.locked {
+            self.step(step, StepState::Failed, Some("The screen is locked"));
+            return tools::error("this needs the user's approval on screen, but the screen is locked");
+        }
         self.step(step, StepState::Waiting, None);
         let id = self.next_approval;
         self.next_approval += 1;
@@ -211,6 +221,11 @@ impl Agent {
     /// The user's answer to approval request `id` (`always`: allow such
     /// actions for good, if they are sensitive).
     pub(crate) fn decide(&mut self, id: u64, allow: bool, always: bool) -> Result<(), AgentError> {
+        // None waits while the screen is locked ([`Agent::withdraw_approvals`]);
+        // an answer that comes then is not the user's.
+        if self.locked {
+            return Err(AgentError::Denied);
+        }
         let i = self.approvals.iter().position(|a| a.id == id).ok_or(AgentError::NotFound)?;
         let a = self.approvals.remove(i);
         if let Some(ui) = &self.ui {
@@ -236,6 +251,23 @@ impl Agent {
         let job = Job { id: call_id, name: a.pending.name, args: a.pending.args, approved: true, outside: false };
         self.worker.submit(job);
         Ok(())
+    }
+
+    /// Withdraws every request, as the screen locks: whoever unlocks it
+    /// next, the user or another account, answers none of them, and the
+    /// shell takes their cards away.
+    pub(crate) fn withdraw_approvals(&mut self) {
+        if self.approvals.is_empty() {
+            return;
+        }
+        for a in core::mem::take(&mut self.approvals) {
+            if let Some(ui) = &self.ui {
+                let _ = ui.send(AgentEvent::ApprovalDone { id: a.id });
+            }
+            println!("approval {} withdrawn: the screen is locked", a.id);
+            self.step(a.step, StepState::Cancelled, Some("The screen was locked"));
+        }
+        self.publish();
     }
 
     /// Withdraws the requests nobody answered in time.

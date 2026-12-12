@@ -63,6 +63,9 @@ pub struct FileDialog {
     error: Option<String>,
     /// Lower-case extensions shown (empty = all files).
     filter: Vec<String>,
+    /// For saving: the lower-case extensions the application writes, and
+    /// the one a name without any of them is given.
+    extensions: Option<(Vec<String>, String)>,
     vfs: Option<vfs::Client>,
     /// A path the user confirmed they want to replace.
     confirm_replace: Option<String>,
@@ -81,6 +84,7 @@ impl FileDialog {
             selected: None,
             error: None,
             filter: Vec::new(),
+            extensions: None,
             vfs,
             confirm_replace: None,
             focus_name: true,
@@ -106,6 +110,15 @@ impl FileDialog {
         self.filter = extensions.iter().map(|e| e.to_lowercase()).collect();
         let dir = self.dir.clone();
         self.navigate(&dir);
+        self
+    }
+
+    /// For saving: a name that ends in none of `extensions` is given
+    /// `default` (`.png`, say) before the dialog looks for a file it would
+    /// replace, so that it asks about the file that would be written.
+    pub fn with_extensions(mut self, extensions: &[&str], default: &str) -> FileDialog {
+        self.extensions =
+            Some((extensions.iter().map(|e| e.to_lowercase()).collect(), default.trim_start_matches('.').into()));
         self
     }
 
@@ -152,8 +165,18 @@ impl FileDialog {
         if name.is_empty() {
             return None;
         }
-        let path = resolve(&self.dir, name);
-        let stat = self.vfs.as_ref().and_then(|v| v.stat(path.clone()).ok());
+        let mut path = resolve(&self.dir, name);
+        let mut stat = self.vfs.as_ref().and_then(|v| v.stat(path.clone()).ok());
+        // A file to save is given the application's extension first: the
+        // file that would be replaced is the one with it.
+        if self.mode == FileDialogMode::Save
+            && !matches!(&stat, Some(Ok(st)) if st.is_dir)
+            && let Some((known, default)) = &self.extensions
+            && !known.contains(&extension(&path))
+        {
+            path = format!("{path}.{default}");
+            stat = self.vfs.as_ref().and_then(|v| v.stat(path.clone()).ok());
+        }
         match (self.mode, stat) {
             (_, Some(Ok(st))) if st.is_dir => {
                 self.navigate(&path);
@@ -170,7 +193,8 @@ impl FileDialog {
                 None
             }
             (FileDialogMode::Save, Some(Ok(_))) if self.confirm_replace.as_deref() != Some(path.as_str()) => {
-                self.error = Some(format!("\u{201c}{name}\u{201d} already exists. Save again to replace it."));
+                let shown = files::path::file_name(&path);
+                self.error = Some(format!("\u{201c}{shown}\u{201d} already exists. Save again to replace it."));
                 self.confirm_replace = Some(path);
                 None
             }

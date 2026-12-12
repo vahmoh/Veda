@@ -44,6 +44,9 @@ key down
 wait 3
 shot target/veda/settings-3-agent.png
 key down
+wait 2
+shot target/veda/settings-3-memory.png
+key down
 wait 3
 shot target/veda/settings-3-network.png
 key down

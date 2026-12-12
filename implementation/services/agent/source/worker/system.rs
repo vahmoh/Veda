@@ -10,7 +10,22 @@ use serde_json::{Value, json};
 
 use proto::shell::Mode;
 
-use super::{Ctx, desktop, launcher};
+use super::{Ctx, connect, desktop, launcher};
+
+/// How long writing what changed to the disk before the power goes may
+/// take (as the shell allows).
+const SYNC_TIMEOUT_NS: u64 = 120_000_000_000;
+
+/// Has the file system write what changed to the disk now, as the shell
+/// does before the power goes: it saves the home folder only once changes
+/// stop for a moment. Not on the worker's own connection, which is
+/// confined, and on which a sync does nothing.
+fn sync_files() {
+    if let Some(vfs) = connect(proto::vfs::NAME, proto::vfs::Client::new) {
+        vfs.set_timeout(SYNC_TIMEOUT_NS);
+        let _ = vfs.sync();
+    }
+}
 
 /// Has the shell show the computer in `mode`, as the user asked in words.
 fn switch_mode(mode: Mode) -> Result<Value, String> {
@@ -44,10 +59,12 @@ impl Ctx {
                 }))
             }
             "restart" => {
+                sync_files();
                 let _ = launcher.power(proto::init::power::REBOOT);
                 Ok(Value::Null)
             }
             "shutdown" => {
+                sync_files();
                 let _ = launcher.power(proto::init::power::SHUTDOWN);
                 Ok(Value::Null)
             }

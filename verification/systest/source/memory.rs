@@ -75,8 +75,12 @@ fn state(p: &Process) -> u32 {
 /// programs can tell, though the kernel frees its frames a step at a time
 /// (its `memory::freeing`): what is free is what it was before, and as much
 /// is committed again and again, each time more than half of what there is.
+/// Until the last of them is freed, the kernel keeps its record of them in
+/// its heap: a page's entry in a B-tree, some 50 bytes for each 4 KiB, which
+/// is about 12 MiB of an object of 800 MiB.
 pub fn test_large_object_goes() -> TestResult {
-    /// What the system's other programs may take or give back meanwhile.
+    /// What the system's other programs may take or give back meanwhile
+    /// (the shell starts again after `service restart`).
     const SLACK: usize = 16 * MIB;
     let before = left();
     if before < 256 * MIB {
@@ -84,12 +88,24 @@ pub fn test_large_object_goes() -> TestResult {
     }
     // No two of them fit in what is left.
     let size = (before / 3 * 2) & !(MIB - 1);
+    // The kernel's record of the object's frames, which goes with them:
+    // twice what it takes.
+    let record = size / 32;
     for round in 1..=3 {
         let vmo = Vmo::create_committed(size)
             .map_err(|e| format!("{} MiB are not committed, the {round}. time: {e}", size / MIB))?;
         check(left() + size <= before + SLACK, "a committed object's memory is not free")?;
         drop(vmo);
-        check(left() + SLACK >= before, "a large object's memory is free as soon as it is gone")?;
+        let after = left();
+        if after + SLACK + record < before {
+            return Err(format!(
+                "a large object's memory is free as soon as it is gone: {} KiB were free before, {} KiB after the \
+                 {round}. object of {} MiB went",
+                before / 1024,
+                after / 1024,
+                size / MIB
+            ));
+        }
     }
     Ok(())
 }

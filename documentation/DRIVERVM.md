@@ -216,7 +216,12 @@ and speaker amplifiers, are Linux's.
 The driver VM runs where the processors run virtual machines (VMX with
 EPT, or EL2 with VHE) and the image has its Linux, and gets PCI functions
 only where an IOMMU confines them (the kernel tells `device-manager` both,
-`abi::platform`).
+`abi::platform`). The IOMMU knows a function's DMA by its requester id, so
+a function below a bridge other than PCI Express's root ports and switch
+ports (one to or from conventional PCI or PCI-X), which puts another id on
+its DMA, is not given (`dma_is_its_own` in
+`implementation/services/device-manager/source/pci.rs`): that id is the
+host's, whose domain would take the guest's addresses for the host's.
 
 ### How a function is given
 

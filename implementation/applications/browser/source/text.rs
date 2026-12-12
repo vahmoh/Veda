@@ -60,6 +60,27 @@ pub fn clip(text: &str, most: usize) -> String {
     out
 }
 
+/// The longest line of a file of the browser's, in bytes: a page may make
+/// its address or title as long as it likes, and its record is not
+/// written then.
+pub const MAX_LINE: usize = 16 << 10;
+/// The most a file of the browser's holds, in bytes: what does not fit is
+/// not written. Well below what is read back (`store`'s 16 MiB), so that
+/// what pages put in the history, the bookmarks and the tabs to open again
+/// never makes a file too large to read back, which would be lost whole.
+pub const MAX_WRITTEN: usize = 8 << 20;
+
+/// Adds the record of `fields` to a file's text, `out`, on a line of its
+/// own: if it is not too long ([`MAX_LINE`]) and there is room for it
+/// ([`MAX_WRITTEN`]).
+pub fn push_record(out: &mut String, fields: &[&str]) {
+    let line = line(fields);
+    if line.len() < MAX_LINE && out.len() + line.len() < MAX_WRITTEN {
+        out.push_str(&line);
+        out.push('\n');
+    }
+}
+
 /// A record's line (without its line end), from its fields.
 pub fn line(fields: &[&str]) -> String {
     let fields: Vec<String> = fields.iter().map(|f| escape(f)).collect();

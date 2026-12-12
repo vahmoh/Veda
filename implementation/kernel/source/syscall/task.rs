@@ -403,9 +403,13 @@ pub fn thread_resume(raw: RawHandle) -> SysResult {
 }
 
 /// The user registers of a stopped thread (`nr::THREAD_READ_STATE`).
+/// `BadState` for one that has not started: it has no registers yet, and
+/// what its kernel stack holds where they would be is what the stack's
+/// frames held before, which may have been another process's.
 pub fn thread_read_state(raw: RawHandle, buf: usize) -> SysResult {
     let t = get_thread(raw, Rights::MANAGE)?;
     if t.process.is_none()
+        || t.state() == State::New
         || t.suspensions.load(Ordering::Acquire) == 0
         || t.signals.active() & abi::signals::SUSPENDED == 0
     {

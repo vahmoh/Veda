@@ -44,8 +44,7 @@ impl Session {
         let mut out = self.shown.to_string();
         out.push('\n');
         for t in self.tabs.iter().take(MAX_TABS) {
-            out.push_str(&text::line(&[&t.url, &t.title]));
-            out.push('\n');
+            text::push_record(&mut out, &[&t.url, &t.title]);
         }
         out
     }

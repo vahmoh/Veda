@@ -9,29 +9,38 @@
 //! "Always allow" belongs to the request it was ticked on ([`Choice`]): a
 //! request that expires or is answered elsewhere takes its tick with it,
 //! and the next request, for whatever action, starts unticked.
+//!
+//! As the firewall's questions do, the buttons take clicks only a moment
+//! after a request is first shown: the next request's card appears where
+//! the one just answered was, and the second click of a double click, or
+//! one already on its way, must not answer it.
 
 use gfx::{Align, Color, Rect};
 use proto::agent::ApprovalRequest;
-use ui::{Font, Ui};
+use ui::{ButtonKind, Font, Ui};
 
+use crate::firewall::ARM_NS;
 use crate::{Action, Model, agent};
 
-/// "Always allow" as ticked on one request.
+/// "Always allow" as ticked on one request, and when its buttons start to
+/// take clicks.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Choice {
     /// The request it is for.
     id: u64,
     always: bool,
+    /// [`ARM_NS`] after the request was first shown; 0 before it was.
+    armed_at: u64,
 }
 
 impl Choice {
-    /// The tick of request `id`: unticked for a request other than the
-    /// one it was ticked on.
-    fn of(&mut self, id: u64) -> &mut bool {
-        if self.id != id {
-            *self = Choice { id, always: false };
+    /// The choice on request `id`, shown at `now`: unticked, its buttons
+    /// not armed yet, for a request other than the one it was made on.
+    fn of(&mut self, id: u64, now: u64) -> &mut Choice {
+        if self.id != id || self.armed_at == 0 {
+            *self = Choice { id, always: false, armed_at: now.saturating_add(ARM_NS).max(1) };
         }
-        &mut self.always
+        self
     }
 }
 
@@ -89,25 +98,28 @@ pub fn card(ui: &mut Ui, m: &mut Model, req: &ApprovalRequest, r: Rect, choice: 
     let dy = used - 20;
     ui.paragraph(Rect::new(x, top + 22 + dy, w, 40 - dy), &req.detail, 12.5, th.text_dim);
     let by = r.bottom() - 44;
-    let always = choice.of(req.id);
+    let now = ui.now();
+    let chosen = choice.of(req.id, now);
     if req.allow_always {
-        ui.checkbox(Rect::new(r.x + 12, by + 4, 130, 26), "Always allow", always);
+        ui.checkbox(Rect::new(r.x + 12, by + 4, 130, 26), "Always allow", &mut chosen.always);
     }
     let more = m.agent.approvals.len().saturating_sub(1);
     if look == Look::Window && more > 0 && !req.allow_always {
         let label = Rect::new(r.x + 14, by + 4, 120, 26);
         ui.label(label, &format!("+{more} more"), Font::Regular, 12.0, th.text_faint, Align::Left);
     }
-    let decide = if ui.button(Rect::new(r.right() - 186, by, 84, 32), "Deny") {
-        Some(false)
-    } else if ui.primary_button(Rect::new(r.right() - 96, by, 84, 32), "Allow") {
-        Some(true)
-    } else {
-        None
-    };
-    let Some(allow) = decide else { return false };
+    let armed = now >= chosen.armed_at;
+    if !armed {
+        ui.repaint_at(chosen.armed_at);
+    }
+    let allow_kind = if armed { ButtonKind::Primary } else { ButtonKind::Secondary };
+    let deny = ui.button(Rect::new(r.right() - 186, by, 84, 32), "Deny");
+    let allow = ui.button_full(Rect::new(r.right() - 96, by, 84, 32), None, "Allow", allow_kind);
+    if !armed || !(deny || allow) {
+        return false;
+    }
     // Only an allowed request is allowed for good, and only if offered.
-    let always = allow && req.allow_always && *always;
+    let always = allow && req.allow_always && chosen.always;
     m.push(Action::AgentDecide { id: req.id, allow, always });
     *choice = Choice::default();
     true

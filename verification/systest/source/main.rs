@@ -868,7 +868,7 @@ fn main() -> i32 {
         _ => {}
     }
     println!("starting");
-    let tests: [Test; 62] = [
+    let tests: [Test; 64] = [
         ("starved threads run", test_starved_threads_run),
         ("ipc primitives", test_ipc_primitives),
         ("short sleeps", test_short_sleeps),
@@ -889,6 +889,7 @@ fn main() -> i32 {
         ("memory protection", posix::test_memory_protection),
         ("private memory", posix::test_private_memory),
         ("copies of processes", fork::test_fork),
+        ("a page mapped twice in a copied process", fork::test_mapped_twice),
         ("what copies have of memory", fork::test_inherit),
         ("a burst of copies leaves memory free", fork::test_burst),
         ("unmapped memory on every processor", posix::test_unmapped_on_every_processor),
@@ -916,6 +917,7 @@ fn main() -> i32 {
         ("signalling a job", posix::test_signal_job),
         ("ended processes go", posix::test_ended_processes_go),
         ("processes killed before they start", posix::test_killed_before_start),
+        ("registers of threads not started", posix::test_unstarted_thread_state),
         ("interruptions", posix::test_interruptions),
         ("foreign code", foreign::test_foreign_code),
         ("giving abilities up", posix::test_process_restrict),

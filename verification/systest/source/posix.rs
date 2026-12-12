@@ -654,6 +654,25 @@ pub fn test_killed_before_start() -> TestResult {
     check(ran == 0, &format!("the killed process's thread ran for {ran} ns"))
 }
 
+/// A thread made but not started has no registers to read, stopped or
+/// not (`thread_read_state` is `BadState`): its kernel stack holds what
+/// other threads' frames left there, which may have been another
+/// process's.
+pub fn test_unstarted_thread_state() -> TestResult {
+    let process = crate::bare_process(0).map_err(s)?;
+    let made = call(nr::THREAD_CREATE, [process.raw() as usize, "t".as_ptr() as usize, 1, 0, 0, 0]).map_err(s)?;
+    // SAFETY: a fresh handle from the kernel.
+    let thread = runtime::object::Thread(unsafe { runtime::object::Handle::from_raw(made as u32) });
+    let result = (|| {
+        call(nr::THREAD_SUSPEND, [thread.raw() as usize, 0, 0, 0, 0, 0]).map_err(s)?;
+        let mut state = abi::ThreadState::default();
+        let read = call(nr::THREAD_READ_STATE, [thread.raw() as usize, &raw mut state as usize, 0, 0, 0, 0]);
+        check(read == Err(Error::BadState), &format!("the registers of a thread that has not started: {read:?}"))
+    })();
+    let _ = process.kill();
+    result
+}
+
 /// A process that gave up abilities (`process_restrict`, as the media
 /// decoder does before reading a file) is refused them, and keeps the rest.
 pub fn test_process_restrict() -> TestResult {

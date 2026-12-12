@@ -579,7 +579,10 @@ What the patches change:
     `has_timed_out` tells a timeout from a reset.
   * **Windows that end short** (`src/socket/tcp.rs`): data up to the
     furthest edge advertised (`remote_max_edge`) is accepted, as RFC 7323
-    (2.4) has it, even when a rounded-down window ends short of it.
+    (2.4) has it, even when a rounded-down window ends short of it; and
+    never past what the receive buffer holds, which a SYN-ACK's window,
+    not scaled but read as if it were, went beyond (a remote that sent
+    past it ended the `network` service).
   * **The lease** (`src/socket/dhcpv4.rs`): `lease_expires_at` gives the
     end of the lease the client accepted; `network` had read leases from any
     acknowledgement on the network.

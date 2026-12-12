@@ -36,7 +36,7 @@ agent-result note.txt
 # Asked again and allowed: the file goes.
 agent-call files '{"operation":"delete","path":"~/Documents/note.txt"}' 30
 wait-serial "approval 2 requested" 10
-wait 1
+wait 2
 agent-mark
 click 0.9375 0.8275
 wait-serial "approval 2 allowed" 10

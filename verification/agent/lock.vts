@@ -4,15 +4,23 @@
 # The agent locks the screen when asked, with a simulated Voice Agent
 # service: the call's result reaches the conversation, which ends as the
 # screen locks, and the agent stops listening until the screen is unlocked
-# (no password is set: Enter unlocks it).
+# (no password is set: Enter unlocks it). A request for approval that was
+# waiting is withdrawn as the screen locks: whoever unlocks it answers
+# none.
 fail-on "PANIC"
 wait-serial "desktop ready" 120
 mic-silence 1
 agent-connected 120
 wait-serial "state: Listening" 30
+agent-call files '{"operation":"write","path":"~/Documents/kept.txt","text":"x"}' 30
+agent-result saved
+agent-call files '{"operation":"delete","path":"~/Documents/kept.txt"}' 30
+agent-result waiting_for_approval
+wait-serial "approval 1 requested" 10
 agent-call system '{"operation":"lock"}' 30
 agent-result '"locked":true'
 wait-serial "agent: the screen is locked: not listening" 10
+wait-serial "agent: approval 1 withdrawn: the screen is locked" 10
 wait-serial "lock: the screen is locked" 10
 wait-serial "agent: conversation ended" 10
 wait 3

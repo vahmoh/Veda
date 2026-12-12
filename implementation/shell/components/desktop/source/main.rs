@@ -1648,6 +1648,10 @@ impl Shell {
         // conversation on the screen was the last account's.
         self.prefs = Self::read_prefs(self.vfs.as_ref(), home.as_deref());
         self.model.agent.thread.clear();
+        // Nor are the agent's requests for approval, which only the account
+        // it serves may answer (it withdraws them as the screen locks).
+        self.model.agent.approvals.clear();
+        self.notes.remove_approvals(self.model.screen);
         if let Some(a) = &self.agent {
             a.set_voice(self.prefs.voice);
         }
