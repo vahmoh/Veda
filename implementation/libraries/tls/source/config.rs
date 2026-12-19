@@ -16,6 +16,7 @@ use rustls::{RootCertStore, SupportedProtocolVersion};
 
 use crate::error::TlsError;
 use crate::provider::{self, RandomSource, SYSTEM_RANDOM};
+use crate::resumption::{DEFAULT_SERVERS, SessionCache};
 
 /// Seconds since 1970 at 2025-01-01: a clock that reads earlier was never set
 /// (the firmware had no time), and every certificate would look "not yet
@@ -43,8 +44,9 @@ impl TimeProvider for SystemClock {
 /// is cheap).
 ///
 /// [`ClientConfig::new`] trusts the certificate authorities of the Mozilla
-/// root program (webpki-roots), offers TLS 1.3 and TLS 1.2, and takes its
-/// randomness and time from the system.
+/// root program (webpki-roots), offers TLS 1.3 and TLS 1.2, takes its
+/// randomness and time from the system, and resumes sessions from a bounded
+/// in-memory cache shared by its clones.
 #[derive(Clone)]
 pub struct ClientConfig {
     inner: Arc<rustls::ClientConfig>,
@@ -77,6 +79,7 @@ impl ClientConfig {
             random: &SYSTEM_RANDOM,
             clock: Arc::new(SystemClock),
             versions: TLS13_AND_TLS12,
+            session_cache: DEFAULT_SERVERS,
             #[cfg(test)]
             adjust: None,
         }
@@ -100,6 +103,9 @@ pub struct ClientConfigBuilder {
     random: &'static RandomSource,
     clock: Arc<dyn TimeProvider>,
     versions: &'static [&'static SupportedProtocolVersion],
+    /// Most server names whose sessions are kept for resumption (`0`:
+    /// resumption disabled).
+    session_cache: usize,
     /// Tests: changes to the provider (to force a cipher suite or group).
     #[cfg(test)]
     adjust: Option<AdjustProvider>,
@@ -115,6 +121,7 @@ impl fmt::Debug for ClientConfigBuilder {
             .field("roots", &self.roots.len())
             .field("alpn", &self.alpn)
             .field("versions", &self.versions)
+            .field("session_cache", &self.session_cache)
             .finish()
     }
 }
@@ -164,6 +171,13 @@ impl ClientConfigBuilder {
         self
     }
 
+    /// Keeps session data for at most `servers` server names (the oldest is
+    /// forgotten first); `0` disables session resumption.
+    pub fn session_cache(mut self, servers: usize) -> Self {
+        self.session_cache = servers;
+        self
+    }
+
     /// Offers only TLS 1.2 (for tests: TLS 1.3 is better in every way).
     #[cfg(test)]
     pub(crate) fn tls12_only(mut self) -> Self {
@@ -192,8 +206,10 @@ impl ClientConfigBuilder {
             .with_root_certificates(self.roots)
             .with_no_client_auth();
         config.alpn_protocols = self.alpn;
-        // Every connection is a full handshake (no session cache yet).
-        config.resumption = Resumption::disabled();
+        // The cache lives inside rustls' `Arc<ClientConfig>`, so clones of
+        // this configuration share it, and differently configured clients
+        // never share sessions.
+        config.resumption = Resumption::store(Arc::new(SessionCache::new(self.session_cache)));
         ClientConfig { inner: Arc::new(config) }
     }
 }
