@@ -333,6 +333,8 @@ pub(crate) struct ServerSetup {
     pub(crate) groups: Vec<Group>,
     pub(crate) versions: &'static [&'static SupportedProtocolVersion],
     pub(crate) alpn: Vec<Vec<u8>>,
+    /// TLS 1.3 tickets sent after each handshake (2, rustls' default).
+    pub(crate) tls13_tickets: usize,
 }
 
 impl ServerSetup {
@@ -345,6 +347,7 @@ impl ServerSetup {
             groups: Vec::new(),
             versions: rustls::ALL_VERSIONS,
             alpn: Vec::new(),
+            tls13_tickets: 2,
         }
     }
 
@@ -374,8 +377,14 @@ impl ServerSetup {
         self
     }
 
-    /// A server with this setup, our provider on its side too.
-    pub(crate) fn start(self) -> TestServer {
+    pub(crate) fn tls13_tickets(mut self, tickets: usize) -> Self {
+        self.tls13_tickets = tickets;
+        self
+    }
+
+    /// The server configuration this setup describes, for tests that make
+    /// several connections to the same server (sharing its session storage).
+    pub(crate) fn config(self) -> Arc<rustls::ServerConfig> {
         let mut provider: CryptoProvider = provider::provider(&TEST_RANDOM);
         if !self.suites.is_empty() {
             provider.cipher_suites = self.suites;
@@ -392,19 +401,13 @@ impl ServerSetup {
                 .with_no_client_auth()
                 .with_cert_resolver(Arc::new(SingleCertAndKey::from(key)));
         config.alpn_protocols = self.alpn;
-        TestServer {
-            conn: ServerConnection::new(Arc::new(config)).unwrap(),
-            to_client: Vec::new(),
-            sent: 0,
-            chunk: usize::MAX,
-            echo: true,
-            received: Vec::new(),
-            error: None,
-            hang_up: false,
-            greeting: None,
-            tamper: None,
-            write_room: None,
-        }
+        config.send_tls13_tickets = self.tls13_tickets;
+        Arc::new(config)
+    }
+
+    /// A server with this setup, our provider on its side too.
+    pub(crate) fn start(self) -> TestServer {
+        TestServer::new(self.config())
     }
 }
 
@@ -448,6 +451,24 @@ pub(crate) struct TestServer {
 }
 
 impl TestServer {
+    /// A server connection with `config`; sharing the same configuration
+    /// between connections gives them the server's session storage.
+    pub(crate) fn new(config: Arc<rustls::ServerConfig>) -> TestServer {
+        TestServer {
+            conn: ServerConnection::new(config).unwrap(),
+            to_client: Vec::new(),
+            sent: 0,
+            chunk: usize::MAX,
+            echo: true,
+            received: Vec::new(),
+            error: None,
+            hang_up: false,
+            greeting: None,
+            tamper: None,
+            write_room: None,
+        }
+    }
+
     /// Processes what the client sent and queues the server's answer.
     fn pump(&mut self) {
         if let Err(e) = self.conn.process_new_packets() {

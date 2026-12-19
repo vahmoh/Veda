@@ -28,7 +28,7 @@ use rustls::pki_types::ServerName;
 use rustls::unbuffered::{
     ConnectionState, EncodeError, EncodeTlsData, EncryptError, InsufficientSizeError, UnbufferedStatus, WriteTraffic,
 };
-use rustls::{Error, ProtocolVersion};
+use rustls::{Error, HandshakeKind, ProtocolVersion};
 use zeroize::Zeroize;
 
 use crate::config::ClientConfig;
@@ -158,6 +158,7 @@ impl<T: Transport> fmt::Debug for TlsStream<T> {
         f.debug_struct("TlsStream")
             .field("version", &self.protocol_version())
             .field("cipher_suite", &self.cipher_suite())
+            .field("resumed", &self.is_resumed())
             .field("closed", &self.closed)
             .field("peer_closed", &self.peer_closed)
             .finish()
@@ -385,6 +386,12 @@ impl<T: Transport> TlsStream<T> {
     /// The application protocol the server chose (ALPN), if any.
     pub fn alpn_protocol(&self) -> Option<&[u8]> {
         self.conn.alpn_protocol()
+    }
+
+    /// Whether the handshake resumed a session from the configuration's
+    /// cache instead of doing a full handshake.
+    pub fn is_resumed(&self) -> bool {
+        self.conn.handshake_kind() == Some(HandshakeKind::Resumed)
     }
 
     /// `"TLS 1.3"` or `"TLS 1.2"`.
