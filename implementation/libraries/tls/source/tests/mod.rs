@@ -8,4 +8,5 @@
 mod chains;
 mod handshake;
 mod interop;
+mod resumption;
 pub(crate) mod support;

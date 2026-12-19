@@ -385,6 +385,15 @@ libcurl, with OpenSSL of their own ([curl on Veda](CURL.md)).
   The end of the stream is the server's close_notify: a connection that
   just ends may have been cut short by anyone on the path, and reading
   reports `TlsError::Truncated` once the data before it is read.
+* **Sessions** are resumed from a bounded in-memory cache in each
+  `ClientConfig`, shared by its clones: 32 server names by default
+  (`ClientConfigBuilder::session_cache` changes the limit; 0 disables
+  resumption), each with one TLS 1.2 session and up to four TLS 1.3
+  tickets, forgetting the oldest server when full. The `web` client keeps
+  one configuration, so its HTTPS and secure WebSocket connections share
+  the cache. `TlsStream::is_resumed()` says whether a handshake resumed a
+  session; a ticket the server no longer knows falls back to a full
+  handshake.
 * **Cryptography** is `tls`'s own rustls provider on pure-Rust crates (no
   C, no assembly): AES-128-GCM, AES-256-GCM and ChaCha20-Poly1305 records;
   SHA-256/384 and HMAC, with rustls' HKDF and TLS 1.2 PRF over them;
@@ -420,7 +429,7 @@ libcurl, with OpenSSL of their own ([curl on Veda](CURL.md)).
 | `wlan` | Frames, RSN, crypto vectors, handshakes, SAE, the profile and policy modules; station-against-access-point runs with every security type, wrong passwords, hidden networks, replays, deauthentication, silent access points, reconnection, rekeying, and frames forged or altered on the air |
 | `netstack` | Two stacks over a simulated cable: DHCP (renewals, server outages, other clients' acknowledgements), TCP (quiet connections, half closes, closing with data in flight, clients that left), UDP, DNS (unreachable servers included), ICMP and its errors, IPv6, a full link; the firewall, packet by packet and between the stacks (what it lets in and turns away, stealth, pings, replies, fragments, floods, forged packets, the log) |
 | smoltcp | Its own tests, with Veda's patch |
-| `tls` | Handshakes with an in-memory rustls server: every cipher suite, key exchange group and certificate type, data both ways, closing from either side, key updates, records split down to single bytes, expired, future, misnamed, untrusted and client-only certificates, broken servers, every bit of the server's first flight damaged in turn; the chains of api.deepgram.com, example.com and www.google.com (captured on 2026-10-03) against the built-in roots |
+| `tls` | Handshakes with an in-memory rustls server: every cipher suite, key exchange group and certificate type, data both ways, closing from either side, key updates, records split down to single bytes, expired, future, misnamed, untrusted and client-only certificates, broken servers, every bit of the server's first flight damaged in turn, session resumption (TLS 1.3 tickets and TLS 1.2 sessions, shared by cloned configurations, isolated between configurations, evicted when full, and a refused ticket falling back to a full handshake); the chains of api.deepgram.com, example.com and www.google.com (captured on 2026-10-03) against the built-in roots |
 | Test vectors | RFC 8439 (the smoltcp port's ChaCha20), RFC 3394, RFC 4493, IEEE 802.11's PSK, PRF, CCMP and SAE vectors; for TLS, RFC 8448's handshake trace, RFC 4231, RFC 8032, the TLS 1.2 PRF and RSA signatures made by OpenSSL; the kernel's generator against its known answers |
 
 `cargo test -p tls -- --ignored --nocapture` connects to those three
@@ -470,11 +479,12 @@ its questions.
 * **Wi-Fi features** not there yet: WPA2/WPA3-Enterprise (802.1X/EAP),
   Enhanced Open (OWE), fast roaming (802.11r), power saving, 802.11n/ac
   rate control.
-* **TLS** has no session resumption (each connection is a full handshake),
-  client certificates, revocation checking (OCSP, CRLs), Encrypted Client
-  Hello or post-quantum key exchange (X25519MLKEM768) yet. The trusted
-  roots are compiled in: updating them needs a new build, and there is no
-  system certificate store to add one to (`ClientConfigBuilder` can, per
+* **TLS** has no client certificates, revocation checking (OCSP, CRLs),
+  Encrypted Client Hello or post-quantum key exchange (X25519MLKEM768)
+  yet. Sessions are cached in memory only: they do not survive a restart,
+  and a new `ClientConfig` starts with an empty cache. The trusted roots
+  are compiled in: updating them needs a new build, and there is no system
+  certificate store to add one to (`ClientConfigBuilder` can, per
   application). Certificate checks depend on the firmware clock being
   right.
 * **HTTP**: one request per connection (`Connection: close`); no

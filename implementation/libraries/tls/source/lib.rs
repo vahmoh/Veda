@@ -18,7 +18,8 @@
 //!   TCP stream's handle to become readable.
 //! * [`ClientConfig`] — what a client trusts and offers, shared between
 //!   connections: by default the certificate authorities of the Mozilla
-//!   root program (webpki-roots), TLS 1.3 and 1.2, no ALPN.
+//!   root program (webpki-roots), TLS 1.3 and 1.2, no ALPN, and a bounded
+//!   in-memory cache of sessions for resumption, shared by its clones.
 //! * [`connect`] — name lookup, TCP and the handshake in one call;
 //!   [`connect_over`] — the handshake over a TCP connection made already.
 //!
@@ -40,6 +41,7 @@ extern crate std;
 mod config;
 mod error;
 mod provider;
+mod resumption;
 mod stream;
 
 use core::time::Duration;
