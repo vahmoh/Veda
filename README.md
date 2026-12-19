@@ -93,6 +93,10 @@ describes the workspace and how it is built.
   </tr>
 </table>
 
+Veda 0.1.0 on film, four minutes, told by Veda itself:
+
+[![Veda 0.1.0: The First Release, on YouTube: requests spoken to Veda in Agentic Mode, a release it prepares and stops to ask about, and that request followed down to the microkernel and back](documentation/images/film.jpg)](https://www.youtube.com/watch?v=1hg_dS8yBz0)
+
 Veda in one minute, on video (recorded in Desktop Mode):
 
 [![Veda in one minute, on YouTube: a Deepgram key entered, the voice agent waking, and the agent at work in Photos, Music, the Text Editor and Interceptor](documentation/images/demo.jpg)](https://www.youtube.com/watch?v=gXIS-6cVNAk)
