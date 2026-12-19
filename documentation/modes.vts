@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 # SPDX-License-Identifier: GPL-3.0-only
 
-# The two pictures the README opens with (1280x800): the same request, a
+# The README's two pictures of the modes (1280x800): the same request, a
 # Rust program that counts words and a look at the photos, in Veda's two
 # modes. Regenerate them with
 #

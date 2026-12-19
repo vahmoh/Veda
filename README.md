@@ -17,14 +17,9 @@ An operating system written in Rust, with an agent built into the system: use it
 
 </div>
 
-<table>
-  <tr>
-    <td><p align="center"><b>Desktop Mode</b><br>You work in windows; the agent assists from its corner.</p><img src="documentation/images/desktop.png" alt="Veda in Desktop Mode: the wallpaper, desktop icons and the taskbar, with the agent's window open and thinking over live previews of the Text Editor, where it wrote a Rust program, and Photos, both working in the background"></td>
-  </tr>
-  <tr>
-    <td><p align="center"><b>Agentic Mode</b><br>You say or type what you want; the agent has the screen.</p><img src="documentation/images/agentic.png" alt="Veda in Agentic Mode, with the same request: at the left the agent's ring, the request typed to it, each thing it did as a ticked step and its answer, over the field to write in; at the right the stage, with the Text Editor live and large, showing the Rust program it wrote, and Photos under it; a shelf of both at the foot, and the time, network, sound, power and the way back to the desktop at the top right"></td>
-  </tr>
-</table>
+Veda 0.1.0 on film, four minutes, told by Veda itself:
+
+[![Veda 0.1.0: The First Release, on YouTube: requests spoken to Veda in Agentic Mode, a release it prepares and stops to ask about, and that request followed down to the microkernel and back](documentation/images/film.jpg)](https://www.youtube.com/watch?v=1hg_dS8yBz0)
 
 Say *"Hey Veda, switch my wallpaper to the dunes"* and it is done. The agent
 works in every application through the same code as your keyboard and
@@ -46,6 +41,15 @@ and the applications.
 </table>
 
 ## Two modes
+
+<table>
+  <tr>
+    <td><p align="center"><b>Desktop Mode</b><br>You work in windows; the agent assists from its corner.</p><img src="documentation/images/desktop.png" alt="Veda in Desktop Mode: the wallpaper, desktop icons and the taskbar, with the agent's window open and thinking over live previews of the Text Editor, where it wrote a Rust program, and Photos, both working in the background"></td>
+  </tr>
+  <tr>
+    <td><p align="center"><b>Agentic Mode</b><br>You say or type what you want; the agent has the screen.</p><img src="documentation/images/agentic.png" alt="Veda in Agentic Mode, with the same request: at the left the agent's ring, the request typed to it, each thing it did as a ticked step and its answer, over the field to write in; at the right the stage, with the Text Editor live and large, showing the Rust program it wrote, and Photos under it; a shelf of both at the foot, and the time, network, sound, power and the way back to the desktop at the top right"></td>
+  </tr>
+</table>
 
 The two pictures above are the same request, *"Write a Rust program that
 counts the words in a text file, and tell me which of my photos you like
@@ -92,10 +96,6 @@ describes the workspace and how it is built.
     <td><p align="center"><b>Unlocking</b></p><img src="documentation/images/lock-password.png" alt="The lock screen asking for the password over the wallpaper blurred: the user's picture in Veda's ring, the password half typed"></td>
   </tr>
 </table>
-
-Veda 0.1.0 on film, four minutes, told by Veda itself:
-
-[![Veda 0.1.0: The First Release, on YouTube: requests spoken to Veda in Agentic Mode, a release it prepares and stops to ask about, and that request followed down to the microkernel and back](documentation/images/film.jpg)](https://www.youtube.com/watch?v=1hg_dS8yBz0)
 
 ## Quick start
 

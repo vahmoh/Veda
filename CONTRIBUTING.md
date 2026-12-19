@@ -152,7 +152,7 @@ the scripts, whose language `automation/source/script.rs` documents.
   sentences; tables for reference; commands, code and paths in backticks;
   a link rather than a repetition; no emojis.
 - **Retake pictures with their scripts.** The README's screenshots come
-  from `documentation/screenshots.vts`, the two it opens with (Desktop
+  from `documentation/screenshots.vts`, the two under Two modes (Desktop
   Mode and Agentic Mode) from `documentation/modes.vts`, Interceptor's from
   `documentation/interceptor.vts`.
 

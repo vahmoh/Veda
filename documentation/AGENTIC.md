@@ -225,8 +225,8 @@ does: the user started speaking, then the turn's words. With the real
 Deepgram, which bills it, `verification/real/agent-agentic.vts` holds a
 conversation in the mode by hand, in writing and aloud, stops the agent
 and has it answer in writing alone, as the agent's other real tests do
-([Testing](AGENT.md#testing)). The README's two opening pictures come from
-`documentation/modes.vts`.
+([Testing](AGENT.md#testing)). The README's two pictures of the modes
+come from `documentation/modes.vts`.
 
 ## Limitations
 

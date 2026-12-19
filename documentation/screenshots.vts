@@ -10,7 +10,7 @@
 # the start menu's search and the Terminal, so only Music's play button and
 # Paint's tools are clicked by position. The machine is on QEMU's wired
 # network. GCC and the video decoder must be in the image
-# (`cargo automation toolchain`). The two pictures the README opens with,
+# (`cargo automation toolchain`). The README's two pictures of the modes,
 # the desktop and Agentic Mode, have a script of their own
 # (`documentation/modes.vts`), and so has Interceptor's, shot at 1920x1200
 # and scaled to 1280x800 (`documentation/interceptor.vts`), and Settings',
