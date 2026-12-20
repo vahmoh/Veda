@@ -1,0 +1,127 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# The computer's voice and its listener, with stand-ins for their models
+# and for the programs they run in (1280x800; documentation/MODELS.md):
+# the models service is told of one file that stands for every model of
+# speech, which the host's web server has, and of an engine and a listener
+# that speak and hear by rule ({speech}), so everything but the models'
+# own arithmetic runs as it does with them. Nothing is said or heard
+# before they are fetched (the service checks the file's size and
+# SHA-256). Then the `model` command says a sentence into a file: the
+# voice is started with its model's memory and nothing else, and makes a
+# tenth of a second of sound for each letter. The listener hears that
+# recording, a word for each second of it, as the sound comes, judges
+# that the speaker has finished and says the whole. A sentence is said
+# aloud; one the voice refuses is said to be refused; a voice that ends in
+# the middle of a sentence is started again for the next; and a recording
+# that is none is not sent. The voice and the listener stop when nothing
+# has been asked for a while (thirty seconds here, which typing a command
+# stays well within), and removing them leaves none.
+# Results are checked with the shell's `logger` command, which writes to
+# the serial log.
+web-server
+model-disk 64
+memory 4096
+boot-cmdline "run=terminal models.idle=30 {speech}"
+fail-on "PANIC"
+wait-serial "desktop ready" 90
+wait-serial "models: ready (0 models on the model disk" 60
+wait-serial "models: the voice and the listener have not been fetched" 30
+wait-serial "started terminal" 60
+wait 3
+key meta_l-up
+wait 2
+# Nothing is here yet, and nothing is said or heard.
+type "model speech > speech.txt; logger speech-status-$?; grep 'not fetched' speech.txt && grep 'Voice      off' speech.txt && grep 'Listener   off' speech.txt && logger speech-absent"
+key ret
+wait-serial "terminal: speech-status-0" 30
+wait-serial "terminal: speech-absent" 30
+type "model say -o early.wav hello 2> early.txt; logger say-early-$?; grep 'have not been fetched' early.txt && logger say-needs-them"
+key ret
+wait-serial "terminal: say-early-1" 30
+wait-serial "terminal: say-needs-them" 30
+# Fetched, checked and kept; they are no language model.
+type "model speech fetch; logger speech-fetched-$?"
+key ret
+wait-serial "models: the voice and the listener are fetched (2 MiB)" 60
+wait-serial "terminal: speech-fetched-0" 30
+type "model speech > speech.txt; grep 'Kept       here' speech.txt && logger speech-here; model list > list.txt; grep speech list.txt; logger speech-listed-$?"
+key ret
+wait-serial "terminal: speech-here" 30
+wait-serial "terminal: speech-listed-1" 30
+# The voice is started with its model, and says a sentence into a file:
+# 23 letters are 2.3 seconds.
+type "model say -o hello.wav good morning to you all 2> said.txt; logger said-$?; grep '(2.3 s of sound' said.txt && logger said-all"
+key ret
+wait-serial "models: the voice is loaded" 60
+wait-serial "terminal: said-0" 30
+wait-serial "terminal: said-all" 30
+# The listener is started with its models, and hears the recording as it
+# comes: a word a second, then the end.
+type "model hear hello.wav > heard.txt 2> hearing.txt; logger heard-$?"
+key ret
+wait-serial "models: the listener is loaded" 60
+wait-serial "terminal: heard-0" 30
+type "grep 'one two.' heard.txt && grep -v two hearing.txt | grep 'heard: one' && grep 'heard: one two' hearing.txt && grep '90% likely' hearing.txt && logger heard-right"
+key ret
+wait-serial "terminal: heard-right" 30
+type "model speech > speech.txt; grep 'Voice      ready' speech.txt && grep 'Listener   ready' speech.txt && logger speech-ready"
+key ret
+wait-serial "terminal: speech-ready" 30
+# Said aloud: the audio service plays it to its end.
+type "model say good morning; logger aloud-$?"
+key ret
+wait-serial '"model say" opened (24000 Hz, 1 ch)' 30
+wait-serial "terminal: aloud-0" 30
+wait-serial '"model say" closed (0 underruns)' 30
+# A sentence the voice refuses is the caller's matter; the voice goes on.
+type "model say -o no.wav refuse this 2> refused.txt; logger refused-$?; grep 'the stand-in says nothing of this' refused.txt && logger refused-why"
+key ret
+wait-serial "terminal: refused-1" 30
+wait-serial "terminal: refused-why" 30
+# A voice that ends in the middle of a sentence is started again.
+type "model say -o gone.wav leave now 2> left.txt; logger left-$?; grep 'the voice ended' left.txt && logger voice-ended"
+key ret
+wait-serial "terminal: left-1" 30
+wait-serial "terminal: voice-ended" 30
+type "model say -o back.wav back again; logger back-$?"
+key ret
+wait-serial "terminal: back-0" 60
+# What is no recording is not sent to the listener.
+type "model hear said.txt 2> none.txt; logger none-$?; grep 'no WAV file' none.txt && logger none-said"
+key ret
+wait-serial "terminal: none-1" 30
+wait-serial "terminal: none-said" 30
+# The listener goes on after it: a second of sound is one word.
+type "model hear back.wav > heard.txt 2> hearing.txt; logger second-$?; grep 'one.' heard.txt && logger heard-second"
+key ret
+wait-serial "terminal: second-0" 30
+wait-serial "terminal: heard-second" 30
+shot target/veda/models-speech.png
+# Both are started at once when that is asked for. With nothing asked
+# they stop, and the next sentence starts the voice again.
+type "model speech load; logger speech-load-$?"
+key ret
+wait-serial "terminal: speech-load-0" 60
+type "model speech > speech.txt; grep 'Voice      ready' speech.txt && grep 'Listener   ready' speech.txt && logger speech-loaded"
+key ret
+wait-serial "terminal: speech-loaded" 30
+checkpoint
+wait-serial "models: nothing was asked of the voice for 30 s: it is stopped" 90
+wait-serial "models: nothing was asked of the listener for 30 s: it is stopped" 90
+type "model speech > speech.txt; grep 'Voice      off' speech.txt && grep 'Listener   off' speech.txt && logger speech-off"
+key ret
+wait-serial "terminal: speech-off" 30
+type "model say -o again.wav once more; logger again-$?"
+key ret
+wait-serial "terminal: again-0" 60
+# Removing them stops both and leaves none.
+type "model speech remove; logger speech-removed-$?"
+key ret
+wait-serial "models: the voice and the listener are removed" 30
+wait-serial "terminal: speech-removed-0" 30
+type "model say -o gone.wav hello; logger say-gone-$?; model speech > speech.txt; grep 'not fetched' speech.txt && logger speech-gone"
+key ret
+wait-serial "terminal: say-gone-1" 30
+wait-serial "terminal: speech-gone" 30

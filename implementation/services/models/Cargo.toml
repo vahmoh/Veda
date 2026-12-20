@@ -3,14 +3,14 @@
 
 [package]
 name = "models"
-description = "The models service: knows the language models that run on this computer, fetches and keeps them, and runs the one that is asked something, on the graphics card or the processors"
+description = "The models service: knows the language models that run on this computer, fetches and keeps them, and runs the one that is asked something, on the graphics card or the processors; and the voice and the listener, which speak and hear on it"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 # What the service decides without I/O, tested on the host: the catalogue,
 # which models fit a computer, the model disk's format, who may do what,
-# and what the engine is told and says.
+# what the engine is told and says, and the models of speech.
 [lib]
 path = "source/lib.rs"
 
@@ -29,6 +29,9 @@ compute = { path = "../compute" }
 crc32fast = { workspace = true }
 sha2 = { workspace = true }
 serde_json = { workspace = true }
+# Sound goes to the listener's program, and comes from the voice's, as
+# base64 in a line of JSON.
+base64ct = { workspace = true }
 # NVIDIA's CUDA libraries arrive as `.tar.xz`.
 lzma-rust2 = { workspace = true }
 

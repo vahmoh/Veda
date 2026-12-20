@@ -577,6 +577,12 @@ fn script_on(o: &Options, script: &Script, prebuilt: Option<&Path>) -> Result {
         };
         script.put_models(&crate::modeltest::options(&w.address()));
     }
+    if script.uses_speech() {
+        let Some(w) = web.as_ref().filter(|_| script.boot.web_server) else {
+            return Err("the script cannot run: {speech} needs `web-server`".into());
+        };
+        script.put_speech(&crate::modeltest::speech_options(&w.address()));
+    }
     if script.uses_driver() {
         let Some(w) = web.as_ref().filter(|_| script.boot.web_server) else {
             return Err("the script cannot run: {driver} needs `web-server`".into());

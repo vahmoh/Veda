@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! `models` — the models service: the language models that run on this
-//! computer ([MODELS](../../../../documentation/MODELS.md) describes the
-//! design; `models` the library, beside this file, holds what the service
+//! computer, and its voice and its listener
+//! ([MODELS](../../../../documentation/MODELS.md) describes the design;
+//! `models` the library, beside this file, holds what the service
 //! decides, tested on the host).
 //!
 //! * **The catalogue** is Veda's: the models it offers, each pinned to
@@ -22,6 +23,11 @@
 //!   the model and nothing else ([`engine`]). It is started when the
 //!   model is first asked something and stopped when nothing has been
 //!   asked for a while.
+//! * **Speech** is three models of Veda's choosing, fetched and kept as
+//!   the others are ([`models::speech`]): a voice and a listener, each
+//!   in a program of its own beside the engine ([`voice`], [`ears`]),
+//!   and a judge of a turn's end in the listener's. A language model is
+//!   judged to fit beside them.
 //! * **Who may do what.** Anyone may ask what there is; an administrator,
 //!   from Settings or the Terminal, fetches and removes models; the
 //!   agent, for whoever is signed in, talks with them
@@ -31,12 +37,16 @@
 //!   once they are done, and every other call meanwhile.
 //! * **Bounds.** At most [`MAX_CLIENTS`] connections, [`MAX_CLIENTS_EACH`]
 //!   of one process; one fetch and one conversation at a time, and at
-//!   most [`MAX_WAITING`] conversations waiting their turn.
+//!   most [`MAX_WAITING`] conversations waiting their turn; one speaker
+//!   listened to at a time, and at most [`MAX_SPEAKING`] sentences
+//!   waiting for the voice.
 
+mod ears;
 mod engine;
 mod fetcher;
 mod gpu;
 mod shelf;
+mod voice;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
@@ -47,29 +57,39 @@ use ipc::{Decode, Encode, WaitSet};
 use models::catalogue::{self, Entry};
 use models::fit::{self, Machine, Verdict};
 use models::options::Options;
+use models::speech::{self, Part};
 use models::{cuda, policy, wire};
 use proto::init::ClientIdentity;
 use proto::models::models as protocol;
 use proto::models::{
-    CUDA, Cuda, Engine as EngineState, Failure, Fit, Hardware, Kept, MAX_REQUEST, Model, ModelsError, Placement, Status,
+    CUDA, Cuda, Engine as EngineState, Failure, Fit, Hardware, Kept, MAX_REQUEST, Model, ModelsError, Placement, Role,
+    SPEECH, Speech, SpeechPart, Status, Store,
 };
 use runtime::object::{Channel, Event, Message, Vmo};
 use runtime::println;
 
+use crate::ears::Ears;
 use crate::engine::{Engine, Job, Programs};
 use crate::fetcher::{Fetch, Fetcher, Task};
 use crate::shelf::Shelf;
+use crate::voice::Voice;
 
 /// Where the system's image has Veda's engines: for processors with
 /// AVX2, and for those with SSE4.2 alone.
 const ENGINE: &str = "/system/models/llama-server";
 const ENGINE_PLAIN: &str = "/system/models/llama-server-plain";
+/// And the listener's programs, for the same two.
+const LISTENER: &str = "/system/models/transcribe-stdio";
+const LISTENER_PLAIN: &str = "/system/models/transcribe-stdio-plain";
 
 /// Connections served at once, and of one process.
 const MAX_CLIENTS: usize = 32;
 const MAX_CLIENTS_EACH: usize = 8;
 /// Conversations that wait for the engine at once.
 const MAX_WAITING: usize = 4;
+/// Sentences that wait for the voice at once: more than whoever speaks
+/// has ready before the first has sounded.
+const MAX_SPEAKING: usize = 8;
 
 /// The methods answered once a thread is done.
 const FETCH: u32 = 3;
@@ -77,6 +97,9 @@ const CHAT: u32 = 6;
 const LOAD: u32 = 7;
 const UNLOAD: u32 = 8;
 const FETCH_CUDA: u32 = 9;
+const FETCH_SPEECH: u32 = 12;
+const LOAD_SPEECH: u32 = 14;
+const LISTEN: u32 = 16;
 
 /// How long what the compute service said of the card is gone by, in
 /// nanoseconds.
@@ -109,6 +132,32 @@ impl Board {
     fn take(&self) -> Vec<Done> {
         let _ = self.event.clear();
         core::mem::take(&mut *self.done.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+/// A call two threads answer together: when both are done, with the
+/// first failure where there was one.
+pub struct Both {
+    ticket: u64,
+    board: Arc<Board>,
+    /// How many are not done yet, and what came of those that are.
+    left: Mutex<(u8, Result<(), Failure>)>,
+}
+
+impl Both {
+    fn new(ticket: u64, board: Arc<Board>) -> Arc<Both> {
+        Arc::new(Both { ticket, board, left: Mutex::new((2, Ok(()))) })
+    }
+
+    pub fn finish(&self, result: Result<(), Failure>) {
+        let mut left = self.left.lock().unwrap_or_else(|e| e.into_inner());
+        if left.1.is_ok() {
+            left.1 = result;
+        }
+        left.0 = left.0.saturating_sub(1);
+        if left.0 == 0 {
+            self.board.post(Done::Engine { ticket: self.ticket, result: left.1.clone() });
+        }
     }
 }
 
@@ -166,6 +215,12 @@ struct Service {
     vectors: Vectors,
     /// The engine's program for these processors, if the system has it.
     program: Option<String>,
+    /// The models of speech, or what a test put in their place.
+    parts: Vec<Part>,
+    voice: Option<Voice>,
+    ears: Option<Ears>,
+    /// The listener's program for these processors, if the system has it.
+    hearer: Option<String>,
     listener: Option<Channel>,
     clients: Vec<Client>,
     next_client: u64,
@@ -178,7 +233,8 @@ struct Service {
     /// this service remembers while it does not.
     card: Option<(gpu::Card, u64)>,
     card_memory: u64,
-    /// The model being fetched ([`CUDA`] for NVIDIA's libraries).
+    /// The model being fetched ([`CUDA`] for NVIDIA's libraries,
+    /// [`SPEECH`] for the voice and the listener).
     fetching: Option<&'static str>,
     /// Conversations given to the engine and not begun.
     conversations: usize,
@@ -265,9 +321,11 @@ impl Service {
             () if memory == 0 => "its memory is known once it has been started",
             () => "",
         };
+        // What speech will take when it is used is not a language
+        // model's to count on.
         let machine = Machine {
             memory: info.total_memory,
-            free: info.free_memory,
+            free: info.free_memory.saturating_sub(self.set_aside()),
             processors: info.cpu_count.max(1),
             vectors: self.vectors == Vectors::Avx2,
             card: here.then_some(fit::Card { memory, free, ready }),
@@ -292,6 +350,229 @@ impl Service {
             store_free,
         };
         (hardware, machine)
+    }
+
+    /// Whether every file of speech is here, whole.
+    fn speech_here(&self) -> bool {
+        let files = self.shelf(|s| s.files());
+        speech::files(&self.parts).iter().all(|file| files.iter().any(|f| f.name == file.name && f.whole))
+    }
+
+    /// The voice's engine and the listener's: off where their threads are
+    /// gone.
+    fn speech_engines(&self) -> (EngineState, EngineState) {
+        let voice = self.voice.as_ref().map_or(EngineState::Off, |voice| voice.state().engine);
+        let ears = self.ears.as_ref().map_or(EngineState::Off, |ears| ears.state().engine);
+        (voice, ears)
+    }
+
+    /// The memory speech will still take when it is used.
+    fn set_aside(&self) -> u64 {
+        let resident = self.shelf(|s| s.kind()) == Store::Memory;
+        let (voice, ears) = self.speech_engines();
+        let runs = |engine| engine != EngineState::Off;
+        speech::set_aside(&self.parts, self.speech_here(), resident, runs(voice), runs(ears))
+    }
+
+    /// Whether this system has the programs speech runs in, for this
+    /// computer's processors.
+    fn speech_usable(&self) -> bool {
+        self.program.is_some() && self.hearer.is_some() && self.voice.is_some() && self.ears.is_some()
+    }
+
+    fn speech(&mut self) -> Speech {
+        let all = speech::files(&self.parts);
+        let files = self.shelf(|s| s.files());
+        let here = |name: &str| files.iter().find(|f| f.name == name);
+        let size = speech::size(&self.parts);
+        let fetching = self.fetching == Some(SPEECH);
+        let done = match &self.fetcher {
+            Some(fetcher) if fetching => fetcher.fetched.load(Ordering::Relaxed).min(size),
+            _ => all.iter().filter_map(|file| here(file.name)).map(|f| if f.whole { f.size } else { f.done }).sum(),
+        };
+        let kept = match () {
+            () if fetching => Kept::Fetching,
+            () if all.iter().all(|file| here(file.name).is_some_and(|f| f.whole)) => Kept::Here,
+            () if all.iter().any(|file| here(file.name).is_some()) => Kept::Partial,
+            () => Kept::Absent,
+        };
+        let (voice, ears) = self.speech_engines();
+        let said = |problem: String| (!problem.is_empty()).then_some(problem);
+        let problem = match () {
+            () if self.vectors == Vectors::None => {
+                Some("this computer's processors are too old for speech, which needs SSE4.2".into())
+            }
+            () if self.program.is_none() || self.hearer.is_none() => {
+                Some("the engines of speech are not part of this system".into())
+            }
+            () => self
+                .voice
+                .as_ref()
+                .and_then(|voice| said(voice.state().problem))
+                .or_else(|| self.ears.as_ref().and_then(|ears| said(ears.state().problem))),
+        };
+        Speech {
+            usable: self.speech_usable(),
+            kept,
+            size,
+            done,
+            memory: speech::memory(&self.parts),
+            voice,
+            ears,
+            listening: self.ears.as_ref().is_some_and(|ears| ears.state().listening),
+            parts: self
+                .parts
+                .iter()
+                .map(|part| SpeechPart {
+                    role: part.role,
+                    name: part.name.into(),
+                    size: part.files.iter().map(|file| file.size).sum(),
+                    licence: part.licence.into(),
+                    source: part.source.into(),
+                })
+                .collect(),
+            problem: problem.unwrap_or_default(),
+        }
+    }
+
+    fn fetch_speech(&mut self, who: &ClientIdentity, progress: Option<Channel>, ticket: u64) -> Admitted {
+        let refused = |e| Admitted::Now(Err(e));
+        if !policy::manages(who) {
+            println!("{} may not fetch the voice and the listener", who.name);
+            let why = if who.admin { "" } else { "Only an administrator fetches the voice and the listener." };
+            return refused(failure(ModelsError::Denied, why));
+        }
+        // What this system cannot run is not fetched to find that out.
+        if !self.speech_usable() {
+            return refused(failure(ModelsError::Engine, "the engines of speech are not part of this system"));
+        }
+        if let Some(other) = self.fetching {
+            return refused(failure(ModelsError::Busy, format!("{other} is being fetched")));
+        }
+        let (files, (_, room)) = self.shelf(|s| (s.files(), s.space()));
+        let wanted: Vec<speech::File> = speech::files(&self.parts)
+            .into_iter()
+            .filter(|file| !files.iter().any(|f| f.name == file.name && f.whole))
+            .collect();
+        if wanted.is_empty() {
+            return Admitted::Now(Ok(()));
+        }
+        // Nor what this computer has no memory to run, or no room to
+        // keep.
+        let info = runtime::object::system_info().unwrap_or_default();
+        let (needs, spare) =
+            (speech::memory(&self.parts), info.free_memory.saturating_sub(fit::reserve(info.total_memory)));
+        if needs > spare {
+            let why = format!("needs {} of memory; this computer can spare {}", fit::size(needs), fit::size(spare));
+            return refused(failure(ModelsError::TooLarge, why));
+        }
+        let begun = |file: &speech::File| files.iter().any(|f| f.name == file.name);
+        let new: u64 = wanted.iter().filter(|file| !begun(file)).map(|file| file.size).sum();
+        if new > room {
+            let why = format!("{} are needed, and {} are free", fit::size(new), fit::size(room));
+            return refused(failure(ModelsError::NoSpace, why));
+        }
+        let Some(fetcher) = &self.fetcher else {
+            return refused(failure(ModelsError::Storage, "the service's fetcher did not start"));
+        };
+        let files: Vec<(speech::File, String)> =
+            speech::files(&self.parts).into_iter().map(|file| (file, self.options.speech_url(&file))).collect();
+        println!("fetching the voice and the listener ({} MiB)", speech::size(&self.parts) >> 20);
+        if !fetcher.give(Task::Speech(fetcher::Speech { ticket, files, progress })) {
+            return refused(failure(ModelsError::Storage, "the service's fetcher ended"));
+        }
+        self.fetching = Some(SPEECH);
+        self.problem.clear();
+        Admitted::Later
+    }
+
+    fn remove_speech(&mut self, who: &ClientIdentity) -> Result<(), Failure> {
+        if !policy::manages(who) {
+            println!("{} may not remove the voice and the listener", who.name);
+            let why = if who.admin { "" } else { "Only an administrator removes the voice and the listener." };
+            return Err(failure(ModelsError::Denied, why));
+        }
+        if self.fetching == Some(SPEECH) {
+            return Err(failure(ModelsError::Busy, "they are being fetched: stop that first"));
+        }
+        // Their programs are stopped, and what they held is the
+        // computer's again.
+        if let Some(voice) = &self.voice {
+            voice.give(voice::Job::Stop);
+        }
+        if let Some(ears) = &self.ears {
+            ears.give(ears::Job::Stop);
+        }
+        for file in speech::files(&self.parts) {
+            match self.shelf(|s| s.remove(file.name)) {
+                Ok(()) | Err(models::store::StoreError::NotFound) => {}
+                Err(e) => return Err(failure(ModelsError::Storage, e.to_string())),
+            }
+        }
+        println!("the voice and the listener are removed");
+        Ok(())
+    }
+
+    /// Whether `who` may speak and be heard, and speech is here to do
+    /// it with.
+    fn speaks(&self, who: &ClientIdentity) -> Result<(), Failure> {
+        if !policy::talks(who) {
+            println!("{} may not speak or be heard", who.name);
+            return Err(failure(ModelsError::Denied, ""));
+        }
+        if !self.speech_usable() {
+            return Err(failure(ModelsError::Engine, "the engines of speech are not part of this system"));
+        }
+        if !self.speech_here() {
+            return Err(failure(ModelsError::NoSpeech, ""));
+        }
+        Ok(())
+    }
+
+    fn load_speech(&mut self, who: &ClientIdentity, ticket: u64) -> Admitted {
+        if let Err(e) = self.speaks(who) {
+            return Admitted::Now(Err(e));
+        }
+        let done = Both::new(ticket, self.board.clone());
+        let gone = || Err(failure(ModelsError::Engine, "a thread of the service's ended"));
+        if !self.voice.as_ref().is_some_and(|voice| voice.give(voice::Job::Load { done: done.clone() })) {
+            done.finish(gone());
+        }
+        if !self.ears.as_ref().is_some_and(|ears| ears.give(ears::Job::Load { done: done.clone() })) {
+            done.finish(gone());
+        }
+        Admitted::Later
+    }
+
+    fn speak(&mut self, who: &ClientIdentity, text: &str, sound: Channel) -> Result<(), Failure> {
+        self.speaks(who)?;
+        let body = speech::speech_body(text).map_err(|why| failure(ModelsError::Invalid, why))?;
+        let Some(voice) = &self.voice else { return Err(failure(ModelsError::Engine, "")) };
+        if voice.waiting.load(Ordering::Acquire) >= MAX_SPEAKING {
+            return Err(failure(ModelsError::Busy, "the voice has sentences waiting"));
+        }
+        if !voice.give(voice::Job::Speak { body, sound }) {
+            return Err(failure(ModelsError::Engine, "the service's voice thread ended"));
+        }
+        Ok(())
+    }
+
+    fn listen(&mut self, who: &ClientIdentity, sound: Channel, ticket: u64) -> Admitted {
+        let admitted = (|| {
+            self.speaks(who)?;
+            let Some(ears) = &self.ears else { return Err(failure(ModelsError::Engine, "")) };
+            if ears.state().listening {
+                return Err(failure(ModelsError::Busy, "someone is being listened to"));
+            }
+            if !ears.give(ears::Job::Listen { ticket, sound }) {
+                return Err(failure(ModelsError::Engine, "the service's listening thread ended"));
+            }
+            Ok(())
+        })();
+        match admitted {
+            Ok(()) => Admitted::Later,
+            Err(e) => Admitted::Now(Err(e)),
+        }
     }
 
     /// Every model as it stands on this computer, the suggestion first.
@@ -682,7 +963,8 @@ impl Service {
     /// Answers one request.
     fn request(&mut self, client: &Client, mut msg: Message) {
         let Ok(header) = ipc::Header::parse(&msg.bytes) else { return };
-        if !matches!(header.ordinal, FETCH | CHAT | LOAD | UNLOAD | FETCH_CUDA) {
+        let later = [FETCH, CHAT, LOAD, UNLOAD, FETCH_CUDA, FETCH_SPEECH, LOAD_SPEECH, LISTEN];
+        if !later.contains(&header.ordinal) {
             match protocol::dispatch(&mut Call(self, &client.who), msg) {
                 Ok(reply) => {
                     let _ = reply.send(&client.channel);
@@ -729,6 +1011,13 @@ impl Service {
                 Ok::<_, ipc::DecodeError>((agreed, progress))
             })()
             .map(|(agreed, progress)| self.fetch_cuda(who, agreed, progress, ticket)),
+            FETCH_SPEECH => Option::<Channel>::decode(&mut d)
+                .and_then(|progress| d.finish().map(|()| progress))
+                .map(|progress| self.fetch_speech(who, progress, ticket)),
+            LOAD_SPEECH => d.finish().map(|()| self.load_speech(who, ticket)),
+            LISTEN => Channel::decode(&mut d)
+                .and_then(|sound| d.finish().map(|()| sound))
+                .map(|sound| self.listen(who, sound, ticket)),
             _ => d.finish().map(|()| self.unload(who, ticket)),
         };
         match admitted {
@@ -841,6 +1130,32 @@ impl protocol::Server for Call<'_> {
     fn remove_cuda(&mut self) -> Result<(), Failure> {
         self.0.remove_cuda(self.1)
     }
+
+    fn speech(&mut self) -> Speech {
+        self.0.speech()
+    }
+
+    /// Answered by a thread (`Service::fetch_speech`), as are
+    /// `load_speech` and `listen`.
+    fn fetch_speech(&mut self, _progress: Option<Channel>) -> Result<(), Failure> {
+        Err(failure(ModelsError::Storage, ""))
+    }
+
+    fn remove_speech(&mut self) -> Result<(), Failure> {
+        self.0.remove_speech(self.1)
+    }
+
+    fn load_speech(&mut self) -> Result<(), Failure> {
+        Err(failure(ModelsError::Engine, ""))
+    }
+
+    fn speak(&mut self, text: String, sound: Channel) -> Result<(), Failure> {
+        self.0.speak(self.1, &text, sound)
+    }
+
+    fn listen(&mut self, _sound: Channel) -> Result<(), Failure> {
+        Err(failure(ModelsError::Engine, ""))
+    }
 }
 
 fn main() {
@@ -864,6 +1179,15 @@ fn main() {
         (None, Vectors::None) => None,
     }
     .filter(|program| std::fs::metadata(program).is_ok_and(|m| m.is_file()));
+    // A test's stand-in for the engine is its stand-in for the listener.
+    let hearer = match (&options.engine, vectors) {
+        (Some(program), _) => Some(program.clone()),
+        (None, Vectors::Avx2) => Some(LISTENER.to_string()),
+        (None, Vectors::Sse42) => Some(LISTENER_PLAIN.to_string()),
+        (None, Vectors::None) => None,
+    }
+    .filter(|program| std::fs::metadata(program).is_ok_and(|m| m.is_file()));
+    let parts = options.parts();
     let shelf: Arc<Mutex<Box<dyn Shelf>>> =
         Arc::new(Mutex::new(shelf::open(options.in_memory, options.disk.as_deref())));
     let board = Event::create().ok().map(|event| Arc::new(Board { done: Mutex::new(Vec::new()), event }));
@@ -879,6 +1203,30 @@ fn main() {
     if fetcher.is_none() || engine.is_none() {
         println!("cannot start the service's threads: no model is fetched or run");
     }
+    let processors = runtime::object::system_info().unwrap_or_default().cpu_count.max(1);
+    let voice = Voice::start(
+        shelf.clone(),
+        voice::Start {
+            program: program.clone(),
+            files: speech::of(&parts, Role::Voice).to_vec(),
+            threads: speech::voice_threads(processors),
+            idle,
+        },
+    );
+    let ears = Ears::start(
+        shelf.clone(),
+        board.clone(),
+        ears::Start {
+            program: hearer.clone(),
+            model: speech::of(&parts, Role::Ears).first().copied(),
+            turn: speech::of(&parts, Role::Turn).first().copied(),
+            threads: speech::ears_threads(processors),
+            idle,
+        },
+    );
+    if voice.is_none() || ears.is_none() {
+        println!("cannot start the threads of speech: nothing is said or heard");
+    }
     let listener = proto::register(protocol::NAME).ok();
     if listener.is_none() {
         println!("cannot register the models service");
@@ -892,6 +1240,10 @@ fn main() {
         engine,
         vectors,
         program,
+        parts,
+        voice,
+        ears,
+        hearer,
         listener,
         clients: Vec::new(),
         next_client: 0,
@@ -904,12 +1256,20 @@ fn main() {
         conversations: 0,
         problem: String::new(),
     };
-    let model = |f: &&shelf::Kept| f.whole && !f.name.starts_with(cuda::PREFIX) && f.name != models::kept::NAME;
+    // The files that are models of the catalogue's: not NVIDIA's
+    // libraries, what the engine keeps, or the models of speech.
+    let named: Vec<&str> = service.entries.iter().map(|entry| entry.file).collect();
+    let model = |f: &&shelf::Kept| f.whole && named.contains(&f.name.as_str());
     let kept = service.shelf(|s| (s.kind(), s.files().iter().filter(model).count()));
-    let wherein = if kept.0 == proto::models::Store::Disk { "on the model disk" } else { "in memory" };
+    let wherein = if kept.0 == Store::Disk { "on the model disk" } else { "in memory" };
     match &service.program {
         Some(program) => println!("ready ({} models {wherein}; the engine is {program})", kept.1),
         None => println!("ready ({} models {wherein}; no engine for this computer)", kept.1),
+    }
+    match (service.speech_usable(), service.speech_here()) {
+        (true, true) => println!("the voice and the listener are here"),
+        (true, false) => println!("the voice and the listener have not been fetched"),
+        (false, _) => println!("no engines of speech for this computer"),
     }
     service.serve_forever()
 }

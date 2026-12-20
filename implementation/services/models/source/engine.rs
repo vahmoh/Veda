@@ -23,6 +23,11 @@
 //! What the engine says is read as [`models::wire`] has it. Its standard
 //! error is its log: the service keeps its last lines, and says them
 //! when the engine ends without being asked to.
+//!
+//! The voice and the listener are programs started the same way, each by
+//! a thread of its own (`voice`, `ears`): what starts a program with its
+//! model's memory and hears its lines is here for all three ([`memory_of`],
+//! [`readable`], [`spawn`], [`until_ready`]).
 
 use std::collections::VecDeque;
 use std::fs::File;
@@ -40,21 +45,21 @@ use models::catalogue::Entry;
 use models::fit::Plan;
 use models::wire::{self, Events, Said};
 use proto::models::{Engine as EngineState, Failure, ModelsError, Placement, chat};
-use runtime::object::Channel;
+use runtime::object::{Channel, Event};
 use runtime::println;
 
 use crate::shelf::Shelf;
 use crate::{Board, Done};
 
 /// How long the engine has to load a model, once it has it.
-const LOAD_TIME: Duration = Duration::from_secs(600);
+pub const LOAD_TIME: Duration = Duration::from_secs(600);
 /// How long it may say nothing in the middle of a conversation (a long
 /// one is read before the first word of the answer comes).
 const QUIET_TIME: Duration = Duration::from_secs(600);
 /// How long the engine has to end an answer it was told to stop.
-const STOP_TIME: Duration = Duration::from_secs(15);
+pub const STOP_TIME: Duration = Duration::from_secs(15);
 /// How often what waits on the engine looks at who is waiting for it.
-const LOOK: Duration = Duration::from_millis(200);
+pub const LOOK: Duration = Duration::from_millis(200);
 /// How long a caller may leave an answer's pieces unread before the
 /// answer is stopped.
 const UNREAD_TIME: Duration = Duration::from_secs(30);
@@ -168,7 +173,7 @@ pub trait Link {
 }
 
 /// The engine as a program of Veda's.
-struct Native {
+pub struct Native {
     child: Child,
     input: Option<ChildStdin>,
     said: Receiver<Option<String>>,
@@ -208,13 +213,13 @@ impl Link for Native {
     }
 }
 
-fn engine_failure(detail: impl Into<String>) -> Failure {
+pub fn engine_failure(detail: impl Into<String>) -> Failure {
     Failure::new(ModelsError::Engine, detail)
 }
 
-/// A descriptor of memory with all of `entry`'s file in it, read from
-/// the shelf.
-fn read_into_memory(shelf: &Mutex<Box<dyn Shelf>>, entry: &Entry) -> Result<File, Failure> {
+/// A descriptor of memory with all of the file `name` (`size` bytes) in
+/// it, read from the shelf.
+fn read_into_memory(shelf: &Mutex<Box<dyn Shelf>>, name: &str, size: u64) -> Result<File, Failure> {
     let storage = |what: &str, e: &dyn std::fmt::Display| Failure::new(ModelsError::Storage, format!("{what}: {e}"));
     // SAFETY: the name is a C string, and the call takes nothing else of
     // this program's.
@@ -224,14 +229,14 @@ fn read_into_memory(shelf: &Mutex<Box<dyn Shelf>>, entry: &Entry) -> Result<File
     }
     // SAFETY: the descriptor is new, and this value's alone.
     let file = unsafe { File::from_raw_fd(fd) };
-    file.set_len(entry.size).map_err(|e| storage("no memory for the model", &e))?;
+    file.set_len(size).map_err(|e| storage("no memory for the model", &e))?;
     let mut piece = vec![0u8; PIECE];
     let mut at = 0u64;
-    while at < entry.size {
-        let want = usize::try_from(entry.size - at).unwrap_or(PIECE).min(PIECE);
+    while at < size {
+        let want = usize::try_from(size - at).unwrap_or(PIECE).min(PIECE);
         let n = {
             let mut shelf = shelf.lock().unwrap_or_else(|e| e.into_inner());
-            shelf.read(entry.file, at, &mut piece[..want]).map_err(|e| storage("the model", &e))?
+            shelf.read(name, at, &mut piece[..want]).map_err(|e| storage("the model", &e))?
         };
         if n == 0 {
             return Err(Failure::new(ModelsError::Storage, "the model's file ends early"));
@@ -242,19 +247,41 @@ fn read_into_memory(shelf: &Mutex<Box<dyn Shelf>>, entry: &Entry) -> Result<File
     Ok(file)
 }
 
-/// Starts Veda's engine `program` with `model`'s memory, as `plan` says.
-fn start_native(program: &str, id: &str, model: &File, plan: &Plan) -> Result<Native, Failure> {
-    // The engine gets a descriptor it can read the model through and
-    // nothing more: opened anew, for reading, where the one here can be
-    // written.
+/// The memory the whole file `name` (`size` bytes) is in: the shelf's own
+/// where it keeps the file in memory, else read from the shelf now.
+pub fn memory_of(shelf: &Mutex<Box<dyn Shelf>>, name: &str, size: u64) -> Result<File, Failure> {
+    let shared = {
+        let shelf = shelf.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: the shelf's descriptor is open while the shelf is
+        // locked; the copy made of it here is this function's own.
+        shelf.memory(name).map(|fd| unsafe { libc::dup(fd) }).filter(|&fd| fd >= 0)
+    };
+    match shared {
+        // SAFETY: a new descriptor, this value's alone.
+        Some(fd) => Ok(unsafe { File::from_raw_fd(fd) }),
+        None => read_into_memory(shelf, name, size),
+    }
+}
+
+/// A descriptor a program that is started can read `model`'s memory
+/// through and nothing more: opened anew, for reading, where the one here
+/// can be written; the program names it `/dev/fd/N`. It is this
+/// program's until it is dropped, which is once the other has started.
+pub fn readable(model: &File) -> Result<File, Failure> {
     let readable = File::open(format!("/dev/fd/{}", model.as_raw_fd()))
         .map_err(|e| engine_failure(format!("the model's memory cannot be handed over: {e}")))?;
-    let fd = readable.as_raw_fd();
     // SAFETY: a descriptor of this program's; it is to be the engine's
     // too, which a descriptor closed when a program starts is not.
-    if unsafe { libc::fcntl(fd, libc::F_SETFD, 0) } != 0 {
+    if unsafe { libc::fcntl(readable.as_raw_fd(), libc::F_SETFD, 0) } != 0 {
         return Err(engine_failure("the model's memory cannot be handed over"));
     }
+    Ok(readable)
+}
+
+/// Starts Veda's engine `program` with `model`'s memory, as `plan` says.
+fn start_native(program: &str, id: &str, model: &File, plan: &Plan) -> Result<Native, Failure> {
+    let readable = readable(model)?;
+    let fd = readable.as_raw_fd();
     let mut command = Command::new(program);
     command
         .args(["--host", "stdio", "--model", &format!("/dev/fd/{fd}"), "--alias", id])
@@ -262,13 +289,17 @@ fn start_native(program: &str, id: &str, model: &File, plan: &Plan) -> Result<Na
         // One conversation at a time, the whole room its own; nothing of
         // an earlier one kept in memory beside the conversation's own
         // cache; none of the server's pages, tools or other doors.
-        .args(["--parallel", "1", "--cache-ram", "0", "--gpu-layers", "0", "--no-webui"])
-        .env_clear()
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .args(["--parallel", "1", "--cache-ram", "0", "--gpu-layers", "0", "--no-webui"]);
+    spawn(command, program, None)
+}
+
+/// Starts `command` (the program `program`) with nothing of this
+/// program's but three pipes and the descriptors it was told of, and
+/// hears its lines; `heard`, if given, is signalled when it has said one.
+/// What was handed over is to be dropped here once this returns.
+pub fn spawn(mut command: Command, program: &str, heard: Option<Arc<Event>>) -> Result<Native, Failure> {
+    command.env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn().map_err(|e| engine_failure(format!("{program} did not start: {e}")))?;
-    drop(readable);
     let (input, output, errors) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     let (Some(output), Some(errors)) = (output, errors) else {
         let _ = child.kill();
@@ -283,11 +314,16 @@ fn start_native(program: &str, id: &str, model: &File, plan: &Plan) -> Result<Na
                 let read = (&mut output).take(wire::MAX_LINE as u64).read_until(b'\n', &mut line);
                 // The end of its output, or a line longer than any of the
                 // protocol's: it is heard no more.
-                if !matches!(read, Ok(n) if n > 0) || line.last() != Some(&b'\n') {
-                    let _ = tell.send(None);
-                    return;
+                let line = if matches!(read, Ok(n) if n > 0) && line.last() == Some(&b'\n') {
+                    Some(String::from_utf8_lossy(&line).into_owned())
+                } else {
+                    None
+                };
+                let (ended, gone) = (line.is_none(), tell.send(line).is_err());
+                if let Some(heard) = &heard {
+                    let _ = heard.signal();
                 }
-                if tell.send(Some(String::from_utf8_lossy(&line).into_owned())).is_err() {
+                if ended || gone {
                     return;
                 }
             }
@@ -327,14 +363,43 @@ struct Worker {
     running: Option<Running>,
 }
 
+/// Asks the program behind `link` whether it is ready until it is: it
+/// answers "loading" until its model is loaded. The number of the next
+/// request, or why it never was ready, in words.
+pub fn until_ready(link: &mut dyn Link) -> Result<u64, String> {
+    let until = std::time::Instant::now() + LOAD_TIME;
+    let mut next = 1u64;
+    loop {
+        if !link.say(&wire::request(next, wire::HEALTH, None)) {
+            return Err(format!("the engine ended while it loaded the model: {}", link.log()));
+        }
+        let answered = loop {
+            match link.hear(Duration::from_secs(30)) {
+                Heard::Line(line) => match wire::said(&line) {
+                    Said::Whole { id, status, .. } if id == next => break Ok(status),
+                    _ => {}
+                },
+                Heard::Ended => break Err(format!("the engine ended while it loaded the model: {}", link.log())),
+                Heard::Nothing => break Err("the engine does not answer".into()),
+            }
+        };
+        next += 1;
+        match answered? {
+            200 => return Ok(next),
+            _ if std::time::Instant::now() < until => std::thread::sleep(LOOK),
+            _ => return Err("the engine took too long to load the model".into()),
+        }
+    }
+}
+
 /// Whether whoever holds the other end of `channel` has closed it.
-fn closed(channel: &Channel) -> bool {
+pub fn closed(channel: &Channel) -> bool {
     matches!(channel.wait(signals::PEER_CLOSED, runtime::time::now_ns()), Ok(seen) if seen & signals::PEER_CLOSED != 0)
 }
 
 /// Sends an event of an answer; `false` once nobody reads it. A reader
 /// that is behind is waited for, for a while.
-fn deliver<T: ipc::Encode + Clone>(answer: &Channel, ordinal: u32, payload: T) -> bool {
+pub fn deliver<T: ipc::Encode + Clone>(answer: &Channel, ordinal: u32, payload: T) -> bool {
     let until = runtime::time::deadline_after(runtime::time::Duration::from_secs(UNREAD_TIME.as_secs()));
     loop {
         match ipc::send_event(answer, ordinal, payload.clone()) {
@@ -461,19 +526,7 @@ impl Worker {
         let Some(program) = self.programs.native.clone() else {
             return Err(engine_failure("this system has no engine for this computer's processors"));
         };
-        // The model's memory: the shelf's own where it keeps the model in
-        // memory, else read from the shelf now.
-        let shared = {
-            let shelf = self.shelf.lock().unwrap_or_else(|e| e.into_inner());
-            // SAFETY: the shelf's descriptor is open while the shelf is
-            // locked; the copy made of it here is this function's own.
-            shelf.memory(entry.file).map(|fd| unsafe { libc::dup(fd) }).filter(|&fd| fd >= 0)
-        };
-        let model = match shared {
-            // SAFETY: a new descriptor, this value's alone.
-            Some(fd) => unsafe { File::from_raw_fd(fd) },
-            None => read_into_memory(&self.shelf, entry)?,
-        };
+        let model = memory_of(&self.shelf, entry.file, entry.size)?;
         start_native(&program, entry.id, &model, plan)
     }
 
@@ -486,37 +539,16 @@ impl Worker {
         } else {
             Box::new(self.start_here(entry, plan)?)
         };
-        // It answers "loading" until the model is.
-        let until = std::time::Instant::now() + LOAD_TIME;
-        let mut next = 1u64;
-        let ready = loop {
-            if !link.say(&wire::request(next, wire::HEALTH, None)) {
-                break Err(format!("the engine ended while it loaded the model: {}", link.log()));
+        match until_ready(link.as_mut()) {
+            Ok(next) => {
+                self.running = Some(Running { id: entry.id, plan: *plan, link, next });
+                Ok(())
             }
-            let answered = loop {
-                match link.hear(Duration::from_secs(30)) {
-                    Heard::Line(line) => match wire::said(&line) {
-                        Said::Whole { id, status, .. } if id == next => break Ok(status),
-                        _ => {}
-                    },
-                    Heard::Ended => break Err(format!("the engine ended while it loaded the model: {}", link.log())),
-                    Heard::Nothing => break Err("the engine does not answer".into()),
-                }
-            };
-            next += 1;
-            match answered {
-                Ok(200) => break Ok(()),
-                Ok(_) if std::time::Instant::now() < until => std::thread::sleep(LOOK),
-                Ok(_) => break Err("the engine took too long to load the model".into()),
-                Err(why) => break Err(why),
+            Err(why) => {
+                link.stop();
+                Err(engine_failure(why))
             }
-        };
-        if let Err(why) = ready {
-            link.stop();
-            return Err(engine_failure(why));
         }
-        self.running = Some(Running { id: entry.id, plan: *plan, link, next });
-        Ok(())
     }
 
     /// Has the engine answer the conversation `body` for the call

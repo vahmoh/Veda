@@ -9,7 +9,9 @@
 //! llama.cpp's server, with the body the path takes; the engine answers
 //! with that number, whole ([`Said::Whole`]) or, for an answer that is
 //! made as it goes, in pieces and then their end ([`Said::Piece`],
-//! [`Said::Done`]). [`cancel`] stops a request that is being answered.
+//! [`Said::Done`]). An answer that is not text, which a voice's sound is
+//! not, comes as base64 ([`Said::Sound`]). [`cancel`] stops a request
+//! that is being answered.
 //!
 //! A conversation is a request to OpenAI's chat completions. What a
 //! caller sent of one is not handed to the engine as it came
@@ -22,6 +24,7 @@
 //! had a hand in: a line that is not the protocol is no answer, and none
 //! of it is believed beyond what it is.
 
+use base64ct::{Base64, Encoding};
 use serde_json::{Map, Value};
 
 /// The paths asked of the engine: whether it is ready, and a
@@ -55,6 +58,10 @@ pub enum Said {
     Whole { id: u64, status: u16, data: String },
     /// A piece of the answer to request `id`.
     Piece { id: u64, status: u16, text: String },
+    /// An answer to request `id` that is not text, or a piece of one
+    /// (`whole` says which): its bytes, and the type the engine says they
+    /// are of (`audio/pcm;rate=24000;...`).
+    Sound { id: u64, status: u16, kind: String, bytes: Vec<u8>, whole: bool },
     /// The answer to request `id` has ended.
     Done { id: u64 },
     /// Not the protocol: something a library printed.
@@ -70,11 +77,40 @@ pub fn said(line: &str) -> Said {
     }
     let status = object.get("status").and_then(Value::as_u64).and_then(|s| u16::try_from(s).ok());
     let text = |key: &str| object.get(key).and_then(Value::as_str).map(String::from);
-    match (status, text("data"), text("chunk")) {
-        (Some(status), Some(data), None) => Said::Whole { id, status, data },
-        (Some(status), None, Some(text)) => Said::Piece { id, status, text },
+    let sound = |encoded: String, whole| {
+        let (Some(status), Some(kind)) = (status, text("type")) else { return Said::Other };
+        match Base64::decode_vec(&encoded) {
+            Ok(bytes) => Said::Sound { id, status, kind, bytes, whole },
+            Err(_) => Said::Other,
+        }
+    };
+    match (status, text("data"), text("chunk"), text("data64"), text("chunk64")) {
+        (Some(status), Some(data), None, None, None) => Said::Whole { id, status, data },
+        (Some(status), None, Some(text), None, None) => Said::Piece { id, status, text },
+        (_, None, None, Some(encoded), None) => sound(encoded, true),
+        (_, None, None, None, Some(encoded)) => sound(encoded, false),
         _ => Said::Other,
     }
+}
+
+/// The rate of the sound an engine says it sends (`rate=` in the type of
+/// a [`Said::Sound`]), if it is one channel of 16-bit samples as the
+/// voice's is; `None` for anything else, which is not played.
+pub fn sample_rate(kind: &str) -> Option<u32> {
+    let mut parts = kind.split(';').map(str::trim);
+    if parts.next() != Some("audio/pcm") {
+        return None;
+    }
+    let (mut rate, mut bits, mut signed) = (None, false, false);
+    for part in parts {
+        match part.split_once('=') {
+            Some(("rate", value)) => rate = value.parse::<u32>().ok(),
+            Some(("bits", "16")) => bits = true,
+            Some(("encoding", "signed-int")) => signed = true,
+            _ => {}
+        }
+    }
+    rate.filter(|&rate| bits && signed && (8000..=192_000).contains(&rate))
 }
 
 /// What the engine says went wrong, from the body of an answer that is
@@ -250,8 +286,40 @@ mod tests {
             r#"{"id":1,"status":200,"data":"x","chunk":"y"}"#,
             r#"{"id":1,"status":99999,"data":"x"}"#,
             r#"{"id":1,"data":"x"}"#,
+            r#"{"id":1,"status":200,"data64":"AAEC"}"#,
+            r#"{"id":1,"status":200,"type":"audio/pcm","data64":"not base64"}"#,
+            r#"{"id":1,"status":200,"type":"audio/pcm","data64":"AAEC","data":"x"}"#,
+            r#"{"id":1,"type":"audio/pcm","data64":"AAEC"}"#,
         ] {
             assert_eq!(said(other), Said::Other, "{other}");
+        }
+    }
+
+    #[test]
+    fn what_is_not_text_comes_as_base64() {
+        let kind = "audio/pcm;rate=24000;encoding=signed-int;bits=16";
+        assert_eq!(
+            said(&format!(r#"{{"id":4,"status":200,"type":"{kind}","data64":"AAEC/w=="}}"#)),
+            Said::Sound { id: 4, status: 200, kind: kind.into(), bytes: vec![0, 1, 2, 255], whole: true }
+        );
+        assert_eq!(
+            said(&format!(r#"{{"id":4,"status":200,"type":"{kind}","chunk64":""}}"#)),
+            Said::Sound { id: 4, status: 200, kind: kind.into(), bytes: Vec::new(), whole: false }
+        );
+        assert_eq!(sample_rate(kind), Some(24_000));
+        assert_eq!(sample_rate("audio/pcm; bits=16; encoding=signed-int; rate=16000"), Some(16_000));
+        // Anything else is not the voice's sound.
+        for other in [
+            "audio/wav",
+            "audio/pcm",
+            "audio/pcm;rate=24000",
+            "audio/pcm;rate=24000;encoding=float;bits=32",
+            "audio/pcm;rate=0;encoding=signed-int;bits=16",
+            "audio/pcm;rate=fast;encoding=signed-int;bits=16",
+            "application/json",
+            "",
+        ] {
+            assert_eq!(sample_rate(other), None, "{other}");
         }
     }
 

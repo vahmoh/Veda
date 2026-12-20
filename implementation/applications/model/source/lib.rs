@@ -4,8 +4,14 @@
 //! What the `model` command decides without the models service, tested on
 //! the host: what its arguments ask for ([`Command::parse`]), how it
 //! words sizes and rates ([`bytes`], [`bar`]), the conversation it sends
-//! ([`request`]) and what it reads in a model's answer ([`Piece`]).
+//! ([`request`]), what it reads in a model's answer ([`Piece`]), the
+//! sentences it has the voice say ([`sentences`]) and the recording it
+//! has the listener hear ([`recording`]).
 
+use audio::resample::Resampler;
+use audio::tags::Tags;
+use audio::wav::{self, WavInfo};
+use proto::models::{HEARING_RATE, SPEAK_BYTES, VOICE_RATE};
 use serde_json::{Value, json};
 
 pub const USAGE: &str = "\
@@ -24,6 +30,14 @@ usage: model COMMAND [ARGUMENTS]
                                   graphics card with; --agree says that you have read
                                   NVIDIA's licence for them and agree to it
   model cuda remove               remove them
+  model speech                    the voice and the listener, and how they stand here
+  model speech fetch              fetch them
+  model speech remove             remove their files
+  model speech load               start them now, so that the first word comes at once
+  model say [-o FILE] WORDS...    say something in Veda's voice: aloud, or with -o
+                                  into a WAV file
+  model hear FILE                 what the listener hears in a recording (a WAV file),
+                                  as it hears it
 
 Where no model is named, the one that is loaded answers, else the best of
 those that are here.
@@ -59,6 +73,19 @@ pub enum Command {
         agree: bool,
     },
     RemoveCuda,
+    Speech,
+    FetchSpeech,
+    RemoveSpeech,
+    LoadSpeech,
+    /// Say `words` in the voice: aloud, or into the WAV file `file`.
+    Say {
+        file: Option<String>,
+        words: String,
+    },
+    /// Have the listener hear the recording `file`.
+    Hear {
+        file: String,
+    },
 }
 
 impl Command {
@@ -93,6 +120,35 @@ impl Command {
                 [flag] if flag == "--agree" => Ok(Command::Cuda { agree: true }),
                 [what] if what == "remove" || what == "rm" => Ok(Command::RemoveCuda),
                 [other, ..] => Err(format!("cuda takes no {other}")),
+            },
+            "speech" => match rest {
+                [] => Ok(Command::Speech),
+                [what] if what == "status" => Ok(Command::Speech),
+                [what] if what == "fetch" || what == "get" => Ok(Command::FetchSpeech),
+                [what] if what == "remove" || what == "rm" => Ok(Command::RemoveSpeech),
+                [what] if what == "load" => Ok(Command::LoadSpeech),
+                [other, ..] => Err(format!("speech takes no {other}")),
+            },
+            "say" => {
+                let (file, words) = match rest {
+                    [flag, file, words @ ..] if flag == "-o" || flag == "--output" => (Some(file.clone()), words),
+                    [flag] if flag == "-o" || flag == "--output" => return Err("-o names a file".into()),
+                    [flag, ..] if flag.starts_with('-') && flag != "--" => {
+                        return Err(format!("say has no option {flag}"));
+                    }
+                    [flag, words @ ..] if flag == "--" => (None, words),
+                    words => (None, words),
+                };
+                let words = words.join(" ");
+                if !words.chars().any(char::is_alphanumeric) {
+                    return Err("say says what to say".into());
+                }
+                Ok(Command::Say { file, words })
+            }
+            "hear" => match rest {
+                [file] if !file.starts_with('-') => Ok(Command::Hear { file: file.clone() }),
+                [flag] => Err(format!("hear has no option {flag}")),
+                _ => Err("hear names one recording".into()),
             },
             "ask" => {
                 let (id, words) = match rest {
@@ -136,6 +192,71 @@ pub fn bar(done: u64, total: u64, width: usize) -> String {
     let part = if total == 0 { 0.0 } else { (done.min(total) as f64) / total as f64 };
     let full = (part * width as f64) as usize;
     format!("[{}{}] {:3.0}%", "#".repeat(full), ".".repeat(width - full), (part * 100.0).floor())
+}
+
+/// `words` as the pieces the voice is asked for, none longer than it
+/// takes at once ([`SPEAK_BYTES`]): its sentences, several together where
+/// they fit, and a sentence that is too long cut between words.
+pub fn sentences(words: &str) -> Vec<String> {
+    let mut all: Vec<String> = Vec::new();
+    let mut add = |piece: &str| {
+        let piece = piece.trim();
+        if !piece.chars().any(char::is_alphanumeric) {
+            return;
+        }
+        match all.last_mut() {
+            Some(last) if last.len() + 1 + piece.len() <= SPEAK_BYTES => {
+                last.push(' ');
+                last.push_str(piece);
+            }
+            _ => all.push(piece.into()),
+        }
+    };
+    let mut sentence = String::new();
+    let mut words = words.split_whitespace().peekable();
+    while let Some(word) = words.next() {
+        // A word no voice says at once is cut where it must be.
+        let mut word = word;
+        while word.len() > SPEAK_BYTES {
+            let cut = (0..=SPEAK_BYTES).rev().find(|at| word.is_char_boundary(*at)).unwrap_or(0);
+            add(&std::mem::take(&mut sentence));
+            add(&word[..cut]);
+            word = &word[cut..];
+        }
+        if sentence.len() + 1 + word.len() > SPEAK_BYTES {
+            add(&std::mem::take(&mut sentence));
+        }
+        if !sentence.is_empty() {
+            sentence.push(' ');
+        }
+        sentence.push_str(word);
+        if word.ends_with(['.', '!', '?', ':', ';']) || words.peek().is_none() {
+            add(&std::mem::take(&mut sentence));
+        }
+    }
+    all
+}
+
+/// The voice's `sound` (16-bit samples at [`VOICE_RATE`], one channel) as
+/// a WAV file.
+pub fn spoken(sound: &[u8]) -> Vec<u8> {
+    let samples: Vec<i16> = sound.as_chunks::<2>().0.iter().map(|pair| i16::from_le_bytes(*pair)).collect();
+    wav::write(&samples, 1, VOICE_RATE, &Tags::default())
+}
+
+/// The WAV file `bytes` as the listener takes sound: 16-bit samples at
+/// [`HEARING_RATE`], one channel, its channels mixed.
+pub fn recording(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let info = WavInfo::parse(bytes).map_err(|e| format!("it is no WAV file Veda reads ({e})"))?;
+    let mut stereo = vec![0i16; info.frames as usize * 2];
+    let frames = wav::read_stereo(&info, bytes, 0, &mut stereo);
+    let mono: Vec<i16> =
+        stereo[..frames * 2].as_chunks::<2>().0.iter().map(|[l, r]| ((*l as i32 + *r as i32) / 2) as i16).collect();
+    if mono.is_empty() {
+        return Err("there is no sound in it".into());
+    }
+    let heard = Resampler::process_all(info.rate, HEARING_RATE, 1, &mono);
+    Ok(heard.iter().flat_map(|sample| sample.to_le_bytes()).collect())
 }
 
 /// One thing said in a conversation.
@@ -215,6 +336,16 @@ mod tests {
             Ok(Command::Ask { id: Some("qwen3.5-2b".into()), words: "why is the sky blue?".into() })
         );
         assert_eq!(parse("ask hello there"), Ok(Command::Ask { id: None, words: "hello there".into() }));
+        assert_eq!(parse("speech"), Ok(Command::Speech));
+        assert_eq!(parse("speech fetch"), Ok(Command::FetchSpeech));
+        assert_eq!(parse("speech remove"), Ok(Command::RemoveSpeech));
+        assert_eq!(parse("speech load"), Ok(Command::LoadSpeech));
+        assert_eq!(parse("say good morning"), Ok(Command::Say { file: None, words: "good morning".into() }));
+        assert_eq!(
+            parse("say -o hello.wav good morning"),
+            Ok(Command::Say { file: Some("hello.wav".into()), words: "good morning".into() })
+        );
+        assert_eq!(parse("hear hello.wav"), Ok(Command::Hear { file: "hello.wav".into() }));
     }
 
     #[test]
@@ -228,6 +359,58 @@ mod tests {
         assert!(parse("ask -m qwen3.5-2b").is_err());
         assert!(parse("ask --fast hello").is_err());
         assert!(parse("dance").is_err());
+        assert!(parse("speech now").is_err());
+        assert!(parse("say").is_err());
+        assert!(parse("say ...").is_err());
+        assert!(parse("say -o").is_err());
+        assert!(parse("say -o hello.wav").is_err());
+        assert!(parse("say --loud hello").is_err());
+        assert!(parse("hear").is_err());
+        assert!(parse("hear a.wav b.wav").is_err());
+        assert!(parse("hear --fast").is_err());
+    }
+
+    #[test]
+    fn what_is_said_goes_to_the_voice_in_pieces_it_takes() {
+        assert_eq!(sentences("Good morning."), ["Good morning."]);
+        // Sentences that fit together are said together.
+        assert_eq!(sentences("One.  Two!\nThree?"), ["One. Two! Three?"]);
+        assert!(sentences(" ... ").is_empty());
+        // What does not fit at once is cut at a sentence's end,
+        let sentence = "The wallpaper is the dunes now. ";
+        let long = sentence.repeat(40);
+        let pieces = sentences(&long);
+        assert!(pieces.len() > 1);
+        assert!(pieces.iter().all(|piece| piece.len() <= SPEAK_BYTES && piece.ends_with('.')));
+        assert_eq!(pieces.join(" "), long.trim());
+        // between words where a sentence has no end,
+        let endless = "word ".repeat(300);
+        let pieces = sentences(&endless);
+        assert!(pieces.iter().all(|piece| piece.len() <= SPEAK_BYTES && piece.ends_with("word")));
+        assert_eq!(pieces.join(" "), endless.trim());
+        // and anywhere in a word that is itself too long, a letter kept whole.
+        let word = format!("a{}", "é".repeat(SPEAK_BYTES));
+        let pieces = sentences(&word);
+        assert_eq!(pieces.iter().map(String::len).collect::<Vec<_>>(), [SPEAK_BYTES - 1, SPEAK_BYTES, 2]);
+        assert_eq!(pieces.concat(), word);
+    }
+
+    #[test]
+    fn what_the_voice_said_is_a_recording_the_listener_hears() {
+        // Half a second of the voice: a tone, as samples at 24 kHz.
+        let tone: Vec<u8> = (0..VOICE_RATE / 2)
+            .flat_map(|i| (((i as f32 * 0.1).sin() * 8000.0) as i16).to_le_bytes())
+            .collect();
+        let file = spoken(&tone);
+        let info = WavInfo::parse(&file).unwrap();
+        assert_eq!((info.rate, info.channels, info.frames), (VOICE_RATE, 1, u64::from(VOICE_RATE / 2)));
+        // The listener is sent it at its own rate.
+        let heard = recording(&file).unwrap();
+        assert_eq!(heard.len(), HEARING_RATE as usize / 2 * 2);
+        assert!(heard.as_chunks::<2>().0.iter().any(|pair| i16::from_le_bytes(*pair).abs() > 4000));
+        // What is no recording is said to be none.
+        assert!(recording(b"not a recording").is_err());
+        assert!(recording(&spoken(&[])).is_err());
     }
 
     #[test]

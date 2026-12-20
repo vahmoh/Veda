@@ -3,14 +3,14 @@
 
 [package]
 name = "model"
-description = "The model command: the language models that run on this computer, in the Terminal: which fit it, fetching and removing them, and talking with one, through the models service"
+description = "The model command: the language models that run on this computer, and its voice and its listener, in the Terminal: which fit it, fetching and removing them, talking with one, and saying and hearing something, through the models service"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 # What the command decides without the service, tested on the host: what
-# its arguments ask for, how it words what the service says, and what it
-# reads in a model's answer.
+# its arguments ask for, how it words what the service says, what it
+# reads in a model's answer, and the sound it writes and reads.
 [lib]
 path = "source/lib.rs"
 
@@ -25,6 +25,8 @@ abi = { workspace = true }
 ipc = { workspace = true }
 proto = { workspace = true }
 serde_json = { workspace = true }
+# The recordings `model say` writes and `model hear` reads.
+audio = { workspace = true }
 
 # The command's alone. `runtime` on Veda's targets only: its `runtime`
 # feature (the program's entry point, allocator and panic handler) would

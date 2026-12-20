@@ -7,9 +7,10 @@ How Veda runs language models itself, beside the agent's conversation by
 voice through Deepgram: which models it offers, how it tells which suit a
 computer, how a model gets onto the computer and is kept, the engine it
 runs in (on the processors, and on NVIDIA's cards), how the agent thinks
-with one, who may do what, what is not there yet, and the tests.
+with one, the computer's own voice and its listener, who may do what,
+what is not there yet, and the tests.
 
-**Contents:** [Where it stands](#where-it-stands) · [Components](#components) · [For a person](#for-a-person) · [The parts](#the-parts) · [The catalogue](#the-catalogue) · [What suits a computer](#what-suits-a-computer) · [Keeping models](#keeping-models) · [The engine](#the-engine) · [On a graphics card](#on-a-graphics-card) · [The agent](#the-agent) · [Who may do what](#who-may-do-what) · [What is trusted](#what-is-trusted) · [Limits](#limits) · [Testing](#testing)
+**Contents:** [Where it stands](#where-it-stands) · [Components](#components) · [For a person](#for-a-person) · [The parts](#the-parts) · [The catalogue](#the-catalogue) · [What suits a computer](#what-suits-a-computer) · [Keeping models](#keeping-models) · [The engine](#the-engine) · [On a graphics card](#on-a-graphics-card) · [The agent](#the-agent) · [Speech](#speech) · [Who may do what](#who-may-do-what) · [What is trusted](#what-is-trusted) · [Limits](#limits) · [Testing](#testing)
 
 ## Where it stands
 
@@ -36,8 +37,15 @@ on the GPU VM's processors (`verification/real/models-gpu-vm.vts`).
 
 With a model on this computer the agent is a conversation in writing: it
 answers what is typed in Agentic Mode, with its tools, and neither
-listens nor speaks. Speech in and out is Deepgram's, and stays so
+listens nor speaks. Its speech in and out is Deepgram's
 ([Limits](#limits)).
+
+The computer has a voice and a listener of its own ([Speech](#speech)):
+Kokoro speaks and Nemotron hears, both on the processors, fetched and
+kept as models are. From the Terminal a sentence is said, aloud or into
+a file, and a recording is heard word by word as it comes; that runs and
+is tested in QEMU with the real models and with stand-ins. The agent is
+not joined to them yet.
 
 Two models have been fetched and run with the agent, both on the
 processors in QEMU:
@@ -65,14 +73,15 @@ catalogue's judgement from the 4B's showing, not a measurement.
 | Path | What it is |
 |------|------------|
 | `implementation/libraries/proto/source/models.rs` | The protocol of the models service |
-| `implementation/services/models/` | The models service: the catalogue, what suits the computer, fetching, the model disk, the engine, NVIDIA's CUDA libraries |
-| `implementation/ports/llama.cpp/` | The engine: llama.cpp's server, with Veda's patch, built for Veda and for the GPU VM |
+| `implementation/services/models/` | The models service: the catalogue, what suits the computer, fetching, the model disk, the engine, NVIDIA's CUDA libraries, the voice and the listener |
+| `implementation/ports/llama.cpp/` | The engine: llama.cpp's server, with Veda's patch, built for Veda and for the GPU VM; the voice runs in it too |
+| `implementation/ports/transcribe.cpp/` | The listener: transcribe.cpp, with Veda's patch, built for Veda by the engine's build |
 | `implementation/applications/model/` | `model`, the Terminal's command |
 | `implementation/applications/settings/source/models.rs` | Settings → Language models |
 | `implementation/services/agent/source/{local,chat}.rs` | The agent's conversation with a model on this computer |
 | `implementation/services/compute/`, `implementation/guests/linux/compute/` | The GPU VM, where the engine for a card runs ([NVIDIA](NVIDIA.md)) |
-| `automation/source/models.rs`, `modeltest.rs` | Building the engine; the tests' stand-in catalogue and web server |
-| `verification/modelstand/` | A stand-in for the engine, for the tests that need no model's arithmetic |
+| `automation/source/models.rs`, `modeltest.rs` | Building the engines; the tests' stand-ins for a model and for the models of speech |
+| `verification/modelstand/` | A stand-in for the engine, the voice and the listener, for the tests that need no model's arithmetic |
 
 ## For a person
 
@@ -108,6 +117,12 @@ model load [MODEL]              load a model now, so that its first answer comes
 model unload                    stop the engine: its memory is the computer's again
 model cuda [--agree]            fetch NVIDIA's CUDA libraries
 model cuda remove               remove them
+model speech                    the voice and the listener, and how they stand here
+model speech fetch              fetch them
+model speech remove             remove their files
+model speech load               start them now, so that the first word comes at once
+model say [-o FILE] WORDS...    say something in Veda's voice: aloud, or into a WAV file
+model hear FILE                 what the listener hears in a recording, as it hears it
 ```
 
 ## The parts
@@ -121,11 +136,15 @@ model cuda remove               remove them
       │        ├── the fetcher ── HTTPS ──▶ where a model is published
       │        │        └────────────────▶ the model disk (or memory)
       │        │
-      │        └── the engine, one model at a time
-      │              ├─ on the processors: /system/models/llama-server,
-      │              │  a program of Veda's with the model and nothing else
-      │              └─ on a card: the GPU VM's llama-server, a Linux
-      │                 program, with NVIDIA's CUDA libraries
+      │        ├── the engine, one model at a time
+      │        │     ├─ on the processors: /system/models/llama-server,
+      │        │     │  a program of Veda's with the model and nothing else
+      │        │     └─ on a card: the GPU VM's llama-server, a Linux
+      │        │        program, with NVIDIA's CUDA libraries
+      │        │
+      │        ├── the voice: llama-server again, with the voice's model
+      │        └── the listener: /system/models/transcribe-stdio, with
+      │              the model that hears and the one that judges a turn
       ▼
  the compute service ── the GPU VM (NVIDIA's driver, the card)
 ```
@@ -135,7 +154,9 @@ if it ends. It answers every call at once except the ones that take
 time, which threads of their own do: fetching (minutes), loading a model
 (seconds) and a conversation (as long as the answer). One thing is
 fetched at a time, one model is loaded at a time, and one conversation is
-answered at a time, with a few waiting their turn.
+answered at a time, with a few waiting their turn. The voice and the
+listener have a thread each: one sentence is said at a time, with a few
+waiting, and one speaker is listened to at a time.
 
 ## The catalogue
 
@@ -214,7 +235,7 @@ here already.
 
 The engine is [llama.cpp](https://github.com/ggml-org/llama.cpp)'s
 server, as a port (`implementation/ports/llama.cpp`, release b13104, MIT)
-with a patch of Veda's. The patch does two things:
+with a patch of Veda's. The patch does three things:
 
 * **No socket.** The server is talked to over its standard input and
   output, one JSON object a line (`--host stdio`,
@@ -226,6 +247,8 @@ with a patch of Veda's. The patch does two things:
   started with three pipes and the model, which is memory it can only
   read. Whatever a model file or a conversation makes llama.cpp do after
   that, it does with nothing.
+* **Sound as text.** An answer that is not text (the voice's sound) goes
+  out as base64 in the same lines.
 
 It is built twice for Veda, for processors with AVX2 and for those with
 SSE4.2 alone, and the service starts the one the processor can run. The
@@ -368,13 +391,66 @@ A model that only converses is sent the user's words alone: the smallest
 said the line with the time back as if it were its answer. Its
 instructions are short enough to be read again, and tell it the time.
 
+## Speech
+
+The computer speaks and hears with three models of Veda's choosing. They
+are not a setting: which engine, which model and which voice are fixed,
+so that every Veda sounds and hears alike and nobody has to choose.
+
+| | Model | Size | Licence | Runs in |
+|---|---|---|---|---|
+| The voice | Kokoro 82M, the voice `af_heart` at 0.94 of its pace | 258 MiB (two files) | Apache-2.0 | The engine (llama.cpp's server) |
+| The listener | Nemotron Speech Streaming 0.6B, English | 696 MiB | NVIDIA Open Model License | The listener (transcribe.cpp) |
+| The end of a turn | Smart Turn v3.2 | 10 MiB | BSD-2-Clause | The listener |
+
+They are fetched together (`model speech fetch`, 964 MiB), from where
+each is published, checked against the size and SHA-256 Veda pins, kept
+where models are kept, and removed together (`models::speech`). They are
+not part of Veda's image. Nemotron's licence is NVIDIA's own and not a
+free-software licence: it comes to the computer from its publisher,
+under [that licence](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/),
+when an administrator fetches it.
+
+**The voice** is a second engine: the same program that runs language
+models, started with the voice's two files as memory and nothing else,
+on at most four threads. It is asked for one sentence at a time, of 480
+bytes at most, and answers with the sound: 16-bit samples at 24 kHz, one
+channel. A few sentences may wait; whoever stops reading a sentence's
+sound has stopped it. In QEMU on four processors it loads in 1.8 seconds
+and then says "Switch my wallpaper to the dunes." (2.5 seconds of sound)
+in about 1.5.
+
+**The listener** is [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp),
+as a port (`implementation/ports/transcribe.cpp`, release 0.6.0, MIT)
+with a patch of Veda's that adds one program, `transcribe-stdio`. Like
+the engine it is talked to over its standard input and output, one JSON
+object a line, and its first act on Veda is to give up the file system,
+every service and starting programs. It never has the microphone:
+whoever is heard sends their sound through the service, 16-bit samples
+at 16 kHz. It writes what it has heard so far as the sound comes, with
+how much of that will not change. Told that the speaker has paused, it
+says how likely they have finished, which Smart Turn judges from the
+sound itself. Told that this was all, it says the whole. One speaker is
+listened to at a time, on two threads. In QEMU it loads in two seconds
+and writes each word of a sentence as it is spoken.
+
+Both are started when first asked for, or by `model speech load`, and
+stopped when nothing has been asked of them for ten minutes. When the
+service judges which language model suits the computer, it sets aside
+the memory speech takes: 1.8 GiB with both running and their files read.
+Speech runs on the processors only.
+
+The agent does not use them yet: its conversation by voice is Deepgram's
+([Limits](#limits)). `model say` and `model hear` are how they are
+reached today.
+
 ## Who may do what
 
 | | Who |
 |---|---|
 | Ask what there is (`status`, `list`) | Anyone |
-| Fetch, stop a fetch, remove; NVIDIA's CUDA libraries | Settings and the Terminal in an administrator's session |
-| Talk with a model, load one, stop the engine | The agent (for whoever is signed in), the Terminal of an account that is signed in, and whoever may fetch |
+| Fetch, stop a fetch, remove; NVIDIA's CUDA libraries; the voice and the listener | Settings and the Terminal in an administrator's session |
+| Talk with a model, load one, stop the engine; speak and be heard | The agent (for whoever is signed in), the Terminal of an account that is signed in, and whoever may fetch |
 | Choose the model the agent thinks with | Each account, for itself |
 | Run a program in the GPU VM as the engine | The models service alone |
 
@@ -393,7 +469,11 @@ the person.
   calls goes through the agent's approvals like any other
   ([Agent](AGENT.md#consent-and-safety)).
 * **The engine's output** is read as untrusted: a line that is not the
-  protocol is no answer.
+  protocol is no answer. So is the listener's, and sound that is not the
+  voice's kind of sound is not passed on.
+* **The models of speech** are checked as a model file is, and parsed by
+  programs that hold nothing else. What the listener hears is text, as
+  what a model says is.
 * **NVIDIA's libraries** are checked to be the ones Veda pins, and run
   only in the GPU VM, which is where NVIDIA's driver already runs.
 * **What is fetched** comes over TLS, and is believed only as far as its
@@ -422,8 +502,12 @@ the person.
   remembered, a conversation ended. The workspace says that the model
   is getting ready, and not how long it will be.
 * **Chat only.** With a model on this computer the agent does not listen
-  or speak: recognising speech and speaking are Deepgram's, and no model
-  for either runs here.
+  or speak: its speech is Deepgram's. The computer's own voice and its
+  listener ([Speech](#speech)) are not joined to the agent yet.
+* **Speech is English**, in one voice, on the processors: the listener's
+  model hears English alone, and neither runs on a card.
+* **A sentence sounds when it is whole.** The voice makes a sentence's
+  sound in one piece, in about half the time it takes to play.
 * **The engine on a card has run on one card**, by hand (see
   [Where it stands](#where-it-stands)): no other card of NVIDIA's has
   been tried, nor a model that does not fit the card whole.
@@ -467,24 +551,29 @@ On the host (`cargo automation test`): the catalogue, what suits a
 computer, the model disk's format and its recovery, the readers of xz and
 tar, the folder the engine keeps and its packing, the requests the engine
 is sent, the agent's conversation (`agent::local`), the `model` command's
-arguments.
+arguments, what the voice is asked and what the listener is told and
+says (`models::speech`), the sentences and recordings of `model say` and
+`model hear`.
 
 In QEMU (`cargo automation script FILE`):
 
 | Script | What it checks |
 |--------|----------------|
 | `verification/ui/models.vts` | `model` with the stand-in engine: listing, fetching and its resuming, asking, removing |
+| `verification/ui/models-speech.vts` | The voice and the listener with stand-ins: nothing said before they are fetched, a sentence said into a file and aloud, the recording heard word by word, a refusal, a voice that ends, the idle stop, removing |
 | `verification/ui/models-agent.vts` | The agent with a model on this computer: a typed turn answered in writing, a function called and its result used, the conversation going on, Esc; nothing asked of Deepgram |
 | `verification/ui/settings-models.vts` | Settings → Language models: the computer, fetching, "Use" and the agent answering with it, removing after asking |
 | `verification/real/models.vts` | The real engine and Qwen3.5 0.8B on the processors |
+| `verification/real/models-speech.vts` | The real voice and the real listener on the processors: Kokoro says a sentence, Nemotron hears it word by word, Smart Turn judges its end |
 | `verification/real/models-agent.vts` | The agent with Qwen3.5 0.8B: a typed turn answered in writing by the real model, which only converses |
 | `verification/real/models-agent-tools.vts` | The agent with Qwen3.5 4B and its functions: the model reads the instructions ahead when Agentic Mode opens, a line written meanwhile waits and is answered, the Calculator is opened and music is played by the model's calls |
 | `verification/real/models-gpu-vm.vts` | The GPU VM's engine: NVIDIA's CUDA libraries refused without the agreement, then fetched and unpacked; a model answering in the GPU VM beside a person's program |
 | `verification/real/settings-models-cuda.vts` | Settings' question before NVIDIA's CUDA libraries are fetched, which the script does not answer for anyone |
 
-The scripts under `verification/real/` need the engine built
+The scripts under `verification/real/` need the engines built
 (`cargo automation models`) and the files they fetch on the build
-machine (`target/models/downloads/`): the model, and for the GPU VM
+machine (`target/models/downloads/`): the model, the four files of
+speech, and for the GPU VM
 NVIDIA's archives, which whoever runs the test fetches from NVIDIA under
 their own agreement to NVIDIA's licence. `models-gpu-vm.vts` passes
 `--agree` on that person's behalf, against the copies they fetched; it
@@ -498,7 +587,8 @@ driver's work kept. That the engine's folder is written and found again
 through the GPU VM has been seen there only.
 
 The options tests give the service on the kernel command line
-(`models.source=`, `models.from=`, `models.entry=`, `models.engine=`,
-`models.idle=`, `models.in-memory`) are in `models::options`, and
+(`models.source=`, `models.from=`, `models.entry=`, `models.speech=`,
+`models.engine=`, `models.idle=`, `models.in-memory`) are in
+`models::options`, and
 `agent.local` has the agent think with a model on this computer whatever
 its settings say.

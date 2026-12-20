@@ -30,12 +30,35 @@
 //!   `leave` ends the engine in the middle of its answer.
 //! - A request is stopped when it is cancelled, and the engine ends when
 //!   its input does.
+//! - It is the voice too, as the engine is: asked for speech
+//!   (`/v1/audio/speech`), it answers with sound that is no speech, a
+//!   tenth of a second for each byte of the text, as the engine sends
+//!   sound (base64). A text that begins `refuse` is refused, one that
+//!   begins `slowly` takes three seconds (for a script to stop it in),
+//!   and one that begins `leave` ends the engine.
+//!
+//! Started as the listener is (`models.listener=/system/bin/modelstand`:
+//! without `--host`), it speaks as the listener does (Veda's patch of
+//! transcribe.cpp; `models::speech`) and hears by rule: a word for every
+//! whole second of sound it is sent (`one`, `one two`, ...), all but the
+//! last of them settled; a speaker is judged to have finished once two
+//! seconds were heard; and the end says the words with a full stop.
+//! Sound that is none is an error, as the listener's.
 
 use std::io::{BufRead, Read, Write};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
+use base64ct::{Base64, Encoding};
 use serde_json::{Value, json};
+
+/// The type the engine gives the voice's sound, and its rate.
+const VOICE_SOUND: &str = "audio/pcm;rate=24000;encoding=signed-int;bits=16";
+const VOICE_RATE: usize = 24_000;
+/// The rate of the sound the listener is sent.
+const HEARING_RATE: usize = 16_000;
+/// The words the listener hears, one for each second of sound.
+const WORDS: [&str; 10] = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
 
 /// Says one line of the protocol.
 fn say(line: &Value) {
@@ -161,6 +184,84 @@ fn converse(id: u64, body: &Value, model: &str, lines: &Receiver<String>) {
     say(&json!({"id": id, "done": true}));
 }
 
+/// The voice: sound for the text `body` asks for, a tenth of a second a
+/// byte, each sample the byte it stands for.
+fn speak(id: u64, body: &Value, lines: &Receiver<String>) {
+    let text = body.get("input").and_then(Value::as_str).unwrap_or_default();
+    if text.is_empty() || text.starts_with("refuse") {
+        say(&json!({"id": id, "status": 400, "data": "{\"error\":{\"message\":\"the stand-in says nothing of this\"}}"}));
+        return;
+    }
+    if text.starts_with("leave") {
+        std::process::exit(3);
+    }
+    if text.starts_with("slowly") {
+        for _ in 0..30 {
+            if stopped(id, lines) {
+                say(&json!({"id": id, "status": 499, "data": "{\"error\":{\"message\":\"stopped\"}}"}));
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    let mut sound = Vec::with_capacity(text.len() * VOICE_RATE / 10 * 2);
+    for byte in text.bytes() {
+        for _ in 0..VOICE_RATE / 10 {
+            sound.extend_from_slice(&(i16::from(byte) * 64).to_le_bytes());
+        }
+    }
+    say(&json!({"id": id, "status": 200, "type": VOICE_SOUND, "data64": Base64::encode_string(&sound)}));
+}
+
+/// The words for `samples` samples of sound, and how many of their bytes
+/// are settled: all but the last word.
+fn words(samples: usize) -> (String, usize) {
+    let heard: Vec<&str> = WORDS.iter().copied().take(samples / HEARING_RATE).collect();
+    let settled = heard.len().checked_sub(1).map_or(0, |all_but_one| heard[..all_but_one].join(" ").len());
+    (heard.join(" "), settled)
+}
+
+/// The listener: hears by rule what it is sent, until its input ends.
+fn listen() {
+    say(&json!({"ready": true}));
+    // The stream that is open, and the samples it was sent.
+    let mut open: Option<(u64, usize)> = None;
+    for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+        let Ok(asked) = serde_json::from_str::<Value>(&line) else { continue };
+        let Some(id) = asked.get("id").and_then(Value::as_u64) else { continue };
+        let flag = |name: &str| asked.get(name).and_then(Value::as_bool) == Some(true);
+        if flag("listen") {
+            open = Some((id, 0));
+            continue;
+        }
+        let Some((_, samples)) = open.filter(|(of, _)| *of == id) else { continue };
+        if let Some(sound) = asked.get("sound").and_then(Value::as_str) {
+            match Base64::decode_vec(sound) {
+                Ok(bytes) if bytes.len() % 2 == 0 => {
+                    let now = samples + bytes.len() / 2;
+                    open = Some((id, now));
+                    if now / HEARING_RATE > samples / HEARING_RATE {
+                        let (text, settled) = words(now);
+                        say(&json!({"id": id, "text": text, "settled": settled}));
+                    }
+                }
+                _ => {
+                    say(&json!({"id": id, "error": "the sound is not base64 of 16-bit samples"}));
+                    open = None;
+                }
+            }
+        } else if flag("pause") {
+            say(&json!({"id": id, "turn": if samples >= 2 * HEARING_RATE { 0.9 } else { 0.1 }}));
+        } else if flag("end") {
+            let (text, _) = words(samples);
+            say(&json!({"id": id, "final": if text.is_empty() { text } else { format!("{text}.") }}));
+            open = None;
+        } else if flag("cancel") {
+            open = None;
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let after = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
@@ -185,6 +286,12 @@ fn main() {
             std::process::exit(1);
         }
     };
+    // Started without the engine's way of being talked to, it is the
+    // listener.
+    if after("--host").is_none() {
+        eprintln!("modelstand: the listener, with a {model}");
+        return listen();
+    }
     eprintln!("modelstand: {model}; room for {} tokens", after("--ctx-size").unwrap_or_default());
     let (heard, lines) = mpsc::channel();
     std::thread::spawn(move || {
@@ -201,6 +308,7 @@ fn main() {
         match asked.get("path").and_then(Value::as_str) {
             Some("/health") => say(&json!({"id": id, "status": 200, "data": "{\"status\":\"ok\"}"})),
             Some("/v1/chat/completions") => converse(id, asked.get("body").unwrap_or(&Value::Null), &model, &lines),
+            Some("/v1/audio/speech") => speak(id, asked.get("body").unwrap_or(&Value::Null), &lines),
             Some(_) => say(&json!({"id": id, "status": 404, "data": "{\"error\":{\"message\":\"File Not Found\"}}"})),
             None => {}
         }

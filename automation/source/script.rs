@@ -96,7 +96,8 @@
 //! target-disk 20480 [linux]        # the machine has a disk of 20480 MiB to install Veda on, in place of the home disk: empty, or
 //!                                  # (`linux`) as a Linux leaves one, with GRUB on its EFI system partition, started by the firmware
 //! web-server                       # the host's web server runs: {web} in the command line, typed text and the agent's calls is its address;
-//!                                  # {driver} in the command line is the compute service's options for the stand-in for NVIDIA's installer it serves
+//!                                  # {driver} in the command line is the compute service's options for the stand-in for NVIDIA's installer it serves;
+//!                                  # {models} the models service's for the stand-ins for a model and the engine, {speech} for those for speech
 //! agent-asleep                     # boot with the agent asleep (no conversation at start)
 //! requires c-toolchain             # only with the C tests (`cargo automation toolchain`); skipped otherwise
 //! requires native-toolchain        # only with GCC in the image (the same)
@@ -148,6 +149,20 @@ impl Script {
     pub fn put_models(&mut self, options: &str) {
         for arg in &mut self.boot.cmdline {
             *arg = arg.replace("{models}", options);
+        }
+    }
+
+    /// Whether the kernel command line has `{speech}`.
+    pub fn uses_speech(&self) -> bool {
+        self.boot.cmdline.iter().any(|arg| arg.contains("{speech}"))
+    }
+
+    /// `{speech}` in the kernel command line is `options`: the models
+    /// service's, which name the stand-ins for the models of speech (on
+    /// the host's web server), for the voice and for the listener.
+    pub fn put_speech(&mut self, options: &str) {
+        for arg in &mut self.boot.cmdline {
+            *arg = arg.replace("{speech}", options);
         }
     }
 

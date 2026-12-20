@@ -1767,6 +1767,7 @@ name = "model"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "audio",
  "ipc",
  "libc",
  "proto",
@@ -1779,6 +1780,7 @@ name = "models"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "base64ct",
  "compute",
  "crc32fast",
  "ipc",
@@ -1795,6 +1797,7 @@ dependencies = [
 name = "modelstand"
 version = "0.1.0"
 dependencies = [
+ "base64ct",
  "serde_json",
 ]
 

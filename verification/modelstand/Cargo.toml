@@ -3,7 +3,7 @@
 
 [package]
 name = "modelstand"
-description = "A stand-in for the engine that runs language models, for automated tests: it speaks the engine's protocol and answers by rule"
+description = "A stand-in for the engine that runs language models and the voice, and for the listener, for automated tests: it speaks their protocols and answers by rule"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,6 +16,8 @@ bench = false
 
 [dependencies]
 serde_json = { workspace = true }
+# Sound goes in and out as base64 in a line of JSON.
+base64ct = { workspace = true }
 
 [lints]
 workspace = true

@@ -6,11 +6,14 @@
 //! and which Veda suggests, fetching and removing them, and talking with
 //! one, all through the models service
 //! ([MODELS](../../../../documentation/MODELS.md) has the whole of it).
+//! The computer's voice and its listener are the service's too: the
+//! command fetches and removes them, says something in the voice (aloud,
+//! or into a file) and has the listener hear a recording.
 //!
 //! Fetching and removing are an administrator's to do; anyone signed in
-//! may talk with a model that is here. A model's answer is written as it
-//! comes; what it thinks before it answers is written dimmed, where the
-//! terminal can.
+//! may talk with a model that is here, and speak and be heard. A model's
+//! answer is written as it comes; what it thinks before it answers is
+//! written dimmed, where the terminal can.
 //!
 //! Control-C stops what the command is doing, in order: an answer is
 //! stopped where it is (and a conversation goes on from the next
@@ -20,9 +23,11 @@
 use std::io::{BufRead, IsTerminal, Write};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
-use model::{Command, Piece, Turn, USAGE, bar, bytes, request};
+use model::{Command, Piece, Turn, USAGE, bar, bytes, recording, request, sentences, spoken};
+use proto::audio::{OutputStream, StreamSpec, audio};
 use proto::models::{
-    Answer, Cuda, Engine, Failure, Fit, Kept, Model, PROGRESS, Placement, Progress, Said, Stage, Status, Store, models,
+    Answer, Cuda, Engine, Failure, Fit, HEARING_RATE, Heard, Hearing, Kept, Model, PROGRESS, Placement, Progress, Said,
+    Sound, Speech, Spoken, Stage, Status, Store, VOICE_RATE, models,
 };
 use runtime::object::Channel;
 
@@ -32,6 +37,17 @@ const ASK_NS: u64 = 30_000_000_000;
 
 /// How often a wait looks whether the command was interrupted.
 const LOOK_NS: u64 = 100_000_000;
+/// How long the voice may take over a sentence, and the listener over
+/// the end of what it heard.
+const SPEECH_NS: u64 = 120_000_000_000;
+/// The sentences the voice is asked for ahead of the one that sounds.
+const AHEAD: usize = 2;
+/// How long the audio service may leave sound unplayed before the
+/// command gives up on it.
+const UNPLAYED_NS: u64 = 10_000_000_000;
+/// How much of a recording the listener is sent at once: 80 ms, as a
+/// microphone's would come.
+const HEAR_BYTES: usize = HEARING_RATE as usize * 2 * 80 / 1000;
 /// The status of a program that Control-C ended.
 const INTERRUPTED: i32 = 130;
 
@@ -382,6 +398,229 @@ fn answer_now(service: &models::Client, id: &str, turns: &[Turn]) -> Result<Stri
     Ok(text)
 }
 
+/// The voice and the listener, as they stand here.
+fn speech(service: &models::Client) -> Result<(), Failed> {
+    let s: Speech = answered(service.speech().map(Ok))?;
+    for (n, part) in s.parts.iter().enumerate() {
+        let label = if n == 0 { "Speech" } else { "" };
+        println!("{label:<10} {}, {} ({}; {})", part.name, part.role, bytes(part.size), part.licence);
+    }
+    let kept = match s.kept {
+        Kept::Absent => "not fetched (`model speech fetch`)".to_string(),
+        Kept::Partial => format!("partly fetched: {} of {}", bytes(s.done), bytes(s.size)),
+        Kept::Fetching => format!("being fetched: {} of {}", bytes(s.done), bytes(s.size)),
+        Kept::Here => "here".to_string(),
+    };
+    println!("Kept       {kept}; {} in all, and {} of memory when both run", bytes(s.size), bytes(s.memory));
+    let engine = |engine: Engine| match engine {
+        Engine::Off => "off",
+        Engine::Loading => "loading",
+        Engine::Ready => "ready",
+    };
+    let listening = if s.listening { ", and listening" } else { "" };
+    println!("Voice      {}", engine(s.voice));
+    println!("Listener   {}{listening}", engine(s.ears));
+    if !s.usable {
+        println!("The engines of speech are not part of this system.");
+    }
+    if !s.problem.is_empty() {
+        println!("{}", s.problem);
+    }
+    Ok(())
+}
+
+fn fetch_speech(service: &models::Client) -> Result<(), Failed> {
+    let s: Speech = answered(service.speech().map(Ok))?;
+    if s.kept == Kept::Here {
+        println!("The voice and the listener are here already.");
+        return Ok(());
+    }
+    println!("Fetching the voice and the listener ({})", bytes(s.size));
+    for part in &s.parts {
+        match part.source.as_str() {
+            "" => println!("  {}: {} ({})", part.role, part.name, part.licence),
+            source => println!("  {}: {} ({}) from {source}", part.role, part.name, part.licence),
+        }
+    }
+    answered(watched(service, |service, progress| service.fetch_speech(progress))?)?;
+    println!("The voice and the listener are here.");
+    Ok(())
+}
+
+/// Plays the voice's sound as it comes.
+struct Aloud {
+    stream: OutputStream,
+    /// The connection the stream is open on: the audio service closes a
+    /// stream when its connection ends.
+    service: audio::Client,
+}
+
+impl Aloud {
+    fn open() -> Result<Aloud, Failed> {
+        let channel = proto::connect(audio::NAME).map_err(|_| fail("the audio service is not running"))?;
+        let spec = StreamSpec {
+            rate: VOICE_RATE,
+            channels: 1,
+            // Two seconds: a sentence comes whole, faster than it sounds.
+            buffer_frames: VOICE_RATE * 2,
+            notify_frames: 0,
+            name: "model say".into(),
+            paused: false,
+            volume: 1.0,
+        };
+        let service = audio::Client::new(channel);
+        let stream = OutputStream::open(&service, spec).map_err(|e| fail(&format!("cannot play sound ({e:?})")))?;
+        Ok(Aloud { stream, service })
+    }
+
+    /// Writes `sound` to be played, waiting where the stream is full.
+    fn play(&self, sound: &[u8]) -> Result<(), Failed> {
+        let samples: Vec<i16> = sound.as_chunks::<2>().0.iter().map(|pair| i16::from_le_bytes(*pair)).collect();
+        let mut rest = &samples[..];
+        let mut moved = runtime::time::now_ns();
+        while !rest.is_empty() {
+            let wrote = self.stream.write(rest);
+            rest = &rest[wrote..];
+            let now = runtime::time::now_ns();
+            if wrote > 0 {
+                moved = now;
+            } else if now - moved >= UNPLAYED_NS {
+                return Err(fail("the audio service does not play the sound"));
+            } else {
+                self.stream.wait_writable(1, now + LOOK_NS);
+            }
+        }
+        Ok(())
+    }
+
+    /// Waits until what was written has sounded (the service counts what
+    /// has been played a few samples short of the last one).
+    fn finish(&self) -> Result<(), Failed> {
+        let sounding = || {
+            self.stream.queued() > 0 || self.stream.played_now() + u64::from(VOICE_RATE / 50) < self.stream.written()
+        };
+        let (mut left, mut moved) = (self.stream.queued(), runtime::time::now_ns());
+        while sounding() {
+            let now = runtime::time::now_ns();
+            if self.stream.queued() != left {
+                (left, moved) = (self.stream.queued(), now);
+            } else if now - moved >= UNPLAYED_NS {
+                return Err(fail("the audio service does not play the sound"));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // What the device still holds.
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let _ = self.service.close(self.stream.id);
+        Ok(())
+    }
+}
+
+/// Says `words` in the voice: aloud, or into the WAV file `file`.
+fn say(service: &models::Client, file: Option<String>, words: &str) -> Result<(), Failed> {
+    let aloud = if file.is_none() { Some(Aloud::open()?) } else { None };
+    let mut waiting = sentences(words).into_iter();
+    let mut asked: std::collections::VecDeque<Spoken> = std::collections::VecDeque::new();
+    let (mut all, mut seconds) = (Vec::new(), 0.0);
+    let started = runtime::time::now_ns();
+    service.set_timeout(SPEECH_NS);
+    loop {
+        // The next sentences are asked for while this one sounds.
+        while asked.len() <= AHEAD
+            && let Some(sentence) = waiting.next()
+        {
+            asked.push_back(Spoken::ask(service, &sentence).map_err(|f| fail(&f.to_string()))?);
+        }
+        let Some(mut sentence) = asked.pop_front() else { break };
+        let until = runtime::time::now_ns() + SPEECH_NS;
+        loop {
+            match sentence.wait(until) {
+                Sound::Piece(sound) => {
+                    seconds += sound.len() as f64 / 2.0 / f64::from(VOICE_RATE);
+                    match &aloud {
+                        Some(aloud) => aloud.play(&sound)?,
+                        None => all.extend_from_slice(&sound),
+                    }
+                }
+                Sound::Done => break,
+                Sound::Failed(f) => return Err(fail(&f.to_string())),
+                Sound::Nothing => return Err(fail("the voice did not answer in time")),
+            }
+        }
+    }
+    let took = (runtime::time::now_ns() - started) as f64 / 1e9;
+    match (&aloud, file) {
+        (Some(aloud), _) => aloud.finish()?,
+        (None, Some(file)) => {
+            std::fs::write(&file, spoken(&all)).map_err(|e| fail(&format!("{file}: {e}")))?;
+            eprintln!("({seconds:.1} s of sound in {took:.1} s)");
+        }
+        (None, None) => {}
+    }
+    Ok(())
+}
+
+/// Has the listener hear the recording `file`, sent as a microphone's
+/// sound would come: what it hears is written as it hears it, and all of
+/// it at the end.
+fn hear(service: &models::Client, file: &str) -> Result<(), Failed> {
+    let bytes = std::fs::read(file).map_err(|e| fail(&format!("{file}: {e}")))?;
+    let sound = recording(&bytes).map_err(|why| fail(&format!("{file}: {why}")))?;
+    // The listener is started first, if it does not run: that may take
+    // as long as loading its models does.
+    service.set_timeout(0);
+    let begun = Hearing::begin(service);
+    service.set_timeout(ASK_NS);
+    let mut hearing = begun.map_err(|f| fail(&f.to_string()))?;
+    let shows = std::io::stderr().is_terminal();
+    let mut last = String::new();
+    let mut said = |hearing: &mut Hearing, until: u64| -> Result<Option<String>, Failed> {
+        loop {
+            match hearing.wait(until) {
+                Heard::Words(words) if words.text != last => {
+                    if shows {
+                        eprint!("\r{}   ", words.text);
+                        let _ = std::io::stderr().flush();
+                    } else {
+                        eprintln!("heard: {}", words.text);
+                    }
+                    last = words.text;
+                }
+                Heard::Words(_) => {}
+                Heard::Turn(likely) => {
+                    if shows {
+                        eprintln!();
+                    }
+                    eprintln!("(the speaker has finished: {}% likely)", (likely + 5) / 10);
+                }
+                Heard::Final(text) => return Ok(Some(text)),
+                Heard::Failed(f) => return Err(fail(&f.to_string())),
+                Heard::Nothing => return Ok(None),
+            }
+        }
+    };
+    let started = runtime::time::now_ns();
+    for (n, piece) in sound.chunks(HEAR_BYTES).enumerate() {
+        if !hearing.sound(piece) {
+            return Err(fail("the listener does not take the sound"));
+        }
+        // What it has heard so far, until the next of the sound is due.
+        let due = started + (n as u64 + 1) * 80_000_000;
+        if let Some(text) = said(&mut hearing, due)? {
+            println!("{text}");
+            return Ok(());
+        }
+    }
+    if !(hearing.pause() && hearing.end()) {
+        return Err(fail("the listener is gone"));
+    }
+    match said(&mut hearing, runtime::time::now_ns() + SPEECH_NS)? {
+        Some(text) => println!("{text}"),
+        None => return Err(fail("the listener did not answer in time")),
+    }
+    Ok(())
+}
+
 fn chat(service: &models::Client, id: &str) -> Result<(), Failed> {
     println!("Talking with {id}. An empty line ends it.");
     let mut turns: Vec<Turn> = Vec::new();
@@ -450,6 +689,18 @@ fn main() {
         Command::RemoveCuda => {
             connect().and_then(|s| answered(s.remove_cuda())).map(|()| println!("NVIDIA's CUDA libraries are removed."))
         }
+        Command::Speech => connect().and_then(|s| speech(&s)),
+        Command::FetchSpeech => connect().and_then(|s| fetch_speech(&s)),
+        Command::RemoveSpeech => connect()
+            .and_then(|s| answered(s.remove_speech()))
+            .map(|()| println!("The voice and the listener are removed.")),
+        Command::LoadSpeech => connect().and_then(|s| {
+            // Loading their models takes as long as it takes.
+            s.set_timeout(0);
+            answered(s.load_speech()).map(|()| println!("The voice and the listener are ready."))
+        }),
+        Command::Say { file, words } => connect().and_then(|s| say(&s, file, &words)),
+        Command::Hear { file } => connect().and_then(|s| hear(&s, &file)),
     };
     std::process::exit(if done.is_ok() { 0 } else { 1 });
 }

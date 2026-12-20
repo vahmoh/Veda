@@ -21,6 +21,9 @@
 //!   they come in.
 //! - [`kept`]: the folder the engine on a graphics card keeps between two
 //!   starts, where NVIDIA's driver finds what it compiled for the card.
+//! - [`speech`]: the models of speech (a voice, a listener and a judge
+//!   of a turn's end), what they take, and what their programs are told
+//!   and say.
 
 pub mod archive;
 pub mod catalogue;
@@ -29,5 +32,6 @@ pub mod fit;
 pub mod kept;
 pub mod options;
 pub mod policy;
+pub mod speech;
 pub mod store;
 pub mod wire;

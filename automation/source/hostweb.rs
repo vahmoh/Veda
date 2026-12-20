@@ -1059,6 +1059,9 @@ fn answer(mut stream: TcpStream) {
         p if p.strip_prefix(crate::modeltest::PATH.as_bytes()) == Some(crate::modeltest::FILE.as_bytes()) => {
             Some(("application/octet-stream", Cow::Borrowed(crate::modeltest::model())))
         }
+        p if p.strip_prefix(crate::modeltest::PATH.as_bytes()) == Some(crate::modeltest::SPEECH_FILE.as_bytes()) => {
+            Some(("application/octet-stream", Cow::Borrowed(crate::modeltest::speech())))
+        }
         // A model this computer has a copy of
         // (`target/models/downloads/model`), by its file's name alone.
         p if p.starts_with(crate::modeltest::PATH.as_bytes()) => std::str::from_utf8(p)

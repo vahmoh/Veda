@@ -1,0 +1,68 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# The computer's real voice and its real listener, on this computer's
+# processors (1280x800; documentation/MODELS.md): Kokoro in Veda's own
+# engine (llama.cpp's server), and Nemotron with Smart Turn in Veda's
+# listener (transcribe.cpp), both from their ports. Their models are not
+# fetched from the Internet: the host's web server has the copies this
+# computer keeps of them (in target/models/downloads/model/, as their
+# publishers have them; the service checks each against the size and
+# SHA-256 Veda pins, as it does one from the Internet). They are kept on
+# the model disk. The voice says a sentence into a file, and the listener
+# hears that recording as it comes: the words as it hears them, that the
+# speaker has finished, and the sentence. Then a sentence is said aloud.
+# It needs those copies (964 MiB) and some minutes, so it is not part of
+# `cargo automation test`:
+#
+#   cargo automation script verification/real/models-speech.vts
+requires models
+requires native-speed
+web-server
+model-disk 2048
+memory 6144
+boot-cmdline "run=terminal models.source=http://{web}/models/"
+fail-on "PANIC"
+wait-serial "desktop ready" 90
+wait-serial "models: ready (0 models on the model disk; the engine is /system/models/llama-server" 60
+wait-serial "models: the voice and the listener have not been fetched" 30
+wait-serial "started terminal" 60
+wait 3
+key meta_l-up
+wait 2
+type "model speech fetch; logger speech-fetched-$?"
+key ret
+wait-serial "models: the voice and the listener are fetched (963 MiB)" 900
+wait-serial "terminal: speech-fetched-0" 30
+type "model speech"
+key ret
+wait 2
+# The voice says a sentence into a file.
+type "model say -o said.wav Switch my wallpaper to the dunes. 2> said.txt; logger said-$?"
+key ret
+wait-serial "models: the voice is loaded" 300
+wait-serial "terminal: said-0" 300
+# The listener hears it: the words as they come, the end of the turn, and
+# the sentence.
+type "model hear said.wav > heard.txt 2> hearing.txt; logger heard-$?"
+key ret
+wait-serial "models: the listener is loaded" 300
+wait-serial "terminal: heard-0" 300
+type "cat said.txt hearing.txt heard.txt"
+key ret
+wait 2
+type "grep -i 'wallpaper to the dunes' heard.txt && logger heard-right; grep -i 'heard: switch' hearing.txt && logger heard-as-said; grep '% likely' hearing.txt && logger turn-judged"
+key ret
+wait-serial "terminal: heard-right" 30
+wait-serial "terminal: heard-as-said" 30
+wait-serial "terminal: turn-judged" 30
+shot target/veda/models-speech-real.png
+# Said aloud: the audio service plays it to its end.
+type "model say Good morning. The wallpaper is the dunes now.; logger aloud-$?"
+key ret
+wait-serial '"model say" opened (24000 Hz, 1 ch)' 30
+wait-serial "terminal: aloud-0" 120
+wait-serial '"model say" closed' 30
+type "model speech > speech.txt; grep 'Voice      ready' speech.txt && grep 'Listener   ready' speech.txt && logger speech-ready"
+key ret
+wait-serial "terminal: speech-ready" 30

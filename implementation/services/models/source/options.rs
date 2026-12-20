@@ -17,9 +17,14 @@
 //!   than once.
 //! - `models.engine=<path>` starts that program as the engine, which a
 //!   test puts in the image: one that answers as an engine would,
-//!   without a model's arithmetic.
+//!   without a model's arithmetic. It is started as the listener too,
+//!   and hears as one would.
 //! - `models.idle=<seconds>` stops the engine when nothing has been asked
 //!   of it for that long (ten minutes otherwise).
+//! - `models.speech=<file>:<size>:<sha256>` has that one file stand for
+//!   every model of speech: the voice and the listener are fetched as it
+//!   (from `models.source`), and the programs a test put in place of the
+//!   engine and the listener are started with it.
 //! - `models.in-memory` keeps models in memory though the computer has a
 //!   model disk.
 //! - `models.from=<host:port>` is `models.source=http://<host:port>/models/`
@@ -33,7 +38,10 @@
 //! NVIDIA's CUDA archives are fetched from below `models.source` too,
 //! side by side with the models, where it is given.
 
+use proto::models::Role;
+
 use crate::catalogue::{self, Entry};
+use crate::speech::{self, File, Part};
 
 /// How long the engine stays when nothing is asked of it: its memory is
 /// the model's size and more.
@@ -41,6 +49,14 @@ pub const IDLE_SECONDS: u64 = 600;
 
 /// The most models a test adds.
 const MAX_EXTRA: usize = 8;
+
+/// A file a test puts in the place of the models of speech.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stand {
+    pub file: String,
+    pub size: u64,
+    pub sha256: [u8; 32],
+}
 
 /// A model a test adds to the catalogue.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,8 +102,11 @@ pub struct Options {
     /// published: an address that ends in `/`.
     pub source: Option<String>,
     pub extra: Vec<Extra>,
-    /// The engine's program, in place of the system's.
+    /// The program a test starts in place of the system's engine, and
+    /// of its listener.
     pub engine: Option<String>,
+    /// The file a test has stand for every model of speech.
+    pub speech: Option<Stand>,
     pub idle_seconds: u64,
     pub in_memory: bool,
     /// The model partition of an installed Veda: the service its disk's
@@ -104,6 +123,7 @@ impl Default for Options {
             source: None,
             extra: Vec::new(),
             engine: None,
+            speech: None,
             idle_seconds: IDLE_SECONDS,
             in_memory: false,
             disk: None,
@@ -125,14 +145,27 @@ fn sha256(hex: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
+/// Whether `file` is a name a file is kept by.
+fn named(file: &str) -> bool {
+    !file.is_empty() && file.len() <= 64 && file.bytes().all(|b| b.is_ascii_graphic() && b != b'/')
+}
+
 fn extra(value: &str) -> Option<Extra> {
     let mut parts = value.split(':');
     let (id, file, size, digest) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
-    let named = !file.is_empty() && file.len() <= 64 && file.bytes().all(|b| b.is_ascii_graphic() && b != b'/');
-    if parts.next().is_some() || !catalogue::is_id(id) || !named {
+    if parts.next().is_some() || !catalogue::is_id(id) || !named(file) {
         return None;
     }
     Some(Extra { id: id.into(), file: file.into(), size: size.parse().ok()?, sha256: sha256(digest)? })
+}
+
+fn stand(value: &str) -> Option<Stand> {
+    let mut parts = value.split(':');
+    let (file, size, digest) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() || !named(file) {
+        return None;
+    }
+    Some(Stand { file: file.into(), size: size.parse().ok()?, sha256: sha256(digest)? })
 }
 
 impl Options {
@@ -165,12 +198,33 @@ impl Options {
                     options.source = Some(format!("http://{value}/models/"));
                 }
                 "engine" if value.starts_with('/') => options.engine = Some(value.into()),
+                "speech" => options.speech = Some(stand(value).ok_or_else(bad)?),
                 "idle" => options.idle_seconds = value.parse().map_err(|_| bad())?,
                 "disk" => options.disk = Some(proto::block::partition_service(value).ok_or_else(bad)?),
                 _ => return Err(bad()),
             }
         }
         Ok(options)
+    }
+
+    /// The models of speech: Veda's choice, or the one file a test put
+    /// in the place of each. They live as long as the service.
+    pub fn parts(&self) -> Vec<Part> {
+        let Some(stand) = &self.speech else { return speech::PARTS.to_vec() };
+        let name: &'static str = Box::leak(stand.file.clone().into_boxed_str());
+        let files: &'static [File] =
+            Box::leak(Box::new([File { name, url: "", size: stand.size, sha256: stand.sha256 }]));
+        [Role::Voice, Role::Ears, Role::Turn]
+            .map(|role| Part { role, name: "A stand-in", licence: "none", source: "", files })
+            .to_vec()
+    }
+
+    /// Where `file` of speech is fetched from.
+    pub fn speech_url(&self, file: &File) -> String {
+        match &self.source {
+            Some(source) => format!("{source}{}", file.name),
+            None => file.url.into(),
+        }
     }
 
     /// Where `entry`'s file is fetched from.
@@ -199,6 +253,28 @@ mod tests {
         let entry = &catalogue::CATALOGUE[0];
         assert_eq!(options.url(entry), entry.url);
         assert_eq!(options.idle_seconds, IDLE_SECONDS);
+        // Speech is Veda's choice of models, each from where it is published.
+        assert_eq!(options.parts(), speech::PARTS);
+        let voice = &speech::PARTS[0].files[0];
+        assert_eq!(options.speech_url(voice), voice.url);
+        assert_eq!(tested.speech_url(voice), "http://10.0.2.2:8000/models/Kokoro-82M-F32.gguf");
+    }
+
+    #[test]
+    fn a_test_puts_one_file_in_the_place_of_speech() {
+        let digest = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+        let speech = format!("models.speech=tiny.gguf:4096:{digest}");
+        let options = Options::read([speech.as_str(), "models.engine=/system/bin/modelstand", "models.from=10.0.2.2:8000"])
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(options.engine.as_deref(), Some("/system/bin/modelstand"));
+        // It is no model of the catalogue's.
+        assert!(options.extra.is_empty());
+        let parts = options.parts();
+        assert_eq!(parts.iter().map(|part| part.role).collect::<Vec<_>>(), [Role::Voice, Role::Ears, Role::Turn]);
+        let files = speech::files(&parts);
+        assert_eq!(files.len(), 1);
+        assert_eq!((files[0].name, files[0].size, files[0].sha256[1]), ("tiny.gguf", 4096, 0x11));
+        assert_eq!(options.speech_url(&files[0]), "http://10.0.2.2:8000/models/tiny.gguf");
     }
 
     #[test]
@@ -245,6 +321,9 @@ mod tests {
             "models.disk=".to_string(),
             "models.source=ftp://x/".to_string(),
             "models.engine=engine".to_string(),
+            "models.speech=tiny.gguf".to_string(),
+            format!("models.speech=a/b.gguf:1:{digest}"),
+            format!("models.speech=tiny.gguf:big:{digest}"),
             "models.idle=soon".to_string(),
             "models.nothing".to_string(),
             "models.other=1".to_string(),

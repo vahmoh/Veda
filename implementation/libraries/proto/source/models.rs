@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! Language models that run on this computer: which there are, which fit
-//! it, fetching and removing them, and talking with one
-//! (documentation/MODELS.md).
+//! it, fetching and removing them, and talking with one; and speech on
+//! this computer, a voice and a listener (documentation/MODELS.md).
 //!
 //! The models service (`models`) serves [`models`]. It knows the models
 //! Veda offers (its catalogue), what the computer has to run them with
@@ -20,6 +20,14 @@
 //! memory, else on the processors ([`Placement`]). Whoever talks with a
 //! model sends a conversation and is sent the answer as it is made
 //! ([`models::Client::chat`], [`chat`]).
+//!
+//! Speech is three small models of the service's choosing, fetched
+//! together and kept beside the others ([`Speech`]): a voice, which is
+//! given a sentence and makes its sound ([`models::Client::speak`],
+//! [`voice`]); a listener, which is sent sound and says the words as they
+//! are spoken; and a judge of whether a speaker has finished
+//! ([`models::Client::listen`], [`hearing`]). Each runs in a program of
+//! its own on the processors, beside the language model's.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -35,6 +43,19 @@ pub const MAX_REQUEST: u64 = 4 << 20;
 /// The most bytes one [`chat`] event carries; a longer piece of an answer
 /// comes as several.
 pub const CHAT_BYTES: usize = 32 * 1024;
+
+/// Sound, to the listener and from the voice, is one channel of 16-bit
+/// samples, the low byte first: [`HEARING_RATE`] of them a second to the
+/// listener, [`VOICE_RATE`] from the voice.
+pub const HEARING_RATE: u32 = 16_000;
+pub const VOICE_RATE: u32 = 24_000;
+/// The most bytes of sound one event carries, either way: a third of a
+/// second of the voice, half a second for the listener.
+pub const SOUND_BYTES: usize = 16 * 1024;
+/// The most bytes of text the voice is given at once: a sentence or two.
+/// The voice makes all of a text before any of it sounds, so whoever
+/// speaks gives it a sentence at a time.
+pub const SPEAK_BYTES: usize = 480;
 
 enumeration! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +86,8 @@ enumeration! {
         Answer = 11,
         /// NVIDIA's licence for what was asked for has not been agreed to.
         Licence = 12,
+        /// The voice and the listener have not been fetched.
+        NoSpeech = 13,
     }
 }
 
@@ -83,6 +106,7 @@ impl fmt::Display for ModelsError {
             ModelsError::Invalid => "not a valid request",
             ModelsError::Answer => "the model could not answer",
             ModelsError::Licence => "not without the agreement to NVIDIA's licence",
+            ModelsError::NoSpeech => "the voice and the listener have not been fetched",
         })
     }
 }
@@ -326,6 +350,10 @@ enumeration! {
 /// fetched: no model's id.
 pub const CUDA: &str = "cuda";
 
+/// What [`Status::fetching`] says while the voice and the listener are
+/// being fetched: no model's id.
+pub const SPEECH: &str = "speech";
+
 /// The event [`models::Client::fetch`] sends as it goes: a [`Progress`].
 /// A caller that falls behind misses some.
 pub const PROGRESS: u32 = 1;
@@ -368,6 +396,125 @@ pub mod chat {
     /// The answer ended before it was complete ([`super::Failure`]).
     /// Nothing follows.
     pub const FAILED: u32 = 4;
+}
+
+enumeration! {
+    /// What one of the models of speech is for.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Role {
+        /// It speaks: a sentence in, its sound out.
+        Voice = 1,
+        /// It hears: sound in, the words out as they are spoken.
+        Ears = 2,
+        /// It judges, from the sound of a pause, whether the speaker has
+        /// finished or only stopped to think.
+        Turn = 3,
+    }
+}
+
+impl fmt::Display for Role {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Role::Voice => "the voice",
+            Role::Ears => "the listener",
+            Role::Turn => "the end of a turn",
+        })
+    }
+}
+
+message! {
+    /// One of the models speech is made of: Veda's choice, not a person's.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct SpeechPart {
+        pub role: Role,
+        /// What people call it: `Kokoro 82M`.
+        pub name: String,
+        /// The bytes fetching it takes, which is what keeping it takes.
+        pub size: u64,
+        /// Its licence, as an SPDX expression where it has one
+        /// (`Apache-2.0`), else as its maker names it
+        /// (`NVIDIA Open Model License`).
+        pub licence: String,
+        /// Where it is published, for people to read about it and its
+        /// licence.
+        pub source: String,
+    }
+}
+
+message! {
+    /// Speech on this computer: whether it is here, and what runs of it.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Speech {
+        /// The engines of speech are part of this system, and this
+        /// computer's processors run them. Where not, nothing is offered.
+        pub usable: bool,
+        /// Whether its models are here: all of them, or not.
+        pub kept: Kept,
+        /// The bytes they take where models are kept, and how many of
+        /// them are here.
+        pub size: u64,
+        pub done: u64,
+        /// The memory speech takes while the computer listens and speaks
+        /// (bytes): a language model is judged to fit beside it.
+        pub memory: u64,
+        /// The voice's engine and the listener's.
+        pub voice: Engine,
+        pub ears: Engine,
+        /// Someone is being listened to now.
+        pub listening: bool,
+        pub parts: Vec<SpeechPart>,
+        /// What is wrong, in words, where something is; else empty.
+        pub problem: String,
+    }
+}
+
+/// What the voice sends whoever asked it to speak, as events on the
+/// channel given to [`models::Client::speak`]. Closing the channel stops
+/// it.
+pub mod voice {
+    /// The next of the sentence's sound (`ipc::Bytes`, whole samples, at
+    /// most [`super::SOUND_BYTES`]).
+    pub const SOUND: u32 = 1;
+    /// The sentence is complete. Nothing follows.
+    pub const DONE: u32 = 2;
+    /// The voice could not say it ([`super::Failure`]). Nothing follows.
+    pub const FAILED: u32 = 3;
+}
+
+/// What goes over the channel given to [`models::Client::listen`], as
+/// events each way. Closing the channel ends the listening, and nothing
+/// more is said of it.
+pub mod hearing {
+    /// From the caller: the next of the sound (`ipc::Bytes`, whole
+    /// samples, at most [`super::SOUND_BYTES`]).
+    pub const SOUND: u32 = 1;
+    /// From the caller: the speaker has paused. The service answers with
+    /// [`TURN`].
+    pub const PAUSE: u32 = 2;
+    /// From the caller: that was all. The service answers with
+    /// [`FINAL`].
+    pub const END: u32 = 3;
+    /// From the service: what has been said so far ([`super::Words`]).
+    pub const WORDS: u32 = 4;
+    /// From the service: how likely the speaker has finished, in
+    /// thousandths (`u32`): 1000 where no judge is at hand.
+    pub const TURN: u32 = 5;
+    /// From the service: all that was said (`String`). Nothing follows.
+    pub const FINAL: u32 = 6;
+    /// From the service: it could not go on listening
+    /// ([`super::Failure`]). Nothing follows.
+    pub const FAILED: u32 = 7;
+}
+
+message! {
+    /// What a speaker has said so far.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Words {
+        pub text: String,
+        /// The bytes of `text`, from its start, that will not change:
+        /// what follows them may still be heard otherwise.
+        pub settled: u32,
+    }
 }
 
 protocol! {
@@ -421,11 +568,41 @@ protocol! {
         /// Removes NVIDIA's CUDA libraries, stopping an engine that
         /// computes with them.
         10 => fn remove_cuda() -> Result<(), Failure>;
+        /// Speech on this computer. Anyone may ask.
+        11 => fn speech() -> Speech;
+        /// Fetches the models of speech that are not here, as
+        /// [`models::Client::fetch`] fetches a model: who may, the answer
+        /// when it is done, `progress` and [`models::Client::stop_fetch`]
+        /// are the same.
+        12 => fn fetch_speech(progress: Option<Channel>) -> Result<(), Failure>;
+        /// Removes the models of speech, stopping the voice and the
+        /// listener first.
+        13 => fn remove_speech() -> Result<(), Failure>;
+        /// Starts the voice and the listener, so that the first words are
+        /// heard and the first sentence spoken at once: the answer comes
+        /// when both are ready. Each is stopped again when nothing has
+        /// been asked of it for a while, this call included.
+        14 => fn load_speech() -> Result<(), Failure>;
+        /// Has the voice say `text` (at most [`SPEAK_BYTES`]): its sound
+        /// comes on `sound` ([`voice`]). The call is answered at once;
+        /// sentences are spoken in the order they were given, a few at
+        /// most waiting, and one whose channel is closed by then is
+        /// passed over. Who may talk with a model may speak.
+        15 => fn speak(text: String, sound: Channel) -> Result<(), Failure>;
+        /// Listens to one speaker: sound goes in and words come out over
+        /// `sound` ([`hearing`]). The answer comes once the listener
+        /// hears, which is after it is started if it was not. One is
+        /// listened to at a time ([`ModelsError::Busy`]). Who may talk
+        /// with a model may be heard.
+        16 => fn listen(sound: Channel) -> Result<(), Failure>;
     }
 }
 
-// The largest piece of an answer fits a message.
+// The largest piece of an answer fits a message, and so does the largest
+// piece of sound.
 const _: () = assert!(CHAT_BYTES + 64 + ipc::HEADER_LEN < abi::CHANNEL_MAX_BYTES);
+const _: () = assert!(SOUND_BYTES + 64 + ipc::HEADER_LEN < abi::CHANNEL_MAX_BYTES);
+const _: () = assert!(SOUND_BYTES.is_multiple_of(2));
 
 /// What a model says next, to whoever reads its [`Answer`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -538,6 +715,224 @@ impl Answer {
     }
 }
 
+/// What the voice says next, to whoever reads a [`Spoken`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sound {
+    /// The next of the sentence's sound: samples at [`VOICE_RATE`].
+    Piece(Vec<u8>),
+    /// The sentence is complete.
+    Done,
+    /// The voice could not say it.
+    Failed(Failure),
+    /// Nothing more has come yet.
+    Nothing,
+}
+
+/// A sentence in the voice, as it comes: the caller's end of what
+/// [`models::Client::speak`] is given. Dropping it stops the voice
+/// saying it.
+pub struct Spoken {
+    channel: Channel,
+    ended: bool,
+}
+
+/// What a call to the service came to, where the service's own answer is
+/// a result.
+fn called(result: Result<Result<(), Failure>, ipc::IpcError>) -> Result<(), Failure> {
+    match result {
+        Ok(result) => result,
+        Err(ipc::IpcError::Kernel(abi::Error::TimedOut)) => {
+            Err(Failure::new(ModelsError::Engine, "the models service did not answer in time"))
+        }
+        Err(_) => Err(Failure::new(ModelsError::Engine, "the models service is not there")),
+    }
+}
+
+impl Spoken {
+    /// Asks the voice to say `text`, after what it was asked before.
+    pub fn ask(service: &models::Client, text: &str) -> Result<Spoken, Failure> {
+        if text.trim().is_empty() || text.len() > SPEAK_BYTES {
+            return Err(Failure::new(ModelsError::Invalid, "nothing to say, or too much at once"));
+        }
+        let (ours, theirs) =
+            Channel::create().map_err(|_| Failure::new(ModelsError::Invalid, "no channel for the sound"))?;
+        called(service.speak(text.into(), theirs))?;
+        Ok(Spoken { channel: ours, ended: false })
+    }
+
+    /// The channel the sound comes on, for whoever waits on several
+    /// things: readable when [`Spoken::poll`] has something to say.
+    pub fn channel(&self) -> &Channel {
+        &self.channel
+    }
+
+    /// What the voice says next, without waiting for it.
+    pub fn poll(&mut self) -> Sound {
+        loop {
+            if self.ended {
+                return Sound::Done;
+            }
+            let message = match self.channel.read() {
+                Ok(message) => message,
+                Err(abi::Error::ShouldWait) => return Sound::Nothing,
+                Err(_) => {
+                    self.ended = true;
+                    return Sound::Failed(Failure::new(ModelsError::Engine, "the models service ended"));
+                }
+            };
+            match ipc::Header::parse(&message.bytes).map(|header| header.ordinal).unwrap_or(0) {
+                voice::SOUND => {
+                    if let Ok((_, ipc::Bytes(sound))) = ipc::decode_event::<ipc::Bytes>(message) {
+                        return Sound::Piece(sound);
+                    }
+                }
+                voice::DONE => {
+                    self.ended = true;
+                    return Sound::Done;
+                }
+                voice::FAILED => {
+                    self.ended = true;
+                    let failure = ipc::decode_event::<Failure>(message).map(|(_, failure)| failure);
+                    return Sound::Failed(failure.unwrap_or_else(|_| Failure::new(ModelsError::Answer, "")));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// What the voice says next, waiting for it until `deadline`
+    /// ([`Sound::Nothing`] if that passes first).
+    pub fn wait(&mut self, deadline: u64) -> Sound {
+        loop {
+            match self.poll() {
+                Sound::Nothing => {}
+                sound => return sound,
+            }
+            let signals = abi::signals::READABLE | abi::signals::PEER_CLOSED;
+            if self.channel.wait(signals, deadline).is_err() {
+                return Sound::Nothing;
+            }
+        }
+    }
+}
+
+/// What the listener says next, to whoever reads a [`Hearing`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Heard {
+    /// What has been said so far.
+    Words(Words),
+    /// How likely the speaker has finished, in thousandths: the answer
+    /// to [`Hearing::pause`].
+    Turn(u32),
+    /// All that was said: the answer to [`Hearing::end`], and the last
+    /// of this hearing.
+    Final(String),
+    /// The listener could not go on.
+    Failed(Failure),
+    /// Nothing more has come yet.
+    Nothing,
+}
+
+/// One speaker being listened to: the caller's end of what
+/// [`models::Client::listen`] is given. Dropping it ends the listening.
+pub struct Hearing {
+    channel: Channel,
+    ended: bool,
+}
+
+impl Hearing {
+    /// Begins to listen. It returns once the listener hears, which is
+    /// after it is started if it was not: `service`'s time to answer is
+    /// to allow for that.
+    pub fn begin(service: &models::Client) -> Result<Hearing, Failure> {
+        let (ours, theirs) =
+            Channel::create().map_err(|_| Failure::new(ModelsError::Invalid, "no channel for the sound"))?;
+        called(service.listen(theirs))?;
+        Ok(Hearing { channel: ours, ended: false })
+    }
+
+    /// The channel the words come on: readable when [`Hearing::poll`]
+    /// has something to say.
+    pub fn channel(&self) -> &Channel {
+        &self.channel
+    }
+
+    /// Sends the next of the sound (samples at [`HEARING_RATE`]), in as
+    /// many events as its length takes; `false` once the listener does
+    /// not take it, being gone or too far behind.
+    pub fn sound(&self, samples: &[u8]) -> bool {
+        let whole = samples.len() & !1;
+        samples[..whole]
+            .chunks(SOUND_BYTES)
+            .all(|piece| ipc::send_event(&self.channel, hearing::SOUND, ipc::Bytes(piece.to_vec())).is_ok())
+    }
+
+    /// Says that the speaker has paused: [`Heard::Turn`] follows.
+    pub fn pause(&self) -> bool {
+        ipc::send_event(&self.channel, hearing::PAUSE, ()).is_ok()
+    }
+
+    /// Says that this was all: [`Heard::Final`] follows.
+    pub fn end(&self) -> bool {
+        ipc::send_event(&self.channel, hearing::END, ()).is_ok()
+    }
+
+    /// What the listener says next, without waiting for it.
+    pub fn poll(&mut self) -> Heard {
+        loop {
+            if self.ended {
+                return Heard::Nothing;
+            }
+            let message = match self.channel.read() {
+                Ok(message) => message,
+                Err(abi::Error::ShouldWait) => return Heard::Nothing,
+                Err(_) => {
+                    self.ended = true;
+                    return Heard::Failed(Failure::new(ModelsError::Engine, "the models service ended"));
+                }
+            };
+            match ipc::Header::parse(&message.bytes).map(|header| header.ordinal).unwrap_or(0) {
+                hearing::WORDS => {
+                    if let Ok((_, words)) = ipc::decode_event::<Words>(message) {
+                        return Heard::Words(words);
+                    }
+                }
+                hearing::TURN => {
+                    if let Ok((_, likely)) = ipc::decode_event::<u32>(message) {
+                        return Heard::Turn(likely.min(1000));
+                    }
+                }
+                hearing::FINAL => {
+                    self.ended = true;
+                    let text = ipc::decode_event::<String>(message).map(|(_, text)| text);
+                    return Heard::Final(text.unwrap_or_default());
+                }
+                hearing::FAILED => {
+                    self.ended = true;
+                    let failure = ipc::decode_event::<Failure>(message).map(|(_, failure)| failure);
+                    return Heard::Failed(failure.unwrap_or_else(|_| Failure::new(ModelsError::Answer, "")));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// What the listener says next, waiting for it until `deadline`
+    /// ([`Heard::Nothing`] if that passes first).
+    pub fn wait(&mut self, deadline: u64) -> Heard {
+        loop {
+            match self.poll() {
+                Heard::Nothing if !self.ended => {}
+                heard => return heard,
+            }
+            let signals = abi::signals::READABLE | abi::signals::PEER_CLOSED;
+            if self.channel.wait(signals, deadline).is_err() {
+                return Heard::Nothing;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use alloc::string::ToString;
@@ -612,6 +1007,25 @@ mod tests {
             cuda_release: "13.2.2".into(),
             cuda_licence: "https://docs.nvidia.com/cuda/eula/".into(),
         });
+        round_trip(Speech {
+            usable: true,
+            kept: Kept::Partial,
+            size: 1_010_539_264,
+            done: 270_230_752,
+            memory: 2 << 30,
+            voice: Engine::Ready,
+            ears: Engine::Off,
+            listening: false,
+            parts: alloc::vec![SpeechPart {
+                role: Role::Ears,
+                name: "A listener".into(),
+                size: 729_650_176,
+                licence: "NVIDIA Open Model License".into(),
+                source: "https://example.org/listener".into(),
+            }],
+            problem: String::new(),
+        });
+        round_trip(Words { text: "Switch my wallpaper".into(), settled: 9 });
         round_trip(Progress { stage: Stage::Verify, done: 1, total: 2 });
         round_trip(Failure::new(ModelsError::Download, "huggingface.co did not answer"));
     }
@@ -624,5 +1038,10 @@ mod tests {
             "the model could not be fetched: the file is not the one published"
         );
         assert_eq!(Placement::Card.to_string(), "on the graphics card");
+        assert_eq!(
+            Failure::new(ModelsError::NoSpeech, "").to_string(),
+            "the voice and the listener have not been fetched"
+        );
+        assert_eq!(Role::Ears.to_string(), "the listener");
     }
 }

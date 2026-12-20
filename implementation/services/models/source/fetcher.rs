@@ -12,6 +12,9 @@
 //! of it arrived, and only a file whose SHA-256 is the one the catalogue
 //! pins is marked whole. One that is not is removed: it is not the model.
 //!
+//! The models of speech are fetched the same way ([`Speech`]), one file
+//! after another, and count as one fetch.
+//!
 //! NVIDIA's CUDA libraries are fetched here too ([`Cuda`]), in another
 //! way: each archive of NVIDIA's is unpacked as it arrives
 //! (`models::archive`), and of what it holds only the libraries are kept
@@ -28,8 +31,9 @@ use compute::download::{Body, Download, Origin, Problem};
 use models::archive::{Tar, Xz};
 use models::catalogue::Entry;
 use models::cuda::{self, Archive};
+use models::speech;
 use models::store::StoreError;
-use proto::models::{Failure, ModelsError, PROGRESS, Progress, Stage};
+use proto::models::{Failure, ModelsError, PROGRESS, Progress, SPEECH, Stage};
 use runtime::object::Channel;
 use runtime::println;
 use runtime::time::Duration;
@@ -60,6 +64,14 @@ pub struct Fetch {
     pub progress: Option<Channel>,
 }
 
+/// The models of speech to fetch, for the call `ticket`: each file, and
+/// where it comes from.
+pub struct Speech {
+    pub ticket: u64,
+    pub files: Vec<(speech::File, String)>,
+    pub progress: Option<Channel>,
+}
+
 /// NVIDIA's CUDA libraries to fetch, for the call `ticket`.
 pub struct Cuda {
     pub ticket: u64,
@@ -71,6 +83,7 @@ pub struct Cuda {
 /// What the fetcher is given to do.
 pub enum Task {
     Model(Fetch),
+    Speech(Speech),
     Cuda(Cuda),
 }
 
@@ -109,6 +122,16 @@ fn work(jobs: &Receiver<Task>, shelf: &Mutex<Box<dyn Shelf>>, board: &Board, sto
     for job in jobs {
         let job = match job {
             Task::Model(job) => job,
+            Task::Speech(job) => {
+                let result = fetch_speech(&job, shelf, stop, fetched);
+                let size: u64 = job.files.iter().map(|(file, _)| file.size).sum();
+                match &result {
+                    Ok(()) => println!("the voice and the listener are fetched ({} MiB)", size >> 20),
+                    Err(e) => println!("the voice and the listener were not fetched: {e}"),
+                }
+                board.post(Done::Fetched { ticket: job.ticket, id: SPEECH.into(), result });
+                continue;
+            }
             Task::Cuda(job) => {
                 let result = fetch_cuda(&job, shelf, stop, fetched);
                 match &result {
@@ -191,21 +214,85 @@ fn with<T>(shelf: &Mutex<Box<dyn Shelf>>, f: impl FnOnce(&mut dyn Shelf) -> T) -
     f(shelf.as_mut())
 }
 
+/// A file to fetch: what it is called in the log, the name it is kept
+/// by, what it must be, and where it comes from.
+struct Wanted<'a> {
+    what: &'a str,
+    name: &'a str,
+    size: u64,
+    sha256: &'a [u8; 32],
+    url: &'a str,
+}
+
+/// Who is told how a fetch goes: the service, in `fetched`, and the
+/// caller, on `progress`, every so often. One fetch may be of several
+/// files: `before` bytes of its `total` are the files before this one.
+struct Told<'a> {
+    progress: &'a Option<Channel>,
+    fetched: &'a AtomicU64,
+    before: u64,
+    total: u64,
+    last: (Stage, u64),
+}
+
+impl<'a> Told<'a> {
+    fn new(progress: &'a Option<Channel>, fetched: &'a AtomicU64, total: u64) -> Told<'a> {
+        Told { progress, fetched, before: 0, total, last: (Stage::Fetch, 0) }
+    }
+
+    /// `done` bytes of the file under way, which has `size`, are here
+    /// (or checked, as `stage` says).
+    fn tell(&mut self, stage: Stage, done: u64, size: u64) {
+        let all = self.before + done;
+        if stage == Stage::Fetch {
+            self.fetched.store(all, Ordering::Relaxed);
+        }
+        let due = stage != self.last.0 || all >= self.last.1 + PROGRESS_STEP || done == size;
+        if let (true, Some(channel)) = (due, self.progress) {
+            self.last = (stage, all);
+            let _ = ipc::send_event(channel, PROGRESS, Progress { stage, done: all, total: self.total });
+        }
+    }
+}
+
 fn fetch(job: &Fetch, shelf: &Mutex<Box<dyn Shelf>>, stop: &AtomicBool, fetched: &AtomicU64) -> Result<(), Failure> {
     let entry = job.entry;
-    let name = entry.file;
-    let mut last = (Stage::Fetch, 0u64);
-    let mut tell = |stage: Stage, done: u64| {
-        if stage == Stage::Fetch {
-            fetched.store(done, Ordering::Relaxed);
+    let wanted = Wanted { what: entry.id, name: entry.file, size: entry.size, sha256: &entry.sha256, url: &job.url };
+    fetch_file(&wanted, shelf, stop, &mut Told::new(&job.progress, fetched, entry.size))
+}
+
+/// Fetches the files of speech that are not here, one after another.
+fn fetch_speech(
+    job: &Speech,
+    shelf: &Mutex<Box<dyn Shelf>>,
+    stop: &AtomicBool,
+    fetched: &AtomicU64,
+) -> Result<(), Failure> {
+    let total = job.files.iter().map(|(file, _)| file.size).sum();
+    let mut told = Told::new(&job.progress, fetched, total);
+    for (file, url) in &job.files {
+        let whole = with(shelf, |s| s.files()).iter().any(|f| f.name == file.name && f.whole);
+        if whole {
+            told.tell(Stage::Fetch, file.size, file.size);
+        } else {
+            println!("fetching {} ({} MiB) from {url}", file.name, file.size >> 20);
+            let wanted = Wanted { what: file.name, name: file.name, size: file.size, sha256: &file.sha256, url };
+            fetch_file(&wanted, shelf, stop, &mut told)?;
         }
-        let due = stage != last.0 || done >= last.1 + PROGRESS_STEP || done == entry.size;
-        if let (true, Some(channel)) = (due, &job.progress) {
-            last = (stage, done);
-            let _ = ipc::send_event(channel, PROGRESS, Progress { stage, done, total: entry.size });
-        }
-    };
-    let here = with(shelf, |s| s.begin(name, entry.size, &entry.sha256)).map_err(storage)?;
+        told.before += file.size;
+    }
+    Ok(())
+}
+
+fn fetch_file(
+    wanted: &Wanted,
+    shelf: &Mutex<Box<dyn Shelf>>,
+    stop: &AtomicBool,
+    told: &mut Told,
+) -> Result<(), Failure> {
+    let (name, size) = (wanted.name, wanted.size);
+    let mut tell = |stage: Stage, done: u64| told.tell(stage, done, size);
+    let here = with(shelf, |s| s.begin(name, size, wanted.sha256)).map_err(storage)?;
     // What is here already is read back and hashed: the check at the end
     // is of all of it.
     let mut hash = Sha256::new();
@@ -226,9 +313,9 @@ fn fetch(job: &Fetch, shelf: &Mutex<Box<dyn Shelf>>, stop: &AtomicBool, fetched:
         }
     }
     if here > 0 {
-        println!("{}: going on from {} MiB of {}", entry.id, here >> 20, entry.size >> 20);
+        println!("{}: going on from {} MiB of {}", wanted.what, here >> 20, size >> 20);
     }
-    let mut download = Download::resumed(Server { url: &job.url, stop }, entry.size, here, hash, |_| {});
+    let mut download = Download::resumed(Server { url: wanted.url, stop }, size, here, hash, |_| {});
     let mut safe = here;
     loop {
         let n = match std::io::Read::read(&mut download, &mut piece) {
@@ -257,8 +344,8 @@ fn fetch(job: &Fetch, shelf: &Mutex<Box<dyn Shelf>>, stop: &AtomicBool, fetched:
             return Err(Failure::new(ModelsError::Download, "the fetch was stopped"));
         }
     }
-    tell(Stage::Verify, entry.size);
-    if let Err(why) = download.verified(&entry.sha256) {
+    tell(Stage::Verify, size);
+    if let Err(why) = download.verified(wanted.sha256) {
         // Not the model that was published: none of it is kept.
         let _ = with(shelf, |s| s.remove(name));
         return Err(Failure::new(ModelsError::Download, format!("what arrived is not the model: {why}")));
