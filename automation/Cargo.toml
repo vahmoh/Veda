@@ -22,6 +22,8 @@ sha2 = { workspace = true }
 image = { workspace = true }
 acpi = { workspace = true }
 audio = { workspace = true }
+# The voice a script speaks into the test microphone with (`mic-say`).
+testvoice = { path = "../verification/testvoice" }
 serde_json = { workspace = true }
 crc32fast = { workspace = true }
 tungstenite = { workspace = true }
@@ -45,6 +47,9 @@ compute = { path = "../implementation/services/compute" }
 guest-compute = { path = "../implementation/guests/linux/compute" }
 
 [dev-dependencies]
+# The stand-in for the models of speech that the models service knows by a
+# word is the file the tests' server makes: a test checks it.
+models = { path = "../implementation/services/models" }
 # The checks of screenshots are tested on pictures the tests make.
 image = { workspace = true, features = ["encode"] }
 # The test tables are whole tables, as the driver VM takes the firmware's.

@@ -43,7 +43,12 @@
 //! whole second of sound it is sent (`one`, `one two`, ...), all but the
 //! last of them settled; a speaker is judged to have finished once two
 //! seconds were heard; and the end says the words with a full stop.
-//! Sound that is none is an error, as the listener's.
+//! Sound that is none is an error, as the listener's. Where the sound is
+//! a test's voice (`verification/testvoice`: text said in a code of
+//! pitches), it hears what that voice says instead, as it is said, all of
+//! it settled; such a speaker has finished once a sentence is over that
+//! ends in a full stop, a question mark or an exclamation mark; and the
+//! end says the text as it was said.
 
 use std::io::{BufRead, Read, Write};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -223,27 +228,45 @@ fn words(samples: usize) -> (String, usize) {
     (heard.join(" "), settled)
 }
 
+/// A speaker the listener hears: the samples it was sent, and what a
+/// test's voice says in them.
+struct Speaker {
+    id: u64,
+    samples: usize,
+    voice: testvoice::Reader,
+    /// What it last said the voice says.
+    told: String,
+}
+
 /// The listener: hears by rule what it is sent, until its input ends.
 fn listen() {
     say(&json!({"ready": true}));
-    // The stream that is open, and the samples it was sent.
-    let mut open: Option<(u64, usize)> = None;
+    let mut open: Option<Speaker> = None;
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
         let Ok(asked) = serde_json::from_str::<Value>(&line) else { continue };
         let Some(id) = asked.get("id").and_then(Value::as_u64) else { continue };
         let flag = |name: &str| asked.get(name).and_then(Value::as_bool) == Some(true);
         if flag("listen") {
-            open = Some((id, 0));
+            open = Some(Speaker { id, samples: 0, voice: testvoice::Reader::new(), told: String::new() });
             continue;
         }
-        let Some((_, samples)) = open.filter(|(of, _)| *of == id) else { continue };
+        let Some(speaker) = open.as_mut().filter(|speaker| speaker.id == id) else { continue };
         if let Some(sound) = asked.get("sound").and_then(Value::as_str) {
             match Base64::decode_vec(sound) {
                 Ok(bytes) if bytes.len() % 2 == 0 => {
-                    let now = samples + bytes.len() / 2;
-                    open = Some((id, now));
-                    if now / HEARING_RATE > samples / HEARING_RATE {
-                        let (text, settled) = words(now);
+                    let before = speaker.samples;
+                    speaker.samples += bytes.len() / 2;
+                    let sound: Vec<i16> = bytes.as_chunks::<2>().0.iter().map(|s| i16::from_le_bytes(*s)).collect();
+                    speaker.voice.hear(&sound);
+                    if speaker.voice.heard() {
+                        // A test's voice: what it says, as it says it.
+                        let text = speaker.voice.text();
+                        if text != speaker.told {
+                            say(&json!({"id": id, "text": text, "settled": text.len()}));
+                            speaker.told = text;
+                        }
+                    } else if speaker.samples / HEARING_RATE > before / HEARING_RATE {
+                        let (text, settled) = words(speaker.samples);
                         say(&json!({"id": id, "text": text, "settled": settled}));
                     }
                 }
@@ -253,10 +276,20 @@ fn listen() {
                 }
             }
         } else if flag("pause") {
-            say(&json!({"id": id, "turn": if samples >= 2 * HEARING_RATE { 0.9 } else { 0.1 }}));
+            let finished = if speaker.voice.heard() {
+                !speaker.voice.midway() && speaker.voice.text().ends_with(['.', '?', '!'])
+            } else {
+                speaker.samples >= 2 * HEARING_RATE
+            };
+            say(&json!({"id": id, "turn": if finished { 0.9 } else { 0.1 }}));
         } else if flag("end") {
-            let (text, _) = words(samples);
-            say(&json!({"id": id, "final": if text.is_empty() { text } else { format!("{text}.") }}));
+            let text = if speaker.voice.heard() {
+                speaker.voice.text()
+            } else {
+                let (text, _) = words(speaker.samples);
+                if text.is_empty() { text } else { format!("{text}.") }
+            };
+            say(&json!({"id": id, "final": text}));
             open = None;
         } else if flag("cancel") {
             open = None;

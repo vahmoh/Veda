@@ -84,11 +84,7 @@ pub fn options(address: &str) -> String {
 /// models of speech from the host's web server at `address`, and start
 /// the stand-in for the engine as the voice and as the listener.
 pub fn speech_options(address: &str) -> String {
-    format!(
-        "models.from={address} models.speech={SPEECH_FILE}:{}:{} models.engine=/system/bin/modelstand",
-        speech().len(),
-        util::hex(&Sha256::digest(speech()))
-    )
+    format!("models.from={address} models.speech=stand-in models.engine=/system/bin/modelstand")
 }
 
 #[cfg(test)]
@@ -106,13 +102,20 @@ mod tests {
         // The stand-in for speech is another file, fetched from the same
         // place (`models.from` names the server whose `/models/` has it).
         let options = speech_options("10.0.2.2:8080");
-        assert!(options.starts_with("models.from=10.0.2.2:8080 models.speech=stand-in-speech.gguf:2097229:"));
-        assert!(options.ends_with(" models.engine=/system/bin/modelstand"));
+        assert_eq!(options, "models.from=10.0.2.2:8080 models.speech=stand-in models.engine=/system/bin/modelstand");
+        // The service knows that file by a word: its name, size and sum.
+        let digest = util::hex(&Sha256::digest(speech()));
+        assert_eq!(models::options::STAND_IN, (SPEECH_FILE, speech().len() as u64, digest.as_str()));
         assert_eq!(PATH, "/models/");
         assert_ne!(speech()[..64], model()[..64]);
         // With a program to run and the time zone, it fits the kernel
-        // command line.
+        // command line; and so it does with a stand-in for a language
+        // model's service and the test microphone, for the agent to talk
+        // with, and room to spare.
         assert!(options.len() + " run=terminal models.idle=10 tz=+01:00".len() < bootinfo::CMDLINE_MAX - 16);
+        let talking = " agent.think=anthropic agent.anthropic=http://10.0.2.2:65535 agent.log-words agent.wake \
+                       run=testmic:10.0.2.2,65535,16000 run=terminal";
+        assert!(options.len() + talking.len() < bootinfo::CMDLINE_MAX - 32, "{}", options.len() + talking.len());
         // What `modelstand` says of the stand-in it read, which the scripts
         // look for.
         let sum = model().iter().fold(0u32, |sum, &b| sum.wrapping_mul(31).wrapping_add(u32::from(b)));

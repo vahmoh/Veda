@@ -18,6 +18,8 @@ bench = false
 serde_json = { workspace = true }
 # Sound goes in and out as base64 in a line of JSON.
 base64ct = { workspace = true }
+# The listener hears what a test's voice says.
+testvoice = { path = "../testvoice" }
 
 [lints]
 workspace = true

@@ -95,6 +95,7 @@ members = [
     "verification/audiotest",
     "verification/fakedec",
     "verification/modelstand",
+    "verification/testvoice",
     "verification/stdcrates",
     "verification/plugins",
     "implementation/guests/linux/init",

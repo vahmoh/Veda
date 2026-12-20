@@ -25,12 +25,15 @@
 //! tablet or keyboard is Veda's (Linux drives them in the driver VM, which
 //! may come after the desktop).
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
+
+use audio::resample::Resampler;
 
 use crate::agentsim::AgentSim;
 use crate::architecture;
@@ -485,6 +488,10 @@ struct Extras {
     /// Where `agent-mark` left the agent's messages and microphone levels.
     agent_mark: usize,
     mic_mark: usize,
+    /// The frame of the recorded sound output the last `sound-keep` left
+    /// off at, and what the script has kept by name (16 kHz).
+    sound_mark: usize,
+    kept: HashMap<String, Vec<i16>>,
 }
 
 impl Extras {
@@ -508,7 +515,15 @@ pub fn run_script(
     agent: Option<AgentSim>,
 ) -> Result<String> {
     let mut s = Session::start(install, disk, vm)?;
-    let mut extras = Extras { mic, agent, agent_result: String::new(), agent_mark: 0, mic_mark: 0 };
+    let mut extras = Extras {
+        mic,
+        agent,
+        agent_result: String::new(),
+        agent_mark: 0,
+        mic_mark: 0,
+        sound_mark: 0,
+        kept: HashMap::new(),
+    };
     let mut result = Ok(());
     for (line, step) in &script.steps {
         if let Err(e) = run_step(&mut s, &mut extras, step, disk, script) {
@@ -661,11 +676,37 @@ fn run_step(s: &mut Session, x: &mut Extras, step: &Step, disk: &Path, script: &
             m.silence(0.6);
             m.wait_drained(Duration::from_secs_f64(speech.len() as f64 / mic::RATE as f64 + 30.0))?;
         }
+        Step::MicSay { text, peak } => {
+            let m = x.mic()?;
+            let said = testvoice::say(text, *peak as f32);
+            m.enqueue(&said);
+            m.wait_drained(Duration::from_secs_f64(said.len() as f64 / mic::RATE as f64 + 30.0))?;
+        }
         Step::MicWav(file) => {
             let m = x.mic()?;
             let audio = mic::read_wav(&util::workspace_root().join(file))?;
             m.enqueue(&audio);
             m.wait_drained(Duration::from_secs_f64(audio.len() as f64 / mic::RATE as f64 + 30.0))?;
+        }
+        // What the machine has played since the last `sound-keep`: QEMU
+        // records it as it plays.
+        Step::SoundKeep(name) => {
+            let (sound, rate, frames) = checks::recorded_from(&recording()?, x.sound_mark)?;
+            x.sound_mark = frames;
+            if let Some(name) = name {
+                let sound = checks::without_quiet_ends(&sound, rate, 100);
+                if sound.is_empty() {
+                    return Err(format!("the machine has played nothing to keep as \"{name}\""));
+                }
+                x.kept.insert(name.clone(), Resampler::process_all(rate, mic::RATE, 1, sound));
+            }
+        }
+        Step::MicKept(name) => {
+            let sound = x.kept.get(name).ok_or_else(|| format!("nothing was kept as \"{name}\""))?;
+            let m = x.mic()?;
+            m.enqueue(sound);
+            m.silence(0.6);
+            m.wait_drained(Duration::from_secs_f64(sound.len() as f64 / mic::RATE as f64 + 30.0))?;
         }
         Step::MicSilence(secs) => x.mic()?.silence(*secs),
         Step::MicTone { secs, peak } => x.mic()?.tone(*secs, *peak),

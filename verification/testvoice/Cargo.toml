@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+[package]
+name = "testvoice"
+description = "A voice for automated tests whose words a stand-in for a speech recogniser can read: text as a buzz whose pitch is a code"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "source/lib.rs"
+bench = false
+
+[dev-dependencies]
+# The detector the agent listens with: the tests check that it takes this
+# voice for speech.
+audio = { workspace = true }
+
+[lints]
+workspace = true

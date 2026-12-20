@@ -242,10 +242,12 @@ dependencies = [
  "image",
  "initrd",
  "libc",
+ "models",
  "nvidia",
  "packages",
  "serde_json",
  "sha2",
+ "testvoice",
  "tungstenite",
  "zeroize",
 ]
@@ -1799,6 +1801,7 @@ version = "0.1.0"
 dependencies = [
  "base64ct",
  "serde_json",
+ "testvoice",
 ]
 
 [[package]]
@@ -2850,6 +2853,13 @@ dependencies = [
  "net",
  "proto",
  "runtime",
+]
+
+[[package]]
+name = "testvoice"
+version = "0.1.0"
+dependencies = [
+ "audio",
 ]
 
 [[package]]

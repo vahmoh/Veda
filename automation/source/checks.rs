@@ -100,6 +100,34 @@ pub fn recorded_peak(wav: &[u8]) -> Result<u16> {
     Ok(pcm.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b).unsigned_abs()).max().unwrap_or(0))
 }
 
+/// What QEMU's recording of the sound output holds from its frame `from`
+/// on, as one channel (the mean of them all): the samples, the rate, and
+/// how many frames the recording has by now.
+pub fn recorded_from(wav: &[u8], from: usize) -> Result<(Vec<i16>, u32, usize)> {
+    let (data, channels, rate) = recorded_pcm(wav)?;
+    let frames = data.len() / (2 * channels);
+    let sound = data
+        .chunks_exact(2 * channels)
+        .skip(from)
+        .map(|frame| {
+            let sum: i32 = frame.as_chunks::<2>().0.iter().map(|s| i16::from_le_bytes(*s) as i32).sum();
+            (sum / channels as i32) as i16
+        })
+        .collect();
+    Ok((sound, rate, frames))
+}
+
+/// `sound` at `rate` without the quiet before its first sound and after
+/// its last, but for `margin_ms` of each; nothing if it holds no sound.
+pub fn without_quiet_ends(sound: &[i16], rate: u32, margin_ms: u32) -> &[i16] {
+    let loud = |s: &i16| s.unsigned_abs() > 64;
+    let (Some(first), Some(last)) = (sound.iter().position(loud), sound.iter().rposition(loud)) else {
+        return &[];
+    };
+    let margin = (rate as usize * margin_ms as usize) / 1000;
+    &sound[first.saturating_sub(margin)..(last + 1 + margin).min(sound.len())]
+}
+
 /// The stretches of digital silence (every channel exactly zero) longer
 /// than `limit_ms` in QEMU's recording of the sound output, between its
 /// first and last sound: where (s) and how long (ms).
@@ -229,6 +257,32 @@ mod tests {
         assert!(silent_gaps(b"RIFF", 20.0).is_err());
         assert_eq!(recorded_peak(&wav(&s, None)), Ok(3000));
         assert_eq!(recorded_peak(&wav(&[0; 8], None)), Ok(0));
+    }
+
+    #[test]
+    fn the_recording_is_read_from_a_frame_on_without_its_quiet_ends() {
+        // 1000 frames per second, stereo: quiet, a sound, quiet, another,
+        // quiet.
+        let mut s = vec![0i16; 2 * 50];
+        s.extend([1000, 3000].repeat(100));
+        s.extend(std::iter::repeat_n(0, 2 * 200));
+        s.extend([-500, -700].repeat(60));
+        s.extend(std::iter::repeat_n(0, 2 * 40));
+        // QEMU's header while recording: no data length.
+        let (all, rate, frames) = recorded_from(&wav(&s, Some(0)), 0).unwrap();
+        assert_eq!((all.len(), rate, frames), (450, 1000, 450));
+        // The channels' mean.
+        assert_eq!((all[49], all[50], all[149], all[150], all[350]), (0, 2000, 2000, 0, -600));
+        // From a frame on: the second sound alone.
+        let (later, _, frames) = recorded_from(&wav(&s, Some(0)), 150).unwrap();
+        assert_eq!((later.len(), frames), (300, 450));
+        assert_eq!(without_quiet_ends(&later, rate, 10), &later[190..270]);
+        assert_eq!(without_quiet_ends(&later, rate, 10).iter().filter(|s| **s == -600).count(), 60);
+        // No more of the margin than there is.
+        assert_eq!(without_quiet_ends(&all, rate, 1000).len(), 450);
+        assert_eq!(without_quiet_ends(&all[150..350], rate, 10), &[] as &[i16]);
+        assert_eq!(recorded_from(&wav(&s, Some(0)), 9000).unwrap().0, Vec::<i16>::new());
+        assert!(recorded_from(b"RIFF", 0).is_err());
     }
 
     #[test]

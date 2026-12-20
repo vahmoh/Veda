@@ -24,7 +24,9 @@
 //! - `models.speech=<file>:<size>:<sha256>` has that one file stand for
 //!   every model of speech: the voice and the listener are fetched as it
 //!   (from `models.source`), and the programs a test put in place of the
-//!   engine and the listener are started with it.
+//!   engine and the listener are started with it. `models.speech=stand-in`
+//!   is the file the tests' own server has for it ([`STAND_IN`]), in fewer
+//!   of the bytes a kernel command line has.
 //! - `models.in-memory` keeps models in memory though the computer has a
 //!   model disk.
 //! - `models.from=<host:port>` is `models.source=http://<host:port>/models/`
@@ -49,6 +51,12 @@ pub const IDLE_SECONDS: u64 = 600;
 
 /// The most models a test adds.
 const MAX_EXTRA: usize = 8;
+
+/// The file `models.speech=stand-in` names: its name, its size and its
+/// SHA-256. The tests' own server makes it (`automation`'s `modeltest`,
+/// which checks that this is the file it makes).
+pub const STAND_IN: (&str, u64, &str) =
+    ("stand-in-speech.gguf", 2_097_229, "9d5cf5724e66869051befa8267537a0702f6679528b0af6f0a9807f9bc647018");
 
 /// A file a test puts in the place of the models of speech.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -160,6 +168,10 @@ fn extra(value: &str) -> Option<Extra> {
 }
 
 fn stand(value: &str) -> Option<Stand> {
+    if value == "stand-in" {
+        let (file, size, digest) = STAND_IN;
+        return Some(Stand { file: file.into(), size, sha256: sha256(digest)? });
+    }
     let mut parts = value.split(':');
     let (file, size, digest) = (parts.next()?, parts.next()?, parts.next()?);
     if parts.next().is_some() || !named(file) {
@@ -276,6 +288,11 @@ mod tests {
         assert_eq!(files.len(), 1);
         assert_eq!((files[0].name, files[0].size, files[0].sha256[1]), ("tiny.gguf", 4096, 0x11));
         assert_eq!(options.speech_url(&files[0]), "http://10.0.2.2:8000/models/tiny.gguf");
+        // The tests' own file is named in a word.
+        let options = Options::read(["models.speech=stand-in"]).unwrap_or_else(|e| panic!("{e}"));
+        let files = speech::files(&options.parts());
+        assert_eq!((files.len(), files[0].name, files[0].size), (1, STAND_IN.0, STAND_IN.1));
+        assert_eq!(Some(files[0].sha256), sha256(STAND_IN.2));
     }
 
     #[test]

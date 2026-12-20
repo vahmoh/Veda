@@ -102,6 +102,7 @@ const HOST_TESTED: &[(&str, &[&str])] = &[
     ("assetgen", &[]),
     ("musicgen", &[]),
     ("videogen", &[]),
+    ("testvoice", &[]),
     ("automation", &[]),
 ];
 

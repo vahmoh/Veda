@@ -42,7 +42,10 @@
 //! expect-audio                     # fail unless the recorded sound output holds more than silence
 //! expect-audio-gapless [20]        # fail if it drops out (digital silence over 20 ms between its first and last sound)
 //! say "open the text editor"       # speak into the test microphone (Deepgram's speech, cached) and wait until said
+//! mic-say "What time is it?" [6000]  # say it into the microphone in the tests' own voice (peak amplitude), which the stand-in for the listener reads, and wait until said
 //! mic-wav FILE                     # play a WAV file (relative to the repository) into the microphone and wait
+//! sound-keep [NAME]                # keep what the machine has played since the last sound-keep as NAME (without the quiet at its ends); with no name, forget it
+//! mic-kept NAME                    # play what was kept as NAME into the microphone and wait: a sentence the computer's own voice said, as a user's
 //! mic-silence 2                    # queue seconds of silence
 //! mic-tone 1.5 [6000]              # queue seconds of a voice-like buzz (peak amplitude), for voice detection
 //! mic-echo -6 250                  # the machine's sound output comes back into the microphone (gain dB, delay ms)
@@ -423,7 +426,15 @@ pub enum Step {
     /// The longest silence allowed (ms).
     ExpectAudioGapless(f64),
     Say(String),
+    /// What to say in the tests' own voice (`testvoice`), and how loud.
+    MicSay {
+        text: String,
+        peak: f64,
+    },
     MicWav(String),
+    /// The name to keep what the machine has played under, if it is kept.
+    SoundKeep(Option<String>),
+    MicKept(String),
     MicSilence(f64),
     MicTone {
         secs: f64,
@@ -517,7 +528,9 @@ impl Script {
             matches!(
                 s,
                 Step::Say(_)
+                    | Step::MicSay { .. }
                     | Step::MicWav(_)
+                    | Step::MicKept(_)
                     | Step::MicSilence(_)
                     | Step::MicTone { .. }
                     | Step::MicEcho { .. }
@@ -821,7 +834,20 @@ impl Line {
                 Step::ExpectAudioGapless(limit)
             }
             "say" => Step::Say(self.text("text")?),
+            "mic-say" => {
+                let text = self.text("text")?;
+                if text.is_empty() || text.len() > testvoice::TEXT_BYTES {
+                    return Err(format!("one sentence is 1 to {} bytes of text", testvoice::TEXT_BYTES));
+                }
+                let peak = self.optional_number("peak")?.unwrap_or(6000.0);
+                if !(1.0..=32767.0).contains(&peak) {
+                    return Err(format!("peak {peak} is not a sample's amplitude (1 to 32767)"));
+                }
+                Step::MicSay { text, peak }
+            }
             "mic-wav" => Step::MicWav(self.text("file")?),
+            "sound-keep" => Step::SoundKeep(self.next()),
+            "mic-kept" => Step::MicKept(self.text("name")?),
             "mic-silence" => Step::MicSilence(self.seconds(None)?.as_secs_f64()),
             "mic-tone" => {
                 let secs = self.seconds(None)?.as_secs_f64();
@@ -1093,6 +1119,22 @@ mod tests {
         );
         assert_eq!(steps("link wired off"), [Step::Link { up: false }]);
         assert_eq!(
+            steps("mic-say \"What time is it?\"\nmic-say Hello 900"),
+            [
+                Step::MicSay { text: "What time is it?".into(), peak: 6000.0 },
+                Step::MicSay { text: "Hello".into(), peak: 900.0 }
+            ]
+        );
+        assert!(Script::parse(&format!("mic-say {}", "x".repeat(256))).is_err());
+        assert!(Script::parse("mic-say Hello").unwrap().needs_mic());
+        assert_eq!(
+            steps("sound-keep\nsound-keep name\nmic-kept name"),
+            [Step::SoundKeep(None), Step::SoundKeep(Some("name".into())), Step::MicKept("name".into())]
+        );
+        assert!(Script::parse("mic-kept name").unwrap().needs_mic());
+        assert!(!Script::parse("sound-keep name").unwrap().needs_mic());
+        assert!(Script::parse("mic-kept").is_err_and(|e| e.contains("missing name")));
+        assert_eq!(
             steps("mic-music \"Neon Horizon\" -6\nmic-music Rain\nmic-music off"),
             [
                 Step::MicMusic(Some(("Neon Horizon".into(), -6.0))),
@@ -1136,6 +1178,9 @@ mod tests {
             ("agent-call open_app '{nope}'", "not a JSON object"),
             ("expect-stick VEDA/../X \"y\"", "not a path"),
             ("mic-tone 1 40000", "peak"),
+            ("mic-say", "missing text"),
+            ("mic-say \"\"", "one sentence"),
+            ("mic-say hello 0", "peak"),
             ("mic-echo -6", "missing delay"),
             ("mic-music", "missing track title"),
             ("mic-music Rain loud", "not a number"),
