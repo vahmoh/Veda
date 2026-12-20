@@ -20,7 +20,7 @@
 //! one has not waited for (the process made for it is dropped before it
 //! runs, and another made in its place).
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -82,6 +82,30 @@ pub fn ppid() -> i32 {
 
 /// The processes this one started and has not waited for.
 static CHILDREN: Mutex<BTreeMap<i32, Process>> = Mutex::new(BTreeMap::new());
+
+/// Those of [`CHILDREN`] whose end has sent `SIGCHLD`. Two hear of a
+/// child's end, in either order: the children's watcher, and a wait for
+/// the child, which may take it from the children before the watcher has
+/// looked for it there. The first to hear sends the signal
+/// ([`end_heard`]): once, whichever it is. Locked only with [`CHILDREN`]
+/// locked, which keeps the two in step.
+static TOLD: Mutex<BTreeSet<i32>> = Mutex::new(BTreeSet::new());
+
+/// Child `pid`'s end has been heard of, and the child is no longer one of
+/// `children` if it is `gone` (waited for, or one that nothing is to wait
+/// for): whether its end is still to send `SIGCHLD`, which the caller then
+/// sends. False for one that is no child, as one waited for meanwhile is.
+fn end_heard(children: &mut BTreeMap<i32, Process>, told: &mut BTreeSet<i32>, pid: i32, gone: bool) -> bool {
+    if !children.contains_key(&pid) {
+        return false;
+    }
+    if gone {
+        children.remove(&pid);
+        !told.remove(&pid)
+    } else {
+        told.insert(pid)
+    }
+}
 
 /// Children `vfork` made that ended before they started a program (their
 /// processes never ran), with their exit codes, until waited for.
@@ -158,13 +182,17 @@ fn watch_children(port: abi::RawHandle) {
         let Ok(n) = runtime::sys::call_waiting(abi::nr::PORT_WAIT, args) else { return };
         for packet in &packets[..n] {
             let pid = packet.key as i32;
-            let code = CHILDREN.lock().get(&pid).and_then(|p| p.info().ok()).map(|i| i.exit_code);
-            // One waited for meanwhile is no one's to hear of.
-            let Some(code) = code else { continue };
-            if signal::children_go() {
-                CHILDREN.lock().remove(&pid);
+            let go = signal::children_go();
+            let code = {
+                let mut children = CHILDREN.lock();
+                let code = children.get(&pid).and_then(|p| p.info().ok()).map(|i| i.exit_code);
+                // One waited for meanwhile is not there, and its wait has
+                // sent the signal ([`wait_child`]).
+                code.filter(|_| end_heard(&mut children, &mut TOLD.lock(), pid, go))
+            };
+            if let Some(code) = code {
+                signal::send_process(sig::CHLD, end_info(pid, code));
             }
-            signal::send_process(sig::CHLD, end_info(pid, code));
         }
     }
 }
@@ -207,6 +235,7 @@ pub unsafe fn forked(parent: Process) {
     // SAFETY: per the caller.
     unsafe {
         CHILDREN.reset_after_fork(BTreeMap::new());
+        TOLD.reset_after_fork(BTreeSet::new());
         ENDED.reset_after_fork(BTreeMap::new());
         WATCH.reset_after_fork(None);
         PARENT.reset_after_fork(Some(parent));
@@ -738,8 +767,11 @@ fn wait_child(pid: i32, nohang: bool, reap: bool) -> Result<Option<(i32, i64)>, 
     let Some(i) = items.iter().position(|it| it.observed & signals::TERMINATED != 0) else { return Ok(None) };
     let (p, proc) = &children[i];
     let code = proc.info().map_err(error::kernel)?.exit_code;
-    if reap {
-        CHILDREN.lock().remove(p);
+    // A child's end has sent `SIGCHLD` by the time a wait gives the child,
+    // as on Linux. The children's watcher sends it, unless this wait hears
+    // of the end first: the watcher does not find a child waited for.
+    if end_heard(&mut CHILDREN.lock(), &mut TOLD.lock(), *p, reap) {
+        let _ = signal::send_self_with(sig::CHLD, end_info(*p, code));
     }
     Ok(Some((*p, code)))
 }
@@ -875,6 +907,47 @@ mod tests {
         // Set, but not asked for: no effect.
         attr.flags = 0;
         assert_eq!(attr.signals(pipe, 0), (pipe, 0));
+    }
+
+    #[test]
+    fn a_childs_end_sends_sigchld_once_whoever_hears_of_it_first() {
+        // SAFETY: no handle, so dropping the process closes nothing.
+        let child = || Process(unsafe { Handle::from_raw(abi::INVALID_HANDLE) });
+        let one = || (BTreeMap::from([(7, child())]), BTreeSet::new());
+        // The children's watcher leaves the child; a wait takes it.
+        let (watcher, wait) = (false, true);
+
+        // The watcher hears first, then the wait for the child.
+        let (mut children, mut told) = one();
+        assert!(end_heard(&mut children, &mut told, 7, watcher));
+        assert!(children.contains_key(&7));
+        assert!(!end_heard(&mut children, &mut told, 7, wait));
+        assert!(children.is_empty() && told.is_empty());
+
+        // The wait hears first: it takes the child, and the watcher, which
+        // finds none, has nothing to send.
+        let (mut children, mut told) = one();
+        assert!(end_heard(&mut children, &mut told, 7, wait));
+        assert!(!end_heard(&mut children, &mut told, 7, watcher));
+        assert!(children.is_empty() && told.is_empty());
+
+        // A wait that leaves the child (`WNOWAIT`) first, then the watcher,
+        // then the wait that takes it.
+        let (mut children, mut told) = one();
+        assert!(end_heard(&mut children, &mut told, 7, false));
+        assert!(!end_heard(&mut children, &mut told, 7, watcher));
+        assert!(!end_heard(&mut children, &mut told, 7, wait));
+        assert!(children.is_empty() && told.is_empty());
+
+        // A later child with the id of one waited for sends its own, each
+        // child apart from the others, and no child none.
+        let (mut children, mut told) = one();
+        children.insert(8, child());
+        assert!(end_heard(&mut children, &mut told, 7, wait));
+        children.insert(7, child());
+        assert!(end_heard(&mut children, &mut told, 7, watcher));
+        assert!(end_heard(&mut children, &mut told, 8, watcher));
+        assert!(!end_heard(&mut children, &mut told, 9, watcher));
     }
 
     #[test]

@@ -1124,8 +1124,9 @@ pub fn send_self(s: u32) -> SysResult {
     send_self_with(s, Info::user(process::pid()))
 }
 
-/// [`send_self`], with what the signal says.
-fn send_self_with(s: u32, info: Info) -> SysResult {
+/// [`send_self`], with what the signal says (a child's end, which a wait
+/// for the child heard of: `process::wait_child`).
+pub fn send_self_with(s: u32, info: Info) -> SysResult {
     if s == 0 {
         return Ok(0);
     }
