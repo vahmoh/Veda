@@ -21,7 +21,6 @@ requires native-speed
 web-server
 model-disk 16384
 memory 8192
-agent-asleep
 boot-cmdline "models.from={web}"
 fail-on "PANIC"
 wait-serial "desktop ready" 90

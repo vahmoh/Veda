@@ -16,7 +16,6 @@ use std::process::Child;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use crate::agentsim::AgentSim;
 use crate::architecture;
 use crate::automate;
 use crate::cli::{self, Options};
@@ -27,6 +26,7 @@ use crate::mic::MicServer;
 use crate::qemu::{self, QemuInstall};
 use crate::script::{Audio, Live, Script, Step};
 use crate::system::{self, System};
+use crate::thinktest;
 use crate::toolchain;
 use crate::util::{self, Result};
 
@@ -565,7 +565,10 @@ fn script_on(o: &Options, script: &Script, prebuilt: Option<&Path>) -> Result {
     }
     // nettest's local checks, against a server of this computer's, which
     // a script's pages may be too.
-    let web = if script.boot.nettest_local || script.boot.web_server { Some(HostWeb::start()?) } else { None };
+    // The agent of a script that has the model call functions thinks with
+    // the stand-in for a language model service, which that server is.
+    let serves = script.boot.nettest_local || script.boot.web_server || script.needs_agent();
+    let web = if serves { Some(HostWeb::start()?) } else { None };
     let mut script = script.clone();
     if let Some(w) = &web
         && script.boot.web_server
@@ -599,10 +602,11 @@ fn script_on(o: &Options, script: &Script, prebuilt: Option<&Path>) -> Result {
     if let Some(m) = &mic {
         extra.push(m.boot_arg());
     }
-    let agent = if script.needs_agent() { Some(AgentSim::start()?) } else { None };
-    if let Some(a) = &agent {
-        // This computer is the gateway of the guest's network, QEMU's NAT.
-        extra.push(a.boot_arg("10.0.2.2", !boot.agent_asleep));
+    if let Some(w) = web.as_ref().filter(|_| script.needs_agent()) {
+        // The agent asks the stand-in, which the script plays, and takes
+        // its turns from it.
+        thinktest::play();
+        extra.push(format!("agent.test={}", w.address()));
     }
     if let Some(w) = &web
         && boot.nettest_local
@@ -698,7 +702,7 @@ fn script_on(o: &Options, script: &Script, prebuilt: Option<&Path>) -> Result {
         qemu::prepare_model_disk(&models, u64::from(mib) << 20, true)?;
         vm.model_disk = Some(models);
     }
-    let result = automate::run_script(&install, &disk, vm, script, mic, agent);
+    let result = automate::run_script(&install, &disk, vm, script, mic);
     drop(web);
     // A secret typed in (an API key Settings stored) is not left on a disk.
     if script.types_secret() && home.exists() {

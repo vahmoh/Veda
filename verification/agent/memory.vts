@@ -1,19 +1,17 @@
 # SPDX-FileCopyrightText: © 2026 Saeed Mohammadi Gahrooei
 # SPDX-License-Identifier: GPL-3.0-only
 
-# What the agent remembers, with a simulated Voice Agent service. It keeps
-# what the user says, with their words, and one memory of the same thing
-# said again; a change takes the memory's place, which keeps what it said
-# before; a secret is refused. After the agent read a file, what it would
-# remember for the rest of the conversation waits for the user's Allow,
-# and says why, unless it is in the user's own words. Forgetting removes
-# exactly what it names: "that" names nothing.
-# Settings → Memory shows it all.
+# What the agent remembers, with the script as the agent's language model.
+# It keeps what the user says, with their words, and one memory of the same
+# thing said again; a change takes the memory's place, which keeps what it
+# said before; a secret is refused. After the agent read a file, what it
+# would remember for the rest of the conversation waits for the user's
+# Allow, and says why, unless it is in the user's own words. Forgetting
+# removes exactly what it names: "that" names nothing. Settings → Memory
+# shows it all.
 fail-on "PANIC"
 wait-serial "desktop ready" 120
-mic-silence 1
 agent-connected 120
-wait-serial "state: Listening" 30
 # What the user says, kept with their words.
 agent-text user "I'm vegetarian, by the way"
 agent-call memory '{"operation":"remember","text":"Is vegetarian","category":"preference","subject":"diet"}' 30

@@ -1,17 +1,16 @@
 # SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 # SPDX-License-Identifier: GPL-3.0-only
 
-# The Files agent interface, with a simulated Voice Agent service: the agent
-# shows folders, makes one, changes the view, selects, filters and opens
-# items, as the user would with the mouse. Copying, renaming, moving and
-# deleting (to the Trash) wait for the user's OK and then act on the items
-# they name by path, whatever folder is shown by then. The Trash lists what
-# was deleted; restoring needs no OK, emptying the Trash is asked every time.
+# The Files agent interface, with the script as the agent's language model:
+# the agent shows folders, makes one, changes the view, selects, filters and
+# opens items, as the user would with the mouse. Copying, renaming, moving
+# and deleting (to the Trash) wait for the user's OK and then act on the
+# items they name by path, whatever folder is shown by then. The Trash lists
+# what was deleted; restoring needs no OK, emptying the Trash is asked every
+# time.
 fail-on "PANIC"
 wait-serial "desktop ready" 120
-mic-silence 1
 agent-connected 120
-wait-serial "state: Listening" 30
 # Files starts for the agent and describes itself.
 agent-call app_actions '{"app":"files"}' 60
 agent-result rename

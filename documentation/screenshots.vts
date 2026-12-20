@@ -17,7 +17,6 @@
 # which shows a language model that must be on the build machine
 # (`documentation/models.vts`).
 requires native-toolchain
-agent-asleep
 fail-on "PANIC"
 wait-serial "desktop ready" 90
 wait-serial "Routable via eth0" 120

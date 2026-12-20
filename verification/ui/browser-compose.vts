@@ -18,7 +18,6 @@ boot-cmdline "run=browser:http://{web}/motion"
 web-server
 memory 2048
 requires web
-agent-asleep
 fail-on "PANIC"
 fail-on "frames stay with the processor"
 fail-on "frames are drawn by the processor from now on"

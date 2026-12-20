@@ -1,24 +1,33 @@
 # SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 # SPDX-License-Identifier: GPL-3.0-only
 
-# The agent's interface with a simulated Voice Agent service: the tray item,
-# the window with its circle, and an approval request answered in the
-# window (denied, then allowed).
+# The agent's interface, with the script as the agent's language model and
+# the stand-ins for the voice and the listener ({speech}): the tray item,
+# the window with its circle, which shows the agent speaking, and an
+# approval request answered in the window (denied, then allowed).
+web-server
+model-disk 64
+memory 4096
+boot-cmdline "run=model:speech,fetch {speech}"
 fail-on "PANIC"
 wait-serial "desktop ready" 120
 mic-silence 1
 agent-connected 120
+wait-serial "agent: speech is on this computer: conversations are by voice" 60
 wait-serial "interface attached" 30
 wait 2
 shot target/veda/agent-1-tray.png
-# The tray's circle opens the agent's window.
+# The tray's circle opens the agent's window, and wakes the agent, which
+# greets.
 click 0.825 0.97
-wait 2
+wait-serial "agent: waking (" 20
+wait-serial "state: Listening" 60
 shot target/veda/agent-2-window.png now
-agent-speak 3
+agent-speak 4
+wait-serial "state: Speaking" 30
 wait 1
 shot target/veda/agent-3-speaking.png now
-wait 3
+wait 4
 # Deleting a file needs consent: the request appears in the window.
 agent-call files '{"operation":"write","path":"~/Documents/note.txt","text":"hello"}' 30
 agent-result saved

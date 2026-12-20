@@ -39,13 +39,30 @@
 //!   short, `status N …` with that status in place of an answer;
 //! * `mistrust …` (Anthropic) refuses a conversation that gives thoughts
 //!   back, as the service does one it does not take for the same;
+//! * `speak N …` with a sentence that the stand-in for the voice takes N
+//!   seconds to say (a tenth of a second for each letter);
 //! * anything else with `You said: … [N messages; MODEL; it was MOMENT]`,
 //!   the moment being the computer's line before what the user wrote (the
 //!   time, and what was on the screen), where there is one.
+//!
+//! A script can play the model instead ([`play`]; `agent.test=` on the
+//! kernel command line has the agent of a test ask Anthropic's stand-in).
+//! Everything the agent asks is then left waiting, its connection open,
+//! until the script says what the model does about it ([`act`]): call a
+//! function, say something, or end its turn without a word. A script
+//! that has the model act while the agent asks nothing first has the
+//! agent given a notice to ask about. The agent of a test also asks for
+//! turns (`GET /v1/turns`, answered when there is one): what a script
+//! writes to it as the user ([`user_says`]), and those notices. What the
+//! agent asks is kept for a script to look at ([`Board`]): the
+//! instructions, the functions, and what is new in the conversation,
+//! with what came of each call ([`call`]).
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -57,6 +74,346 @@ const KEY: &str = "test";
 const VERSION: &str = "2026-10-21";
 /// The most of a request that is read.
 const REQUEST_BYTES: usize = 8 << 20;
+
+/// How long the agent's question for a turn is left unanswered when no
+/// script gives one: it asks again.
+const TURN_WAIT: Duration = Duration::from_secs(20);
+/// How often a question that waits for a script is looked at: whether
+/// the agent still waits, and whether the script has had the model act.
+const LOOK: Duration = Duration::from_millis(20);
+/// How often a question that waits is told that its answer will come.
+const PING: Duration = Duration::from_secs(1);
+/// How many functions in a row a script's model calls before it answers:
+/// the agent stops a model that goes on calling (`MAX_ROUNDS` in
+/// implementation/services/agent/source/local.rs).
+const ROUNDS: usize = 10;
+/// The notice the agent is given when a script has the model do
+/// something and the agent has asked it nothing.
+const GO_ON: &str = "[System] A test has the model go on.";
+/// How long a script waits for the agent to ask its model by itself
+/// before it has it given that notice: what the user has just written
+/// to it may be on its way.
+const OWN: Duration = Duration::from_millis(500);
+
+/// What a script has given the stand-in for the agent, and what the
+/// stand-in has seen of the agent.
+struct Board {
+    /// A script plays the model: what the agent asks Anthropic's
+    /// stand-in waits for what the script has the model do.
+    played: bool,
+    /// The turns given to the agent, each with its kind before it
+    /// (`says` the user's, `notice` the computer's), and how many of
+    /// them the agent has said it took.
+    turns: Vec<String>,
+    taken: usize,
+    /// When the agent last asked for a turn.
+    asked: Option<Instant>,
+    /// What the agent asked a model, each time: its instructions, the
+    /// functions it offered, and what was new in the conversation.
+    asked_of_model: Vec<String>,
+    /// What came of each call, in the order the agent told of it, and
+    /// the calls told of (a conversation is sent whole every time).
+    results: Vec<String>,
+    told: Vec<String>,
+    /// The question of the agent's that waits for the script, by its
+    /// number among those it asked, and what the script has the model do
+    /// about a question.
+    waiting: Option<usize>,
+    act: Option<(usize, String)>,
+    /// How many functions in a row the model has called in the agent's
+    /// turn.
+    rounds: usize,
+}
+
+impl Board {
+    const fn new() -> Board {
+        Board {
+            played: false,
+            turns: Vec::new(),
+            taken: 0,
+            asked: None,
+            asked_of_model: Vec::new(),
+            results: Vec::new(),
+            told: Vec::new(),
+            waiting: None,
+            act: None,
+            rounds: 0,
+        }
+    }
+
+    /// Keeps what the agent asked a model (see [`keep`]).
+    fn keep(&mut self, system: &str, tools: &[&str], news: &[Value], holds: bool) -> (usize, bool) {
+        let mut text = format!("{system}\n[functions: {}]\n", tools.join(" "));
+        let outcome = |block: &Value| block["type"] == "tool_result" || block["role"] == "tool";
+        for block in news {
+            // What came of a call, as the agent tells the model.
+            if let Some(result) = block["content"].as_str().filter(|_| outcome(block)) {
+                let call =
+                    block["tool_use_id"].as_str().or(block["tool_call_id"].as_str()).unwrap_or_default().to_string();
+                if !self.told.contains(&call) {
+                    self.told.push(call);
+                    self.results.push(result.to_string());
+                }
+                text.push_str(result);
+            } else if let Some(said) = block["text"].as_str().or_else(|| block["content"].as_str()) {
+                text.push_str(said);
+            }
+            text.push('\n');
+        }
+        self.asked_of_model.push(text);
+        // A turn that ends with what came of a call goes on from it.
+        self.rounds = if news.last().is_some_and(outcome) { self.rounds + 1 } else { 0 };
+        let (number, held) = (self.asked_of_model.len(), holds && self.played);
+        if held {
+            self.waiting = Some(number);
+        }
+        (number, held)
+    }
+
+    /// The agent asks for a turn after the first `after`: which turn it
+    /// is given next, counted from none.
+    fn asks(&mut self, after: Option<usize>) -> usize {
+        self.asked = Some(Instant::now());
+        match after {
+            Some(taken) => self.taken = self.taken.max(taken),
+            // What an agent before this one asked a model waits no
+            // longer.
+            None => self.waiting = None,
+        }
+        after.unwrap_or(self.taken)
+    }
+
+    /// Turn `from`, counted from none, with its number before it.
+    fn given(&self, from: usize) -> Option<String> {
+        self.turns.get(from).map(|turn| format!("{} {turn}", from + 1))
+    }
+}
+
+static BOARD: Mutex<Board> = Mutex::new(Board::new());
+/// Told whenever the board changes.
+static CHANGED: Condvar = Condvar::new();
+/// How many calls the stand-ins have had models make: each has a name of
+/// its own, whichever conversation it is made in.
+static CALLS: AtomicUsize = AtomicUsize::new(1);
+
+fn board() -> std::sync::MutexGuard<'static, Board> {
+    BOARD.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Waits until `ready` has something of the board, `timeout` at most.
+fn wait_for<T>(timeout: Duration, mut ready: impl FnMut(&mut Board) -> Option<T>) -> Option<T> {
+    let until = Instant::now() + timeout;
+    let mut board = board();
+    loop {
+        if let Some(found) = ready(&mut board) {
+            return Some(found);
+        }
+        let left = until.checked_duration_since(Instant::now()).filter(|left| !left.is_zero())?;
+        board = CHANGED.wait_timeout(board, left).unwrap_or_else(std::sync::PoisonError::into_inner).0;
+    }
+}
+
+/// Has a script play the model from here on.
+pub fn play() {
+    board().played = true;
+}
+
+/// Waits until the agent asks for turns.
+pub fn wait_asking(timeout: Duration) -> Result<(), String> {
+    let asking = |board: &mut Board| board.asked.filter(|at| at.elapsed() < TURN_WAIT * 2).map(|_| ());
+    wait_for(timeout, asking).ok_or_else(|| format!("the agent did not ask for turns within {timeout:?}"))
+}
+
+/// The user writes `words` to the agent, which asks the model about
+/// them: that is waited for.
+pub fn user_says(words: &str, timeout: Duration) -> Result<(), String> {
+    let before = {
+        let mut board = board();
+        board.turns.push(format!("says {words}"));
+        board.asked_of_model.len()
+    };
+    CHANGED.notify_all();
+    wait_for(timeout, |board| board.waiting.filter(|number| *number > before))
+        .map(|_| ())
+        .ok_or_else(|| format!("the agent asked a model nothing about what the user wrote within {timeout:?}"))
+}
+
+/// The question of the agent's that waits for the model: the agent is
+/// given a notice to ask about if none does.
+fn waiting(timeout: Duration) -> Result<usize, String> {
+    if !board().played {
+        return Err(String::from("no script plays the model"));
+    }
+    if let Some(number) = wait_for(OWN.min(timeout), |board| board.waiting) {
+        return Ok(number);
+    }
+    {
+        let mut board = board();
+        if board.waiting.is_none() {
+            board.turns.push(format!("notice {GO_ON}"));
+        }
+    }
+    CHANGED.notify_all();
+    wait_for(timeout, |board| board.waiting)
+        .ok_or_else(|| format!("the agent asked a model nothing within {timeout:?}"))
+}
+
+/// Has the model do what `words` say about what the agent asked it last:
+/// `call NAME ARGUMENTS`, `say WORDS`, `speak SECONDS`, or `nothing` (it
+/// ends its turn without a word). The number of what the agent asked,
+/// among all it asked.
+pub fn act(words: &str, timeout: Duration) -> Result<usize, String> {
+    let until = Instant::now() + timeout;
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        let number = waiting(left)?;
+        {
+            let mut board = board();
+            if board.waiting != Some(number) {
+                continue;
+            }
+            board.act = Some((number, words.to_string()));
+        }
+        CHANGED.notify_all();
+        // The stand-in takes it, unless the agent stopped waiting for
+        // that answer meanwhile.
+        let taken = wait_for(left, |board| match (&board.act, board.waiting) {
+            (None, _) => Some(true),
+            (Some(_), waiting) if waiting != Some(number) => Some(false),
+            _ => None,
+        });
+        match taken {
+            Some(true) => return Ok(number),
+            Some(false) => board().act = None,
+            None => {
+                board().act = None;
+                return Err(format!("the agent did not wait for its model within {timeout:?}"));
+            }
+        }
+    }
+}
+
+/// Has the model call function `name`, and waits for what comes of it,
+/// as the agent tells the model.
+pub fn call(name: &str, arguments: &str, timeout: Duration) -> Result<String, String> {
+    let until = Instant::now() + timeout;
+    loop {
+        // A model that went on calling would be stopped: it ends its
+        // turn first, and is asked to go on.
+        if board().rounds >= ROUNDS {
+            act("nothing", until.saturating_duration_since(Instant::now()))?;
+        }
+        let told = board().results.len();
+        let asked = act(&format!("call {name} {arguments}"), until.saturating_duration_since(Instant::now()))?;
+        // What came of it is in what the agent asks next. Where that
+        // holds no such thing, the agent dropped the answer with the
+        // call for something it was told meanwhile, and the model calls
+        // again.
+        let next = wait_for(until.saturating_duration_since(Instant::now()), |board| {
+            let result = board.results.get(told).cloned();
+            result.map(Some).or_else(|| (board.asked_of_model.len() > asked).then_some(None))
+        });
+        match next {
+            Some(Some(result)) => return Ok(result),
+            Some(None) => {}
+            None => return Err(format!("what came of {name} did not reach the model within {timeout:?}")),
+        }
+    }
+}
+
+/// How many times the agent has asked a model: where a script marks
+/// them.
+pub fn mark() -> usize {
+    board().asked_of_model.len()
+}
+
+/// Waits until the agent asks a model something that holds `needle`,
+/// after the first `skip` times: in its instructions, in the names of its
+/// functions, or in what is new in the conversation.
+pub fn wait_asked(needle: &str, skip: usize, timeout: Duration) -> Result<String, String> {
+    let found = |board: &mut Board| board.asked_of_model.iter().skip(skip).find(|t| t.contains(needle)).cloned();
+    wait_for(timeout, found).ok_or_else(|| {
+        let last = board().asked_of_model.last().cloned().unwrap_or_default();
+        let last: String = last.chars().rev().take(600).collect::<Vec<_>>().into_iter().rev().collect();
+        format!("the agent asked no model anything with \"{needle}\" within {timeout:?}; it last asked: …{last}")
+    })
+}
+
+/// Keeps what the agent asked a model: `system` its instructions, `tools`
+/// the names of its functions, `news` the conversation's last turn. The
+/// question's number among those asked, and whether it waits for a
+/// script (one a stand-in `holds` does, where a script plays the model).
+fn keep(system: &str, tools: &[&str], news: &[Value], holds: bool) -> (usize, bool) {
+    let kept = board().keep(system, tools, news, holds);
+    CHANGED.notify_all();
+    kept
+}
+
+/// The agent asks for a turn after the first `after` (an agent that has
+/// just started says no number, and is given what none before it took):
+/// the turn's number and the turn, or after a while the number of the
+/// last one alone.
+fn turn(after: Option<usize>) -> Answer {
+    let from = board().asks(after);
+    CHANGED.notify_all();
+    let turn = wait_for(TURN_WAIT, |board| board.given(from));
+    board().asked = Some(Instant::now());
+    let text = turn.unwrap_or_else(|| from.to_string());
+    Answer { status: 200, kind: "text/plain; charset=utf-8", parts: vec![(Duration::ZERO, text)] }
+}
+
+/// Leaves the agent's question `number` waiting on `stream` until a
+/// script has the model act: what it has it do, or nothing if the agent
+/// went away or asked again. The answer's head is sent at once (`begun`).
+fn held(number: usize, stream: &mut TcpStream, begun: &mut bool) -> Option<String> {
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\
+                Connection: close\r\n\r\n";
+    let mut pinged = Instant::now();
+    let acted = if stream.write_all(head.as_bytes()).is_ok() && stream.set_nonblocking(true).is_ok() {
+        *begun = true;
+        loop {
+            // The agent sends nothing more: a read ends once it has gone.
+            match stream.read(&mut [0u8; 64]) {
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Ok(read) if read > 0 => {}
+                _ => break None,
+            }
+            let mut board = board();
+            // It asked again: this question is not the one it waits for.
+            if board.waiting != Some(number) {
+                return None;
+            }
+            if board.act.as_ref().is_some_and(|(of, _)| *of == number) {
+                board.waiting = None;
+                let words = board.act.take().map(|(_, words)| words);
+                drop(board);
+                CHANGED.notify_all();
+                break words;
+            }
+            drop(CHANGED.wait_timeout(board, LOOK));
+            if pinged.elapsed() >= PING {
+                pinged = Instant::now();
+                let ping = event(&json!({ "type": "ping" }));
+                match write!(stream, "{:x}\r\n{ping}\r\n", ping.len()) {
+                    Err(e) if e.kind() != std::io::ErrorKind::WouldBlock => break None,
+                    _ => {}
+                }
+            }
+        }
+    } else {
+        None
+    };
+    if acted.is_some() && stream.set_nonblocking(false).is_ok() {
+        return acted;
+    }
+    let mut board = board();
+    if board.waiting == Some(number) {
+        board.waiting = None;
+    }
+    drop(board);
+    CHANGED.notify_all();
+    None
+}
 
 /// What a stand-in answers: a status, the kind of its body, and the body
 /// in parts, each after a wait.
@@ -110,13 +467,16 @@ pub fn answer(read: &[u8], stream: &mut TcpStream) {
             Ok(n) => body.extend_from_slice(&buf[..n]),
         }
     }
-    let answer = respond(&head, &body);
+    // Where a script plays the model, the answer begins before the
+    // script says what it is.
+    let mut begun = false;
+    let Some(answer) = route(&head, &body, &mut |number| held(number, stream, &mut begun)) else { return };
     let reason = if answer.status == 200 { "OK" } else { "Refused" };
     let head = format!(
         "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
         answer.status, answer.kind
     );
-    if stream.write_all(head.as_bytes()).is_err() {
+    if !begun && stream.write_all(head.as_bytes()).is_err() {
         return;
     }
     for (wait, part) in &answer.parts {
@@ -129,17 +489,28 @@ pub fn answer(read: &[u8], stream: &mut TcpStream) {
     let _ = stream.write_all(b"0\r\n\r\n");
 }
 
-/// What a stand-in answers to a request.
+/// What a stand-in answers to a request, where no script plays the
+/// model.
+#[cfg(test)]
 pub fn respond(head: &str, body: &[u8]) -> Answer {
+    route(head, body, &mut |_| None)
+        .unwrap_or_else(|| Answer::refusal(503, "overloaded_error", "nobody waits for the script that plays the model"))
+}
+
+/// What a stand-in answers to a request: where a script plays the model,
+/// `hold` leaves the question (by its number) waiting until the script
+/// has the model act, and nothing is answered if it gives nothing.
+fn route(head: &str, body: &[u8], hold: &mut dyn FnMut(usize) -> Option<String>) -> Option<Answer> {
     let mut line = head.lines().next().unwrap_or_default().split(' ');
     let (method, path) = (line.next().unwrap_or_default(), line.next().unwrap_or_default());
-    let path = path.split('?').next().unwrap_or_default();
-    match (method, path) {
-        ("POST", "/v1/messages") => anthropic(head, body),
+    let (path, query) = path.split_once('?').unwrap_or((path, ""));
+    Some(match (method, path) {
+        ("POST", "/v1/messages") => return anthropic(head, body, hold),
         ("POST", "/v1/chat/completions") => openai(head, body),
         ("GET", "/v1/models") => models(head),
+        ("GET", "/v1/turns") => turn(query.split('&').find_map(|part| part.strip_prefix("after=")?.parse().ok())),
         _ => Answer::refusal(404, "not_found_error", "there is nothing at this address"),
-    }
+    })
 }
 
 fn models(head: &str) -> Answer {
@@ -200,10 +571,30 @@ fn rule(text: &str, result: Option<(&str, bool)>, tools: bool, messages: usize, 
     if let Some(status) = said.strip_prefix("status ").and_then(|s| s.split(' ').next()?.parse().ok()) {
         return Rule::Status(status);
     }
+    // The stand-in for the voice says a letter in a tenth of a second:
+    // sentences of two seconds.
+    if let Some(secs) = said.strip_prefix("speak ").and_then(|s| s.split(' ').next()?.parse::<usize>().ok()) {
+        let sentence = format!("{}.", ["abcd"; 5].join(" "));
+        let sentences: Vec<&str> = std::iter::repeat_n(sentence.as_str(), secs.clamp(2, 60) / 2).collect();
+        return Rule::Say { words: sentences.join(" "), slowly: false };
+    }
     let moment = moment.map(|moment| format!("; it was {moment}")).unwrap_or_default();
     Rule::Say {
         words: format!("You said: {said} [{messages} messages; {model}{moment}]"),
         slowly: said.starts_with("slowly"),
+    }
+}
+
+/// What a script has the model do: `say WORDS`, `nothing` (the model
+/// ends its turn without a word), or what a rule has it do (`call`,
+/// `speak`, `refuse`, `long`).
+fn played(words: &str, model: &str) -> Rule {
+    if words == "nothing" {
+        return Rule::Say { words: String::new(), slowly: false };
+    }
+    match words.strip_prefix("say ") {
+        Some(said) => Rule::Say { words: said.to_string(), slowly: false },
+        None => rule(words, None, true, 0, model),
     }
 }
 
@@ -353,15 +744,15 @@ fn event(data: &Value) -> String {
     format!("event: {}\ndata: {data}\n\n", data["type"].as_str().unwrap_or_default())
 }
 
-fn anthropic(head: &str, body: &[u8]) -> Answer {
+fn anthropic(head: &str, body: &[u8], hold: &mut dyn FnMut(usize) -> Option<String>) -> Option<Answer> {
     if header(head, "x-api-key") != Some(KEY) {
-        return Answer::refusal(401, "authentication_error", "invalid x-api-key");
+        return Some(Answer::refusal(401, "authentication_error", "invalid x-api-key"));
     }
     let Ok(request) = serde_json::from_slice::<Value>(body) else {
-        return Answer::refusal(400, "invalid_request_error", "the request is not JSON");
+        return Some(Answer::refusal(400, "invalid_request_error", "the request is not JSON"));
     };
     if let Some(flaw) = anthropic_flaw(head, &request) {
-        return Answer::refusal(400, "invalid_request_error", &flaw);
+        return Some(Answer::refusal(400, "invalid_request_error", &flaw));
     }
     let messages = request["messages"].as_array().map_or(&[][..], Vec::as_slice);
     let last = messages.last().and_then(|m| m["content"].as_array()).map_or(&[][..], Vec::as_slice);
@@ -375,17 +766,32 @@ fn anthropic(head: &str, body: &[u8]) -> Answer {
     if said.starts_with("mistrust") && thoughts.filter(|b| b["type"] == "thinking").count() > 0 {
         let flaw = "messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a \
                     different conversation. Remove the block.";
-        return Answer::refusal(400, "invalid_request_error", flaw);
+        return Some(Answer::refusal(400, "invalid_request_error", flaw));
     }
     let model = request["model"].as_str().unwrap_or_default();
     let tools = request["tools"].as_array().is_some_and(|t| !t.is_empty());
-    let rule = rule(text, result, tools, messages.len(), model);
+    let names: Vec<&str> =
+        request["tools"].as_array().into_iter().flatten().filter_map(|t| t["name"].as_str()).collect();
+    let (number, waits) = keep(request["system"].as_str().unwrap_or_default(), &names, last, true);
+    // A script's model does what the script has it do, when it does.
+    let acted = if waits { Some(hold(number)?) } else { None };
+    let rule = match &acted {
+        Some(words) => played(words, model),
+        None => rule(text, result, tools, messages.len(), model),
+    };
+    Some(anthropic_answer(&request, body.len(), &rule, acted.is_some()))
+}
+
+/// The answer of Anthropic's stand-in to `request`, of `size` bytes,
+/// that `rule` has it give: `played` by a script, or its own.
+fn anthropic_answer(request: &Value, size: usize, rule: &Rule, played: bool) -> Answer {
     if let Rule::Status(code) = rule {
-        return status(code);
+        return status(*code);
     }
+    let messages = request["messages"].as_array().map_or(&[][..], Vec::as_slice);
+    let model = request["model"].as_str().unwrap_or_default();
     let now = |data: Value| (Duration::ZERO, event(&data));
-    let usage =
-        json!({ "input_tokens": body.len() / 4, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0 });
+    let usage = json!({ "input_tokens": size / 4, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0 });
     let mut parts = vec![now(json!({ "type": "message_start", "message": {
         "id": "msg_stand_in", "type": "message", "role": "assistant", "model": model, "content": [], "usage": usage } }))];
     // Every answer begins with a thought, of which only its signature
@@ -393,10 +799,13 @@ fn anthropic(head: &str, body: &[u8]) -> Answer {
     parts.push(now(json!({ "type": "content_block_start", "index": 0,
         "content_block": { "type": "thinking", "thinking": "", "signature": "" } })));
     parts.push(now(json!({ "type": "content_block_delta", "index": 0,
-        "delta": { "type": "signature_delta", "signature": bound(&request, messages) } })));
+        "delta": { "type": "signature_delta", "signature": bound(request, messages) } })));
     parts.push(now(json!({ "type": "content_block_stop", "index": 0 })));
     parts.push(now(json!({ "type": "ping" })));
     let text = |parts: &mut Vec<(Duration, String)>, words: &str, slowly: bool| {
+        if words.is_empty() {
+            return;
+        }
         parts.push(now(
             json!({ "type": "content_block_start", "index": 1, "content_block": { "type": "text", "text": "" } }),
         ));
@@ -407,7 +816,7 @@ fn anthropic(head: &str, body: &[u8]) -> Answer {
         }
         parts.push(now(json!({ "type": "content_block_stop", "index": 1 })));
     };
-    let reason = match &rule {
+    let reason = match rule {
         Rule::Say { words, slowly } => {
             text(&mut parts, words, *slowly);
             "end_turn"
@@ -418,17 +827,21 @@ fn anthropic(head: &str, body: &[u8]) -> Answer {
         }
         Rule::Refuse => "refusal",
         Rule::Call(name, arguments) => {
-            text(&mut parts, "One moment.", false);
-            let id = format!("toolu_stand_in_{}", messages.len());
-            parts.push(now(json!({ "type": "content_block_start", "index": 2,
+            // A script's model calls without a word.
+            let index = if played { 1 } else { 2 };
+            if index == 2 {
+                text(&mut parts, "One moment.", false);
+            }
+            let id = format!("toolu_stand_in_{}", CALLS.fetch_add(1, Ordering::Relaxed));
+            parts.push(now(json!({ "type": "content_block_start", "index": index,
                 "content_block": { "type": "tool_use", "id": id, "name": name, "input": {} } })));
             // The arguments as they were written, in two pieces.
             let half = (0..=arguments.len() / 2).rev().find(|at| arguments.is_char_boundary(*at)).unwrap_or(0);
             for piece in [&arguments[..half], &arguments[half..]] {
-                parts.push(now(json!({ "type": "content_block_delta", "index": 2,
+                parts.push(now(json!({ "type": "content_block_delta", "index": index,
                     "delta": { "type": "input_json_delta", "partial_json": piece } })));
             }
-            parts.push(now(json!({ "type": "content_block_stop", "index": 2 })));
+            parts.push(now(json!({ "type": "content_block_stop", "index": index })));
             "tool_use"
         }
         Rule::Status(_) => "end_turn",
@@ -511,6 +924,10 @@ fn openai(head: &str, body: &[u8]) -> Answer {
     let result = (last["role"] == "tool").then(|| (text, text.contains("INVALID_JSON")));
     let model = request["model"].as_str().unwrap_or_default();
     let tools = request["tools"].as_array().is_some_and(|t| !t.is_empty());
+    let names: Vec<&str> =
+        request["tools"].as_array().into_iter().flatten().filter_map(|t| t["function"]["name"].as_str()).collect();
+    let system = messages.first().filter(|m| m["role"] == "system").and_then(|m| m["content"].as_str());
+    keep(system.unwrap_or_default(), &names, std::slice::from_ref(last), false);
     let rule = rule(text, result, tools, messages.len(), model);
     if let Rule::Status(code) = rule {
         return status(code);
@@ -534,7 +951,7 @@ fn openai(head: &str, body: &[u8]) -> Answer {
         }
         Rule::Refuse => "content_filter",
         Rule::Call(name, arguments) => {
-            let id = format!("call_stand_in_{}", messages.len());
+            let id = format!("call_stand_in_{}", CALLS.fetch_add(1, Ordering::Relaxed));
             let first = json!({ "tool_calls": [{ "index": 0, "id": id, "type": "function",
                 "function": { "name": name, "arguments": "" } }] });
             parts.push((Duration::ZERO, piece(first, Value::Null)));
@@ -590,6 +1007,107 @@ mod tests {
         let events = events(answer);
         let delta = events.iter().find(|e| e["delta"]["type"] == "signature_delta").unwrap();
         delta["delta"]["signature"].as_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn the_board_keeps_what_the_agent_asks_and_each_outcome_once() {
+        let mut board = Board::new();
+        let outcome = |id: &str, content: &str| json!({ "type": "tool_result", "tool_use_id": id, "content": content });
+        let said = json!({ "type": "text", "text": "Open the editor." });
+        // No script plays the model: nothing waits.
+        assert_eq!(board.keep("Be brief.", &["open_app", "files"], std::slice::from_ref(&said), true), (1, false));
+        assert_eq!(board.asked_of_model[0], "Be brief.\n[functions: open_app files]\nOpen the editor.\n");
+        assert_eq!((board.waiting, board.rounds), (None, 0));
+        // One does: what a stand-in holds waits, and what came of a call
+        // is kept once, however often the conversation is sent.
+        board.played = true;
+        assert_eq!(board.keep("Be brief.", &[], &[outcome("toolu_1", "opened")], true), (2, true));
+        assert_eq!((board.waiting, board.rounds), (Some(2), 1));
+        assert_eq!(board.keep("Be brief.", &[], &[outcome("toolu_1", "opened")], true), (3, true));
+        assert_eq!(board.keep("Be brief.", &[], &[outcome("toolu_2", "saved")], true), (4, true));
+        assert_eq!(board.results, ["opened", "saved"]);
+        assert_eq!(board.rounds, 3);
+        assert!(board.asked_of_model[3].ends_with("saved\n"));
+        // OpenAI's form of an outcome, which its stand-in does not hold.
+        let theirs = json!({ "role": "tool", "tool_call_id": "call_3", "content": "gone" });
+        assert_eq!(board.keep("", &[], &[theirs], false), (5, false));
+        assert_eq!((board.results.len(), board.waiting), (3, Some(4)));
+        // A turn of the user's begins the count of calls anew.
+        board.keep("", &[], &[said], true);
+        assert_eq!((board.rounds, board.waiting), (0, Some(6)));
+    }
+
+    #[test]
+    fn the_agent_is_given_each_turn_once_and_one_that_starts_anew_what_none_took() {
+        let mut board = Board::new();
+        board.turns.push(String::from("says Hello."));
+        // An agent that has just started says no number.
+        assert_eq!(board.asks(None), 0);
+        assert_eq!(board.given(0).as_deref(), Some("1 says Hello."));
+        assert!(board.asked.is_some());
+        // It took the first: the second, once there is one.
+        assert_eq!(board.asks(Some(1)), 1);
+        assert_eq!(board.given(1), None);
+        board.turns.push(String::from("notice [System] A timer is due."));
+        assert_eq!(board.given(1).as_deref(), Some("2 notice [System] A timer is due."));
+        // The agent starts again before it took that one: it is given
+        // again, and what the agent before it asked waits no longer.
+        board.waiting = Some(7);
+        assert_eq!(board.asks(None), 1);
+        assert_eq!(board.waiting, None);
+        // A number below what was taken does not give a turn twice to
+        // an agent that starts again later.
+        assert_eq!(board.asks(Some(2)), 2);
+        assert_eq!(board.asks(Some(1)), 1);
+        assert_eq!(board.asks(None), 2);
+    }
+
+    #[test]
+    fn a_script_has_the_model_call_say_and_end_its_turn() {
+        let request = asked(json!([user("[System] A test has the model go on.")]));
+        let kinds = |answer: &Answer| -> Vec<String> {
+            let starts = events(answer).into_iter().filter(|e| e["type"] == "content_block_start");
+            starts.map(|e| e["content_block"]["type"].as_str().unwrap().to_string()).collect()
+        };
+        let reason = |answer: &Answer| -> String {
+            let events = events(answer);
+            let delta = events.iter().find(|e| e["type"] == "message_delta").unwrap();
+            delta["delta"]["stop_reason"].as_str().unwrap().to_string()
+        };
+        let model = "claude-haiku-5-5";
+        // A call comes without a word before it, its arguments as given.
+        let rule = played(r#"call open_app {"app":"editor"}"#, model);
+        let answer = anthropic_answer(&request, 400, &rule, true);
+        assert_eq!(
+            (kinds(&answer), reason(&answer).as_str()),
+            (vec!["thinking".into(), "tool_use".into()], "tool_use")
+        );
+        let events_ = events(&answer);
+        let json: String = events_.iter().filter_map(|e| e["delta"]["partial_json"].as_str()).collect();
+        assert_eq!(json, r#"{"app":"editor"}"#);
+        let call = events_.iter().find(|e| e["content_block"]["type"] == "tool_use").unwrap();
+        assert_eq!((call["index"].as_u64(), call["content_block"]["name"].as_str()), (Some(1), Some("open_app")));
+        // By its own rule the stand-in says a word first.
+        let own = anthropic_answer(&request, 400, &rule, false);
+        assert_eq!(kinds(&own), ["thinking", "text", "tool_use"]);
+        // Two calls have two names.
+        let again = anthropic_answer(&request, 400, &rule, true);
+        let id = |answer: &Answer| {
+            let events = events(answer);
+            let call = events.iter().find(|e| e["content_block"]["type"] == "tool_use").unwrap();
+            call["content_block"]["id"].as_str().unwrap().to_string()
+        };
+        assert_ne!(id(&answer), id(&again));
+        // What it says, as written; and nothing at all.
+        let answer = anthropic_answer(&request, 400, &played("say call me Sam. Goodbye.", model), true);
+        let text: String = events(&answer).iter().filter_map(|e| e["delta"]["text"].as_str()).collect();
+        assert_eq!((text.as_str(), reason(&answer).as_str()), ("call me Sam. Goodbye.", "end_turn"));
+        let answer = anthropic_answer(&request, 400, &played("nothing", model), true);
+        assert_eq!((kinds(&answer), reason(&answer).as_str()), (vec![String::from("thinking")], "end_turn"));
+        // Sentences of two seconds each for the stand-in's voice.
+        let answer = anthropic_answer(&request, 400, &played("speak 6", model), true);
+        let text: String = events(&answer).iter().filter_map(|e| e["delta"]["text"].as_str()).collect();
+        assert_eq!(text, ["abcd abcd abcd abcd abcd."; 3].join(" "));
     }
 
     #[test]

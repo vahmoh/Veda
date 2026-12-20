@@ -21,7 +21,6 @@ web-server
 gpu on
 memory 2048
 requires web
-agent-asleep
 fail-on "PANIC"
 wait-serial "desktop ready" 90
 wait-serial "browser: pages are painted on the CPU" 60

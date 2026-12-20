@@ -20,9 +20,7 @@ memory 2048
 requires web
 fail-on "PANIC"
 wait-serial "desktop ready" 120
-mic-silence 1
 agent-connected 120
-wait-serial "state: Listening" 30
 agent-call app_actions '{"app":"browser"}' 60
 wait-serial "browser offers" 10
 # It started in the background, as the applications the agent needs do, and
@@ -44,7 +42,6 @@ wait 3
 agent-call use_app '{"app":"browser","action":"read_page"}' 60
 agent-result "Audio played: 1.0 s"
 agent-result "Ogg Vorbis probably, Ogg Opus probably, WebM Vorbis probably, WebM Opus probably"
-agent-interrupt
 agent-call use_app '{"app":"browser","action":"open","arguments":{"address":"{web}/video"}}' 30
 wait 4
 key spc
@@ -55,7 +52,6 @@ wait 8
 agent-call use_app '{"app":"browser","action":"read_page"}' 60
 agent-result "Played smoothly: 640x360, 12.0 s"
 agent-result "the second bar yellow"
-agent-interrupt
 agent-call use_app '{"app":"browser","action":"open","arguments":{"address":"{web}/mse"}}' 30
 wait 5
 agent-call use_app '{"app":"browser","action":"read_page"}' 60

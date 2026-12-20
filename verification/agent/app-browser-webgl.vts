@@ -21,9 +21,7 @@ requires web
 fail-on "PANIC"
 wait-serial "desktop ready" 120
 wait-serial "service 'gpu' registered" 60
-mic-silence 1
 agent-connected 120
-wait-serial "state: Listening" 30
 agent-call app_actions '{"app":"browser"}' 60
 wait-serial "browser offers" 10
 # It started in the background, as the applications the agent needs do, and

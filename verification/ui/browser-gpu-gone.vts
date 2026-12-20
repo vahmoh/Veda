@@ -11,7 +11,6 @@ requires web
 web-server
 gpu off
 memory 2048
-agent-asleep
 boot-cmdline "driver-virtual-machine.renderer=softpipe"
 boot-cmdline "driver-virtual-machine.cmdline=veda.stop=renderer:120"
 fail-on "PANIC"

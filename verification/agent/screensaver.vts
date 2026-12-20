@@ -1,16 +1,21 @@
 # SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 # SPDX-License-Identifier: GPL-3.0-only
 
-# The screensaver at the agent's word, with a simulated Voice Agent
-# service: through Settings it chooses Drift, to start after five minutes,
-# refuses a time Settings does not offer and a screensaver there is none
-# of, and starts it at once, which the agent's own voice does not end; a
-# key does.
+# The screensaver at the agent's word, with the script as the agent's
+# language model and the stand-ins for the voice and the listener
+# ({speech}): through Settings it chooses Drift, to start after five
+# minutes, refuses a time Settings does not offer and a screensaver there
+# is none of, and starts it at once, which the agent's own voice does not
+# end; a key does.
+web-server
+model-disk 64
+memory 4096
+boot-cmdline "run=model:speech,fetch {speech}"
 fail-on "PANIC"
 wait-serial "desktop ready" 120
 mic-silence 1
 agent-connected 120
-wait-serial "state: Listening" 30
+wait-serial "agent: speech is on this computer: conversations are by voice" 60
 agent-call use_app '{"app":"settings","action":"set_screensaver","arguments":{"screensaver":"drift","minutes":5}}' 60
 agent-result '"screensaver":"Drift"'
 agent-result '"starts_after_minutes":5'
@@ -25,9 +30,10 @@ agent-call use_app '{"app":"settings","action":"start_screensaver"}' 30
 agent-result '"started":"drift"'
 wait-serial "compositor: the screensaver starts" 10
 wait-serial "screensaver: showing drift" 10
-# The agent answers: a preview lasts through its voice.
-agent-speak 2
-wait 3
+# The agent answers aloud: a preview lasts through its voice.
+agent-speak 4
+wait-serial "state: Speaking" 30
+wait 5
 reject-serial "compositor: the screensaver ends"
 shot target/veda/agent-screensaver.png now
 key a

@@ -27,9 +27,7 @@ memory 2048
 requires web
 fail-on "PANIC"
 wait-serial "desktop ready" 120
-mic-silence 1
 agent-connected 120
-wait-serial "state: Listening" 30
 agent-call app_actions '{"app":"browser"}' 60
 # It started in the background, as the applications the agent needs do, and
 # the script watches its window and types in its pages: it comes to the
@@ -88,7 +86,6 @@ agent-result '"title":"Going away"'
 shot target/veda/agent-app-browser-files-away.png
 # The user speaks up, as a conversation ends 40 s after the user's last
 # turn.
-agent-interrupt
 # Nor by opening it in a new window: a page's link there with a target
 # (target=_blank, a click on it) fails as its own navigation does, saying
 # so, in its tab, and opens nothing. The page goes on (its title and
@@ -110,7 +107,6 @@ agent-result '"title":"A link to Pictures"'
 agent-result "Glass Orb, in a new window"
 shot target/veda/agent-app-browser-files-new-window.png
 # And again.
-agent-interrupt
 # A page there that opens a window (a click on it), which outlasts it in a
 # tab of its own: the window, empty but for what the page put in it (it
 # shows no page of the folder), is of the page's web process, which WebKit
@@ -155,7 +151,6 @@ shot target/veda/agent-app-browser-files-taken-back.png
 # forgotten, WebKit would end the frame's process, as one that names a
 # file it may not read). As the window closes, no page needs the folder,
 # and it is taken back. The user speaks up first.
-agent-interrupt
 agent-call files '{"operation":"write","path":"~/Documents/veda-pusher.html","text":"<!doctype html>\n<title>A page in a frame</title>\n<p>In a frame</p>\n<script>\naddEventListener(`load`, () => parent.postMessage(`frame: shown`, `*`));\naddEventListener(`message`, () => {\n  location.hash = `here`;\n  history.pushState(null, ``, `?pushed`);\n  parent.postMessage(`frame: at ${location.search}`, `*`);\n});\n</script>\n"}' 30
 agent-result "saved"
 agent-call files '{"operation":"write","path":"~/Documents/veda-framer.html","text":"<!doctype html>\n<meta charset=utf-8>\n<title>A page that opens a window with a frame</title>\n<button id=open style=position:fixed;inset:0;width:100%;font-size:6vw>Open a window with a frame</button>\n<script>\nfunction left() {\n  addEventListener(`message`, (e) => { document.getElementById(`frame-says`).textContent = e.data; });\n  addEventListener(`click`, () => {\n    const says = document.getElementById(`kept-says`);\n    const i = new Image();\n    i.onload = () => { says.textContent = `kept: shown, ${i.naturalWidth} by ${i.naturalHeight}`; };\n    i.onerror = () => { says.textContent = `kept: not shown`; };\n    i.src = `file:///home/user/Documents/Misty%20Forest.jpg?kept`;\n    frames[0].postMessage(`go`, `*`);\n  });\n}\ndocument.getElementById(`open`).onclick = () => {\n  const w = open(``, `_blank`);\n  w.document.title = `Left open with a frame`;\n  const says = [`frame`, `kept`].map((what) => {\n    const p = w.document.createElement(`p`);\n    p.id = `${what}-says`;\n    p.textContent = `${what}: waiting`;\n    return p;\n  });\n  const frame = w.document.createElement(`iframe`);\n  frame.src = `file:///home/user/Documents/veda-pusher.html`;\n  const script = w.document.createElement(`script`);\n  script.textContent = `(${left})()`;\n  w.document.body.append(...says, frame, script);\n};\n</script>\n"}' 30

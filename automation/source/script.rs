@@ -27,7 +27,7 @@
 //! key ctrl-alt-t                   # press a key combination (QEMU's key codes)
 //! key-down alt / key-up alt        # hold or release a single key
 //! type "hello world"               # type text (a US keyboard's characters)
-//! type-env DEEPGRAM_API_KEY        # type an environment variable (a secret: in neither script nor log)
+//! type-env ANTHROPIC_API_KEY       # type an environment variable (a secret: in neither script nor log)
 //! expect-serial "PASS"             # fail unless the log since the last checkpoint contains the text
 //! reject-serial "panic"            # fail if it does
 //! fail-on "PANIC"                  # abort later waits as soon as the text appears (anywhere in the log)
@@ -41,7 +41,6 @@
 //! expect-stick VEDA/LOGS/0001/VEDA.TXT "desktop ready"  # fail unless a file on the live system's stick contains the text
 //! expect-audio                     # fail unless the recorded sound output holds more than silence
 //! expect-audio-gapless [20]        # fail if it drops out (digital silence over 20 ms between its first and last sound)
-//! say "open the text editor"       # speak into the test microphone (Deepgram's speech, cached) and wait until said
 //! mic-say "What time is it?" [6000]  # say it into the microphone in the tests' own voice (peak amplitude), which the stand-in for the listener reads, and wait until said
 //! mic-wav FILE                     # play a WAV file (relative to the repository) into the microphone and wait
 //! sound-keep [NAME]                # keep what the machine has played since the last sound-keep as NAME (without the quiet at its ends); with no name, forget it
@@ -51,23 +50,26 @@
 //! mic-echo -6 250                  # the machine's sound output comes back into the microphone (gain dB, delay ms)
 //! mic-music "Neon Horizon" -6      # a sample track plays into the microphone beside what is queued (gain dB), as music elsewhere in the room would
 //! mic-music off                    # stop it (it also stops at its end)
-//! agent-connected 120              # wait until the agent opened a conversation with the simulator
-//! agent-call open_app '{"app":"editor"}' [60]  # the simulated model calls a function; waits for the result
-//! agent-result "opened"            # fail unless the last function result contains the text
+//! ```
+//!
+//! A script with any of the steps below plays the language model the
+//! agent thinks with: the agent asks the script's stand-in for one
+//! (thinktest.rs), and what it asks waits there until the script says
+//! what the model does. Asked nothing, the agent is given a notice to
+//! ask about.
+//!
+//! ```text
+//! agent-connected 120              # wait until the agent asks the script for its turns
+//! agent-call open_app '{"app":"editor"}' [60]  # the model calls a function; waits for what comes of it, as the agent tells the model
+//! agent-result "opened"            # fail unless what came of the last call contains the text
 //! agent-result '"page":"processes","shown":1'  # ... or these JSON members, in one object, in any order
-//! agent-mark                       # later agent-expect looks only at messages from now on
-//! agent-expect "InjectUserMessage" 30  # wait until the agent sends a message containing the text
-//! agent-speak 3                    # the simulated agent talks for 3 s (a voice-like buzz)
-//! agent-interrupt                  # the simulated recogniser hears the user start speaking
-//! agent-text user "Play some music"  # the simulated service reports what the user (or `agent`) said, in words
-//! agent-audio 3200                 # fail unless the agent streamed at least this many bytes of microphone audio
-//! agent-hear "Hey Veda, hello" 30  # the simulated recogniser hears this, once the agent streams speech to it
-//! agent-hear "Hey Veda. | Hi" 30   # " | " splits it into final transcripts 0.3 s apart (the last ends the utterance)
-//! agent-listens 1                  # fail unless the agent opened exactly this many recognition streams
-//! agent-listens-at-most 2          # fail if the agent opened more recognition streams than this
-//! agent-not-listening 20           # wait until the agent has no recognition stream open
-//! agent-mic-quiet -60              # fail if the agent sent microphone audio this loud (dBFS) since agent-mark
-//! agent-mic-heard -30              # fail unless it sent microphone audio at least this loud since agent-mark
+//! agent-text agent "Forty-two."    # the model answers with these words, which ends its turn
+//! agent-speak 4                    # the model answers with sentences the stand-in for the voice takes 4 s to say
+//! agent-done                       # the model ends its turn without a word
+//! agent-text user "Play some music"  # the user writes this to the agent, which asks the model about it
+//! agent-mark                       # later agent-expect looks only at what the agent asks the model from now on
+//! agent-expect "it was done" 30    # wait until the agent asks the model something with the text: in its instructions,
+//!                                  # in the names of its functions, or in what is new in the conversation
 //! ```
 //!
 //! A wait (`wait-serial`) is satisfied by a line of the serial log once
@@ -101,7 +103,6 @@
 //! web-server                       # the host's web server runs: {web} in the command line, typed text and the agent's calls is its address;
 //!                                  # {driver} in the command line is the compute service's options for the stand-in for NVIDIA's installer it serves;
 //!                                  # {models} the models service's for the stand-ins for a model and the engine, {speech} for those for speech
-//! agent-asleep                     # boot with the agent asleep (no conversation at start)
 //! requires c-toolchain             # only with the C tests (`cargo automation toolchain`); skipped otherwise
 //! requires native-toolchain        # only with GCC in the image (the same)
 //! requires media                   # only with the media decoder (FFmpeg and dav1d, the same)
@@ -226,7 +227,6 @@ pub struct Boot {
     pub model_disk: Option<u32>,
     /// `target-disk`: the machine has a disk to install Veda on.
     pub target_disk: Option<Target>,
-    pub agent_asleep: bool,
     pub requires: Vec<Requirement>,
 }
 
@@ -425,7 +425,6 @@ pub enum Step {
     ExpectAudio,
     /// The longest silence allowed (ms).
     ExpectAudioGapless(f64),
-    Say(String),
     /// What to say in the tests' own voice (`testvoice`), and how loud.
     MicSay {
         text: String,
@@ -459,23 +458,15 @@ pub enum Step {
         text: String,
         timeout: Duration,
     },
-    AgentSpeak(f64),
-    AgentInterrupt,
-    /// What was said, in words: by the agent (`true`) or the user.
+    /// The model answers with what takes so many seconds to say.
+    AgentSpeak(u32),
+    /// The model ends its turn without a word.
+    AgentDone,
+    /// What the model answers (`agent`), or what the user writes.
     AgentText {
         agent: bool,
         text: String,
     },
-    AgentHear {
-        text: String,
-        timeout: Duration,
-    },
-    AgentListens(u32),
-    AgentListensAtMost(u32),
-    AgentNotListening(Duration),
-    AgentAudio(usize),
-    AgentMicQuiet(f32),
-    AgentMicHeard(f32),
 }
 
 impl Script {
@@ -527,8 +518,7 @@ impl Script {
         self.any(|s| {
             matches!(
                 s,
-                Step::Say(_)
-                    | Step::MicSay { .. }
+                Step::MicSay { .. }
                     | Step::MicWav(_)
                     | Step::MicKept(_)
                     | Step::MicSilence(_)
@@ -539,29 +529,22 @@ impl Script {
         })
     }
 
-    /// Whether the script talks to the simulated Voice Agent service.
+    /// Whether the script plays the language model the agent thinks
+    /// with.
     pub fn needs_agent(&self) -> bool {
-        self.boot.agent_asleep
-            || self.any(|s| {
-                matches!(
-                    s,
-                    Step::AgentConnected(_)
-                        | Step::AgentCall { .. }
-                        | Step::AgentResult(_)
-                        | Step::AgentMark
-                        | Step::AgentExpect { .. }
-                        | Step::AgentSpeak(_)
-                        | Step::AgentInterrupt
-                        | Step::AgentText { .. }
-                        | Step::AgentHear { .. }
-                        | Step::AgentListens(_)
-                        | Step::AgentListensAtMost(_)
-                        | Step::AgentNotListening(_)
-                        | Step::AgentAudio(_)
-                        | Step::AgentMicQuiet(_)
-                        | Step::AgentMicHeard(_)
-                )
-            })
+        self.any(|s| {
+            matches!(
+                s,
+                Step::AgentConnected(_)
+                    | Step::AgentCall { .. }
+                    | Step::AgentResult(_)
+                    | Step::AgentMark
+                    | Step::AgentExpect { .. }
+                    | Step::AgentSpeak(_)
+                    | Step::AgentDone
+                    | Step::AgentText { .. }
+            )
+        })
     }
 
     /// Whether the script needs the machine to itself: the machine's sound
@@ -833,7 +816,6 @@ impl Line {
                 }
                 Step::ExpectAudioGapless(limit)
             }
-            "say" => Step::Say(self.text("text")?),
             "mic-say" => {
                 let text = self.text("text")?;
                 if text.is_empty() || text.len() > testvoice::TEXT_BYTES {
@@ -881,8 +863,8 @@ impl Line {
             "agent-result" => Step::AgentResult(self.text("text")?),
             "agent-mark" => Step::AgentMark,
             "agent-expect" => Step::AgentExpect { text: self.text("text")?, timeout: self.seconds(Some(60.0))? },
-            "agent-speak" => Step::AgentSpeak(self.seconds(None)?.as_secs_f64()),
-            "agent-interrupt" => Step::AgentInterrupt,
+            "agent-speak" => Step::AgentSpeak(self.count("seconds")?),
+            "agent-done" => Step::AgentDone,
             "agent-text" => {
                 let agent = match self.text("who said it (user or agent)")?.as_str() {
                     "agent" => true,
@@ -891,13 +873,6 @@ impl Line {
                 };
                 Step::AgentText { agent, text: self.text("what was said")? }
             }
-            "agent-hear" => Step::AgentHear { text: self.text("text")?, timeout: self.seconds(Some(30.0))? },
-            "agent-listens" => Step::AgentListens(self.count("a number of streams")?),
-            "agent-listens-at-most" => Step::AgentListensAtMost(self.count("a number of streams")?),
-            "agent-not-listening" => Step::AgentNotListening(self.seconds(Some(30.0))?),
-            "agent-audio" => Step::AgentAudio(self.count("a number of bytes")?),
-            "agent-mic-quiet" => Step::AgentMicQuiet(self.number("level (dBFS)")? as f32),
-            "agent-mic-heard" => Step::AgentMicHeard(self.number("level (dBFS)")? as f32),
             // How the machine starts.
             "boot-cmdline" => {
                 let argument = self.text("arguments")?;
@@ -990,11 +965,6 @@ impl Line {
                 once("nettest")?;
                 self.one_of("network checks", &["local"])?;
                 boot.nettest_local = true;
-                return Ok(None);
-            }
-            "agent-asleep" => {
-                once("agent-asleep")?;
-                boot.agent_asleep = true;
                 return Ok(None);
             }
             "requires" => {
@@ -1212,7 +1182,7 @@ mod tests {
         let script = Script::parse(
             "boot-cmdline \"run=a\"\nnet none\nnic igb\nmemory 2048\nacpi-table touchpad\nacpi-table nhlt\n\
              firmware-variable A 02f9af02-7734-4233-b43d-93fe5aa35db3 0x7 0a0b\nsound virtio\naudio silent\n\
-             live writable\ninput usb\nusb net\ngpu on\nnettest local\nagent-asleep\nrequires media\n\
+             live writable\ninput usb\nusb net\ngpu on\nnettest local\nrequires media\n\
              requires native-speed\nrequires curl\nboot-cmdline \"b=c\"\nwait 1\n",
         )
         .unwrap();
@@ -1230,7 +1200,7 @@ mod tests {
             (Some("virtio"), Audio::Silent, Some(Live::Writable))
         );
         assert_eq!((boot.input, boot.usb_net, boot.gpu), (Some(InputDevices::Usb), true, Some(true)));
-        assert!(boot.nettest_local && boot.agent_asleep && script.needs_agent());
+        assert!(boot.nettest_local && !script.needs_agent());
         assert_eq!(boot.requires, [Requirement::Media, Requirement::NativeSpeed, Requirement::Curl]);
         assert_eq!(script.steps.len(), 1);
         assert_eq!(Script::parse("wait 1\n").unwrap().boot, Boot::default());

@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 # SPDX-License-Identifier: GPL-3.0-only
 
-# The idle lock and the agent, with a simulated Voice Agent service:
+# The idle lock and the agent, with the script as the agent's language
+# model and the stand-ins for the voice and the listener ({speech}):
 # Settings' Lock screen page chooses to lock after one minute without
 # input, and nothing is pressed or moved after that. The user talking in
 # the conversation, and the agent's voice answering, keep the screen
@@ -9,25 +10,36 @@
 # overhears while it listens for its name does not, and the screen locks
 # about a minute after its voice stopped. (No password is set: Enter wakes
 # the lock screen, and Enter again unlocks it.)
+web-server
+model-disk 64
+memory 4096
+boot-cmdline "run=model:speech,fetch {speech}"
 fail-on "PANIC"
 boot-cmdline "run=settings:lock"
 wait-serial "desktop ready" 120
 mic-silence 1
 wait-serial "started settings" 60
 agent-connected 120
-wait-serial "state: Listening" 30
+wait-serial "agent: speech is on this computer: conversations are by voice" 60
+wait-serial "agent: listening for its name" 20
 wait 4
 # "1 minute", beside "Never", under "Lock automatically after".
 click 0.4453 0.4625
 wait-serial "lock: the screen locks after 1 minute without input" 30
-agent-interrupt
+# Called by its name, the agent wakes and greets.
+mic-say "Hey Veda."
+wait-serial "agent: woken by its name" 20
+wait-serial "state: Listening" 60
 checkpoint
 # The user takes a turn every half a minute: past the minute since the
 # click, the screen is still unlocked.
-wait 30
-agent-interrupt
-wait 30
-agent-interrupt
+wait 26
+mic-say "Are you there?"
+wait-serial "agent: user: Are you there?" 20
+agent-done
+wait 26
+mic-say "And now?"
+wait-serial "agent: user: And now?" 20
 wait 15
 reject-serial "no input for"
 reject-serial "lock: the screen is locked"
@@ -43,12 +55,12 @@ reject-serial "lock: the screen is locked"
 # agent's voice, not a minute after the talk.
 checkpoint
 agent-call end_conversation '{}' 30
+agent-done
 wait-serial "agent: conversation ended" 20
 wait-serial "listening for its name" 20
 mic-silence 3
-mic-tone 1.5
+mic-say "I was telling Anna about my day."
 wait-serial "someone is speaking" 20
-agent-hear "I was telling Anna about my day." 30
 mic-silence 6
 wait-serial "compositor: no input for 60 s: the screen locks" 50
 wait-serial "lock: the screen is locked" 20

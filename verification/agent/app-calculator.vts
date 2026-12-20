@@ -1,16 +1,14 @@
 # SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 # SPDX-License-Identifier: GPL-3.0-only
 
-# The Calculator's agent interface, with a simulated Voice Agent service:
-# the agent calculates exactly (0.1 + 0.2 is 0.3, sines of whole degrees are
-# exact), in hexadecimal, converts units and uses the memory, as the keys
-# would; the window shows each calculation. Forgetting the history waits for
-# the user's OK.
+# The Calculator's agent interface, with the script as the agent's language
+# model: the agent calculates exactly (0.1 + 0.2 is 0.3, sines of whole
+# degrees are exact), in hexadecimal, converts units and uses the memory, as
+# the keys would; the window shows each calculation. Forgetting the history
+# waits for the user's OK.
 fail-on "PANIC"
 wait-serial "desktop ready" 120
-mic-silence 1
 agent-connected 120
-wait-serial "state: Listening" 30
 # The Calculator starts for the agent and describes itself.
 agent-call app_actions '{"app":"calculator"}' 60
 agent-result convert

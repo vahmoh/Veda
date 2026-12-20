@@ -1,26 +1,24 @@
 # SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 # SPDX-License-Identifier: GPL-3.0-only
 
-# The browser's agent interface, with a simulated Voice Agent service and
-# the host's test pages: the agent opens a page and reads it (its script
-# ran), which then has the keyboard, as after Enter in the address bar (Tab
-# and Enter follow its link); it goes to another page and back, opens,
-# shows and closes tabs, finds text, zooms and bookmarks, as the user would
-# with the toolbar; the window shows each step. Pages see the system's time
-# zone (India's offset, which only a zone of the region's names) and no
+# The browser's agent interface, with the script as the agent's language
+# model and the host's test pages: the agent opens a page and reads it (its
+# script ran), which then has the keyboard, as after Enter in the address
+# bar (Tab and Enter follow its link); it goes to another page and back,
+# opens, shows and closes tabs, finds text, zooms and bookmarks, as the user
+# would with the toolbar; the window shows each step. Pages see the system's
+# time zone (India's offset, which only a zone of the region's names) and no
 # preference for reduced motion, a PDF shows in WebKit's viewer (PDF.js,
-# linked in), and private tabs forget a site's cookies once the last of
-# them closes. The pages' web processes and the network process are
-# sandboxed (see verification/ui/browser.vts).
+# linked in), and private tabs forget a site's cookies once the last of them
+# closes. The pages' web processes and the network process are sandboxed
+# (see verification/ui/browser.vts).
 boot-cmdline "tz=+05:30"
 web-server
 memory 2048
 requires web
 fail-on "PANIC"
 wait-serial "desktop ready" 120
-mic-silence 1
 agent-connected 120
-wait-serial "state: Listening" 30
 # The browser starts for the agent and describes itself.
 agent-call app_actions '{"app":"browser"}' 60
 agent-result read_page

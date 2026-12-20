@@ -2,16 +2,14 @@
 # SPDX-License-Identifier: GPL-3.0-only
 
 # A game registers again when the agent service restarts (init starts it
-# again after it failed), with a simulated Voice Agent service: the new
-# agent reaches the mission in progress rather than starting a second
+# again after it failed), with the script as the agent's language model: the
+# new agent reaches the mission in progress rather than starting a second
 # Interceptor. Its city takes longer to make than the agent waits for an
 # application (6 s) where QEMU emulates the processors.
 requires native-speed
 fail-on "PANIC"
 wait-serial "desktop ready" 120
-mic-silence 1
 agent-connected 120
-wait-serial "state: Listening" 30
 agent-call use_app '{"app":"interceptor","action":"start_mission","arguments":{"mission":"first shift"}}' 90
 agent-result '"started":true'
 wait-serial "interceptor offers 8 action(s)" 20
@@ -20,11 +18,11 @@ agent-result opened
 wait-serial "started terminal" 30
 wait 4
 checkpoint
-# The agent service ends; init starts it again and it reconnects.
+# The agent service ends, and init starts it again.
 type "kill -f agent"
 key ret
 wait-serial "restarting agent" 30
-wait-serial "state: Listening" 60
+wait-serial "agent: a test gives the agent its turns" 60
 # Interceptor registers with the new agent service, which finds the
 # mission (paused: the Terminal has the keyboard).
 wait-serial "interceptor offers 8 action(s)" 30

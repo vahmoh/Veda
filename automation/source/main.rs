@@ -9,7 +9,6 @@
 //! language is `script`'s and whose interpreter is `automate`.
 
 mod acpi;
-mod agentsim;
 mod architecture;
 mod automate;
 mod certificates;

@@ -13,7 +13,6 @@ requires web
 web-server
 gpu on
 memory 1280
-agent-asleep
 fail-on "PANIC"
 fail-on "out of memory: no page for its access"
 wait-serial "desktop ready" 90

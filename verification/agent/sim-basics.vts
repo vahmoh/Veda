@@ -1,34 +1,40 @@
 # SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 # SPDX-License-Identifier: GPL-3.0-only
 
-# The agent with a simulated Voice Agent service (no cost, deterministic):
-# the conversation's settings, functions that act on the system, the voice
-# and an interruption.
+# The agent with the script as its language model (no cost, the same every
+# time), and the stand-ins for the voice and the listener on this computer
+# ({speech}; verification/modelstand): what the agent asks the model
+# waits for the script, which has it call functions that act on the
+# system, answer aloud, and end the conversation. The user talks over the
+# agent, and its voice stops.
+web-server
+model-disk 64
+memory 4096
+boot-cmdline "run=model:speech,fetch {speech}"
 fail-on "PANIC"
 wait-serial "desktop ready" 120
-# The test microphone (silence for now) feeds the agent.
 mic-silence 1
 agent-connected 120
-agent-expect Settings 10
-agent-expect "You are Veda" 5
-agent-expect open_app 5
-wait-serial "state: Listening" 30
-# A function call runs for real: the Text Editor opens.
+wait-serial "agent: speech is on this computer: conversations are by voice" 60
+# Asked nothing, the agent is given a notice to ask the model about, which
+# wakes it. A function call runs for real: the Text Editor opens.
 agent-call open_app '{"app":"editor"}' 60
 agent-result opened
+agent-expect "You are Veda" 5
+agent-expect open_app 5
+wait-serial "agent: waking (a test's notice)" 10
 wait-serial "started editor" 30
 agent-call get_status '{}' 30
 agent-result "Text Editor"
-# The agent talks; the user interrupts and the voice stops at once.
-agent-speak 4
-wait-serial "state: Speaking" 10
+# The agent talks; the user talks over it and the voice stops at once.
+agent-speak 8
+wait-serial "state: Speaking" 60
 wait 1
-agent-interrupt
-wait-serial "interrupted: voice stopped" 10
-# The microphone streamed (silence) to the service all along.
-agent-audio 3200
+mic-say "Stop there."
+wait-serial "agent: interrupted by the user: voice stopped" 20
+wait-serial "agent: user: Stop there." 20
 # Asked to end, the agent says goodbye, and the conversation ends when the
-# goodbye has been played.
+# goodbye has been said.
 agent-call end_conversation '{}' 30
 agent-speak 2
-wait-serial "conversation ended" 30
+wait-serial "agent: conversation ended after" 30

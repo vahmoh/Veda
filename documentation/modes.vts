@@ -9,10 +9,9 @@
 #
 # which writes documentation/images/agentic.png and
 # documentation/images/desktop.png. The machine is on QEMU's wired network,
-# and the agent talks to the stand-in for Deepgram, which calls the
-# functions a language model would for the request. Only the agent's ring
-# is clicked by position, in the workspace and on the taskbar.
-agent-asleep
+# and the script plays the agent's language model: it calls the functions
+# a model would for the request. Only the agent's ring is clicked by
+# position, in the workspace and on the taskbar.
 fail-on "PANIC"
 wait-serial "desktop ready" 90
 wait-serial "Routable via eth0" 120
@@ -29,7 +28,6 @@ wait 2
 type "Write a Rust program that counts the words in a text file, and tell me which of my photos you like best."
 key ret
 agent-connected 60
-wait-serial "state: Listening" 30
 agent-call app_actions '{"app":"photos"}' 60
 wait-serial "photos starts in the background" 10
 agent-call read_app '{"app":"photos"}' 30
@@ -76,7 +74,7 @@ checkpoint
 # previews: in the Text Editor, the program it writes and saves, and in
 # Photos, the library it reads.
 click 0.825 0.97
-wait-serial "state: Listening" 30
+wait 2
 agent-connected 30
 agent-call use_app '{"app":"editor","action":"new_document","arguments":{"text":"//! Counts the words in a text file and prints the ten most common.\n\nuse std::collections::HashMap;\nuse std::{env, fs, io};\n\n/// How many words to print.\nconst TOP: usize = 10;\n\n"}}' 60
 wait-serial "editor starts in the background" 10

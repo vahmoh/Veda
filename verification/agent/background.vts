@@ -1,21 +1,19 @@
 # SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 # SPDX-License-Identifier: GPL-3.0-only
 
-# Applications in the background, with a simulated Voice Agent service. An
-# application the agent needs that is not open starts in the background:
-# nothing of it shows on the screen, it does what it is asked as ever, and
-# the agent's window previews it, from where a click brings it to the
-# front. An action that is for the user to see starts its application on
+# Applications in the background, with the script as the agent's language
+# model. An application the agent needs that is not open starts in the
+# background: nothing of it shows on the screen, it does what it is asked as
+# ever, and the agent's window previews it, from where a click brings it to
+# the front. An action that is for the user to see starts its application on
 # the screen, and open_app brings one in the background to the front. Once
-# the conversation is over, the agent closes what it left in the
-# background, and hands to the user, on the taskbar, what would lose work
-# by closing (the Text Editor's unsaved text).
+# the conversation is over, the agent closes what it left in the background,
+# and hands to the user, on the taskbar, what would lose work by closing
+# (the Text Editor's unsaved text).
 fail-on "PANIC"
 boot-cmdline "agent.keep-background=6"
 wait-serial "desktop ready" 120
-mic-silence 1
 agent-connected 120
-wait-serial "state: Listening" 30
 wait 2
 shot target/veda/agent-background-1-desktop.png
 # The Calculator works out a sum in the background: nothing shows.
@@ -86,8 +84,8 @@ shot target/veda/agent-background-6-two.png
 # goes to the taskbar, said so in a notification.
 checkpoint
 agent-call end_conversation '{}' 30
-agent-speak 2
-wait-serial "conversation ended" 30
+agent-text agent "Goodbye."
+wait-serial "agent: the conversation in writing ended" 30
 wait-serial "asked to close" 20
 wait-serial "task-manager exited" 10
 wait-serial "did not close: handed to the user on the taskbar" 20

@@ -1,16 +1,14 @@
 # SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 # SPDX-License-Identifier: GPL-3.0-only
 
-# Paint's agent interface, with a simulated Voice Agent service: the agent
-# starts a picture, draws shapes, a line and text, fills, reads a colour,
-# undoes, and saves a new file, as the user would with the mouse; the
-# window shows each step. Opening another picture over unsaved changes is
-# refused, and throwing them away waits for the user's OK.
+# Paint's agent interface, with the script as the agent's language model:
+# the agent starts a picture, draws shapes, a line and text, fills, reads a
+# colour, undoes, and saves a new file, as the user would with the mouse;
+# the window shows each step. Opening another picture over unsaved changes
+# is refused, and throwing them away waits for the user's OK.
 fail-on "PANIC"
 wait-serial "desktop ready" 120
-mic-silence 1
 agent-connected 120
-wait-serial "state: Listening" 30
 # Paint starts for the agent and describes itself.
 agent-call app_actions '{"app":"paint"}' 60
 agent-result draw_shape

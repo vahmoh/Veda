@@ -6,7 +6,6 @@
 # through a notification.
 fail-on "PANIC"
 wait-serial "desktop ready" 120
-mic-silence 1
 agent-connected 120
 wait-serial "interface attached" 30
 agent-call open_app '{"app":"calculator"}' 60

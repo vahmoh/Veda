@@ -643,13 +643,12 @@ Any program may register, so the agent bounds what one says about itself
 | Tests | What they check | Run by |
 |-------|-----------------|--------|
 | Host unit tests | The agent's library, and the `audio` library's echo canceller and voice detector | `cargo automation test` |
-| `verification/agent/` | The agent in Veda, with a stand-in for Deepgram: offline, free, deterministic ([Agentic Mode](AGENTIC.md#testing)'s among them, `agentic.vts`) | `cargo automation test --ui` |
+| `verification/agent/` | The agent in Veda, with the script as its language model, and by voice with stand-ins for the voice and the listener: offline, free, deterministic ([Agentic Mode](AGENTIC.md#testing)'s among them, `agentic.vts`) | `cargo automation test --ui` |
 | `verification/ui/models-agent.vts` | The agent with a model on this computer (a stand-in for the engine): in writing, with its tools ([Language models](MODELS.md#testing)) | `cargo automation test --ui` |
 | `verification/ui/agent-anthropic.vts`, `agent-openai.vts` | The agent with a service's model (stand-ins for the services): in writing, with its tools, a call that does not fit, an answer declined or cut short, a refusal by the service | `cargo automation test --ui` |
 | `verification/ui/agent-voice.vts` | A conversation by voice on this computer (stand-ins for the voice, the listener and the service): nothing by voice before speech is fetched, the greeting, a turn heard and answered aloud, talking over an answer, a speaker waited for, a function called, a typed turn answered aloud, the model ending the conversation, the quiet end | `cargo automation test --ui` |
 | `verification/ui/agent-voice-name.vts` | Waking by name with the listener on this computer: talk that is not a call, the name alone, the name with a request | `cargo automation test --ui` |
 | `verification/ui/settings-agent-services.vts` | Settings → Agent: a service's key stored and removed, its models listed, one chosen and answering | `cargo automation test --ui` |
-| `verification/real/agent-*.vts` | The agent with the real Deepgram, which bills them | By hand |
 | `verification/real/agent-voice.vts` | The agent by voice with the computer's real voice and listener, which bill nobody: called by its name, a question heard and answered aloud, an answer talked over, the quiet end ([Language models](MODELS.md#testing)) | By hand |
 | `verification/real/agent-anthropic.vts` | The agent with a real model of Anthropic's, which bills it: three short turns in writing | By hand |
 
@@ -657,22 +656,28 @@ Scripts shorten how long applications in the background are kept with
 `agent.keep-background=SECONDS` on the kernel command line
 (`verification/agent/background.vts`).
 
-The stand-in, `automation/source/agentsim.rs`, speaks the Voice Agent and
-streaming recognition protocols: it answers `Settings`, records what the
-agent sends, and sends function calls, what was said in words, voice and
-interruptions. A turn the agent gives it as the user's it reports as
-Deepgram does (the user started speaking, then the turn's words). Scripts drive it with `agent-*` commands, and the agent's microphone (`testmic`)
-with `mic-*` commands and `say` (Deepgram's text to speech, on the host),
-all listed in `automation/source/script.rs`. Scripts with `mic-echo` (the
-machine's output fed back into the microphone) run alone, after the others.
+In `verification/agent/` the script plays the language model. The runner
+starts the agent with `agent.test=HOST:PORT` on the kernel command line:
+it then asks the stand-in for Anthropic on the tests' web server, and
+takes from it the turns a script writes to it (`agent-text user "…"`).
+The stand-in holds everything the agent asks until the script says what
+the model does: call a function (`agent-call`), say something
+(`agent-text agent "…"`, `agent-speak`), or end its turn without a word
+(`agent-done`). Where the agent is asking nothing, a call first has it
+given a notice to ask about, as a timer that comes due gives it one.
+`agent-result` and `agent-expect` look at what the agent then sends the
+model. The agent's microphone (`testmic`) is driven with `mic-*`
+commands. All are listed in `automation/source/script.rs`. Scripts with
+`mic-echo` (the machine's output fed back into the microphone) run alone,
+after the others.
 
 The stand-ins for Anthropic and OpenAI, `automation/source/thinktest.rs`,
 answer on the tests' web server (`agent.anthropic=http://{web}`,
 `agent.openai=http://{web}` on the kernel command line; `agent.think=`
-names the service and the model). They answer by rule, from what was
-written last, and refuse what the services refuse: turns out of order, a
-call without what came of it right after, a thought given back in another
-conversation than its own.
+names the service and the model). Where no script plays the model, they
+answer by rule, from what was written last. They refuse what the services
+refuse: turns out of order, a call without what came of it right after, a
+thought given back in another conversation than its own.
 
 The stand-ins for the voice and the listener
 (`verification/modelstand`, started with `{speech}` on the kernel command
@@ -690,13 +695,13 @@ that recording (`sound-keep NAME`) and plays it into the microphone when
 its turn comes (`mic-kept NAME`). No recording is kept in the repository
 and no service makes the speech.
 
-The real tests type the key from `$DEEPGRAM_API_KEY` or
-`$ANTHROPIC_API_KEY` into Settings with `type-env`, so it appears in
-neither scripts nor logs, and delete the disk it was stored on:
+The real test with a service types the key from `$ANTHROPIC_API_KEY`
+into Settings with `type-env`, so it appears in neither scripts nor logs,
+and deletes the disk it was stored on:
 
 ```bash
-export DEEPGRAM_API_KEY=...
-cargo automation script verification/real/agent-deepgram.vts
+export ANTHROPIC_API_KEY=...
+cargo automation script verification/real/agent-anthropic.vts
 ```
 
 ## Limitations

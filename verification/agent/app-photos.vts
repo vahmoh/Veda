@@ -1,17 +1,15 @@
 # SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 # SPDX-License-Identifier: GPL-3.0-only
 
-# The Photos agent interface, with a simulated Voice Agent service: the
-# agent shows pictures and folders, moves through them, zooms and turns a
-# picture, shows its details, runs a slideshow and sets the wallpaper, as the
-# user would with the mouse and keyboard. Photos never deletes files: the
-# agent deletes the picture on screen with its files function, which waits
-# for the user's OK, and Photos then lists the folder without it.
+# The Photos agent interface, with the script as the agent's language model:
+# the agent shows pictures and folders, moves through them, zooms and turns
+# a picture, shows its details, runs a slideshow and sets the wallpaper, as
+# the user would with the mouse and keyboard. Photos never deletes files:
+# the agent deletes the picture on screen with its files function, which
+# waits for the user's OK, and Photos then lists the folder without it.
 fail-on "PANIC"
 wait-serial "desktop ready" 120
-mic-silence 1
 agent-connected 120
-wait-serial "state: Listening" 30
 # Photos starts for the agent and describes itself.
 agent-call app_actions '{"app":"photos"}' 60
 agent-result slideshow

@@ -1,19 +1,18 @@
 # SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 # SPDX-License-Identifier: GPL-3.0-only
 
-# Videos' agent interface, with a simulated Voice Agent service: the agent
-# lists the videos, plays one by name (as speech recognition may hear it),
-# pauses, seeks, resumes, sets the player's volume, goes full screen and
-# back, reads what is playing, goes back to the library and plays another
-# from the start, as the user would with the keys and buttons. The player
-# logs what it does ("videos: playing <title>", "videos: seek to m:ss", ...).
+# Videos' agent interface, with the script as the agent's language model:
+# the agent lists the videos, plays one by name (as speech recognition may
+# hear it), pauses, seeks, resumes, sets the player's volume, goes full
+# screen and back, reads what is playing, goes back to the library and plays
+# another from the start, as the user would with the keys and buttons. The
+# player logs what it does ("videos: playing <title>", "videos: seek to
+# m:ss", ...).
 requires media
 fail-on "PANIC"
 fail-on "videos: panic:"
 wait-serial "desktop ready" 120
-mic-silence 1
 agent-connected 120
-wait-serial "state: Listening" 30
 # Videos starts for the agent and describes itself.
 agent-call app_actions '{"app":"videos"}' 60
 agent-result list_videos

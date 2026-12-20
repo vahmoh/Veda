@@ -49,12 +49,6 @@ pub fn out_dir() -> PathBuf {
     architecture_dir("VEDA_OUT", "veda")
 }
 
-/// Caches every run shares, wherever `$VEDA_OUT` puts the rest (the test
-/// microphone's speech).
-pub fn cache_dir() -> PathBuf {
-    workspace_root().join("target").join("veda")
-}
-
 /// Cargo's target directory (`$CARGO_TARGET_DIR` overrides it).
 pub fn target_dir() -> PathBuf {
     env_dir("CARGO_TARGET_DIR", &["target"])

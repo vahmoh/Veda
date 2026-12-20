@@ -1,17 +1,15 @@
 # SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 # SPDX-License-Identifier: GPL-3.0-only
 
-# Music's agent interface, with a simulated Voice Agent service: the agent
-# finds songs in the library, plays one by name (as speech recognition may
-# hear it), pauses, seeks, resumes and skips, sets the player's volume,
-# shuffle and repeat, reads what is playing, plays an album and stops, as
-# the user would with the buttons and keys. The player logs what it does
-# ("music: playing <title>", "music: seek to m:ss", ...).
+# Music's agent interface, with the script as the agent's language model:
+# the agent finds songs in the library, plays one by name (as speech
+# recognition may hear it), pauses, seeks, resumes and skips, sets the
+# player's volume, shuffle and repeat, reads what is playing, plays an album
+# and stops, as the user would with the buttons and keys. The player logs
+# what it does ("music: playing <title>", "music: seek to m:ss", ...).
 fail-on "PANIC"
 wait-serial "desktop ready" 120
-mic-silence 1
 agent-connected 120
-wait-serial "state: Listening" 30
 # Music starts for the agent and describes itself.
 agent-call app_actions '{"app":"music"}' 60
 agent-result list_songs

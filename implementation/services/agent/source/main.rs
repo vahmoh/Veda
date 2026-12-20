@@ -50,6 +50,7 @@ mod lock;
 mod mouth;
 mod registrar;
 mod remote;
+mod scripted;
 mod server;
 mod session;
 mod shared;
@@ -115,6 +116,8 @@ struct Agent {
     /// ([`spoken`]), and what the agent knows of that speech.
     talk: Option<spoken::Talk>,
     speech: spoken::Speech,
+    /// The turns a test gives ([`scripted`]).
+    scripted: Option<scripted::Scripted>,
     session: Option<Session>,
     /// The conversation being opened was started by the user (not by a
     /// notice).
@@ -302,6 +305,10 @@ impl Agent {
             for (h, s) in self.chat.handles() {
                 add(h, s, VOICE);
             }
+            if let Some(scripted) = &self.scripted {
+                let (h, s) = scripted.handle();
+                add(h, s, VOICE);
+            }
             // What the listener heard and what the voice says, in a
             // conversation by voice: polled below too.
             for (h, s) in self.talk.iter().flat_map(spoken::Talk::handles) {
@@ -324,6 +331,10 @@ impl Agent {
             }
             if let Some(at) = self.rest_at {
                 deadline = deadline.min(at);
+            }
+            // A test's turn that waits is looked at again soon.
+            if self.scripted.as_ref().is_some_and(scripted::Scripted::waiting) {
+                deadline = deadline.min(now + 50_000_000);
             }
             if let Some(at) = self.talk.as_ref().and_then(spoken::Talk::deadline) {
                 deadline = deadline.min(at);
@@ -393,6 +404,20 @@ impl Agent {
             }
             backlog = self.session.is_some() && !self.poll_session();
             self.chat_poll();
+            // What a test has the user write, or the computer tell.
+            let (unlocked, idle) = (!self.locked, !self.chat.answering() && self.calls_in_flight == 0);
+            match self.scripted.as_mut().and_then(|scripted| scripted.take(unlocked, idle)) {
+                Some((scripted::Given::Says, line)) => {
+                    if let Err(e) = self.type_line(&line) {
+                        println!("a test's line was not taken: {e:?}");
+                    }
+                }
+                Some((scripted::Given::Notice, notice)) => {
+                    self.on_wake.push((notice, Kind::Notice));
+                    self.wake("a test's notice", false);
+                }
+                None => {}
+            }
             if let Some(l) = &mut self.listener
                 && let Some(said) = l.poll(runtime::time::now_ns())
             {
@@ -442,6 +467,7 @@ fn run() -> i32 {
     let mut local = false;
     let mut think: Option<(String, String)> = None;
     let mut stand_ins: Vec<(Service, String)> = Vec::new();
+    let mut test: Option<String> = None;
     for a in runtime::env::args().iter().skip(1) {
         wake_at_start |= a == "agent.wake";
         // A test has the agent think with a model on this computer,
@@ -469,6 +495,17 @@ fn run() -> i32 {
                 println!("asking {} at {}", service.name(), e);
                 stand_ins.push((service, e.to_string()));
             }
+        }
+        // A test's stand-in for Anthropic's service, which also gives the
+        // agent turns to take as the user's (`scripted`):
+        // `agent.test=10.0.2.2:5000`.
+        if let Some(address) = a.strip_prefix("agent.test=") {
+            println!("a test gives the agent its turns, from {address}");
+            think =
+                think.or_else(|| Some((Service::Anthropic.id().to_string(), Service::Anthropic.model().to_string())));
+            stand_ins.push((Service::Anthropic, format!("http://{address}")));
+            ::agent::said::log_words();
+            test = Some(address.to_string());
         }
         // A test follows the conversation by the log, which otherwise has
         // none of its words (`said`).
@@ -573,6 +610,7 @@ fn run() -> i32 {
         chat: chat::Chat::default(),
         talk: None,
         speech: spoken::Speech::default(),
+        scripted: test.as_deref().and_then(scripted::Scripted::start),
         attended: false,
         outside: false,
         approvals: Vec::new(),

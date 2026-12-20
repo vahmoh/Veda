@@ -35,13 +35,13 @@ use std::time::{Duration, Instant};
 
 use audio::resample::Resampler;
 
-use crate::agentsim::AgentSim;
 use crate::architecture;
 use crate::checks;
 use crate::mic::{self, MicServer};
 use crate::qemu::{self, QemuInstall, VmConfig};
 use crate::qmp::Qmp;
 use crate::script::{Layout, Point, Script, Step};
+use crate::thinktest;
 use crate::util::{self, Result};
 
 /// What Veda's boot loader prints first: a machine that was reset has
@@ -478,16 +478,18 @@ fn recording() -> Result<Vec<u8>> {
     util::read(&util::out_dir().join("audio.wav"))
 }
 
-/// What a run has besides the machine: the test microphone, the stand-in
-/// for Deepgram, and what the agent's steps remember.
+/// How long the agent has to ask its model, where a script has the model
+/// do something.
+const AGENT_WAIT: Duration = Duration::from_secs(30);
+
+/// What a run has besides the machine: the test microphone, and what the
+/// agent's steps remember.
 struct Extras {
     mic: Option<MicServer>,
-    agent: Option<AgentSim>,
     /// The result of the last `agent-call`.
     agent_result: String,
-    /// Where `agent-mark` left the agent's messages and microphone levels.
+    /// Where `agent-mark` left what the agent asked its model.
     agent_mark: usize,
-    mic_mark: usize,
     /// The frame of the recorded sound output the last `sound-keep` left
     /// off at, and what the script has kept by name (16 kHz).
     sound_mark: usize,
@@ -497,10 +499,6 @@ struct Extras {
 impl Extras {
     fn mic(&self) -> Result<&MicServer> {
         self.mic.as_ref().ok_or_else(|| "this run has no test microphone".to_string())
-    }
-
-    fn agent(&mut self) -> Result<&mut AgentSim> {
-        self.agent.as_mut().ok_or_else(|| "this run has no agent simulator".to_string())
     }
 }
 
@@ -512,18 +510,9 @@ pub fn run_script(
     vm: VmConfig,
     script: &Script,
     mic: Option<MicServer>,
-    agent: Option<AgentSim>,
 ) -> Result<String> {
     let mut s = Session::start(install, disk, vm)?;
-    let mut extras = Extras {
-        mic,
-        agent,
-        agent_result: String::new(),
-        agent_mark: 0,
-        mic_mark: 0,
-        sound_mark: 0,
-        kept: HashMap::new(),
-    };
+    let mut extras = Extras { mic, agent_result: String::new(), agent_mark: 0, sound_mark: 0, kept: HashMap::new() };
     let mut result = Ok(());
     for (line, step) in &script.steps {
         if let Err(e) = run_step(&mut s, &mut extras, step, disk, script) {
@@ -669,13 +658,6 @@ fn run_step(s: &mut Session, x: &mut Extras, step: &Step, disk: &Path, script: &
                 return Err(format!("the sound output drops out {} time(s): {}", gaps.len(), list.join(", ")));
             }
         }
-        Step::Say(text) => {
-            let m = x.mic()?;
-            let speech = mic::synthesize(text, mic::USER_VOICE)?;
-            m.enqueue(&speech);
-            m.silence(0.6);
-            m.wait_drained(Duration::from_secs_f64(speech.len() as f64 / mic::RATE as f64 + 30.0))?;
-        }
         Step::MicSay { text, peak } => {
             let m = x.mic()?;
             let said = testvoice::say(text, *peak as f32);
@@ -716,71 +698,28 @@ fn run_step(s: &mut Session, x: &mut Extras, step: &Step, disk: &Path, script: &
             x.mic()?.room_sound(&track, *gain_db);
         }
         Step::MicMusic(None) => x.mic()?.room_quiet(),
-        Step::AgentConnected(timeout) => x.agent()?.wait_connected(*timeout)?,
+        Step::AgentConnected(timeout) => thinktest::wait_asking(*timeout)?,
         Step::AgentCall { name, arguments, timeout } => {
-            let result = x.agent()?.call(name, arguments, *timeout)?;
+            let result = thinktest::call(name, arguments, *timeout)?;
             println!("agent-call {name}: {}", result.chars().take(300).collect::<String>());
             x.agent_result = result;
         }
         Step::AgentResult(needle) => {
-            x.agent()?;
             if !checks::result_has(&x.agent_result, needle) {
                 return Err(format!("the last result does not contain \"{needle}\": {}", x.agent_result));
             }
         }
-        Step::AgentMark => {
-            let a = x.agent()?;
-            let (texts, levels) = (a.texts().len(), a.mic_levels_len());
-            (x.agent_mark, x.mic_mark) = (texts, levels);
-        }
-        // What the agent sent of the microphone since the mark: never
-        // louder than (quiet) or at least (heard) this level in dBFS.
-        Step::AgentMicQuiet(limit) => {
-            let mark = x.mic_mark;
-            let peak = x.agent()?.mic_peak_since(mark);
-            if peak >= *limit {
-                return Err(format!("the agent sent microphone audio at {peak:.1} dBFS (limit {limit})"));
-            }
-        }
-        Step::AgentMicHeard(limit) => {
-            let mark = x.mic_mark;
-            let peak = x.agent()?.mic_peak_since(mark);
-            if peak < *limit {
-                return Err(format!("the agent sent no microphone audio louder than {peak:.1} dBFS (wanted {limit})"));
-            }
-        }
+        Step::AgentMark => x.agent_mark = thinktest::mark(),
         Step::AgentExpect { text, timeout } => {
-            let mark = x.agent_mark;
-            let t = x.agent()?.wait_text(text, mark, *timeout)?;
-            println!("agent-expect: {}", t.chars().take(300).collect::<String>());
+            let asked = thinktest::wait_asked(text, x.agent_mark, *timeout)?;
+            let at = asked.find(text.as_str()).unwrap_or(0);
+            let from = asked[..at].char_indices().rev().nth(80).map_or(0, |(i, _)| i);
+            println!("agent-expect: {}", asked[from..].chars().take(300).collect::<String>());
         }
-        Step::AgentSpeak(secs) => x.agent()?.speak(*secs)?,
-        Step::AgentInterrupt => x.agent()?.send_json(r#"{"type":"UserStartedSpeaking"}"#)?,
-        Step::AgentText { agent, text } => {
-            let role = if *agent { "assistant" } else { "user" };
-            let said = serde_json::json!({ "type": "ConversationText", "role": role, "content": text });
-            x.agent()?.send_json(&said.to_string())?
-        }
-        Step::AgentHear { text, timeout } => x.agent()?.hear(text, *timeout)?,
-        Step::AgentListens(n) => {
-            let opened = x.agent()?.listen_connections();
-            if opened != *n {
-                return Err(format!("the agent opened {opened} recognition streams, not {n}"));
-            }
-        }
-        Step::AgentListensAtMost(n) => {
-            let opened = x.agent()?.listen_connections();
-            if opened > *n {
-                return Err(format!("the agent opened {opened} recognition streams, more than {n}"));
-            }
-        }
-        Step::AgentNotListening(timeout) => x.agent()?.wait_not_listening(*timeout)?,
-        Step::AgentAudio(want) => {
-            let got = x.agent()?.audio_bytes();
-            if got < *want {
-                return Err(format!("the agent streamed only {got} bytes of microphone audio"));
-            }
-        }
+        Step::AgentSpeak(secs) => thinktest::act(&format!("speak {secs}"), AGENT_WAIT).map(|_| ())?,
+        Step::AgentDone => thinktest::act("nothing", AGENT_WAIT).map(|_| ())?,
+        Step::AgentText { agent: true, text } => thinktest::act(&format!("say {text}"), AGENT_WAIT).map(|_| ())?,
+        Step::AgentText { agent: false, text } => thinktest::user_says(text, AGENT_WAIT)?,
     }
     Ok(())
 }

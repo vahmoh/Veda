@@ -25,9 +25,6 @@ pub struct Voice {
 /// The test microphone's user: a low voice.
 pub const USER: Voice = Voice { pitch: 130.0, wander: 25.0, wander_rate: 1.3, ceiling: 4000.0, syllable_phase: 0.0 };
 
-/// The simulated agent: a higher, brighter one.
-pub const AGENT: Voice = Voice { pitch: 190.0, wander: 30.0, wander_rate: 1.1, ceiling: 5000.0, syllable_phase: 1.0 };
-
 /// `secs` of `voice` at `rate` Hz, mono, its loudest syllables near `peak`.
 pub fn buzz(voice: Voice, rate: u32, secs: f64, peak: f64) -> Vec<i16> {
     let rate = rate as f64;
@@ -66,7 +63,5 @@ mod tests {
         };
         assert!(level(0.05, 0.1) > 4.0 * level(0.15, 0.2), "{} {}", level(0.05, 0.1), level(0.15, 0.2));
         assert!(sound.iter().any(|&s| s.unsigned_abs() > 3000));
-        // The agent's voice is another.
-        assert_ne!(buzz(AGENT, rate, 0.1, 6000.0), sound[..1600]);
     }
 }

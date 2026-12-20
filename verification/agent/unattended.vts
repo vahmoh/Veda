@@ -1,41 +1,32 @@
 # SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 # SPDX-License-Identifier: GPL-3.0-only
 
-# A conversation that a notice starts is nobody's until someone speaks in
-# it, with a simulated Voice Agent service. The service reports a turn the
-# agent gives it (a notice of the computer's) as it reports one it heard:
-# the user started speaking, then the turn's words. That is not the user:
-# in the conversation a due timer starts, the agent may not set another
-# timer on its own, however the notice comes back. Their voice makes the
-# conversation theirs.
+# A conversation that a notice starts is nobody's until the user is in it,
+# with the script as the agent's language model. A timer the user asked
+# for comes due when nobody is there: in the conversation its notice
+# starts, the agent may not set another timer on its own. What the user
+# writes makes the conversation theirs.
 fail-on "PANIC"
 wait-serial "desktop ready" 120
-mic-silence 1
 agent-connected 120
-wait-serial "state: Listening" 30
 # A timer, set in a conversation the user is in.
+agent-text user "Set a timer for my tea."
 agent-call timer '{"operation":"set","seconds":12,"label":"tea"}' 30
 agent-result '"ok":true'
 agent-call end_conversation '{}' 30
-agent-speak 1
-wait-serial "conversation ended" 30
-# It comes due: the notice wakes the agent, with nobody there.
+agent-text agent "Twelve seconds."
+wait-serial "agent: the conversation in writing ended" 30
+# It comes due: the notice has the agent ask the model, with nobody there.
 checkpoint
 agent-mark
 wait-serial "timer due: tea" 60
-wait-serial "waking (a notice)" 20
-agent-connected 60
 agent-expect "A timer is due now" 30
-# The notice came back as the user's turn; the agent thinks about it.
-wait-serial "user: [System] A timer is due now." 20
 wait-serial "state: Thinking" 10
 # It is not the user's: what only they may ask for is refused.
 agent-call timer '{"operation":"set","seconds":60,"label":"again"}' 30
 agent-result "only the user can ask for that"
-wait-serial "refused: nobody has spoken in this conversation" 10
-# The user speaks: the conversation is theirs.
-agent-interrupt
-wait-serial "state: Listening" 10
+wait-serial "refused: nobody has written in this conversation" 10
+# The user writes: the conversation is theirs.
+agent-text user "Yes, another minute."
 agent-call timer '{"operation":"set","seconds":60,"label":"again"}' 30
 agent-result '"ok":true'
-reject-serial "malformed message"

@@ -1,17 +1,15 @@
 # SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 # SPDX-License-Identifier: GPL-3.0-only
 
-# Task Manager's agent interface, with a simulated Voice Agent service: the
-# agent lists the processes, sorts and filters the table, reads the load and
-# shows the performance graphs, as the user would in the window. Ending an
-# application (the Text Editor, which the agent starts itself and names by
-# its title) waits for the user's OK; a system process is refused even when
-# allowed.
+# Task Manager's agent interface, with the script as the agent's language
+# model: the agent lists the processes, sorts and filters the table, reads
+# the load and shows the performance graphs, as the user would in the
+# window. Ending an application (the Text Editor, which the agent starts
+# itself and names by its title) waits for the user's OK; a system process
+# is refused even when allowed.
 fail-on "PANIC"
 wait-serial "desktop ready" 120
-mic-silence 1
 agent-connected 120
-wait-serial "state: Listening" 30
 # Task Manager starts for the agent and describes itself.
 agent-call app_actions '{"app":"task-manager"}' 60
 agent-result end_process

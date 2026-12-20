@@ -216,17 +216,14 @@ a library tested on the host.
 | `cargo test -p shell` | The thread, the layout on screens from 1024×768 to 4K, staging, the greeting, the choices kept | `cargo automation test` |
 | `cargo test -p agent` | Steps' wording and bounds, the feed (numbering, a turn told once, typed lines, notices), the turns given and what a stop holds back, the instructions of each mode | `cargo automation test` |
 | `cargo test -p compositor` | The workspace: whose it is, its layer, the keyboard, the stage, the shell's keys | `cargo automation test` |
-| `verification/agent/agentic.vts` | The mode in Veda, with the stand-in for Deepgram: switching, windows set aside and returned, a typed turn, steps, the stage, consent in the thread, stopping, the voice, the agent switching, the mode kept across a shell restart | `cargo automation test --ui` |
-| `verification/agent/unattended.vts` | A notice that comes back as the user's turn does not make the conversation theirs | `cargo automation test --ui` |
+| `verification/agent/agentic.vts` | The mode in Veda, with the script as the agent's language model: switching, windows set aside and returned, a typed turn, steps, the stage, consent in the thread, stopping, the agent switching, the mode kept across a shell restart | `cargo automation test --ui` |
+| `verification/agent/unattended.vts` | A conversation that a notice starts is not the user's until they write in it | `cargo automation test --ui` |
 
-The stand-in reports what was said with `agent-text user|agent "…"`
-(`automation/source/script.rs`), and a turn the agent gives it as Deepgram
-does: the user started speaking, then the turn's words. With the real
-Deepgram, which bills it, `verification/real/agent-agentic.vts` holds a
-conversation in the mode by hand, in writing and aloud, stops the agent
-and has it answer in writing alone, as the agent's other real tests do
-([Testing](AGENT.md#testing)). The README's two pictures of the modes
-come from `documentation/modes.vts`.
+The script plays the agent's language model, as in the agent's other
+tests ([Testing](AGENT.md#testing)): it writes the user's turns with
+`agent-text user "…"` and has the model answer with
+`agent-text agent "…"` (`automation/source/script.rs`). The README's two
+pictures of the modes come from `documentation/modes.vts`.
 
 ## Limitations
 

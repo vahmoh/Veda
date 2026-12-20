@@ -18,9 +18,7 @@ memory 1280
 requires web
 fail-on "PANIC"
 wait-serial "desktop ready" 120
-mic-silence 1
 agent-connected 120
-wait-serial "state: Listening" 30
 agent-call app_actions '{"app":"browser"}' 60
 wait-serial "browser offers" 10
 agent-call use_app '{"app":"browser","action":"open","arguments":{"address":"http://{web}/wasm-memory"}}' 30

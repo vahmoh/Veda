@@ -1,15 +1,15 @@
 # SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 # SPDX-License-Identifier: GPL-3.0-only
 
-# What the browser says of where a tab is, with a simulated Voice Agent
-# service and the host's test pages: the address bar has the address of the
-# page shown, and of no other. Going to another fragment of the page shown
-# loads nothing, and the tab is not left loading; a page that sends itself
-# to a page that never comes (`/away`, to `/never`) keeps its own address
-# and name while the tab loads, and as the user stops it; where the user
-# sends the tab shows at once, and the page's own address again when they
-# stop it; back from a page that could not be loaded (`/drop`) is back to
-# the page it was asked from, not to the one before it; and a page that
+# What the browser says of where a tab is, with the script as the agent's
+# language model and the host's test pages: the address bar has the address
+# of the page shown, and of no other. Going to another fragment of the page
+# shown loads nothing, and the tab is not left loading; a page that sends
+# itself to a page that never comes (`/away`, to `/never`) keeps its own
+# address and name while the tab loads, and as the user stops it; where the
+# user sends the tab shows at once, and the page's own address again when
+# they stop it; back from a page that could not be loaded (`/drop`) is back
+# to the page it was asked from, not to the one before it; and a page that
 # asks something from a tab behind (`/asks`) stays behind until the user
 # comes to it, where it asks.
 web-server
@@ -17,9 +17,7 @@ memory 2048
 requires web
 fail-on "PANIC"
 wait-serial "desktop ready" 120
-mic-silence 1
 agent-connected 120
-wait-serial "state: Listening" 30
 agent-call app_actions '{"app":"browser"}' 60
 agent-result read_page
 # It started in the background, as the applications the agent needs do, and
@@ -58,8 +56,6 @@ agent-call use_app '{"app":"browser","action":"stop"}' 30
 wait 2
 agent-call read_app '{"app":"browser"}' 30
 agent-result '"address":"http://{web}/away","index":1,"loading":false,"title":"Away"'
-# (The user speaks up: a conversation ends 40 s after their last turn.)
-agent-interrupt
 # Back from a page that could not be loaded is back to the page it was
 # asked from (the second page), which the tab still holds.
 agent-call use_app '{"app":"browser","action":"open","arguments":{"address":"http://{web}/page"}}' 30
@@ -79,8 +75,6 @@ agent-call read_app '{"app":"browser"}' 30
 agent-result '"address":"http://{web}/second","index":1,"loading":false,"title":"Second page"'
 agent-call use_app '{"app":"browser","action":"read_page"}' 60
 agent-result "The link was followed."
-# (The user speaks up: a conversation ends 40 s after their last turn.)
-agent-interrupt
 # A page in a tab behind asks something: it stays behind, and asks when
 # the user comes to it (Enter answers).
 agent-call use_app '{"app":"browser","action":"open","arguments":{"address":"http://{web}/asks","new_tab":true}}' 30
