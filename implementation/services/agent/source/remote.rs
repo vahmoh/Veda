@@ -13,6 +13,11 @@
 //! ([`Asked`] dropped: the user wrote again, or stopped it) is read no
 //! further, and its connection is closed, which ends it at the service.
 //!
+//! A request that fails for want of a network is sent again for a while
+//! if the network changed a moment ago ([`coming_up`]): as Veda starts,
+//! the agent can be asked (a reminder is due) before the computer has an
+//! address.
+//!
 //! What a service may send is bounded: an answer of more than
 //! [`ANSWER_BYTES`] is given up, as is one whose service says nothing for
 //! [`STALL`] (it sends a word of its own every few seconds while a model
@@ -24,9 +29,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use ::agent::think::{Events, Request};
 use abi::RawHandle;
+use net::NetError;
 use runtime::object::Event;
 use runtime::sync::Mutex;
 use runtime::time::Duration;
+use web::WebError;
 
 /// How long connecting and the first of the answer may take.
 const HEAD: Duration = Duration::from_secs(120);
@@ -36,6 +43,12 @@ const STALL: Duration = Duration::from_secs(120);
 const ANSWER_BYTES: usize = 8 << 20;
 /// The most that is read of what a service refuses a request with.
 const REFUSAL_BYTES: usize = 16 << 10;
+/// A request that fails for want of a network is sent again after this
+/// long ...
+const NETWORK_RETRY: Duration = Duration::from_millis(250);
+/// ... while the network changed less than this long ago, as it may still
+/// be coming up, and for this long at most.
+const NETWORK_SETTLE_NS: u64 = 10_000_000_000;
 
 /// What came of asking, in the order it came.
 pub(crate) enum Piece {
@@ -92,6 +105,31 @@ impl Drop for Asked {
     }
 }
 
+/// Whether a request that failed with `e` may succeed in a moment: it
+/// found no route, no network, no name server or no network service, the
+/// network changed a moment ago (or its service is not running yet), and
+/// the first attempt, at `first`, was not long ago either.
+fn coming_up(e: &WebError, first: u64) -> bool {
+    let early = matches!(
+        e,
+        WebError::Net(
+            NetError::NoRoute
+                | NetError::NetworkDown
+                | NetError::HostUnreachable
+                | NetError::DnsFailure
+                | NetError::Unavailable
+        )
+    );
+    let now = runtime::time::now_ns();
+    if !early || now - first >= NETWORK_SETTLE_NS {
+        return false;
+    }
+    match net::status() {
+        Ok(s) => now.saturating_sub(u64::from(s.changed_s) * 1_000_000_000) < NETWORK_SETTLE_NS,
+        Err(_) => true,
+    }
+}
+
 /// The thread: sends the request and hands on what the service answers.
 fn ask(request: &Request, line: &Line, signal: &Event) {
     let put = |piece: Piece| {
@@ -99,9 +137,21 @@ fn ask(request: &Request, line: &Line, signal: &Event) {
         let _ = signal.signal();
     };
     let headers: Vec<(&str, &str)> = request.headers.iter().map(|(name, value)| (*name, value.as_str())).collect();
-    let mut stream = match web::http::send("POST", &request.url, &headers, &request.body, HEAD, STALL) {
-        Ok(stream) => stream,
-        Err(e) => return put(Piece::Failed(e.to_string())),
+    let first = runtime::time::now_ns();
+    let mut waited = false;
+    let mut stream = loop {
+        match web::http::send("POST", &request.url, &headers, &request.body, HEAD, STALL) {
+            Ok(stream) => break stream,
+            // Nobody waits for the answer once it is dropped.
+            Err(e) if !line.dropped.load(Ordering::Acquire) && coming_up(&e, first) => {
+                if !waited {
+                    println!("cannot reach the service yet ({e}): the network is still coming up");
+                    waited = true;
+                }
+                runtime::time::sleep(NETWORK_RETRY);
+            }
+            Err(e) => return put(Piece::Failed(e.to_string())),
+        }
     };
     let mut buf = [0u8; 4096];
     if stream.status != 200 {

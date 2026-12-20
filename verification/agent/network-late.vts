@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# The agent is asked while the network is not there (the cable is out for
+# a moment, as it is before the computer has an address when Veda starts):
+# it goes on asking its language model's service, and the answer comes
+# once the cable is in. A network that has been down for a while is
+# reported at once. The script is the agent's language model, in the
+# service's place.
+fail-on "PANIC"
+wait-serial "desktop ready" 120
+agent-connected 120
+key meta_l-a
+wait-serial "agent: the shell shows the agentic mode" 20
+wait 3
+link wired off
+type "What is six times seven?"
+key ret
+wait-serial "user (typed): What is six times seven?" 20
+wait-serial "the network is still coming up" 15
+link wired on
+agent-expect "What is six times seven?" 60
+agent-text agent "Forty-two."
+wait-serial "agent: Forty-two." 20
+reject-serial "state: Error"
+# The cable is out for longer than the network takes to settle: asked
+# then, the agent says at once that the service cannot be reached.
+wait-serial "state: Asleep" 20
+link wired off
+wait 11
+checkpoint
+type "And seven times seven?"
+key ret
+wait-serial "state: Error (Anthropic could not be reached. Check the network.)" 10
+reject-serial "the network is still coming up"

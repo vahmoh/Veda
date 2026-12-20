@@ -501,6 +501,10 @@ protocols itself and uses none of their libraries.
   alone. It goes to `api.anthropic.com` or `api.openai.com` and nowhere
   else; a test's stand-in is sent the word `test`. The service says
   whether it takes the key by listing its models, which Settings shows.
+* **While the network comes up** (as Veda starts, or a cable has just
+  been put in), a request that finds no network is sent again, for ten
+  seconds at most, before the agent says that the service cannot be
+  reached.
 * **What is bounded**: a conversation is kept within about 200,000
   characters, an answer within 8 MiB, one event of it within 1 MiB; a
   service that says nothing for two minutes is given up.
