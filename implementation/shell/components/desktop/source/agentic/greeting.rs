@@ -33,10 +33,11 @@ pub fn first_name(full: &str) -> &str {
 /// is said to the agent as it reads when it is chosen.
 pub const SUGGESTIONS: [&str; 4] = ["What can you do?", "Play some music", "Show me my photos", "Write a note for me"];
 
-/// The line under the greeting while the agent thinks with a language
-/// model on this computer: it answers what is written, and does not
-/// listen.
-pub const WRITTEN: &str = "Just start typing: a model on this computer answers.";
+/// The line under the greeting while the voice and the listener are not
+/// on this computer: the agent answers what is written, and does not
+/// listen. It says nothing of where the language model is, which may be
+/// a service's.
+pub const WRITTEN: &str = "Just start typing: it answers in writing.";
 
 /// That line while the model is being loaded and reads the agent's
 /// instructions ahead (`AgentStatus::preparing`): what is written now
@@ -71,6 +72,9 @@ mod tests {
     fn says_how_to_begin() {
         assert_eq!(invitation("Veda", true), "Say \u{201c}Veda\u{201d}, or just start typing.");
         assert_eq!(invitation("Veda", false), "Just start typing.");
+        // In writing, the model may be a service's: the line does not say
+        // that it is on this computer.
+        assert!(WRITTEN.starts_with("Just start typing") && !WRITTEN.contains("this computer"));
         assert!(SUGGESTIONS.iter().all(|s| !s.is_empty() && s.len() < 40));
     }
 }

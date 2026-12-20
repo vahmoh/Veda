@@ -125,8 +125,8 @@ impl Composer {
             let (cx, cy) = (mic.center().0 as f32, mic.center().1 as f32);
             ui.canvas.fill_circle(cx, cy, side as f32 / 2.0 * (0.8 + 0.5 * level), th.accent.fade(0.18 + 0.3 * level));
         }
-        // With a model on this computer the agent neither listens nor
-        // speaks: the microphone and the voice are not offered.
+        // Without the voice and the listener the agent neither listens
+        // nor speaks: the microphone and the voice are not offered.
         if m.agent.status.as_ref().is_some_and(|s| s.written) {
             self.under(ui, m, l, usable);
             return;
