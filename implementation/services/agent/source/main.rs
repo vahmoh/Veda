@@ -18,6 +18,11 @@
 //!   one ended in the instructions only for reference (asked about it, the
 //!   agent knows). After an error the agent shows it for a moment, then
 //!   listens for its name again.
+//! * **With a model it asks itself** ([`chat`]), one on this computer or
+//!   one of Anthropic's or OpenAI's, the agent holds the conversation
+//!   itself and asks nothing of Deepgram. It is by voice where the voice
+//!   and the listener are on this computer ([`spoken`], with [`ears`] and
+//!   [`mouth`]), and in writing otherwise.
 //! * **Actions** ([`worker`]): function calls run on the worker thread.
 //!   Anything above routine risk waits for the user's approval
 //!   ([`approvals`]), which the shell asks for — in the agent's window
@@ -39,13 +44,16 @@ mod admin;
 mod approvals;
 mod chat;
 mod conversation;
+mod ears;
 mod listen;
 mod lock;
+mod mouth;
 mod registrar;
 mod remote;
 mod server;
 mod session;
 mod shared;
+mod spoken;
 mod store;
 mod thread;
 mod timers;
@@ -103,6 +111,10 @@ struct Agent {
     /// The conversation in writing with a model on this computer
     /// ([`chat`]).
     chat: chat::Chat,
+    /// That conversation by voice, where speech is on this computer
+    /// ([`spoken`]), and what the agent knows of that speech.
+    talk: Option<spoken::Talk>,
+    speech: spoken::Speech,
     session: Option<Session>,
     /// The conversation being opened was started by the user (not by a
     /// notice).
@@ -196,7 +208,7 @@ impl Agent {
             detail: self.detail.clone(),
             pending: self.approvals.len() as u32,
             voice: self.voice_on,
-            written: s.config.direct(),
+            written: s.config.direct() && !self.spoken(),
             preparing: self.chat.warming(),
         }
     }
@@ -290,11 +302,19 @@ impl Agent {
             for (h, s) in self.chat.handles() {
                 add(h, s, VOICE);
             }
+            // What the listener heard and what the voice says, in a
+            // conversation by voice: polled below too.
+            for (h, s) in self.talk.iter().flat_map(spoken::Talk::handles) {
+                add(h, s, VOICE);
+            }
             for (&k, c) in &self.conns {
                 add(c.channel.raw(), signals::READABLE | signals::PEER_CLOSED, CONN + k);
             }
-            let active =
-                self.session.is_some() || self.connector.is_some() || self.chat.answering() || self.chat.warming();
+            let active = self.session.is_some()
+                || self.connector.is_some()
+                || self.talk.is_some()
+                || self.chat.answering()
+                || self.chat.warming();
             let mut deadline = self.next_timer_ns(now).min(self.lock_watch.deadline());
             if active {
                 deadline = deadline.min(now + if self.ui.is_some() { LIVE_PERIOD_NS } else { 250_000_000 });
@@ -304,6 +324,18 @@ impl Agent {
             }
             if let Some(at) = self.rest_at {
                 deadline = deadline.min(at);
+            }
+            if let Some(at) = self.talk.as_ref().and_then(spoken::Talk::deadline) {
+                deadline = deadline.min(at);
+            }
+            if let Some(at) = self.listener.as_ref().and_then(listen::Listener::deadline) {
+                deadline = deadline.min(at);
+            }
+            // The voice and the listener may be fetched or removed while
+            // the agent rests, and a listener that could not hear is
+            // begun anew: it looks now and then (`Agent::housekeeping`).
+            if self.state == AgentState::Asleep && self.listener.is_none() && self.direct() {
+                deadline = deadline.min(self.listen_retry_at.max(now + 1));
             }
             if backlog {
                 deadline = now;
@@ -365,14 +397,20 @@ impl Agent {
                 && let Some(said) = l.poll(runtime::time::now_ns())
             {
                 // What woke it is the first thing the user said.
-                self.on_wake.push((said, Kind::Users));
-                self.wake("its name", true);
+                self.called(said);
+            }
+            // The listener on this computer could not hear: it may be
+            // gone.
+            if self.listener.as_ref().is_some_and(listen::Listener::failed) {
+                self.speech_changed();
+                self.update_listening();
             }
             for k in closed {
                 self.disconnect(k);
             }
             // The microphone and the voice are serviced every round.
             self.mic();
+            self.talk_poll(runtime::time::now_ns());
             if let Some(v) = &mut self.voice {
                 v.pump();
             }
@@ -533,6 +571,8 @@ fn run() -> i32 {
         connector: None,
         session: None,
         chat: chat::Chat::default(),
+        talk: None,
+        speech: spoken::Speech::default(),
         attended: false,
         outside: false,
         approvals: Vec::new(),

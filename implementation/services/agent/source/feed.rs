@@ -127,6 +127,19 @@ impl Feed {
         Some(line)
     }
 
+    /// The user said `text`, heard on this computer: the line to tell,
+    /// or none for an empty one. It is theirs however it reads: nobody
+    /// gives it back, and they may say the same thing twice.
+    pub fn spoken(&mut self, text: &str) -> Option<Line> {
+        let text = tidy(text);
+        if text.is_empty() {
+            return None;
+        }
+        let line = Line { id: self.number(), speaker: Speaker::User, text, typed: false };
+        self.keep(Item::Line(line.clone()));
+        Some(line)
+    }
+
     /// Deepgram reported that `role` said `text`: the line to tell, or
     /// none for what is no line (nothing, a notice of the computer's) or
     /// was told already (what the user typed, a turn reported twice).
@@ -245,6 +258,20 @@ mod tests {
         // The same words from the other side are another line.
         assert!(feed.heard(Role::Assistant, "Play some music").is_some());
         assert_eq!(feed.heard(Role::Assistant, "   "), None);
+    }
+
+    #[test]
+    fn what_was_heard_on_this_computer_is_the_users_line_every_time() {
+        let mut feed = Feed::new(1);
+        let line = feed.spoken(" What time  is it? ").unwrap();
+        assert_eq!((line.text.as_str(), line.typed, line.speaker), ("What time is it?", false, Speaker::User));
+        // Said again, it is a line again: nobody gives it back.
+        let again = feed.spoken("What time is it?").unwrap();
+        assert!(again.id > line.id);
+        // Nor is it taken for what was typed.
+        feed.typed("Open the editor");
+        assert!(feed.spoken("Open the editor").is_some());
+        assert_eq!(feed.spoken("  \n "), None);
     }
 
     #[test]

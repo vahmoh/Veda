@@ -329,6 +329,11 @@ pub fn today() -> String {
     format!("{:04}-{:02}-{:02}", t.year, t.month, t.day)
 }
 
+/// The hour of the day, local time.
+pub fn hour() -> u32 {
+    u32::from(DateTime::now().hour)
+}
+
 /// Local date and time as people say it.
 pub fn now_text() -> String {
     let t = DateTime::now();

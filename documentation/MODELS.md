@@ -35,9 +35,16 @@ in the GPU VM beside people's programs with NVIDIA's CUDA libraries
 beside it (fetched from NVIDIA and unpacked by Veda), and answers there
 on the GPU VM's processors (`verification/real/models-gpu-vm.vts`).
 
-With a model on this computer the agent is a conversation in writing: it
-answers what is typed in Agentic Mode, with its tools, and neither
-listens nor speaks. Its speech in and out is Deepgram's
+With a model on this computer the agent holds the conversation itself:
+it answers what is typed in Agentic Mode, with its tools. With the
+computer's own voice and listener fetched as well, it listens and speaks
+too, and nothing of the conversation leaves the computer. By voice it
+has run in QEMU with Kokoro and Nemotron themselves and a stand-in for
+the language model (`verification/real/agent-voice.vts`): called by its
+name, the agent woke four seconds after the first sound, two of them
+spent loading the listener; a question was written as it was asked, and
+taken as finished half a second after its last word. With a real
+language model and real speech together it has not been run
 ([Limits](#limits)).
 
 The computer has a voice and a listener of its own ([Speech](#speech)):
@@ -98,10 +105,11 @@ Settings is this page, with Qwen3.5 4B fetched and chosen for the agent
 Once the agent thinks with a model on this computer, open Agentic Mode
 (Super+A) and write. It answers in writing, does what its tools do (opens
 applications, changes settings, plays music), asks before what needs
-asking, and stops on Esc. Nothing you write leaves the computer. The
-microphone and the voice are not offered meanwhile. To talk with the
-agent again, choose one of Deepgram's models in **Settings → Agent →
-Language model**; "A model on this computer" is in that list too.
+asking, and stops on Esc. Nothing you write leaves the computer. To talk
+with it as well, fetch the computer's voice and its listener
+(`model speech fetch`, 964 MiB): the agent then answers aloud, hears what
+you say, and answers to its name, all on this computer. Without them the
+microphone and the voice are not offered.
 
 The Terminal has the same with `model`:
 
@@ -316,12 +324,16 @@ The agent's "language model" setting has one more provider, `local`: a
 model on this computer, either one by name or whichever is ready
 (`auto`: the one loaded, else the first of those that are here).
 Choosing it (Settings → Language models → "Use", or Settings → Agent)
-makes the agent a conversation in writing (`agent::local`, `chat.rs`):
+makes the agent a conversation it holds itself (`agent::local`,
+`chat.rs`). With the voice and the listener here ([Speech](#speech)) it
+is by voice, on this computer alone
+([the agent by voice on this computer](AGENT.md#by-voice-on-this-computer));
+without them it is in writing:
 
-* It needs no key of Deepgram's, opens no connection to Deepgram, does
-  not listen for its name, and keeps the microphone closed. Its status
-  says so (`written`), and the shell offers neither the microphone nor
-  the voice then.
+* It needs no key of Deepgram's and opens no connection to Deepgram. In
+  writing it does not listen for its name, and keeps the microphone
+  closed. Its status says so (`written`), and the shell offers neither
+  the microphone nor the voice then.
 * What is typed in Agentic Mode, and what the system tells the agent
   (a notice), is a turn of a conversation the agent keeps itself: its
   instructions, the turns so far (the oldest let go of when they outgrow
@@ -340,10 +352,12 @@ makes the agent a conversation in writing (`agent::local`, `chat.rs`):
   (`agent::local::plain`), in place of the agent's, which are thousands
   of tokens about acting. Settings says "converses only" of such a
   model, and "agent's tools" of the others.
-* The instructions say that the conversation is in writing: nothing is
-  spoken or heard, and the agent is no voice. Marks a model puts around
-  words for emphasis (`*so*`) are taken out of what it says, since the
-  conversation shows words as they are written.
+* The instructions say how the conversation is held: in writing
+  (nothing is spoken or heard, and the agent is no voice), or by voice
+  and in writing (what it answers is said aloud a sentence at a time, and
+  shown). Marks a model puts around words for emphasis (`*so*`) are taken
+  out of what it says, since the conversation shows words as they are
+  written.
 
 ### Reading ahead
 
@@ -440,9 +454,10 @@ service judges which language model suits the computer, it sets aside
 the memory speech takes: 1.8 GiB with both running and their files read.
 Speech runs on the processors only.
 
-The agent does not use them yet: its conversation by voice is Deepgram's
-([Limits](#limits)). `model say` and `model hear` are how they are
-reached today.
+The agent uses them where it asks its language model itself: its
+conversation is then by voice on this computer
+([the agent by voice on this computer](AGENT.md#by-voice-on-this-computer)).
+`model say` and `model hear` reach them from the command line.
 
 ## Who may do what
 
@@ -501,9 +516,15 @@ the person.
   have changed: an application installed or first run, something
   remembered, a conversation ended. The workspace says that the model
   is getting ready, and not how long it will be.
-* **Chat only.** With a model on this computer the agent does not listen
-  or speak: its speech is Deepgram's. The computer's own voice and its
-  listener ([Speech](#speech)) are not joined to the agent yet.
+* **By voice, the agent has not run with everything real at once.** Its
+  conversation by voice is tested with stand-ins for the voice and the
+  listener (`verification/ui/agent-voice.vts`), and by hand with Kokoro
+  and Nemotron themselves beside a stand-in for the language model
+  (`verification/real/agent-voice.vts`). A language model on this
+  computer answering by the real voice has not been run.
+* **The voice and the listener share the processors.** Words said over
+  an answer are written later while the voice still works on the
+  sentences ahead: in QEMU on four processors, two seconds later.
 * **Speech is English**, in one voice, on the processors: the listener's
   model hears English alone, and neither runs on a card.
 * **A sentence sounds when it is whole.** The voice makes a sentence's
@@ -565,6 +586,7 @@ In QEMU (`cargo automation script FILE`):
 | `verification/ui/settings-models.vts` | Settings → Language models: the computer, fetching, "Use" and the agent answering with it, removing after asking |
 | `verification/real/models.vts` | The real engine and Qwen3.5 0.8B on the processors |
 | `verification/real/models-speech.vts` | The real voice and the real listener on the processors: Kokoro says a sentence, Nemotron hears it word by word, Smart Turn judges its end |
+| `verification/real/agent-voice.vts` | The agent by voice with the real voice and the real listener (and a stand-in for the language model): called by its name, a question heard and answered aloud, an answer talked over, the quiet end. What the user says is said by the computer's own voice first, kept by the script and played into the microphone |
 | `verification/real/models-agent.vts` | The agent with Qwen3.5 0.8B: a typed turn answered in writing by the real model, which only converses |
 | `verification/real/models-agent-tools.vts` | The agent with Qwen3.5 4B and its functions: the model reads the instructions ahead when Agentic Mode opens, a line written meanwhile waits and is answered, the Calculator is opened and music is played by the model's calls |
 | `verification/real/models-gpu-vm.vts` | The GPU VM's engine: NVIDIA's CUDA libraries refused without the agreement, then fetched and unpacked; a model answering in the GPU VM beside a person's program |

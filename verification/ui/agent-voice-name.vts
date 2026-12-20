@@ -1,0 +1,92 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# The agent hears its name with the listener on this computer (1280x800;
+# documentation/AGENT.md), with the stand-ins of agent-voice.vts. While
+# it sleeps, what is said near the computer goes to the listener a turn
+# at a time, and nowhere else. Talk that does not call it leaves it
+# asleep, as does its name in a sentence that only mentions it. Its name
+# alone wakes it, and it greets; its name with a request wakes it with
+# the request, which is the first thing the user said. Asleep again after
+# a conversation, it listens again. When the voice and the listener are
+# removed it finds out, and answers in writing until they are back.
+web-server
+model-disk 64
+memory 4096
+boot-cmdline "run=terminal {speech} agent.think=anthropic agent.anthropic=http://{web} agent.log-words"
+fail-on "PANIC"
+wait-serial "desktop ready" 90
+wait-serial "agent: asking Anthropic at http://" 30
+wait-serial "started terminal" 60
+wait-serial "state: Asleep" 30
+reject-serial "agent: listening for its name"
+wait 3
+type "model speech fetch; logger speech-fetched-$?"
+key ret
+wait-serial "terminal: speech-fetched-0" 60
+wait-serial "agent: speech is on this computer: conversations are by voice" 20
+wait-serial "agent: listening for its name" 20
+# The detector hears the room first.
+wait 3
+# Talk that is not for it.
+mic-say "The weather is fine today."
+wait-serial "agent: someone is speaking" 20
+wait-serial "models: the listener is loaded" 60
+wait 5
+reject-serial "agent: woken by its name"
+# Its name, where it is only mentioned.
+checkpoint
+mic-say "I was telling Anna about Veda yesterday."
+wait-serial "agent: someone is speaking" 20
+wait 6
+reject-serial "agent: woken by its name"
+reject-serial "agent: waking ("
+# Its name alone wakes it, and it greets.
+checkpoint
+mic-say "Hey Veda."
+wait-serial "agent: woken by its name" 20
+wait-serial "agent: waking (its name)" 10
+wait-serial "agent: greets the user" 10
+wait-serial "state: Speaking" 30
+wait-serial "state: Listening" 30
+reject-serial "agent: user: Hey Veda"
+wait 2
+# The conversation it woke for, and its end.
+mic-say "call end_conversation {}"
+wait-serial "agent: call end_conversation {}" 30
+wait-serial "agent: conversation ended after" 60
+wait-serial "state: Asleep" 10
+wait-serial "agent: listening for its name" 10
+wait 3
+# Its name with a request: the request is the user's first turn.
+checkpoint
+mic-say "Hey Veda, what time is it?"
+wait-serial "agent: woken by its name" 20
+wait-serial "agent: user: Hey Veda, what time is it?" 10
+wait-serial "agent: waking (its name)" 10
+wait-serial "agent: agent: You said: Hey Veda, what time is it? [1 messages" 30
+wait-serial "state: Speaking" 20
+reject-serial "agent: greets the user"
+reject-serial "agent: cannot listen for its name"
+reject-serial "agent: the user was not heard"
+# The voice and the listener are removed while the agent listens: the
+# next thing said cannot be heard, the agent finds that they are gone,
+# and answers in writing from then on. Fetched again, it listens again.
+mic-say "call end_conversation {}"
+wait-serial "agent: conversation ended after" 60
+wait-serial "agent: listening for its name" 10
+wait 3
+checkpoint
+type "model speech remove; logger speech-removed-$?"
+key ret
+wait-serial "terminal: speech-removed-0" 30
+mic-say "Is anybody there?"
+wait-serial "agent: cannot listen for its name" 20
+wait-serial "agent: no speech on this computer: the agent answers in writing" 20
+reject-serial "agent: woken by its name"
+checkpoint
+type "model speech fetch; logger speech-fetched-again-$?"
+key ret
+wait-serial "terminal: speech-fetched-again-0" 60
+wait-serial "agent: speech is on this computer: conversations are by voice" 20
+wait-serial "agent: listening for its name" 20

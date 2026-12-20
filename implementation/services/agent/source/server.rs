@@ -138,7 +138,13 @@ impl agent::Server for Client<'_> {
 
     fn wake(&mut self) -> Result<(), AgentError> {
         self.shell()?;
-        if self.agent.shared.lock().key.is_none() && deepgram::is_deepgram(&self.agent.endpoint) {
+        // With what it needs to ask its language model: nothing for one
+        // on this computer, a key for a service's or for Deepgram.
+        let ready = {
+            let s = self.agent.shared.lock();
+            s.can_ask().unwrap_or_else(|| s.key.is_some() || !deepgram::is_deepgram(&self.agent.endpoint))
+        };
+        if !ready {
             self.agent.rest();
             return Err(AgentError::NoKey);
         }
@@ -148,6 +154,11 @@ impl agent::Server for Client<'_> {
 
     fn sleep(&mut self) -> Result<(), AgentError> {
         self.shell()?;
+        // Sent to sleep in a conversation by voice, the agent says no
+        // more of what it was answering.
+        if self.agent.talk.is_some() {
+            self.agent.chat_drop("the user sent the agent to sleep");
+        }
         self.agent.end_conversation(None);
         Ok(())
     }
@@ -165,9 +176,12 @@ impl agent::Server for Client<'_> {
         if let Some(v) = &mut self.agent.voice {
             if muted {
                 v.close_mic();
-            } else if self.agent.session.is_some() {
+            } else if self.agent.session.is_some() || self.agent.talk.is_some() {
                 v.open_mic();
             }
+        }
+        if let Some(talk) = self.agent.talk.as_mut().filter(|_| muted) {
+            talk.deaf();
         }
         self.agent.update_listening();
         self.agent.publish();

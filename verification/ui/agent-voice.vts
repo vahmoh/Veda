@@ -1,0 +1,145 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# A conversation by voice with a model the agent asks itself, heard and
+# spoken on this computer (1280x800; documentation/AGENT.md). Stand-ins
+# answer for everything a model has a hand in: for Anthropic's service on
+# the host (`agent.anthropic=`; automation/source/thinktest.rs), and for
+# the voice and the listener in Veda ({speech};
+# verification/modelstand), which speak and hear by rule: the voice makes
+# a tenth of a second of sound for each letter, and the listener reads
+# what the test's own voice says (`mic-say`; verification/testvoice), as
+# it is said. Everything else runs as it does with the models.
+# Before the voice and the listener are fetched, the agent answers in
+# writing and no conversation by voice begins. Once they are here, waking
+# it opens the microphone, and it greets. What is said to it is heard,
+# the turn ends where the listener's judge takes the speaker to have
+# finished (or, where it does not, after a silence), and the model's
+# answer is said a sentence at a time while the rest is still being
+# written. Talking over the agent stops its voice and drops the answer on
+# its way. A function the model calls runs. What is typed is answered
+# aloud too, and Escape stops the voice. The model ends the conversation,
+# which is over once its goodbye is said; a conversation in which nothing
+# is said ends by itself.
+web-server
+model-disk 64
+memory 4096
+boot-cmdline "run=terminal {speech} agent.think=anthropic agent.anthropic=http://{web} agent.log-words"
+fail-on "PANIC"
+wait-serial "desktop ready" 90
+wait-serial "agent: asking Anthropic at http://" 30
+wait-serial "models: the voice and the listener have not been fetched" 30
+wait-serial "started terminal" 60
+wait-serial "state: Asleep" 30
+wait 3
+# Without the voice and the listener, no conversation by voice.
+key meta_l-spc
+wait-serial "agent: no conversation by voice (asked)" 20
+reject-serial "agent: waking ("
+# Fetched: the agent finds them by itself.
+key meta_l-spc
+wait 2
+type "model speech fetch; logger speech-fetched-$?"
+key ret
+wait-serial "models: the voice and the listener are fetched (2 MiB)" 60
+wait-serial "terminal: speech-fetched-0" 30
+wait-serial "agent: speech is on this computer: conversations are by voice" 20
+# Woken, it greets and listens.
+checkpoint
+key meta_l-spc
+wait-serial "agent: waking (asked)" 20
+wait-serial "agent: greets the user" 10
+wait-serial "models: the voice is loaded" 60
+wait-serial "models: the listener is loaded" 60
+wait-serial "state: Speaking" 30
+wait-serial "state: Listening" 30
+wait 2
+# What is said is heard as it is said, and the turn ends with the
+# sentence; the answer is said a sentence at a time.
+checkpoint
+mic-say "What time is it?"
+wait-serial "agent: hears: What" 20
+wait-serial "agent: user: What time is it?" 20
+wait-serial "agent: asking claude-haiku-5-5 of Anthropic's" 20
+wait-serial "agent: agent: You said: What time is it? [1 messages; claude-haiku-5-5; it was " 30
+wait-serial "state: Speaking" 20
+reject-serial "agent: interrupted by the user"
+wait 2
+shot target/veda/agent-voice.png
+# Talking over it stops the voice.
+checkpoint
+mic-say "Stop there."
+wait-serial "agent: interrupted by the user: voice stopped" 20
+wait-serial "agent: user: Stop there." 20
+wait-serial "agent: agent: You said: Stop there. [3 messages" 30
+wait-serial "state: Speaking" 20
+# In Agentic Mode, where the conversation is on the screen, Escape stops
+# it too.
+key meta_l-a
+wait-serial "the shell shows the agentic mode" 20
+wait 3
+key esc
+wait-serial "agent: the user stops the agent: voice stopped" 20
+wait-serial "state: Listening" 20
+wait 2
+# A speaker who has not finished is waited for: the turn ends after a
+# silence. The answer is written slowly here, and its first sentence is
+# said before the rest has come; talking over it drops the rest.
+checkpoint
+mic-say "slowly now. Then count the stars for me, will you"
+wait-serial "agent: user: slowly now. Then count the stars for me, will you" 30
+wait-serial "state: Thinking" 20
+wait-serial "state: Speaking" 30
+reject-serial "agent: agent: You said: slowly"
+mic-say "Never mind."
+wait-serial "agent: interrupted by the user: voice stopped" 20
+wait-serial "agent: the answer on its way is dropped: the user talks over it" 10
+wait-serial "agent: agent (cut): You said: slowly now." 10
+wait-serial "agent: user: Never mind." 20
+wait-serial "agent: agent: You said: Never mind. [" 30
+wait-serial "state: Speaking" 20
+key esc
+wait-serial "state: Listening" 20
+wait 2
+# A function the model calls runs.
+checkpoint
+mic-say "call get_status {}"
+wait-serial "agent: user: call get_status {}" 30
+wait-serial "agent: call get_status {}" 30
+wait-serial "agent: result get_status" 30
+wait-serial "agent: agent: The tool said:" 30
+wait-serial "state: Speaking" 20
+key esc
+wait-serial "state: Listening" 20
+wait 2
+# What is typed in the conversation is answered aloud.
+checkpoint
+type "Typed this"
+key ret
+wait-serial "agent: user (typed): Typed this" 20
+wait-serial "agent: agent: You said: Typed this [" 30
+wait-serial "state: Speaking" 20
+key esc
+wait-serial "state: Listening" 20
+wait 2
+# The model ends the conversation: over once its goodbye is said.
+checkpoint
+mic-say "call end_conversation {}"
+wait-serial "agent: call end_conversation {}" 30
+wait-serial "agent: agent: The tool said:" 30
+wait-serial "agent: the agent ends the conversation once its goodbye is said" 10
+wait-serial "agent: conversation ended after" 60
+wait-serial "state: Asleep" 10
+# Woken again soon after, it does not greet the day again; and a
+# conversation in which nothing is said ends by itself.
+checkpoint
+key meta_l-spc
+wait-serial "agent: waking (asked)" 20
+wait-serial "agent: agent: Yes?" 10
+wait-serial "state: Listening" 30
+wait-serial "agent: quiet for a while; going to sleep" 60
+wait-serial "agent: conversation ended after" 10
+wait-serial "state: Asleep" 10
+reject-serial "agent: the user was not heard"
+reject-serial "agent: the voice could not say"
+reject-serial "agent: the voice does not speak"

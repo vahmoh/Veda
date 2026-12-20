@@ -44,6 +44,15 @@
 //! long it may run each hour ([`SharedBudget`]): the agent's, as listening
 //! starts anew at every wake, after every conversation and on every change
 //! of settings.
+//!
+//! Where the agent asks its language model itself and speech is on this
+//! computer (`crate::spoken`), the recogniser is the models service's
+//! listener ([`Listener::local`], [`crate::ears`]), and nothing that is
+//! said leaves the computer. All of the above holds there too: the
+//! listener's work is this computer's, which a television must not keep
+//! busy all day either. What it hears is taken a turn at a time: a call
+//! wakes the agent when the speaker has finished, as the listener's judge
+//! of a turn's end has it.
 
 use core::cell::RefCell;
 use std::collections::VecDeque;
@@ -59,6 +68,7 @@ use serde_json::json;
 use web::ws::{Message, WebSocket};
 use web::{Conn, WebError};
 
+use crate::ears::{Ears, Heard};
 use crate::session::{self, Connector};
 use crate::voice::MIC_RATE;
 
@@ -155,6 +165,15 @@ pub struct Listener {
     /// When listening began.
     since_ns: u64,
     budget: SharedBudget,
+    /// The recogniser is the listener on this computer, and the turn it
+    /// hears.
+    local: bool,
+    ears: Option<Ears>,
+    /// When recognition last ended.
+    ended_ns: u64,
+    /// That listener could not hear: whoever listens looks whether it is
+    /// still there.
+    failed: bool,
 }
 
 impl Listener {
@@ -187,7 +206,24 @@ impl Listener {
             retry_at: 0,
             since_ns: now,
             budget,
+            local: false,
+            ears: None,
+            ended_ns: 0,
+            failed: false,
         }
+    }
+
+    /// Listens for `name` with the listener on this computer;
+    /// recognition draws on `budget`.
+    pub fn local(name: &str, now: u64, budget: SharedBudget) -> Listener {
+        let mut listener = Listener::new(name, "", String::new(), now, budget);
+        listener.local = true;
+        listener
+    }
+
+    /// The listener on this computer could not hear.
+    pub fn failed(&self) -> bool {
+        self.failed
     }
 
     /// What to wait on besides the microphone.
@@ -199,11 +235,19 @@ impl Listener {
         if let Some(s) = &self.stream {
             v.push((web::Connection::handle(s.connection()), signals::READABLE | signals::PEER_CLOSED));
         }
+        if let Some(ears) = &self.ears {
+            v.extend(ears.handles());
+        }
         v
     }
 
+    /// When to look again though nothing was signalled.
+    pub fn deadline(&self) -> Option<u64> {
+        self.ears.as_ref().and_then(Ears::deadline)
+    }
+
     fn recognising(&self) -> bool {
-        self.connector.is_some() || self.stream.is_some()
+        self.connector.is_some() || self.stream.is_some() || self.ears.is_some()
     }
 
     /// Takes echo-cancelled microphone audio, and what was playing and the
@@ -238,7 +282,9 @@ impl Listener {
                 println!("the sound without words stopped");
                 self.background = None;
             }
-            if self.recognising() {
+            if let Some(ears) = &mut self.ears {
+                ears.sound(f, speaking && !echo, now);
+            } else if self.recognising() {
                 if self.held.len() + f.len() <= HOLD_MAX {
                     self.held.extend_from_slice(f);
                 }
@@ -249,9 +295,18 @@ impl Listener {
                 self.held.extend_from_slice(f);
                 self.heard.clear();
                 self.started_ns = now;
-                self.last_words_ns = now;
-                self.connector = Connector::start(self.url.clone(), self.key.clone());
-                if self.connector.is_none() {
+                if self.local {
+                    // A sound that goes on from one turn to the next
+                    // without a word is one sound without words.
+                    if now.saturating_sub(self.ended_ns) > QUIET_NS {
+                        self.last_words_ns = now;
+                    }
+                    self.ears = Ears::begin(&core::mem::take(&mut self.held), now);
+                } else {
+                    self.last_words_ns = now;
+                    self.connector = Connector::start(self.url.clone(), self.key.clone());
+                }
+                if !self.recognising() {
                     self.retry_at = now + RETRY_NS;
                 }
             } else {
@@ -298,15 +353,61 @@ impl Listener {
             let _ = s.send_text(&json!({ "type": "CloseStream" }).to_string());
             self.budget.borrow_mut().spend(now.saturating_sub(self.started_ns));
         }
+        if self.ears.take().is_some() {
+            self.budget.borrow_mut().spend(now.saturating_sub(self.started_ns));
+            self.ended_ns = now;
+        }
         self.connector = None;
         self.held.clear();
         self.heard.clear();
         self.call = None;
     }
 
+    /// Moves the listener on this computer along; returns what was said
+    /// if it addressed the agent by name.
+    fn poll_local(&mut self, now: u64) -> Option<String> {
+        while let Some(heard) = self.ears.as_mut().and_then(|ears| ears.poll(now)) {
+            match heard {
+                Heard::Words(words) => {
+                    self.last_words_ns = now;
+                    self.heard = words;
+                }
+                // The speaker has finished: a call wakes the agent.
+                Heard::Said(said) => {
+                    self.stop(now);
+                    if let Some(said) = wake::call(&said, &self.name) {
+                        println!("woken by its name");
+                        return Some(said);
+                    }
+                    if wake::resembles(&said, &self.name) {
+                        let start = said.split_whitespace().take(LOG_WORDS).collect::<Vec<_>>().join(" ");
+                        println!("heard something like its name, not a call: \"{}\"", said::said(&start));
+                    }
+                }
+                Heard::Failed(failure) => {
+                    println!("cannot listen for its name: {failure}");
+                    self.stop(now);
+                    self.retry_at = now + RETRY_NS;
+                    self.failed = true;
+                }
+            }
+        }
+        if self.ears.is_some() && now.saturating_sub(self.last_words_ns) > WORDLESS_NS {
+            if self.background.is_none() {
+                println!("sound without words; listening for its name over it");
+                self.background = Background::new(self.levels.iter().copied(), now);
+            }
+            self.stop(now);
+        }
+        None
+    }
+
     /// Moves recognition along; returns what was said if it addressed the
     /// agent by name.
     pub fn poll(&mut self, now: u64) -> Option<String> {
+        if self.local {
+            return self.poll_local(now);
+        }
         if let Some(c) = &self.connector
             && let Some(r) = c.take()
         {

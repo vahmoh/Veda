@@ -173,7 +173,7 @@ impl Agent {
         if locked {
             println!("the screen is locked: not listening");
             self.withdraw_approvals();
-            if self.session.is_some() || self.connector.is_some() {
+            if self.session.is_some() || self.connector.is_some() || self.talk.is_some() {
                 self.end_conversation(None);
             }
             self.update_listening();

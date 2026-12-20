@@ -89,6 +89,19 @@ pub fn resembles(transcript: &str, name: &str) -> bool {
     words(transcript).iter().any(|w| distance(w, &name) <= 2 && !COMMON.contains(&w.as_str()))
 }
 
+/// What the agent says when it is woken with nothing asked of it: a
+/// greeting of the `hour` of the day, or less where it has greeted
+/// `lately`.
+pub fn greeting(hour: u32, lately: bool) -> &'static str {
+    match hour {
+        _ if lately => "Yes?",
+        5..=11 => "Good morning.",
+        12..=17 => "Good afternoon.",
+        18..=21 => "Good evening.",
+        _ => "Hello.",
+    }
+}
+
 /// If `transcript` addresses the agent called `name`, what was asked
 /// (possibly nothing: "Hey Veda" just wakes it).
 pub fn addressed(transcript: &str, name: &str) -> Option<String> {
@@ -282,6 +295,17 @@ fn after_words(transcript: &str, skip: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_agent_greets_by_the_hour_and_not_twice() {
+        assert_eq!(greeting(5, false), "Good morning.");
+        assert_eq!(greeting(11, false), "Good morning.");
+        assert_eq!(greeting(12, false), "Good afternoon.");
+        assert_eq!(greeting(18, false), "Good evening.");
+        assert_eq!(greeting(22, false), "Hello.");
+        assert_eq!(greeting(3, false), "Hello.");
+        assert_eq!(greeting(7, true), "Yes?");
+    }
 
     #[test]
     fn wakes_when_called() {

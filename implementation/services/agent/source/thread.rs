@@ -63,7 +63,7 @@ impl Agent {
         }
     }
 
-    fn tell_line(&mut self, line: Option<Line>) {
+    pub(crate) fn tell_line(&mut self, line: Option<Line>) {
         if let Some(line) = line {
             self.tell(AgentEvent::Said { line });
         }
@@ -202,7 +202,7 @@ impl Agent {
     /// documentation).
     pub(crate) fn interrupt(&mut self) {
         let now = runtime::time::now_ns();
-        let spoke = self.silence();
+        let spoke = self.silence() | self.talk_hush();
         if spoke {
             println!("the user stops the agent: voice stopped");
         }
@@ -251,6 +251,7 @@ impl Agent {
         println!("voice {}", if on { "on" } else { "off: answers in writing" });
         if !on {
             self.silence();
+            self.talk_hush();
         }
         // What it says from now on comes at the rate that suits.
         if self.session.as_ref().is_some_and(|s| s.ready) {

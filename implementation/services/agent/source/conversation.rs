@@ -64,11 +64,22 @@ impl Agent {
     /// The resting state: asleep, or off without a key.
     pub(crate) fn rest(&mut self) {
         self.rest_at = None;
+        self.speech_check(runtime::time::now_ns());
         let (configured, enabled) = {
             let s = self.shared.lock();
             let configured = s.can_ask().unwrap_or_else(|| s.key.is_some() || !deepgram::is_deepgram(&self.endpoint));
             (configured, s.config.enabled)
         };
+        // In a conversation by voice the agent's turn is over, not the
+        // conversation: it listens (`crate::spoken`).
+        if self.talk.is_some() {
+            if enabled && configured {
+                self.talk_state();
+            } else {
+                self.end_conversation(None);
+            }
+            return;
+        }
         let service = self.config().service();
         if !enabled {
             self.set_state(AgentState::Off, "The agent is switched off in Settings.");
@@ -88,11 +99,13 @@ impl Agent {
     /// Listens for the agent's name while it is asleep (when the user
     /// wants that and the microphone is on), and stops otherwise.
     pub(crate) fn update_listening(&mut self) {
+        // With a model it asks itself, the agent listens with the
+        // listener on this computer, where there is one
+        // (`crate::spoken`): otherwise hearing is Deepgram's.
+        let local = self.spoken();
         let (key, name, wanted) = {
             let s = self.shared.lock();
-            // With a model it asks itself the agent does not listen:
-            // hearing is Deepgram's (`crate::chat`).
-            let wanted = s.config.enabled && s.config.listen_for_name && !s.config.direct();
+            let wanted = s.config.enabled && s.config.listen_for_name && (local || !s.config.direct());
             (s.key.clone(), s.config.name.clone(), wanted)
         };
         let url = match &self.listen_endpoint {
@@ -102,12 +115,16 @@ impl Agent {
         // The key goes only to Deepgram.
         let key = if deepgram::is_deepgram(&url) { key } else { Some(String::from("test")) };
         let listen = wanted
-            && key.is_some()
+            && (local || key.is_some())
             && !self.muted
             && !self.locked
             && self.state == AgentState::Asleep
             && self.session.is_none()
-            && self.connector.is_none();
+            && self.connector.is_none()
+            && self.talk.is_none()
+            // A listener that could not hear is begun anew, if the voice
+            // and the listener are still here (`Agent::housekeeping`).
+            && !self.listener.as_ref().is_some_and(listen::Listener::failed);
         if !listen {
             if self.listener.take().is_some()
                 && self.session.is_none()
@@ -125,7 +142,11 @@ impl Agent {
             return;
         }
         let now = runtime::time::now_ns();
-        self.listener = Some(listen::Listener::new(&name, &key.unwrap_or_default(), url, now, self.budget.clone()));
+        self.listener = Some(if local {
+            listen::Listener::local(&name, now, self.budget.clone())
+        } else {
+            listen::Listener::new(&name, &key.unwrap_or_default(), url, now, self.budget.clone())
+        });
     }
 
     /// Starts a conversation (if none is running); `attended` if the user
@@ -157,8 +178,16 @@ impl Agent {
             return;
         }
         if local {
-            // A model the agent asks itself answers what woke it, in
-            // writing: no conversation by voice begins (`crate::chat`).
+            // With speech on this computer, a conversation by voice
+            // (`crate::spoken`).
+            self.speech_check(runtime::time::now_ns());
+            if self.spoken() && self.shared.lock().can_ask() == Some(true) {
+                self.talk_wake(reason, attended);
+                return;
+            }
+            // Without it, a model the agent asks itself answers what woke
+            // it, in writing: no conversation by voice begins
+            // (`crate::chat`).
             let given = core::mem::take(&mut self.on_wake);
             if given.is_empty() {
                 println!(
@@ -216,6 +245,7 @@ impl Agent {
         let agentic = self.mode == Mode::Agentic;
         let unix = runtime::time::unix_time_ns() / 1_000_000_000;
         let since = unix.saturating_sub(RECAP_AGE_S);
+        let spoken = self.spoken();
         let (memory, recap, infos, name, first, written, paused, unused) = {
             let mut s = self.shared.lock();
             let mut turns = s.memory.recent_turns(if agentic { THREAD_CHARS } else { RECAP_CHARS }, since);
@@ -260,6 +290,7 @@ impl Agent {
             first_meeting: first,
             agentic,
             written,
+            spoken,
             memory_paused: paused,
             memory_unused: unused,
         })
@@ -320,10 +351,19 @@ impl Agent {
     /// Ends the conversation (or the attempt to start one); `error` is
     /// shown for a moment before the agent rests.
     pub(crate) fn end_conversation(&mut self, error: Option<&str>) {
-        self.worker.conversation(false);
-        if let Some(mut s) = self.session.take() {
+        // A conversation by voice with a model the agent asks itself
+        // (`crate::spoken`): the conversation with the model outlasts it
+        // (`crate::chat`), and so do the calls that run.
+        let talk = self.talk.take().map(|talk| talk.started_ns());
+        if talk.is_none() {
+            self.worker.conversation(false);
+        }
+        let session = self.session.take().map(|mut s| {
             s.close();
-            println!("conversation ended after {} s", (runtime::time::now_ns() - s.started_ns) / 1_000_000_000);
+            s.started_ns
+        });
+        if let Some(started) = session.or(talk) {
+            println!("conversation ended after {} s", (runtime::time::now_ns() - started) / 1_000_000_000);
             let g = &mut self.gate;
             if g.held > 0 {
                 let (cancelled, recorded) = g.coupling_db();
@@ -344,7 +384,9 @@ impl Agent {
         self.preroll.clear();
         self.connector = None;
         self.attended = false;
-        self.calls_in_flight = 0;
+        if talk.is_none() {
+            self.calls_in_flight = 0;
+        }
         self.quiet.clear();
         if let Some(v) = &mut self.voice {
             v.close_mic();
@@ -692,6 +734,10 @@ impl Agent {
         if self.muted {
             return;
         }
+        if self.talk.is_some() {
+            self.talk_mic();
+            return;
+        }
         if self.session.is_none()
             && let Some(l) = &mut self.listener
         {
@@ -711,11 +757,22 @@ impl Agent {
         }
     }
 
-    /// The microphone as Deepgram should hear it: 20 ms at a time, through
-    /// the echo gate, so that what is left of the agent's own voice after
-    /// echo cancellation is silence to the recogniser (see
-    /// `agent::gate`).
+    /// The microphone as a recogniser should hear it: 20 ms at a time,
+    /// through the echo gate, so that what is left of the agent's own
+    /// voice after echo cancellation is silence to it (see `agent::gate`).
     fn gate_mic(&mut self) -> Vec<i16> {
+        let packets = self.gated();
+        let mut out = Vec::with_capacity((packets.len() + gate::PREROLL_PACKETS) * MIC_PACKET);
+        for (verdict, packet, echo_db) in packets {
+            self.gate_out(verdict, &packet, echo_db, &mut out);
+        }
+        out
+    }
+
+    /// What the microphone recorded since the last call, in whole packets
+    /// of 20 ms: with each, what the echo gate makes of it, and the most
+    /// its echo of the agent's voice can be (dBFS).
+    pub(crate) fn gated(&mut self) -> Vec<(Verdict, Vec<i16>, f32)> {
         use audio::level::rms_dbfs;
         self.mic_pending.extend_from_slice(&self.mic_buf);
         self.playing_pending.extend_from_slice(&self.playing_buf);
@@ -725,44 +782,53 @@ impl Agent {
         // echo of everything playing; of the voice alone if the audio
         // service does not say what plays).
         let voice_db = self.voice.as_ref().map_or(-100.0, Voice::output_db);
-        let mut out = Vec::with_capacity(whole + gate::PREROLL_PACKETS * MIC_PACKET);
+        let mut packets = Vec::with_capacity(whole / MIC_PACKET);
         for (k, p) in self.mic_pending[..whole].chunks(MIC_PACKET).enumerate() {
             let at = k * MIC_PACKET..(k + 1) * MIC_PACKET;
             let mic_db = rms_dbfs(p);
             let playing_db = self.playing_pending.get(at.clone()).map_or(voice_db, rms_dbfs);
             let recorded_db = self.recorded_pending.get(at).map_or(mic_db, rms_dbfs);
-            match self.gate.packet(mic_db, recorded_db, playing_db, voice_db) {
-                Verdict::Pass => {
-                    self.preroll.clear();
-                    out.extend_from_slice(p);
-                }
-                Verdict::Through => out.extend_from_slice(p),
-                Verdict::Hold => {
-                    if self.preroll.len() == gate::PREROLL_PACKETS {
-                        self.preroll.pop_front();
-                    }
-                    self.preroll.push_back(p.to_vec());
-                    out.extend(core::iter::repeat_n(0i16, p.len()));
-                }
-                Verdict::Open => {
-                    println!(
-                        "the user talks over the agent (microphone at {:.0} dBFS, its echo at most {:.0})",
-                        mic_db,
-                        self.gate.expected_db()
-                    );
-                    for q in self.preroll.drain(..) {
-                        out.extend_from_slice(&q);
-                    }
-                    out.extend_from_slice(p);
-                }
-            }
+            let verdict = self.gate.packet(mic_db, recorded_db, playing_db, voice_db);
+            packets.push((verdict, p.to_vec(), self.gate.expected_db()));
         }
         self.mic_pending.drain(..whole);
         let side = whole.min(self.playing_pending.len());
         self.playing_pending.drain(..side);
         let side = whole.min(self.recorded_pending.len());
         self.recorded_pending.drain(..side);
-        out
+        packets
+    }
+
+    /// Adds to `out` what a recogniser hears of `packet`, which the echo
+    /// gate judged `verdict`: silence in place of the agent's own voice,
+    /// and what was held back from just before once the user talks over
+    /// it.
+    pub(crate) fn gate_out(&mut self, verdict: Verdict, packet: &[i16], echo_db: f32, out: &mut Vec<i16>) {
+        match verdict {
+            Verdict::Pass => {
+                self.preroll.clear();
+                out.extend_from_slice(packet);
+            }
+            Verdict::Through => out.extend_from_slice(packet),
+            Verdict::Hold => {
+                if self.preroll.len() == gate::PREROLL_PACKETS {
+                    self.preroll.pop_front();
+                }
+                self.preroll.push_back(packet.to_vec());
+                out.extend(core::iter::repeat_n(0i16, packet.len()));
+            }
+            Verdict::Open => {
+                println!(
+                    "the user talks over the agent (microphone at {:.0} dBFS, its echo at most {:.0})",
+                    audio::level::rms_dbfs(packet),
+                    echo_db
+                );
+                for q in self.preroll.drain(..) {
+                    out.extend_from_slice(&q);
+                }
+                out.extend_from_slice(packet);
+            }
+        }
     }
 
     /// Ends quiet (or unconfirmed) conversations, finishes the agent's
@@ -866,11 +932,19 @@ impl Agent {
                 self.prompt_stale = false;
             }
         }
+        self.talk_housekeeping(now);
         if gc != self.seen_config {
             self.chat_settings_changed();
+            // Whether the agent uses the speech on this computer may have
+            // changed with what it thinks with.
+            self.speech_changed();
             // A conversation by voice does not go on once the agent
-            // asks the model itself.
+            // asks the model itself, nor one of the agent's own once
+            // Deepgram asks it.
             if self.direct() && (self.session.is_some() || self.connector.is_some()) {
+                self.end_conversation(None);
+            }
+            if !self.direct() && self.talk.is_some() {
                 self.end_conversation(None);
             }
             if self.session.is_none() && self.connector.is_none() && !self.chat.answering() {
@@ -891,6 +965,9 @@ impl Agent {
         // The microphone may not have been there when the agent fell asleep.
         if self.listener.is_none() && self.state == AgentState::Asleep && now >= self.listen_retry_at {
             self.listen_retry_at = now + 5_000_000_000;
+            // Nor the voice and the listener, where the agent would use
+            // them.
+            self.speech_check(now);
             self.update_listening();
         }
     }

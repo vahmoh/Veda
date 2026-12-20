@@ -320,6 +320,12 @@ impl Voice {
         self.recent.clear();
     }
 
+    /// How much of the voice given has not played yet (frames).
+    pub fn unplayed(&self) -> usize {
+        let stream = self.speaker.as_ref().map_or(0, |s| s.written().saturating_sub(s.played_now()));
+        self.queue.len() + stream as usize
+    }
+
     /// Voice is queued or still playing.
     pub fn speaking(&self) -> bool {
         match &self.speaker {

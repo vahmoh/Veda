@@ -1,0 +1,236 @@
+// SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The agent's answer, said aloud by the voice on this computer
+//! (`proto::models`, [MODELS](../../../../documentation/MODELS.md)).
+//!
+//! The voice says a sentence at a time, and makes no sound before it has
+//! all of the sentence. So an answer is cut into sentences as the
+//! language model writes it (`::agent::sentences`), and each is asked of
+//! the voice as soon as it is whole ([`Mouth`]): the agent begins to speak
+//! while the rest is still being written.
+//!
+//! * **A sentence ahead.** The next sentences are asked for while one
+//!   sounds ([`AHEAD`]), and their sound is taken as it comes, so that
+//!   one follows the other without a gap where the voice is as fast as
+//!   speech. The voice says them in the order they were asked for.
+//! * **Played by the agent's voice stream** ([`crate::voice::Voice`]),
+//!   each sentence whole: the stream is told where one ends, so that it
+//!   plays out and does not wait for more of it.
+//! * **Stopped at once** ([`Mouth::stop`]): what waits is dropped, and the
+//!   voice is told to say no more of what it was asked for (its channels
+//!   close). What was said by then is known to the sentence
+//!   ([`Mouth::heard`]).
+//! * **A voice that fails** says nothing of that sentence, and the next
+//!   is tried; one that is not there (its models were removed) leaves the
+//!   answer in writing alone.
+
+use std::collections::VecDeque;
+
+use ::agent::sentences::{SENTENCE_BYTES, Sentences};
+use abi::{RawHandle, signals};
+use proto::models::{ModelsError, SPEAK_BYTES, Sound, Spoken, models};
+use runtime::println;
+
+use crate::voice::Voice;
+
+// The sentences are cut to what the voice takes.
+const _: () = assert!(SENTENCE_BYTES <= SPEAK_BYTES);
+
+/// How many sentences are asked of the voice beyond the one that sounds.
+const AHEAD: usize = 2;
+/// How long the models service may take to say that it will speak (ns):
+/// it answers at once.
+const ASK_NS: u64 = 2_000_000_000;
+/// After the voice had too many sentences waiting, it is asked again
+/// this much later (ns).
+const RETRY_NS: u64 = 200_000_000;
+/// The pieces of sound taken from one sentence in one round of the
+/// agent's loop.
+const PIECES: usize = 64;
+
+/// A sentence asked of the voice.
+struct Saying {
+    text: String,
+    spoken: Spoken,
+    /// Its sound that has come and is not yet given to the stream.
+    sound: Vec<i16>,
+    /// All of its sound has come.
+    done: bool,
+}
+
+/// The agent's answer being said (see the module's documentation).
+#[derive(Default)]
+pub(crate) struct Mouth {
+    service: Option<models::Client>,
+    sentences: Sentences,
+    /// Sentences not yet asked of the voice.
+    waiting: VecDeque<String>,
+    asked: VecDeque<Saying>,
+    /// What was given to the stream of this answer, sentence by sentence:
+    /// the text, and its length in frames.
+    said: Vec<(String, usize)>,
+    retry_at: u64,
+    /// This answer was stopped: no more of it is said.
+    stopped: bool,
+    /// The voice is not there: nothing more is asked of it until
+    /// something new is to be said.
+    mute: bool,
+}
+
+impl Mouth {
+    /// An answer begins: what is given from now on is its text.
+    pub(crate) fn begin(&mut self) {
+        self.sentences = Sentences::default();
+        self.said.clear();
+        self.stopped = false;
+        self.mute = false;
+    }
+
+    /// The answer's text so far (or, with `end`, all of it): its
+    /// sentences that are whole by now are to be said.
+    pub(crate) fn text(&mut self, text: &str, end: bool) {
+        if self.stopped || self.mute {
+            return;
+        }
+        while let Some(sentence) = self.sentences.next(text, end) {
+            self.waiting.push_back(sentence);
+        }
+    }
+
+    /// A line of the agent's own, to be said after what waits.
+    pub(crate) fn say(&mut self, line: &str) {
+        // A voice that was not there is tried again.
+        self.mute = false;
+        let mut sentences = Sentences::default();
+        while let Some(sentence) = sentences.next(line, true) {
+            self.waiting.push_back(sentence);
+        }
+    }
+
+    /// Something is still to be said, or its sound still to come.
+    pub(crate) fn busy(&self) -> bool {
+        !self.waiting.is_empty() || !self.asked.is_empty()
+    }
+
+    /// What says that sound has come.
+    pub(crate) fn handles(&self) -> Vec<(RawHandle, u32)> {
+        self.asked
+            .iter()
+            .filter(|saying| !saying.done)
+            .map(|saying| (saying.spoken.channel().raw(), signals::READABLE | signals::PEER_CLOSED))
+            .collect()
+    }
+
+    /// When to go on though nothing was signalled.
+    pub(crate) fn deadline(&self) -> Option<u64> {
+        (!self.waiting.is_empty() && self.asked.len() <= AHEAD && !self.mute).then_some(self.retry_at)
+    }
+
+    /// Asks the voice for the sentences that wait, as far ahead as it is
+    /// asked.
+    fn ask(&mut self, now: u64) {
+        while self.asked.len() <= AHEAD && now >= self.retry_at && !self.mute {
+            let Some(sentence) = self.waiting.front() else { return };
+            if self.service.is_none() {
+                self.service = proto::connect(models::NAME).ok().map(models::Client::new);
+                if let Some(service) = &self.service {
+                    service.set_timeout(ASK_NS);
+                }
+            }
+            let asked = match &self.service {
+                Some(service) => Spoken::ask(service, sentence),
+                None => Err(proto::models::Failure::new(ModelsError::Engine, "the models service is not there")),
+            };
+            match asked {
+                Ok(spoken) => {
+                    let text = self.waiting.pop_front().unwrap_or_default();
+                    self.asked.push_back(Saying { text, spoken, sound: Vec::new(), done: false });
+                }
+                // It has sentences waiting, ours among them: soon.
+                Err(failure) if failure.error == ModelsError::Busy => {
+                    self.retry_at = now + RETRY_NS;
+                    return;
+                }
+                Err(failure) => {
+                    println!("the voice does not speak: {failure}");
+                    // The connection may be a dead one: another is made
+                    // for the next answer.
+                    self.service = None;
+                    self.waiting.clear();
+                    self.mute = true;
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Moves the answer along: asks the voice for what waits, takes the
+    /// sound that has come, and gives the stream the sentence whose turn
+    /// it is.
+    pub(crate) fn poll(&mut self, voice: &mut Voice, now: u64) {
+        self.ask(now);
+        for saying in &mut self.asked {
+            for _ in 0..PIECES {
+                if saying.done {
+                    break;
+                }
+                match saying.spoken.poll() {
+                    Sound::Piece(bytes) => {
+                        saying.sound.extend(bytes.as_chunks::<2>().0.iter().map(|s| i16::from_le_bytes(*s)));
+                    }
+                    Sound::Done => saying.done = true,
+                    Sound::Failed(failure) => {
+                        println!("the voice could not say a sentence: {failure}");
+                        saying.done = true;
+                    }
+                    Sound::Nothing => break,
+                }
+            }
+        }
+        // In order: the first sentence's sound as it comes, and the next
+        // once that one is whole.
+        while let Some(saying) = self.asked.front_mut() {
+            if !saying.sound.is_empty() {
+                voice.speak(&saying.sound);
+                match self.said.last_mut().filter(|(text, _)| *text == saying.text) {
+                    Some((_, frames)) => *frames += saying.sound.len(),
+                    None => self.said.push((saying.text.clone(), saying.sound.len())),
+                }
+                saying.sound.clear();
+            }
+            if !saying.done {
+                break;
+            }
+            voice.answer_complete();
+            self.asked.pop_front();
+        }
+        self.ask(now);
+    }
+
+    /// Says no more: what waits is dropped, and the voice is told to
+    /// leave what it was asked for (the caller stops the stream).
+    pub(crate) fn stop(&mut self) {
+        self.waiting.clear();
+        self.asked.clear();
+        self.stopped = true;
+    }
+
+    /// What of this answer has been heard when `unplayed` frames of what
+    /// the stream was given have not played: the sentences that have
+    /// begun to sound, each whole.
+    pub(crate) fn heard(&self, unplayed: usize) -> String {
+        let given: usize = self.said.iter().map(|(_, frames)| frames).sum();
+        let played = given.saturating_sub(unplayed);
+        let mut before = 0;
+        let mut heard = Vec::new();
+        for (text, frames) in &self.said {
+            if before >= played {
+                break;
+            }
+            heard.push(text.as_str());
+            before += frames;
+        }
+        heard.join(" ")
+    }
+}

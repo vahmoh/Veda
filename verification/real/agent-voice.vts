@@ -1,0 +1,105 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# A conversation by voice with the computer's real voice and its real
+# listener, on this computer's processors (1280x800;
+# documentation/AGENT.md): Kokoro says what the agent answers, Nemotron
+# hears what is said to it, and Smart Turn judges where a turn ends. The
+# language model alone is a stand-in, for Anthropic's service on the host
+# (automation/source/thinktest.rs), so the run asks nothing of anyone and
+# costs nothing. The models of speech are not fetched from the Internet:
+# the host's web server has the copies this computer keeps of them (in
+# target/models/downloads/model/), as in models-speech.vts.
+# What the user says is said by the computer's own voice first: each
+# sentence aloud from the Terminal, which QEMU records as the machine's
+# sound output, and the script keeps (`sound-keep`). Played into the
+# microphone later (`mic-kept`), it is a person speaking as far as the
+# agent can tell. No recording is kept in the repository, and no service
+# makes the speech.
+# The agent is called by its name and greets; a question is heard and its
+# answer said aloud; talking over the answer stops it, and what was said
+# over it is answered; and the conversation ends when nothing more is
+# said. It needs the copies of the models (964 MiB) and some minutes, so
+# it is not part of `cargo automation test`:
+#
+#   cargo automation script verification/real/agent-voice.vts
+requires models
+requires native-speed
+web-server
+model-disk 2048
+memory 6144
+boot-cmdline "run=terminal models.source=http://{web}/models/ agent.think=anthropic agent.anthropic=http://{web} agent.log-words"
+fail-on "PANIC"
+wait-serial "desktop ready" 90
+wait-serial "models: the voice and the listener have not been fetched" 30
+wait-serial "started terminal" 60
+wait 3
+type "model speech fetch; logger speech-fetched-$?"
+key ret
+wait-serial "models: the voice and the listener are fetched (963 MiB)" 900
+wait-serial "terminal: speech-fetched-0" 30
+wait-serial "agent: speech is on this computer: conversations are by voice" 30
+wait-serial "agent: listening for its name" 20
+# What the user will say, in the computer's own voice. Its name is
+# written here as it is said.
+wait 3
+sound-keep
+type "model say Hey Vayda.; logger said-name-$?"
+key ret
+wait-serial "models: the voice is loaded" 300
+wait-serial "terminal: said-name-0" 120
+wait 1
+sound-keep name
+type "model say What is the time in Lisbon right now?; logger said-question-$?"
+key ret
+wait-serial "terminal: said-question-0" 120
+wait 1
+sound-keep question
+type "model say Actually, never mind that.; logger said-over-$?"
+key ret
+wait-serial "terminal: said-over-0" 120
+wait 1
+sound-keep over
+reject-serial "agent: woken by its name"
+reject-serial "agent: someone is speaking"
+# Called by its name, the agent wakes and greets.
+checkpoint
+mic-kept name
+wait-serial "agent: someone is speaking" 20
+wait-serial "models: the listener is loaded" 300
+wait-serial "agent: woken by its name" 60
+wait-serial "agent: waking (its name)" 10
+wait-serial "agent: greets the user" 10
+wait-serial "state: Speaking" 30
+checkpoint
+wait-serial "state: Listening" 60
+wait 2
+# A question is heard as it is asked, and its answer said aloud.
+checkpoint
+mic-kept question
+wait-serial "agent: hears: " 30
+wait-serial "agent: user: What" 30
+wait-serial "isbon" 5
+wait-serial "agent: agent: You said: What" 30
+wait-serial "state: Speaking" 30
+reject-serial "agent: interrupted by the user"
+# Said over the answer, which stops; and answered in its turn.
+wait 6
+checkpoint
+mic-kept over
+wait-serial "agent: interrupted by the user: voice stopped" 20
+wait-serial "agent: user: Actually" 30
+wait-serial "agent: agent: You said: Actually" 30
+wait-serial "state: Speaking" 30
+shot target/veda/agent-voice-real.png
+# Nothing more is said: the answer is said to its end, and the
+# conversation ends by itself.
+checkpoint
+wait-serial "state: Listening" 120
+wait-serial "agent: quiet for a while; going to sleep" 120
+wait-serial "agent: conversation ended after" 10
+wait-serial "state: Asleep" 10
+expect-audio
+reject-serial "agent: the user was not heard"
+reject-serial "agent: the voice could not say"
+reject-serial "agent: cannot listen for its name"

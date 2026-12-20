@@ -2,16 +2,20 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! The agent with a language model it asks itself: it answers what the
-//! user writes, in writing ([MODELS](../../../../documentation/MODELS.md),
+//! user writes or says ([MODELS](../../../../documentation/MODELS.md),
 //! `::agent::local`, `::agent::think`).
 //!
 //! The model is one the models service has on this computer
 //! (`proto::models`), or one of a service's, Anthropic's or OpenAI's,
 //! asked with the user's own key for it ([`crate::remote`]): set in
-//! Settings as the language model the agent thinks with. Speech is
-//! Deepgram's, and this mode asks nothing of Deepgram: the agent does not
+//! Settings as the language model the agent thinks with. This mode asks
+//! nothing of Deepgram. Where the voice and the listener are on this
+//! computer, the conversation is by voice too ([`crate::spoken`]): what
+//! the user says is a turn here as what they write is, and what the model
+//! answers is said as it is written. Without them the agent does not
 //! listen, for its name or otherwise, the microphone stays closed, and
-//! nothing is spoken. Everything else is as in a conversation by voice:
+//! nothing is spoken. Everything else is as in a conversation through
+//! Deepgram:
 //!
 //! * **Turns** ([`Agent::chat_turn`]). What the user writes
 //!   (`crate::thread`) and what the computer tells the agent
@@ -175,6 +179,16 @@ impl Chat {
         self.warm.is_some()
     }
 
+    /// What the model has written of the answer on its way.
+    pub(crate) fn written(&self) -> &str {
+        &self.reply.text
+    }
+
+    /// Whether the model declined to give the answer on its way.
+    pub(crate) fn declined(&self) -> bool {
+        self.reply.end == End::Refused
+    }
+
     /// An answer is on its way.
     pub(crate) fn answering(&self) -> bool {
         self.asking.is_some() || self.answer.is_some() || self.asked.is_some()
@@ -258,6 +272,16 @@ impl Agent {
         }
     }
 
+    /// The agent thinks: unless, in a conversation by voice, it is still
+    /// saying what it said before (`crate::spoken`).
+    fn chat_thinks(&mut self) {
+        if self.talk.is_some() {
+            self.talk_state();
+        } else {
+            self.set_state(AgentState::Thinking, "");
+        }
+    }
+
     /// The instructions a conversation is held with, as things are now:
     /// before `line`, where the conversation begins with a line of the
     /// user's, which is not yet part of what was said.
@@ -318,7 +342,8 @@ impl Agent {
         };
         self.chat.asking = Some(asking);
         self.chat.reply = Reply::default();
-        self.set_state(AgentState::Thinking, "");
+        self.talk_answer_begins();
+        self.chat_thinks();
     }
 
     /// Asks a service's model for its next turn.
@@ -340,7 +365,8 @@ impl Agent {
         };
         self.chat.asked = Some((asked, service));
         self.chat.reply = Reply::default();
-        self.set_state(AgentState::Thinking, "");
+        self.talk_answer_begins();
+        self.chat_thinks();
     }
 
     /// Takes what has come of the answer a service was asked for.
@@ -471,6 +497,11 @@ impl Agent {
     fn chat_answered(&mut self) {
         self.chat.turns += 1;
         self.chat.last_ns = runtime::time::now_ns();
+        // By voice, the rest of it is said (`crate::spoken`): not what
+        // the model declined in the middle.
+        if !self.chat.declined() {
+            self.talk_answer(true);
+        }
         let mut reply = core::mem::take(&mut self.chat.reply).finish(self.chat.turns);
         match (reply.tokens, reply.rate, reply.read) {
             (Some(tokens), Some(rate), _) => {
@@ -496,6 +527,7 @@ impl Agent {
                 println!("the model declined to answer");
                 println!("agent: I can't help with that.");
                 self.said(Role::Assistant, "I can't help with that.");
+                self.talk_say("I can't help with that.");
                 self.chat_end();
                 self.chat_rest();
                 return;
@@ -508,6 +540,7 @@ impl Agent {
                 reply.blocks.clear();
                 if reply.text.is_empty() {
                     reply.text = String::from("My answer was cut short: it grew too long.");
+                    self.talk_say(&reply.text);
                 }
             }
         }
@@ -529,6 +562,7 @@ impl Agent {
                 self.chat.history.result(&call.id, &tools::error("too many steps in a row: answer the user now"));
             }
             self.said(Role::Assistant, "I stopped there: that took more steps than I may take in a row.");
+            self.talk_say("I stopped there: that took more steps than I may take in a row.");
             self.chat_rest();
             return;
         }
@@ -558,7 +592,7 @@ impl Agent {
         if self.calls_in_flight == 0 {
             self.chat_ask();
         } else {
-            self.set_state(AgentState::Thinking, "");
+            self.chat_thinks();
         }
     }
 
@@ -580,7 +614,10 @@ impl Agent {
     fn chat_rest(&mut self) {
         self.shared.lock().save_memory();
         if self.chat.ending {
-            println!("the conversation in writing ended");
+            // By voice, the conversation is over once the goodbye is said.
+            if !self.talk_ending() {
+                println!("the conversation in writing ended");
+            }
             self.chat_end();
         }
         self.rest();
@@ -656,6 +693,11 @@ impl Agent {
     fn chat_failed(&mut self, said: &str) {
         self.chat_drop("it failed");
         self.shared.lock().save_memory();
+        // A conversation by voice ends with it.
+        if self.talk.is_some() {
+            self.end_conversation(Some(said));
+            return;
+        }
         self.set_state(AgentState::Error, said);
         self.rest_at = Some(runtime::time::now_ns() + ERROR_SHOWN_NS);
     }
