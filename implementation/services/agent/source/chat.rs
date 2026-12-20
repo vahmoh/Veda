@@ -222,6 +222,11 @@ impl Agent {
         if self.chat.answering() {
             self.chat_drop("the user wrote again");
         }
+        // The settings changed since the instructions were written: the
+        // agent's name may be another.
+        if self.shared.lock().config_generation != self.seen_config {
+            self.prompt_stale = true;
+        }
         if self.chat.history.is_empty() || now.saturating_sub(self.chat.last_ns) > QUIET_NS || self.prompt_stale {
             // A conversation begins: with what the agent knew before this
             // line. Where nothing has changed since the model read the

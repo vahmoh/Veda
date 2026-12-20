@@ -938,6 +938,11 @@ impl Agent {
         }
         self.talk_housekeeping(now);
         if gc != self.seen_config {
+            // A model the agent asks itself reads the instructions as
+            // they are now with its next turn: its name may be another.
+            if self.direct() {
+                self.prompt_stale = true;
+            }
             self.chat_settings_changed();
             // Whether the agent uses the speech on this computer may have
             // changed with what it thinks with.
