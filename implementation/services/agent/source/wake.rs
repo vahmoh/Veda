@@ -279,6 +279,36 @@ impl Background {
     }
 }
 
+/// Someone speaking over a [`Background`] is this much louder than its
+/// usual level ...
+pub const OVER_DB: f32 = 6.0;
+/// ... and is taken to go on for this many levels after the last that
+/// was: the quiet between two syllables.
+const OVER_HOLD: u32 = 10;
+
+/// Who speaks over a [`Background`]. A voice detector hears music as
+/// speech all the time, and so tells no pause in what is said over it,
+/// which is where a speaker's turn ends. Someone speaking over it is
+/// louder than its usual level, the median of the levels of the last
+/// seconds, and has paused once the sound is back at it. What they say
+/// does not move the median while it is shorter than half those seconds;
+/// said for longer, it is the usual level itself, and the pause after it
+/// is told all the same.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Over {
+    left: u32,
+}
+
+impl Over {
+    /// Takes the newest level (dBFS) and those of the last seconds, which
+    /// hold it: whether someone is speaking over the background.
+    pub fn hear(&mut self, window: &[f32], level_db: f32) -> bool {
+        let usual = quantile(window.iter().copied(), 0.5).unwrap_or(f32::NEG_INFINITY);
+        self.left = if level_db > usual + OVER_DB { OVER_HOLD } else { self.left.saturating_sub(1) };
+        self.left > 0
+    }
+}
+
 /// The transcript after its first `skip` words, keeping its punctuation.
 fn after_words(transcript: &str, skip: usize) -> String {
     let mut seen = 0;
@@ -420,6 +450,47 @@ mod tests {
         assert!(frames(10 * S, 6_000, |i| music(i) - 20.0).all(|(t, l)| b.hear(l, t)));
         let mut b = over_music(10 * S);
         assert!(!frames(10 * S, 6_000, |i| music(i) - 35.0).all(|(t, l)| b.hear(l, t)));
+    }
+
+    /// Levels as a listener keeps them: the last `KEPT`, newest last.
+    fn over_levels(levels: &[f32]) -> Vec<bool> {
+        const KEPT: usize = 500;
+        let (mut over, mut window) = (Over::default(), Vec::new());
+        levels
+            .iter()
+            .map(|&level| {
+                if window.len() == KEPT {
+                    window.remove(0);
+                }
+                window.push(level);
+                over.hear(&window, level)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn who_speaks_over_music_pauses_though_the_music_goes_on() {
+        // Music whose level wanders by a few decibels: nobody speaks.
+        let music = |k: usize| -24.0 + (k % 7) as f32;
+        let mut levels: Vec<f32> = (0..500).map(music).collect();
+        assert!(over_levels(&levels).iter().all(|&speaking| !speaking));
+        // Three seconds are said over it, with the quiet between
+        // syllables that speech has; then the music alone again.
+        levels.extend((0..150).map(|k| if k % 12 < 9 { -9.0 } else { music(k) }));
+        levels.extend((0..100).map(music));
+        let heard = over_levels(&levels);
+        assert!(heard[500..650].iter().all(|&speaking| speaking));
+        // The pause is told a fifth of a second after the last word.
+        assert!(heard[650..659].iter().all(|&speaking| speaking));
+        assert!(heard[660..].iter().all(|&speaking| !speaking));
+        // Said for longer than half of what is kept, it ends in a pause
+        // too.
+        let mut levels: Vec<f32> = (0..500).map(music).collect();
+        levels.extend((0..400).map(|_| -9.0));
+        levels.extend((0..100).map(music));
+        let heard = over_levels(&levels);
+        assert!(heard[500..700].iter().all(|&speaking| speaking));
+        assert!(heard[911..].iter().all(|&speaking| !speaking));
     }
 
     #[test]

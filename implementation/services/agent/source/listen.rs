@@ -62,7 +62,7 @@ use abi::{RawHandle, signals};
 use agent::deepgram;
 use agent::gate::{EchoGate, Verdict};
 use agent::said;
-use agent::wake::{self, Background, Budget};
+use agent::wake::{self, Background, Budget, Over};
 use audio::vad::Vad;
 use serde_json::json;
 use web::ws::{Message, WebSocket};
@@ -157,6 +157,8 @@ pub struct Listener {
     /// The sound going on that held no words (see the module
     /// documentation), while it goes on.
     background: Option<Background>,
+    /// Whether someone speaks over it.
+    over: Over,
     /// What was said in this stretch of speech (final transcripts).
     heard: String,
     /// A call waiting for the rest of its sentence.
@@ -201,6 +203,7 @@ impl Listener {
             last_words_ns: 0,
             levels: VecDeque::with_capacity(BACKGROUND_FRAMES),
             background: None,
+            over: Over::default(),
             heard: String::new(),
             call: None,
             retry_at: 0,
@@ -282,8 +285,18 @@ impl Listener {
                 println!("the sound without words stopped");
                 self.background = None;
             }
+            // Over a sound without words the detector hears speech all
+            // the time: who speaks over it is louder than it, and has
+            // paused when it alone is left.
+            let over = match self.background {
+                Some(_) => {
+                    let window: Vec<f32> = self.levels.iter().copied().collect();
+                    self.over.hear(&window, level)
+                }
+                None => true,
+            };
             if let Some(ears) = &mut self.ears {
-                ears.sound(f, speaking && !echo, now);
+                ears.sound(f, speaking && !echo && over, now);
             } else if self.recognising() {
                 if self.held.len() + f.len() <= HOLD_MAX {
                     self.held.extend_from_slice(f);
@@ -297,8 +310,10 @@ impl Listener {
                 self.started_ns = now;
                 if self.local {
                     // A sound that goes on from one turn to the next
-                    // without a word is one sound without words.
-                    if now.saturating_sub(self.ended_ns) > QUIET_NS {
+                    // without a word is one sound without words. What
+                    // stands out of a background is a sound of its own,
+                    // listened to for as long as any.
+                    if self.background.is_some() || now.saturating_sub(self.ended_ns) > QUIET_NS {
                         self.last_words_ns = now;
                     }
                     self.ears = Ears::begin(&core::mem::take(&mut self.held), now);
@@ -382,6 +397,8 @@ impl Listener {
                     if wake::resembles(&said, &self.name) {
                         let start = said.split_whitespace().take(LOG_WORDS).collect::<Vec<_>>().join(" ");
                         println!("heard something like its name, not a call: \"{}\"", said::said(&start));
+                    } else {
+                        println!("it was not a call");
                     }
                 }
                 Heard::Failed(failure) => {
@@ -396,6 +413,8 @@ impl Listener {
             if self.background.is_none() {
                 println!("sound without words; listening for its name over it");
                 self.background = Background::new(self.levels.iter().copied(), now);
+            } else {
+                println!("what stood out of the sound held no words");
             }
             self.stop(now);
         }

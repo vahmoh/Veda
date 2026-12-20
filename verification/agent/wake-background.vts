@@ -1,0 +1,48 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# Music from elsewhere in the room, with the script as the agent's
+# language model and the stand-ins for the voice and the listener
+# ({speech}): another device plays it, so the machine's echo canceller
+# knows nothing of it. The name listener hears its start, and once that
+# brought no words takes it for a background, which does not keep the
+# listener busy; when the music stops, so does the background (music
+# starting again is listened to again); and calling the agent over it
+# still wakes it.
+web-server
+model-disk 64
+memory 4096
+boot-cmdline "run=model:speech,fetch {speech}"
+fail-on "PANIC"
+wait-serial "desktop ready" 120
+mic-silence 2
+agent-connected 120
+wait-serial "agent: speech is on this computer: conversations are by voice" 60
+wait-serial "listening for its name" 30
+# The music starts: listened to, and a background once eight seconds
+# brought no words.
+mic-music "Neon Horizon" -6
+wait-serial "someone is speaking" 20
+wait-serial "sound without words; listening for its name over it" 20
+# It stops for longer than a pause between songs: so does the background.
+mic-music off
+wait-serial "the sound without words stopped" 15
+# It starts again: listened to again, a background again.
+checkpoint
+mic-music "Neon Horizon" -6
+wait-serial "someone is speaking" 20
+wait-serial "sound without words; listening for its name over it" 20
+# Over it, only what stands out is listened to: its start, and once more
+# as it grows louder than its quiet beginning, which holds no words
+# either.
+wait-serial "someone is speaking" 20
+wait-serial "it was not a call" 40
+wait 20
+reject-serial-count "someone is speaking" 3
+# Calling over it stands out of it, a little into what is said: the
+# call is heard whole when something was said before it.
+checkpoint
+mic-say "Na na na. Hey Veda, stop the music." 30000
+wait-serial "someone is speaking" 20
+wait-serial "woken by its name" 20
+agent-expect "Hey Veda, stop the music." 20

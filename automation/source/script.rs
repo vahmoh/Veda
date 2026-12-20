@@ -30,6 +30,7 @@
 //! type-env ANTHROPIC_API_KEY       # type an environment variable (a secret: in neither script nor log)
 //! expect-serial "PASS"             # fail unless the log since the last checkpoint contains the text
 //! reject-serial "panic"            # fail if it does
+//! reject-serial-count "retry" 3    # fail if it holds the text in 3 lines or more
 //! fail-on "PANIC"                  # abort later waits as soon as the text appears (anywhere in the log)
 //! reset                            # reboot (disks are kept) until the loader starts; a checkpoint
 //! restarted 120                    # wait until the machine has restarted itself and the loader starts; a checkpoint
@@ -401,6 +402,12 @@ pub enum Step {
     TypeEnv(String),
     ExpectSerial(String),
     RejectSerial(String),
+    /// Fail if the log since the last checkpoint holds the text in so
+    /// many lines.
+    RejectSerialCount {
+        text: String,
+        count: usize,
+    },
     FailOn(String),
     Reset,
     /// The machine restarts itself: Veda's boot loader starts again
@@ -779,6 +786,10 @@ impl Line {
             "type-env" => Step::TypeEnv(self.text("variable name")?),
             "expect-serial" => Step::ExpectSerial(self.text("text")?),
             "reject-serial" => Step::RejectSerial(self.text("text")?),
+            "reject-serial-count" => {
+                let text = self.text("text")?;
+                Step::RejectSerialCount { text, count: self.count("a count")? }
+            }
             "fail-on" => Step::FailOn(self.text("text")?),
             "reset" => Step::Reset,
             "restarted" => Step::Restarted(self.seconds(Some(120.0))?),
@@ -1132,6 +1143,8 @@ mod tests {
             ("wait-serial", "missing text"),
             ("wait-serial \"x\" 10 more", "too many words"),
             ("wait-serial-count x many", "not a count"),
+            ("reject-serial-count x many", "not a count"),
+            ("reject-serial-count x", "missing a count"),
             ("click 1.5 0.5", "not a fraction"),
             ("click 0.5 0.5 sideways", "unknown button"),
             ("expect-same a.png b.png 0 0 1", "missing bottom"),

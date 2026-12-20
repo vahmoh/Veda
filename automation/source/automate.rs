@@ -616,6 +616,13 @@ fn run_step(s: &mut Session, x: &mut Extras, step: &Step, disk: &Path, script: &
                 return Err(format!("serial log contains \"{needle}\""));
             }
         }
+        Step::RejectSerialCount { text, count } => {
+            s.log.refresh();
+            let seen = find_lines(&s.log.bytes, s.checkpoint, text, s.log.ended).len();
+            if seen >= *count {
+                return Err(format!("serial log holds \"{text}\" {seen} times ({count} are too many)"));
+            }
+        }
         Step::FailOn(pattern) => s.fail_patterns.push((pattern.clone(), 0)),
         Step::Reset => s.reset()?,
         Step::Restarted(timeout) => s.restarted(*timeout)?,
