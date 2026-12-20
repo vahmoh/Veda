@@ -352,17 +352,20 @@ pub struct Stream<C: Connection> {
 }
 
 impl<C: Connection> Stream<C> {
-    /// Sends a `GET` for `url` on `conn` and reads the response's head, by
-    /// `head`; each read of the body then waits at most `stall`.
+    /// Sends a request for `url` on `conn` (`method`, with `body`) and
+    /// reads the response's head, by `head`; each read of the body then
+    /// waits at most `stall`.
     fn start(
         mut conn: C,
+        method: &str,
         url: &Url,
         headers: &[(&str, &str)],
+        body: &[u8],
         head: Deadline,
         stall: Duration,
     ) -> Result<Stream<C>, WebError> {
         conn.set_write_timeout(Some(head.left()?));
-        write_request(&mut conn, "GET", url, headers, &[])?;
+        write_request(&mut conn, method, url, headers, body)?;
         let mut r = Reader { conn: &mut conn, buf: Vec::new(), deadline: Some(head) };
         let (status, headers) = loop {
             let head_len = r.read_head()?;
@@ -577,13 +580,38 @@ pub fn open(url: &str, from: u64, head: Duration, stall: Duration) -> Result<Str
             return Err(WebError::BadUrl);
         }
         let conn = crate::connect(&url, deadline.left()?)?;
-        let stream = Stream::start(conn, &url, &headers, deadline, stall)?;
+        let stream = Stream::start(conn, "GET", &url, &headers, &[], deadline, stall)?;
         match stream.header("location") {
             Some(to) if matches!(stream.status, 301 | 302 | 303 | 307 | 308) => url = url.join(to)?,
             _ => return carries(&stream, from).map(|()| stream),
         }
     }
     Err(WebError::TooManyRedirects)
+}
+
+/// Sends one request to the server of `url` (`method`, with `body`) and
+/// opens what it answers for reading as it arrives: an answer that comes
+/// piece by piece for as long as it takes, such as a stream of events.
+/// Whatever the status, the body is the caller's to read (an error's says
+/// why). No redirect is followed: a request with a body is sent to the
+/// server it was meant for, and no other. Connecting and reading the head
+/// must be done within `head`; each read of the body then waits at most
+/// `stall`.
+pub fn send(
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+    head: Duration,
+    stall: Duration,
+) -> Result<Stream<crate::Conn>, WebError> {
+    let url = Url::parse(url)?;
+    if !matches!(url.scheme.as_str(), "http" | "https") {
+        return Err(WebError::BadUrl);
+    }
+    let deadline = Deadline::after(head);
+    let conn = crate::connect(&url, deadline.left()?)?;
+    Stream::start(conn, method, &url, headers, body, deadline, stall)
 }
 
 /// Connects to the server of `url`, sends one request and reads the
@@ -729,7 +757,7 @@ mod tests {
         }
         let url = Url::parse("http://example.org/file").unwrap();
         let head = Deadline { at: 1, clock };
-        let mut s = Stream::start(TestConn::new(input, chunk), &url, &[], head, Duration::from_secs(1))?;
+        let mut s = Stream::start(TestConn::new(input, chunk), "GET", &url, &[], &[], head, Duration::from_secs(1))?;
         let mut body = Vec::new();
         let mut buf = alloc::vec![0u8; read];
         loop {
@@ -762,6 +790,44 @@ mod tests {
             let (s, body) = streamed(b"HTTP/1.1 204 No Content\r\n\r\n", chunk, read).unwrap();
             assert_eq!((s.status, body.len()), (204, 0));
         }
+    }
+
+    #[test]
+    fn a_stream_answers_a_request_with_a_body() {
+        fn clock() -> u64 {
+            0
+        }
+        let url = Url::parse("http://example.org/v1/messages").unwrap();
+        let head = Deadline { at: 1, clock };
+        let events = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n\
+            f\r\ndata: {\"a\":1}\n\n\r\nf\r\ndata: {\"a\":2}\n\n\r\n0\r\n\r\n";
+        for chunk in [1, 5, 4096] {
+            let conn = TestConn::new(events, chunk);
+            let headers = [("Content-Type", "application/json"), ("x-api-key", "test")];
+            let mut s = Stream::start(conn, "POST", &url, &headers, b"{\"stream\":true}", head, Duration::from_secs(1))
+                .unwrap();
+            assert_eq!((s.status, s.header("content-type")), (200, Some("text/event-stream")));
+            let (mut body, mut buf) = (Vec::new(), [0u8; 7]);
+            loop {
+                match s.read(&mut buf).unwrap() {
+                    0 => break,
+                    n => body.extend_from_slice(&buf[..n]),
+                }
+            }
+            assert_eq!(body, b"data: {\"a\":1}\n\ndata: {\"a\":2}\n\n");
+            let sent = String::from_utf8(s.conn.output.clone()).unwrap();
+            assert!(sent.starts_with("POST /v1/messages HTTP/1.1\r\nHost: example.org\r\n"));
+            assert!(sent.contains("x-api-key: test\r\n") && sent.contains("Content-Length: 15\r\n"));
+            assert!(sent.ends_with("\r\n\r\n{\"stream\":true}"));
+        }
+        // What a server refuses with is the caller's to read: it says why.
+        let refused = b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 9\r\n\r\nno key...";
+        let mut s =
+            Stream::start(TestConn::new(refused, 3), "POST", &url, &[], b"{}", head, Duration::from_secs(1)).unwrap();
+        let mut buf = [0u8; 64];
+        assert_eq!(s.status, 401);
+        assert_eq!(s.read(&mut buf).unwrap(), 3);
+        assert_eq!(&buf[..3], b"no ");
     }
 
     #[test]
