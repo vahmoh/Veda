@@ -62,6 +62,7 @@
 //! ```text
 //! agent-connected 120              # wait until the agent asks the script for its turns
 //! agent-call open_app '{"app":"editor"}' [60]  # the model calls a function; waits for what comes of it, as the agent tells the model
+//! agent-begin open_app '{"app":"editor"}'  # the model calls a function, and the script goes on while it runs
 //! agent-result "opened"            # fail unless what came of the last call contains the text
 //! agent-result '"page":"processes","shown":1'  # ... or these JSON members, in one object, in any order
 //! agent-text agent "Forty-two."    # the model answers with these words, which ends its turn
@@ -188,7 +189,10 @@ impl Script {
         }
         for (_, step) in &mut self.steps {
             match step {
-                Step::Type(text) | Step::AgentResult(text) | Step::AgentCall { arguments: text, .. } => {
+                Step::Type(text)
+                | Step::AgentResult(text)
+                | Step::AgentCall { arguments: text, .. }
+                | Step::AgentBegin { arguments: text, .. } => {
                     *text = text.replace("{web}", address);
                 }
                 _ => {}
@@ -459,6 +463,11 @@ pub enum Step {
         arguments: String,
         timeout: Duration,
     },
+    /// The model calls a function; what comes of it is not waited for.
+    AgentBegin {
+        name: String,
+        arguments: String,
+    },
     AgentResult(String),
     AgentMark,
     AgentExpect {
@@ -544,6 +553,7 @@ impl Script {
                 s,
                 Step::AgentConnected(_)
                     | Step::AgentCall { .. }
+                    | Step::AgentBegin { .. }
                     | Step::AgentResult(_)
                     | Step::AgentMark
                     | Step::AgentExpect { .. }
@@ -863,13 +873,17 @@ impl Line {
                 title => Step::MicMusic(Some((title.into(), self.optional_number("gain (dB)")?.unwrap_or(0.0)))),
             },
             "agent-connected" => Step::AgentConnected(self.seconds(Some(120.0))?),
-            "agent-call" => {
+            "agent-call" | "agent-begin" => {
                 let name = self.text("function name")?;
                 let arguments = self.next().unwrap_or_else(|| "{}".into());
                 if !serde_json::from_str::<Value>(&arguments).is_ok_and(|v| v.is_object()) {
                     return Err(format!("arguments {arguments}: not a JSON object"));
                 }
-                Step::AgentCall { name, arguments, timeout: self.seconds(Some(60.0))? }
+                if command == "agent-begin" {
+                    Step::AgentBegin { name, arguments }
+                } else {
+                    Step::AgentCall { name, arguments, timeout: self.seconds(Some(60.0))? }
+                }
             }
             "agent-result" => Step::AgentResult(self.text("text")?),
             "agent-mark" => Step::AgentMark,
@@ -1130,6 +1144,10 @@ mod tests {
                 arguments: r#"{"app":"editor"}"#.into(),
                 timeout: Duration::from_secs(60)
             }]
+        );
+        assert_eq!(
+            steps(r#"agent-begin open_app '{"app":"editor"}'"#),
+            [Step::AgentBegin { name: "open_app".into(), arguments: r#"{"app":"editor"}"#.into() }]
         );
     }
 

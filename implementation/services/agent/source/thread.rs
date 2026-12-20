@@ -23,7 +23,9 @@
 //! * **Stopping** ([`Agent::interrupt`]). The voice stops at once, the
 //!   calls that have not started are dropped, and the answer the model
 //!   was giving is dropped where it was: the agent waits for the user. A
-//!   call that had started runs to its end.
+//!   call that had started runs to its end, and the model has what came
+//!   of it with the user's next turn; what it would have asked the user,
+//!   it does not ask (`crate::chat`, `crate::approvals`).
 //! * **Without its voice** ([`Agent::set_voice`]) the agent answers in
 //!   writing alone: nothing of what it answers is said aloud.
 //! * **The mode** the shell shows ([`Agent::set_mode`]) is in the
@@ -177,20 +179,13 @@ impl Agent {
         if spoke {
             println!("the user stops the agent: voice stopped");
         }
-        // What has not started is not done.
-        let asked = self.calls_in_flight;
-        let waiting: Vec<String> = self.steps.keys().cloned().collect();
-        let dropped = self.worker.cancel(&waiting);
-        self.calls_in_flight = self.calls_in_flight.saturating_sub(dropped.len());
-        for call in &dropped {
-            let step = self.take_step(call);
-            self.step(step, StepState::Cancelled, None);
-        }
-        // The model's answer is dropped where it was, and the agent waits
-        // for the user (`crate::chat`).
-        if self.chat.answering() || asked > 0 {
-            println!("stopped by the user ({} call(s) not started)", dropped.len());
-            self.chat_drop("the user stopped it");
+        // The model's answer is dropped where it was, what it had asked
+        // for that has not started is not done, and the agent waits for
+        // the user (`crate::chat`).
+        if self.chat.answering() || self.calls_in_flight > 0 {
+            let dropped = self.chat_drop("the user stopped it");
+            self.chat_hold();
+            println!("stopped by the user ({dropped} call(s) not started)");
             self.rest();
         }
     }

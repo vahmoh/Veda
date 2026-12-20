@@ -58,7 +58,7 @@ use ::agent::said;
 use ::agent::think::{self, Heard, Service, Why};
 use ::agent::tools;
 use abi::RawHandle;
-use proto::agent::AgentState;
+use proto::agent::{AgentState, StepState};
 use proto::models::{Answer, Failure, Kept, ModelsError, Said, models};
 use proto::shell::Mode;
 use runtime::object::Event;
@@ -73,6 +73,9 @@ use crate::worker::{self, Job};
 /// How long a conversation in writing is kept up with nothing said: the
 /// next thing written begins another.
 const QUIET_NS: u64 = 600_000_000_000;
+/// The most calls remembered as running when their answer was dropped.
+/// The worker runs calls one after another, so there is one at a time.
+const STOPPED_MAX: usize = 16;
 /// The pieces of an answer taken in one round of the agent's loop.
 const PIECES: usize = 256;
 
@@ -107,6 +110,12 @@ pub(crate) struct Chat {
     attended: bool,
     /// The model asked to end the conversation after its reply.
     ending: bool,
+    /// The user stopped the agent: it asks the model nothing until it is
+    /// given a turn, whatever comes of the calls that still run.
+    held: bool,
+    /// The calls that were running when the answer that asked for them
+    /// was dropped ([`Agent::chat_drop`]): at most [`STOPPED_MAX`].
+    stopped: Vec<String>,
     /// How many times in a row the model called functions.
     rounds: u32,
     turns: u64,
@@ -242,6 +251,9 @@ impl Agent {
         self.chat.attended |= kind == Kind::Users;
         self.chat.rounds = 0;
         self.chat.again = false;
+        // A turn: the model is asked again, with what came of the calls
+        // that were running when the user stopped it.
+        self.chat.held = false;
         self.chat.last_ns = now;
         // A service's model has room for a long conversation: the oldest
         // turns are left out here alone, between two turns.
@@ -265,6 +277,8 @@ impl Agent {
         // of them ([`Agent::chat_result`]): it reads this after that.
         if self.chat.history.unanswered().is_empty() {
             self.chat_ask();
+        } else {
+            self.chat_thinks();
         }
     }
 
@@ -593,17 +607,32 @@ impl Agent {
     }
 
     /// What came of call `id`, for the model: it goes on when it has all
-    /// it asked for. `end`: the call asked to end the conversation.
+    /// it asked for, unless the user stopped it, when it has this with
+    /// its next turn. `end`: the call asked to end the conversation.
     pub(crate) fn chat_result(&mut self, id: &str, content: &str, end: bool) {
         self.chat.ending |= end;
         if !self.chat.history.unanswered().iter().any(|waiting| waiting == id) {
-            // A call of an answer the user wrote over.
+            // A call of a conversation that is over.
             return;
         }
         self.chat.history.result(id, content);
-        if self.chat.history.unanswered().is_empty() && !self.chat.answering() {
+        if self.chat.history.unanswered().is_empty() && !self.chat.answering() && !self.chat.held {
             self.chat_ask();
         }
+    }
+
+    /// Whether call `id` was running when the answer that asked for it
+    /// was dropped: asked once, as the call ends.
+    pub(crate) fn chat_stopped(&mut self, id: &str) -> bool {
+        let before = self.chat.stopped.len();
+        self.chat.stopped.retain(|stopped| stopped != id);
+        self.chat.stopped.len() < before
+    }
+
+    /// The user stopped the agent: it waits for a turn before it asks the
+    /// model again.
+    pub(crate) fn chat_hold(&mut self) {
+        self.chat.held = true;
     }
 
     /// The agent's turn is over: it waits for the user's.
@@ -624,13 +653,19 @@ impl Agent {
         self.chat_drop("the conversation ended");
         self.chat.history.clear();
         self.chat.ending = false;
+        self.chat.held = false;
         self.chat.attended = false;
         self.worker.conversation(false);
     }
 
-    /// Drops the answer on its way, and gives the calls that wait an end:
-    /// the engine stops answering when nobody reads its answer.
-    pub(crate) fn chat_drop(&mut self, why: &str) {
+    /// Drops the answer on its way: the engine stops answering when
+    /// nobody reads its answer. What it had asked for that has not started
+    /// is not done, and the model is told so in its place. A call that
+    /// had started runs to its end, and what comes of it is the model's
+    /// then, as of any call; but it asks the user nothing and ends
+    /// nothing ([`Agent::chat_stopped`]). Returns how many calls had not
+    /// started.
+    pub(crate) fn chat_drop(&mut self, why: &str) -> usize {
         if self.chat.answering() {
             println!("the answer on its way is dropped: {why}");
         }
@@ -643,9 +678,26 @@ impl Agent {
             let partial = Reply { text: partial.text.trim().to_string(), ..Reply::default() };
             self.chat.history.assistant(&partial);
         }
-        for id in self.chat.history.unanswered() {
-            self.chat.history.result(&id, &tools::error("the user moved on before this was done"));
+        let asked = self.chat.history.unanswered();
+        let mut waiting: Vec<String> = self.steps.keys().cloned().collect();
+        waiting.extend(asked.iter().filter(|id| !self.steps.contains_key(*id)).cloned());
+        let taken = self.worker.cancel(&waiting);
+        self.calls_in_flight = self.calls_in_flight.saturating_sub(taken.len());
+        for id in &taken {
+            let step = self.take_step(id);
+            self.step(step, StepState::Cancelled, None);
         }
+        for id in asked {
+            if taken.contains(&id) {
+                self.chat.history.result(&id, &tools::error("the user moved on before this was done"));
+            } else {
+                if self.chat.stopped.len() == STOPPED_MAX {
+                    self.chat.stopped.remove(0);
+                }
+                self.chat.stopped.push(id);
+            }
+        }
+        taken.len()
     }
 
     /// The models service refused, or the model failed: said in the

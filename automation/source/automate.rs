@@ -711,6 +711,9 @@ fn run_step(s: &mut Session, x: &mut Extras, step: &Step, disk: &Path, script: &
             println!("agent-call {name}: {}", result.chars().take(300).collect::<String>());
             x.agent_result = result;
         }
+        Step::AgentBegin { name, arguments } => {
+            thinktest::act(&format!("call {name} {arguments}"), AGENT_WAIT).map(|_| ())?
+        }
         Step::AgentResult(needle) => {
             if !checks::result_has(&x.agent_result, needle) {
                 return Err(format!("the last result does not contain \"{needle}\": {}", x.agent_result));

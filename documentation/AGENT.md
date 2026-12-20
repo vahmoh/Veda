@@ -48,8 +48,10 @@ I/O is its library (`source/lib.rs`), tested on the host.
 * **Doing.** The language model calls functions, which a worker thread
   runs, answering with JSON. One that needs consent answers "waiting for
   approval", and its outcome comes later as a notice
-  (`agent::notice`). When you talk over the agent or stop it, the calls
-  that wait are dropped; one that had started runs to its end.
+  (`agent::notice`). When you stop the agent, the calls that have not
+  started are dropped, and the model is told so. One that had started
+  runs to its end, and the model has what came of it with your next
+  turn; it asks you nothing and ends nothing.
 * **Turns it is given.** What you write, what you say, and the
   computer's notices (a reminder that is due, an approval's outcome) are
   all given to the model as the user's turn. The agent remembers which
@@ -646,7 +648,8 @@ starts the agent with `agent.test=HOST:PORT` on the kernel command line:
 it then asks the stand-in for Anthropic on the tests' web server, and
 takes from it the turns a script writes to it (`agent-text user "…"`).
 The stand-in holds everything the agent asks until the script says what
-the model does: call a function (`agent-call`), say something
+the model does: call a function (`agent-call`, which waits for what
+comes of it, or `agent-begin`, which does not), say something
 (`agent-text agent "…"`, `agent-speak`), or end its turn without a word
 (`agent-done`). Where the agent is asking nothing, a call first has it
 given a notice to ask about, as a timer that comes due gives it one.

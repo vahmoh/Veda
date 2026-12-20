@@ -1,0 +1,53 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# Stopping the agent while a function it called runs, with the script as
+# the agent's language model. The call runs to its end, and the agent says
+# nothing of it by itself: it was stopped. With the user's next turn the
+# model has what came of the call, not word that it was not done. The call
+# is a command in the Terminal that takes eight seconds, which the user
+# allowed for good first, so that it runs without asking.
+fail-on "PANIC"
+wait-serial "desktop ready" 120
+agent-connected 120
+key meta_l-a
+wait-serial "agent: the shell shows the agentic mode" 20
+wait 3
+agent-call use_app '{"app":"terminal","action":"run_command","arguments":{"command":"echo one"}}' 60
+agent-result waiting_for_approval
+wait-serial "approval 1 requested" 10
+wait 2
+# "Always allow", then Allow.
+click 0.035 0.356
+wait 1
+agent-mark
+click 0.274 0.355
+wait-serial "approval 1 allowed" 10
+agent-expect "The user allowed an action and it was done" 30
+agent-text agent "Done."
+wait-serial "agent: Done." 10
+wait-serial "state: Asleep" 20
+# The model runs a command that takes eight seconds: nobody is asked.
+agent-begin use_app '{"app":"terminal","action":"run_command","arguments":{"command":"sleep 8; echo slept"}}'
+wait-serial "agent: call use_app" 20
+reject-serial "approval 2 requested"
+wait 2
+# Escape stops the agent while the command runs.
+checkpoint
+key esc
+wait-serial "agent: stopped by the user (0 call(s) not started)" 10
+wait-serial "state: Asleep" 10
+# The command runs to its end, and the agent rests.
+agent-mark
+wait-serial "agent: use_app ran to its end after the answer that asked for it was dropped" 30
+wait 2
+reject-serial "state: Thinking"
+# The user's next turn: the model has what the command printed.
+type "And now?"
+key ret
+wait-serial "user (typed): And now?" 10
+agent-expect "slept" 20
+agent-expect "And now?" 5
+agent-text agent "It has finished."
+wait-serial "agent: It has finished." 10
+reject-serial "the user moved on before this was done"

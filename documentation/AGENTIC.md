@@ -77,7 +77,8 @@ Voice and writing are equals, and mix freely in one conversation.
   it had asked for that has not started is not done. The answer on its
   way is dropped: the language model has what it had said until then as
   its turn, and goes on from your next one. A call that had started runs
-  to its end. The agent then waits, without a word.
+  to its end, and the model has what came of it with your next turn. The
+  agent then waits, without a word.
 * **Without its voice** (the speaker beside the field) the agent answers
   in writing alone, and still listens. The choice is kept for the account.
   Nothing is asked of the computer's voice then.
@@ -180,8 +181,9 @@ a library tested on the host.
 * **Stopping.** The agent keeps the conversation itself, so a stop needs
   no word to the language model: the answer on its way is dropped where
   it was, what was said of it is the agent's turn, and the calls that
-  wait are taken out of the worker's queue and given an end. The model is
-  asked nothing more until the user's next turn.
+  wait are taken out of the worker's queue and given an end. A call that
+  runs is left to end: its result is the model's, but it asks the user
+  nothing. The model is asked nothing more until the user's next turn.
 * **The feed.** The agent service tells the shell lines and steps on the
   link it already had for the ring and approvals. Each has a number, from
   the clock as the service starts and greater than the last, and a step is

@@ -6,10 +6,11 @@
 //! the outcome of an allowed action is told as a notice, with what the
 //! action said as data ([`agent::notice`]).
 //!
-//! Calls of an answer the user stopped are taken out of the worker's
-//! queue if they have not started (`crate::thread`); one that had started
-//! runs to its end, and what came of it is its step's alone: the model no
-//! longer waits for it (`crate::chat`).
+//! Calls of an answer that was dropped are taken out of the worker's
+//! queue if they have not started (`crate::chat`). One that had started
+//! runs to its end, and the model has what came of it; but if it would
+//! have asked the user, ended the conversation or locked the screen, it
+//! does nothing: the user had stopped the agent.
 //!
 //! Each call is also a step of the conversation the interface shows
 //! ([`crate::thread`]), which comes further here as the call does: held
@@ -105,11 +106,21 @@ impl Agent {
         }
         self.calls_in_flight = self.calls_in_flight.saturating_sub(1);
         let step = self.take_step(&id);
+        let stopped = self.chat_stopped(&id);
         let mut ending = false;
         let content = match outcome {
             Outcome::Result(r) => {
                 self.step_ended(step, &r);
+                if stopped {
+                    println!("{name} ran to its end after the answer that asked for it was dropped");
+                }
                 r
+            }
+            // The user had stopped the agent meanwhile (see the module's
+            // documentation).
+            Outcome::End | Outcome::Approval(_) | Outcome::Lock if stopped => {
+                self.step(step, StepState::Cancelled, None);
+                tools::error("the user stopped you before this was done")
             }
             Outcome::End => {
                 ending = true;
