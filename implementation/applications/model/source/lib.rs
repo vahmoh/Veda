@@ -398,9 +398,8 @@ mod tests {
     #[test]
     fn what_the_voice_said_is_a_recording_the_listener_hears() {
         // Half a second of the voice: a tone, as samples at 24 kHz.
-        let tone: Vec<u8> = (0..VOICE_RATE / 2)
-            .flat_map(|i| (((i as f32 * 0.1).sin() * 8000.0) as i16).to_le_bytes())
-            .collect();
+        let tone: Vec<u8> =
+            (0..VOICE_RATE / 2).flat_map(|i| (((i as f32 * 0.1).sin() * 8000.0) as i16).to_le_bytes()).collect();
         let file = spoken(&tone);
         let info = WavInfo::parse(&file).unwrap();
         assert_eq!((info.rate, info.channels, info.frames), (VOICE_RATE, 1, u64::from(VOICE_RATE / 2)));

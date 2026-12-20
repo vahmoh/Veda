@@ -264,8 +264,9 @@ mod tests {
     fn a_test_puts_one_file_in_the_place_of_speech() {
         let digest = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
         let speech = format!("models.speech=tiny.gguf:4096:{digest}");
-        let options = Options::read([speech.as_str(), "models.engine=/system/bin/modelstand", "models.from=10.0.2.2:8000"])
-            .unwrap_or_else(|e| panic!("{e}"));
+        let options =
+            Options::read([speech.as_str(), "models.engine=/system/bin/modelstand", "models.from=10.0.2.2:8000"])
+                .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(options.engine.as_deref(), Some("/system/bin/modelstand"));
         // It is no model of the catalogue's.
         assert!(options.extra.is_empty());

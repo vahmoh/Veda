@@ -87,8 +87,7 @@ pub struct Ears {
 impl Ears {
     pub fn start(shelf: Arc<Mutex<Box<dyn Shelf>>>, board: Arc<Board>, start: Start) -> Option<Ears> {
         let (jobs, taken) = mpsc::channel();
-        let state =
-            Arc::new(Mutex::new(State { engine: EngineState::Off, listening: false, problem: String::new() }));
+        let state = Arc::new(Mutex::new(State { engine: EngineState::Off, listening: false, problem: String::new() }));
         let heard = Arc::new(Event::create().ok()?);
         let worker = Worker { shelf, board, state: state.clone(), start, heard, running: None };
         std::thread::Builder::new()

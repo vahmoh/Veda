@@ -351,7 +351,8 @@ mod tests {
 
     #[test]
     fn the_voice_is_asked_for_a_sentence() {
-        let body = speech_body("  Done.\tThe dunes look \"lovely\"\nin the morning light. ").unwrap_or_else(|e| panic!("{e}"));
+        let body =
+            speech_body("  Done.\tThe dunes look \"lovely\"\nin the morning light. ").unwrap_or_else(|e| panic!("{e}"));
         let value: Value = serde_json::from_str(&body).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(value["input"], "Done. The dunes look \"lovely\" in the morning light.");
         assert_eq!((&value["voice"], &value["response_format"]), (&"af_heart".into(), &"pcm".into()));
@@ -389,8 +390,14 @@ mod tests {
             Heard::Words { id: 1, text: "Switch my wall".into(), settled: 9 }
         );
         // No further than the text, nor into the middle of a character.
-        assert_eq!(heard(r#"{"id":1,"text":"café","settled":99}"#), Heard::Words { id: 1, text: "café".into(), settled: 5 });
-        assert_eq!(heard(r#"{"id":1,"text":"café","settled":4}"#), Heard::Words { id: 1, text: "café".into(), settled: 3 });
+        assert_eq!(
+            heard(r#"{"id":1,"text":"café","settled":99}"#),
+            Heard::Words { id: 1, text: "café".into(), settled: 5 }
+        );
+        assert_eq!(
+            heard(r#"{"id":1,"text":"café","settled":4}"#),
+            Heard::Words { id: 1, text: "café".into(), settled: 3 }
+        );
         assert_eq!(heard(r#"{"id":1,"text":"hello"}"#), Heard::Words { id: 1, text: "hello".into(), settled: 0 });
         assert_eq!(heard(r#"{"id":2,"turn":0.9891}"#), Heard::Turn { id: 2, likely: 989 });
         assert_eq!(heard(r#"{"id":2,"turn":1}"#), Heard::Turn { id: 2, likely: 1000 });

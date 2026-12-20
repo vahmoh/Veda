@@ -189,7 +189,9 @@ fn converse(id: u64, body: &Value, model: &str, lines: &Receiver<String>) {
 fn speak(id: u64, body: &Value, lines: &Receiver<String>) {
     let text = body.get("input").and_then(Value::as_str).unwrap_or_default();
     if text.is_empty() || text.starts_with("refuse") {
-        say(&json!({"id": id, "status": 400, "data": "{\"error\":{\"message\":\"the stand-in says nothing of this\"}}"}));
+        say(
+            &json!({"id": id, "status": 400, "data": "{\"error\":{\"message\":\"the stand-in says nothing of this\"}}"}),
+        );
         return;
     }
     if text.starts_with("leave") {
