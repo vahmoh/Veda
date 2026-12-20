@@ -420,6 +420,10 @@ union! {
         /// first: told as one is set, cancelled or comes due, and as the
         /// interface attaches.
         6 => Timers { timers: Vec<TimerInfo> },
+        /// The agent heard its name and a conversation begins: on the
+        /// desktop the interface shows itself, as it would had the user
+        /// opened it.
+        7 => Called {},
     }
 }
 
@@ -859,6 +863,7 @@ mod tests {
         }
         let timers = alloc::vec![TimerInfo { id: 2, label: "Stretch".into(), due: 1_800_000_000 }];
         assert_eq!(roundtrip(AgentEvent::Timers { timers: timers.clone() }), AgentEvent::Timers { timers });
+        assert_eq!(roundtrip(AgentEvent::Called {}), AgentEvent::Called {});
         assert_eq!(roundtrip(crate::shell::Mode::Agentic), crate::shell::Mode::Agentic);
     }
 

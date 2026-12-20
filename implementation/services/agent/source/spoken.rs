@@ -655,5 +655,7 @@ impl Agent {
             self.on_wake.push((said, Kind::Users));
         }
         self.wake("its name", true);
+        // On the desktop its window shows itself, as if it had been opened.
+        self.tell_called();
     }
 }

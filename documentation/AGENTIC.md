@@ -160,7 +160,8 @@ Nothing about consent changes with the mode ([Consent and safety](AGENT.md#conse
 * **The agent service holds what needs consent**, and only the shell
   answers. In Agentic Mode the request shows as a card at the thread's
   end, where the step that waits for it is, in place of the agent's window
-  or a notification. Its buttons are the shell's: the agent cannot press
+  or a notification; the line under the agent's name says "Waiting for
+  you" meanwhile. Its buttons are the shell's: the agent cannot press
   them, and nothing said or typed allows anything.
 * **Only the shell** writes to the agent for you, stops it, and turns its
   voice off (`agent::say`, `interrupt`, `set_voice`), recognised by the
@@ -243,7 +244,7 @@ a library tested on the host.
 
 | Tests | What they check | Run by |
 |-------|-----------------|--------|
-| `cargo test -p shell` | The thread, the layout on screens from 1024×768 to 4K, staging, the greeting, a timer's countdown, the choices kept | `cargo automation test` |
+| `cargo test -p shell` | The thread and where a conversation begins in it, the layout on screens from 1024×768 to 4K, staging, the greeting, a timer's countdown, the consent card's words, the choices kept | `cargo automation test` |
 | `cargo test -p agent` | Steps' wording and bounds, the feed (numbering, typed and spoken lines, lines that grow, are cut off or come to nothing), the words heard of what the voice says, the turns given, the instructions of each mode | `cargo automation test` |
 | `cargo test -p compositor` | The workspace: whose it is, its layer, the keyboard, the stage, the shell's keys | `cargo automation test` |
 | `verification/agent/agentic.vts` | The mode in Veda, with the script as the agent's language model: switching, windows set aside and returned, a typed turn, steps, the stage, consent in the thread, stopping, the agent switching, the mode kept across a shell restart | `cargo automation test --ui` |

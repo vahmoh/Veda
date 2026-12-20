@@ -175,10 +175,24 @@ impl Thread {
         })
     }
 
+    /// The number after which a conversation that begins now starts: the
+    /// last one there is, but for what the user said last that nothing
+    /// has followed, which is what the conversation begins with.
+    pub fn begins_after(&self) -> u64 {
+        let waiting = |e: &&Entry| matches!(e, Entry::Line(l) if l.speaker == Speaker::User);
+        let answered = self.entries.len() - self.entries.iter().rev().take_while(waiting).count();
+        self.entries[..answered].last().map_or(0, Entry::id)
+    }
+
     /// The thread as it is drawn, oldest first.
     pub fn blocks(&self) -> Vec<Block<'_>> {
+        self.blocks_after(0)
+    }
+
+    /// What came after number `after`, as it is drawn, oldest first.
+    pub fn blocks_after(&self, after: u64) -> Vec<Block<'_>> {
         let mut blocks: Vec<Block> = Vec::new();
-        for entry in &self.entries {
+        for entry in self.entries.iter().filter(|e| e.id() > after) {
             match (entry, blocks.last_mut()) {
                 // What was cut off ends there: the next thing said is
                 // another paragraph.
@@ -216,6 +230,27 @@ mod tests {
     fn step(id: u64, title: &str, app: &str, state: StepState) -> Step {
         let (part, shown) = (String::new(), proto::agent::Shown::Nothing {});
         Step { part, shown, id, title: title.into(), detail: String::new(), app: app.into(), state }
+    }
+
+    #[test]
+    fn a_conversation_begins_with_what_the_user_said_last() {
+        let mut t = Thread::default();
+        assert_eq!(t.begins_after(), 0);
+        t.said(line(1, Speaker::User, "Play some music"));
+        // What woke the agent is the conversation's first line.
+        assert_eq!(t.begins_after(), 0);
+        t.step(step(2, "Play", "music", StepState::Done));
+        t.said(line(3, Speaker::Agent, "Playing."));
+        assert_eq!(t.begins_after(), 3);
+        assert!(t.blocks_after(3).is_empty());
+        // The next one begins after all of that.
+        t.said(line(4, Speaker::User, "And louder"));
+        assert_eq!(t.begins_after(), 3);
+        t.said(line(5, Speaker::Agent, "Louder."));
+        let later = t.blocks_after(3);
+        assert_eq!(later.len(), 2);
+        assert!(matches!(&later[0], Block::Said { speaker: Speaker::User, text, .. } if text == "And louder"));
+        assert_eq!(t.blocks().len(), 5);
     }
 
     #[test]

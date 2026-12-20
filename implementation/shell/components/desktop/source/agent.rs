@@ -18,7 +18,12 @@
 //!   bottom of the window (or, when the window is closed, as a
 //!   notification): [`crate::approval`]. While it works in applications in
 //!   the background, the ring makes room for them below it, live previews
-//!   the user can bring to the front: [`crate::background`].
+//!   the user can bring to the front: [`crate::background`]. Otherwise,
+//!   once something has been said, the ring makes room for the end of the
+//!   conversation it is in: what was said last, and the step taken last.
+//!   The window opens by itself when the agent hears its name on the
+//!   desktop, and one that did closes again a moment after the
+//!   conversation is over.
 //! * [`draw_orb`]: the agent's tray item, a small ring that does the same.
 //!
 //! In Agentic Mode the agent has the screen instead of a window
@@ -27,19 +32,21 @@
 //! the user also writes in ([`AgentLink::say`]).
 
 use gfx::{Align, Canvas, Color, Rect};
-use proto::agent::{AGENT_EVENT, AgentEvent, AgentState, AgentStatus, ApprovalRequest, Live, TimerInfo, agent};
+use proto::agent::{
+    AGENT_EVENT, AgentEvent, AgentState, AgentStatus, ApprovalRequest, Live, Speaker, Step, StepState, TimerInfo, agent,
+};
 use proto::display::WindowInfo;
 use proto::shell::Mode;
 use runtime::object::Channel;
 use runtime::vm::Mapping;
-use shell::agentic::thread::Thread;
+use shell::agentic::thread::{Block, Thread};
 use shell_common::presence::{self, RING_WIDTH};
 use ui::window::Display;
 use ui::{Font, Icon, Ui, status};
 
 use crate::approval::{self, Choice, Look};
 use crate::background::{self, Section};
-use crate::{Action, Model, chrome, connect_running, taskbar};
+use crate::{Action, Model, apps, chrome, connect_running, taskbar};
 
 /// The window's size.
 pub const WIDTH: i32 = 340;
@@ -167,6 +174,10 @@ pub struct AgentModel {
     /// Voice levels (agent, microphone), smoothed for drawing.
     pub levels: (f32, f32),
     pub window_open: bool,
+    /// The thread's number after which the conversation the agent is in,
+    /// or was in last, began: its window on the desktop shows what came
+    /// after.
+    pub woke_after: u64,
     /// When the state last changed, and how much of a ring the figure was
     /// then (see [`AgentModel::figure`]).
     since_ns: u64,
@@ -190,7 +201,12 @@ impl AgentModel {
             self.figure_from = self.figure(now);
             self.since_ns = now;
         }
+        let was = self.active();
         self.status = Some(status);
+        // A conversation begins.
+        if !was && self.active() {
+            self.woke_after = self.thread.begins_after();
+        }
     }
 
     /// How much of a ring the agent's figure is at `now`: 0 is the coil
@@ -221,6 +237,10 @@ impl AgentModel {
     /// window's caption.
     pub fn caption(&self) -> String {
         let Some(s) = &self.status else { return "The agent is not running".into() };
+        // What it wants to do waits for an answer.
+        if !self.approvals.is_empty() {
+            return WAITING.into();
+        }
         // Without the voice and the listener it answers what is written
         // to it, which is done in Agentic Mode.
         if s.written && matches!(s.state, AgentState::Asleep | AgentState::Listening) {
@@ -234,11 +254,28 @@ impl AgentModel {
             AgentState::Asleep => format!("Say \u{201c}{}\u{201d} or tap the ring", s.name),
             AgentState::Waking => "One moment\u{2026}".into(),
             AgentState::Listening => "Listening".into(),
+            AgentState::Thinking if self.thread.working() => "Working\u{2026}".into(),
             AgentState::Thinking => "Thinking\u{2026}".into(),
-            AgentState::Speaking => String::new(),
+            AgentState::Speaking if s.voice => "Speaking".into(),
+            AgentState::Speaking => "Answering".into(),
         }
     }
 }
+
+/// The line under the ring while something the agent wants to do waits
+/// for the user's answer.
+pub const WAITING: &str = "Waiting for you";
+
+/// What the agent's window shows of the conversation: the end of it.
+enum Tail {
+    Said { speaker: Speaker, text: String, cut: bool },
+    Step(Step),
+}
+
+/// The most blocks of the conversation the agent's window shows, and the
+/// most lines of one thing said.
+const TAIL: usize = 3;
+const TAIL_LINES: usize = 3;
 
 /// Draws the agent's figure for its state around (`cx`, `cy`): a ring of
 /// radius `base` (the coil while waking up). `now` is the time in
@@ -331,6 +368,79 @@ fn fill_around(c: &mut Canvas, area: Rect, holes: &[Rect], color: Color) {
     c.fill_rect(Rect::new(x, band.y, area.right() - x, band.h), color);
 }
 
+/// Draws the end of the conversation in `r`, the latest at its foot:
+/// what was said last, by whom, and the step taken last. What does not
+/// fit of an older part is left out, and of something long that was
+/// said, its end shows.
+fn draw_tail(ui: &mut Ui, m: &Model, tail: &[Tail], r: Rect, agent_name: &str, shown: f32) {
+    let th = ui.theme().clone();
+    let regular = ui.ctx.font(Font::Regular);
+    let size = 13.5;
+    let line_h = ui.ctx.text.metrics(regular, size).line_height.ceil() as i32;
+    let (label_h, gap) = (16, 10);
+    let mut bottom = r.bottom();
+    for part in tail.iter().rev() {
+        match part {
+            Tail::Said { speaker, text, cut } => {
+                let text = if *cut { format!("{text} \u{2014}") } else { text.clone() };
+                let lines = ui.ctx.text.wrap(regular, size, &text, r.w as f32);
+                let first = lines.len().saturating_sub(TAIL_LINES);
+                let height = label_h + (lines.len() - first) as i32 * line_h;
+                if bottom - height < r.y {
+                    break;
+                }
+                let top = bottom - height;
+                let (label, ink) = match speaker {
+                    Speaker::User => ("You", th.text_dim),
+                    Speaker::Agent => (agent_name, th.text),
+                };
+                let head = Rect::new(r.x, top, r.w, label_h);
+                ui.label(head, label, Font::Bold, 10.5, th.text_faint.fade(shown), Align::Left);
+                for (i, range) in lines[first..].iter().enumerate() {
+                    let words = text[range.clone()].trim_end();
+                    // What came before the lines shown is left out.
+                    let words = if i == 0 && first > 0 { format!("\u{2026}{words}") } else { words.to_string() };
+                    let at = Rect::new(r.x, top + label_h + i as i32 * line_h, r.w, line_h);
+                    ui.label(at, &words, Font::Regular, size, ink.fade(shown), Align::Left);
+                }
+                bottom = top - gap;
+            }
+            Tail::Step(step) => {
+                let height = 22;
+                if bottom - height < r.y {
+                    break;
+                }
+                let row = Rect::new(r.x, bottom - height, r.w, height);
+                let (glyph, color) = match step.state {
+                    StepState::Running => (None, th.accent),
+                    StepState::Done => (Some(Icon::Check), th.success),
+                    StepState::Failed => (Some(Icon::Close), th.danger),
+                    StepState::Waiting => (Some(Icon::Lock), th.warning),
+                    StepState::Declined | StepState::Cancelled => (Some(Icon::Minus), th.text_faint),
+                };
+                let mark = Rect::new(row.x, row.y + (row.h - 14) / 2, 14, 14);
+                match glyph {
+                    Some(icon) => icon.draw(&mut ui.canvas, mark, 11.0, color.fade(shown)),
+                    None => ui.spinner(mark.center().0, mark.center().1, 5.0),
+                }
+                let by = match m.app(&step.app) {
+                    Some(app) => Some(app.name.clone()),
+                    None => apps::part(&m.apps, &step.part).map(|(name, _)| name),
+                };
+                let title = match by {
+                    Some(name) => format!("{name} \u{00b7} {}", step.title),
+                    None => step.title.clone(),
+                };
+                let room = (row.w - 22) as f32;
+                let title = ui.ctx.text.ellipsize(regular, 12.5, &title, room);
+                let at = Rect::new(row.x + 22, row.y, row.w - 22, row.h);
+                ui.label(at, &title, Font::Regular, 12.5, th.text_dim.fade(shown), Align::Left);
+                bottom = row.y - gap;
+            }
+        }
+    }
+}
+
 /// `a` to `b`, `t` of the way.
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
@@ -371,7 +481,23 @@ impl AgentWindow {
             ui.repaint_at(at);
         }
         let working = approval.is_none() && !background.is_empty();
-        let room = ui.animate(ui.id("working"), if working { 1.0 } else { 0.0 }, 6.0);
+        // Else, the end of the conversation it is in.
+        let tail: Vec<Tail> = if approval.is_some() || working {
+            Vec::new()
+        } else {
+            let blocks = m.agent.thread.blocks_after(m.agent.woke_after);
+            blocks[blocks.len().saturating_sub(TAIL)..]
+                .iter()
+                .filter_map(|b| match b {
+                    Block::Said { speaker, text, cut, .. } => {
+                        Some(Tail::Said { speaker: *speaker, text: text.clone(), cut: *cut })
+                    }
+                    Block::Steps(steps) => steps.last().map(|s| Tail::Step((*s).clone())),
+                })
+                .collect()
+        };
+        let talking = !tail.is_empty();
+        let room = ui.animate(ui.id("working"), if working || talking { 1.0 } else { 0.0 }, 6.0);
         let settled = working && room >= 1.0;
         // As high as what it shows, in the middle of the room it has.
         let height = background::height(w - 32, &background, m.previews);
@@ -402,15 +528,15 @@ impl AgentWindow {
         // One quiet line under it.
         let caption = m.agent.caption();
         if !caption.is_empty() {
-            let y = cy + base as i32 + if working { 18 } else { 26 };
-            if working || ui.measure(&caption, Font::Regular, 13.0) <= (w - 56) as f32 {
+            let y = cy + base as i32 + if working || talking { 18 } else { 26 };
+            if working || talking || ui.measure(&caption, Font::Regular, 13.0) <= (w - 56) as f32 {
                 let font = ui.ctx.font(Font::Regular);
                 let line = ui.ctx.text.ellipsize(font, 13.0, &caption, (w - 56) as f32);
                 ui.label(Rect::new(28, y, w - 56, 20), &line, Font::Regular, 13.0, th.text_dim, Align::Center);
             } else {
                 ui.paragraph(Rect::new(28, y, w - 56, 60), &caption, 13.0, th.text_dim);
             }
-            if !working && matches!(m.agent.state(), Some(AgentState::Off | AgentState::Error)) {
+            if !working && !talking && matches!(m.agent.state(), Some(AgentState::Off | AgentState::Error)) {
                 let link = Rect::new(w / 2 - 70, y + 44, 140, 30);
                 if ui.button(link, "Open Settings") {
                     m.push(Action::Launch("settings".into(), vec!["agent".into()]));
@@ -419,16 +545,31 @@ impl AgentWindow {
         }
 
         // The microphone switch, small, in a corner.
+        // The microphone, where the agent listens: in writing there is
+        // none to turn off.
         let muted = m.agent.status.as_ref().is_some_and(|s| s.muted);
+        let written = m.agent.status.as_ref().is_some_and(|s| s.written);
         let mic = Rect::new(10, h - 44, 34, 34);
         let (icon, tip) =
             if muted { (Icon::MicOff, "Turn the microphone on") } else { (Icon::Mic, "Turn the microphone off") };
-        if ui.icon_button(mic, icon, tip) {
+        if !written && ui.icon_button(mic, icon, tip) {
             m.push(Action::AgentMute(!muted));
         }
 
         if settled {
             self.background.draw(ui, m, &background, section, bg);
+        }
+        // The end of the conversation, once the ring has made room.
+        if talking && room > 0.6 {
+            let name = m.agent.name().to_string();
+            draw_tail(
+                ui,
+                m,
+                &tail,
+                Rect::new(22, SECTION_TOP - 8, w - 44, h - SECTION_TOP - 48),
+                &name,
+                (room - 0.6) / 0.4,
+            );
         }
         if let Some(req) = approval {
             approval::card(ui, m, &req, Rect::new(14, h - 196, w - 28, 146), &mut self.choice, Look::Window);

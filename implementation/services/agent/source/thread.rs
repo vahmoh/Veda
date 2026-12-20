@@ -62,6 +62,12 @@ impl Agent {
         }
     }
 
+    /// Tells the interface that the agent heard its name, and a
+    /// conversation begins.
+    pub(crate) fn tell_called(&mut self) {
+        self.tell(AgentEvent::Called {});
+    }
+
     pub(crate) fn tell_line(&mut self, line: Option<Line>) {
         if let Some(line) = line {
             self.tell(AgentEvent::Said { line });

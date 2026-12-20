@@ -93,6 +93,9 @@ use ui::{Host, Icon, Ui};
 
 /// How often the desktop looks whether `~/Desktop` or the Trash changed.
 const DESKTOP_POLL_NS: u64 = 1_500_000_000;
+/// How long the agent's window stays after a conversation it opened for
+/// is over.
+const AGENT_LINGERS_NS: u64 = 3_000_000_000;
 
 /// How long after a popup was dismissed by an outside click a click on its
 /// taskbar button still counts as "close" rather than "open again".
@@ -419,6 +422,10 @@ struct Shell {
     /// The agent's interface link (`None` while the agent is not running).
     agent: Option<agent::AgentLink>,
     agent_win: Option<AgentWin>,
+    /// The agent's window opened by itself, as a conversation began: when
+    /// it closes again, once the conversation is over (else never).
+    agent_opened_itself: bool,
+    agent_closes_at: u64,
     /// When to try attaching the agent's interface again.
     next_agent_try: u64,
     /// The startup sound, until it has played (at system start only).
@@ -985,6 +992,7 @@ impl Shell {
             return;
         };
         let changed = !events.is_empty();
+        let mut called = false;
         for ev in events {
             match ev {
                 proto::agent::AgentEvent::Status { status } => self.model.agent.set_status(status, now),
@@ -1006,12 +1014,14 @@ impl Shell {
                     println!("the agent keeps {} timer(s)", timers.len());
                     self.model.agent.timers = timers;
                 }
+                proto::agent::AgentEvent::Called {} => called = true,
                 proto::agent::AgentEvent::ApprovalDone { id } => {
                     self.model.agent.approvals.retain(|r| r.id != id);
                     self.notes.remove_approval(id, self.model.screen);
                 }
             }
         }
+        self.follow_conversation(called, now);
         // The orb is redrawn when something changed, and keeps moving
         // while the agent talks or listens (the wait wakes us for that).
         if changed || self.model.agent.active() {
@@ -1019,6 +1029,31 @@ impl Shell {
         }
         if changed && let Some(p) = &mut self.agent_win {
             p.host.invalidate();
+        }
+    }
+
+    /// On the desktop the agent's window opens by itself when the agent
+    /// hears its name (`called`), and a window that did closes a moment
+    /// after the conversation is over, unless something waits there for
+    /// the user's answer.
+    fn follow_conversation(&mut self, called: bool, now: u64) {
+        if called && self.model.mode == Mode::Desktop && self.agent_win.is_none() {
+            println!("the agent's window opens: its name was said");
+            self.open_agent();
+            self.agent_opened_itself = self.agent_win.is_some();
+        }
+        if !self.agent_opened_itself {
+            return;
+        }
+        if self.model.agent.active() || !self.model.agent.approvals.is_empty() {
+            self.agent_closes_at = u64::MAX;
+        } else if self.agent_closes_at == u64::MAX {
+            self.agent_closes_at = now + AGENT_LINGERS_NS;
+        } else if now >= self.agent_closes_at {
+            println!("the agent's window closes: the conversation is over");
+            self.agent_opened_itself = false;
+            self.agent_closes_at = u64::MAX;
+            self.close_agent();
         }
     }
 
@@ -1350,6 +1385,9 @@ impl Shell {
                     }
                 }
                 Action::ToggleAgent => {
+                    // Opened or closed by hand, the window is the user's.
+                    self.agent_opened_itself = false;
+                    self.agent_closes_at = u64::MAX;
                     if self.agent_win.is_some() {
                         self.close_agent();
                     } else {
@@ -1837,6 +1875,9 @@ impl Shell {
             }
             None => deadline = deadline.min(self.next_agent_try),
         }
+        if self.agent_closes_at != u64::MAX {
+            deadline = deadline.min(self.agent_closes_at);
+        }
         deadline = deadline.min(self.next_net_poll).min(self.next_desktop_poll).min(self.next_audio_poll);
         if let Some(s) = &self.startup {
             deadline = deadline.min(s.deadline());
@@ -2139,6 +2180,8 @@ fn run() -> i32 {
         power: None,
         agent: None,
         agent_win: None,
+        agent_opened_itself: false,
+        agent_closes_at: u64::MAX,
         next_agent_try: 0,
         // Started with the system: the startup sound as the desktop appears.
         startup: runtime::env::args()

@@ -33,6 +33,14 @@ is the first thing it hears. Interrupt it whenever you like: it stops
 speaking at once. It falls asleep after a goodbye, or after a quiet spell
 (40 seconds by default).
 
+On the desktop its window opens as you call it by name, as it does at a
+click, and one that opened that way closes again three seconds after the
+conversation is over (unless it is asking for your OK). Under the ring the
+window says what the agent is doing (Listening, Thinking, Working,
+Speaking, Waiting for you), and under that it shows the end of the
+conversation: what you said last, the step it took last, and its answer
+as it is said.
+
 The service is `implementation/services/agent`; what it decides without
 I/O is its library (`source/lib.rs`), tested on the host.
 
@@ -238,7 +246,9 @@ needs it is held, and runs only after you click Allow.
 * **Requests** appear in the agent's window
   (`implementation/shell/components/desktop/source/agent.rs`), in the
   conversation in [Agentic Mode](AGENTIC.md), or as notifications while
-  neither shows, say what will happen and on what, and expire after three
+  neither shows. A request says what will happen, which application or
+  part of the system would do it and on what, and how much it matters
+  ("Sensitive", "Destructive"), and expires after three
   minutes. *Always allow* is offered for sensitive
   actions only, and Settings can take it back. Stored permissions are
   checked when read back: only a sensitive action of the agent's own

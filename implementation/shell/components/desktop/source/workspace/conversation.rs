@@ -125,6 +125,10 @@ fn shown_height(m: &Model, step: &Step) -> f32 {
 /// The line under the agent's name: what it is doing.
 fn caption(m: &Model) -> String {
     let Some(s) = &m.agent.status else { return "The agent is not running".into() };
+    // What it wants to do waits for an answer.
+    if !m.agent.approvals.is_empty() {
+        return agent::WAITING.into();
+    }
     match s.state {
         AgentState::Off | AgentState::Error => s.detail.clone(),
         AgentState::Asleep if s.written && s.preparing => greeting::PREPARING.into(),

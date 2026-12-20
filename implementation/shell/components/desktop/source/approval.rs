@@ -1,10 +1,13 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The card that asks the user to allow what the voice agent wants to do:
-//! what it is, what it acts on, "Always allow" where that is offered, and
-//! Deny and Allow. The agent's window shows it under its ring; while the
-//! window is closed, a notification shows it beside a small ring.
+//! The card that asks the user to allow what the agent wants to do: what
+//! it is, how much it can affect them ("Sensitive", "Destructive"), who
+//! would do it (an application, a part of the system) and what it acts
+//! on, "Always allow" where that is offered, and Deny and Allow. The
+//! agent's window shows it under its ring, and Agentic Mode at the end of
+//! the conversation; while neither shows, a notification does, beside a
+//! small ring.
 //!
 //! "Always allow" belongs to the request it was ticked on ([`Choice`]): a
 //! request that expires or is answered elsewhere takes its tick with it,
@@ -16,7 +19,8 @@
 //! one already on its way, must not answer it.
 
 use gfx::{Align, Color, Rect};
-use proto::agent::ApprovalRequest;
+use proto::agent::{ApprovalRequest, Risk};
+use shell::agentic::consent;
 use ui::{ButtonKind, Font, Ui};
 
 use crate::firewall::ARM_NS;
@@ -73,11 +77,31 @@ pub fn title(ui: &mut Ui, r: Rect, text: &str) -> i32 {
     r.h + 18
 }
 
+/// Draws the mark of `risk` with its right edge at `right`, in the line
+/// that starts at `y`; returns the width it takes.
+fn risk_mark(ui: &mut Ui, risk: Risk, right: i32, y: i32) -> i32 {
+    let Some((label, why)) = consent::risk_words(risk) else { return 0 };
+    let th = ui.theme().clone();
+    let color = if risk == Risk::Destructive { th.danger } else { th.warning };
+    let w = ui.measure(label, Font::Bold, 11.0).ceil() as i32 + 16;
+    let mark = Rect::new(right - w, y, w, 18);
+    ui.canvas.fill_rounded_rect(mark, 9.0, color.fade(0.16));
+    ui.canvas.stroke_rounded_rect(mark, 9.0, 1.0, color.fade(0.5));
+    ui.label(mark, label, Font::Bold, 11.0, color, Align::Center);
+    let id = ui.id("risk");
+    if ui.interact(id, mark).hovered {
+        ui.tooltip(id, mark, why);
+    }
+    w
+}
+
 /// Draws the card for `req` in `r` and handles its buttons: the user's
 /// answer goes to `m` as [`Action::AgentDecide`]. Returns whether the user
 /// answered.
 pub fn card(ui: &mut Ui, m: &mut Model, req: &ApprovalRequest, r: Rect, choice: &mut Choice, look: Look) -> bool {
     let th = ui.theme().clone();
+    // How much it can affect the user, at the card's top right.
+    let marked = risk_mark(ui, req.risk, r.right() - 14, r.y + if look == Look::Window { 9 } else { 14 });
     let (x, top) = match look {
         Look::Window => {
             ui.canvas.fill_rounded_rect(r, 10.0, Color::rgba(255, 255, 255, 18));
@@ -94,9 +118,16 @@ pub fn card(ui: &mut Ui, m: &mut Model, req: &ApprovalRequest, r: Rect, choice: 
         }
     };
     let w = r.right() - 14 - x;
-    let used = title(ui, Rect::new(x, top, w, 20), &req.action);
+    // In a notification the mark is beside what is asked.
+    let beside = if look == Look::Notification && marked > 0 { marked + 8 } else { 0 };
+    let used = title(ui, Rect::new(x, top, w - beside, 20), &req.action);
     let dy = used - 20;
-    ui.paragraph(Rect::new(x, top + 22 + dy, w, 40 - dy), &req.detail, 12.5, th.text_dim);
+    ui.paragraph(
+        Rect::new(x, top + 22 + dy, w, 40 - dy),
+        &consent::who_and_what(&req.app, &req.detail),
+        12.5,
+        th.text_dim,
+    );
     let by = r.bottom() - 44;
     let now = ui.now();
     let chosen = choice.of(req.id, now);

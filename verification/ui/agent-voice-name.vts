@@ -41,23 +41,31 @@ wait-serial "agent: someone is speaking" 20
 wait 6
 reject-serial "agent: woken by its name"
 reject-serial "agent: waking ("
-# Its name alone wakes it, and it greets.
+# Its name alone wakes it, and it greets. Its window opens by itself.
+shot target/veda/agent-voice-name-1-asleep.png
 checkpoint
 mic-say "Hey Veda."
 wait-serial "agent: woken by its name" 20
 wait-serial "agent: waking (its name)" 10
+wait-serial "shell: the agent's window opens: its name was said" 10
 wait-serial "agent: greets the user" 10
 wait-serial "state: Speaking" 30
 wait-serial "state: Listening" 30
 reject-serial "agent: user: Hey Veda"
 wait 2
-# The conversation it woke for, and its end.
+shot target/veda/agent-voice-name-2-called.png now
+expect-different target/veda/agent-voice-name-1-asleep.png target/veda/agent-voice-name-2-called.png 0.73 0.4 0.99 0.92
+# The conversation it woke for, and its end: the window that opened by
+# itself closes a moment after.
 mic-say "call end_conversation {}"
 wait-serial "agent: call end_conversation {}" 30
 wait-serial "agent: conversation ended after" 60
 wait-serial "state: Asleep" 10
 wait-serial "agent: listening for its name" 10
+wait-serial "shell: the agent's window closes: the conversation is over" 10
 wait 3
+shot target/veda/agent-voice-name-3-closed.png
+expect-same target/veda/agent-voice-name-1-asleep.png target/veda/agent-voice-name-3-closed.png 0.73 0.4 0.99 0.92
 # Its name with a request: the request is the user's first turn.
 checkpoint
 mic-say "Hey Veda, what time is it?"
@@ -67,6 +75,12 @@ wait-serial "agent: waking (its name)" 10
 wait-serial "agent: agent: You said: Hey Veda, what time is it? [1 messages" 30
 wait-serial "state: Speaking" 20
 reject-serial "agent: greets the user"
+# The window shows the end of the conversation: what was asked, and the
+# answer as it is said.
+wait-serial "shell: the agent's window opens: its name was said" 10
+wait 2
+shot target/veda/agent-voice-name-4-talking.png now
+expect-different target/veda/agent-voice-name-2-called.png target/veda/agent-voice-name-4-talking.png 0.73 0.6 0.99 0.9
 reject-serial "agent: cannot listen for its name"
 reject-serial "agent: the user was not heard"
 # The voice and the listener are removed while the agent listens, and
