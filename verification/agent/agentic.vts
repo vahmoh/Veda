@@ -23,12 +23,19 @@ key ret
 wait-serial "started files" 30
 wait 3
 shot target/veda/agentic-1-desktop.png
-# Super+A: the workspace, quiet, with Files set aside.
+# Super+A: the workspace, quiet, with Files set aside. The desktop turns
+# into it: the wallpaper steps back, then the workspace comes forward.
 key meta_l-a
 wait-serial-count "the shell shows the agentic mode" 2 20
+wait 0.7
+shot target/veda/agentic-2-coming.png now
 wait 3
 shot target/veda/agentic-2-quiet.png
 expect-different target/veda/agentic-1-desktop.png target/veda/agentic-2-quiet.png 0 0.94 1 1
+# On its way, the greeting was not there yet, and the wallpaper not as far
+# back.
+expect-different target/veda/agentic-2-coming.png target/veda/agentic-2-quiet.png 0.3 0.1 0.7 0.3
+expect-different target/veda/agentic-2-coming.png target/veda/agentic-2-quiet.png 0 0.4 0.2 0.6
 # Typed anywhere, written with Enter: the agent asks the model.
 type "What is six times seven?"
 key ret

@@ -61,6 +61,8 @@ const DISSOLVE_NS: u64 = 700_000_000;
 /// as it becomes the ring.
 const SPIN: f32 = 2.1;
 const SPIN_EXTRA: f32 = 9.0;
+/// How long the ring takes to fall asleep once a conversation is over.
+pub const SLEEP_NS: u64 = 2_000_000_000;
 /// Where the section of the applications in the background starts, under
 /// the ring once it has made room.
 const SECTION_TOP: i32 = 178;
@@ -221,6 +223,21 @@ impl AgentModel {
         self.figure_from + (target - self.figure_from) * ease(k)
     }
 
+    /// How far the agent has fallen asleep at `now`: 0 as the
+    /// conversation ends, 1 once the ring is at rest, [`SLEEP_NS`] later.
+    pub fn asleep(&self, now: u64) -> f32 {
+        if self.state() != Some(AgentState::Asleep) || self.since_ns == 0 {
+            return 1.0;
+        }
+        ease(now.saturating_sub(self.since_ns) as f32 / SLEEP_NS as f32)
+    }
+
+    /// Whether the ring still moves towards its rest at `now`: it is
+    /// drawn until it has.
+    pub fn settling(&self, now: u64) -> bool {
+        self.asleep(now) < 1.0
+    }
+
     /// In a conversation (or starting one).
     pub fn active(&self) -> bool {
         matches!(
@@ -320,7 +337,15 @@ pub fn draw_presence(c: &mut Canvas, cx: f32, cy: f32, base: f32, a: &AgentModel
         }
         AgentState::Thinking => presence::ring_with_light(c, cx, cy, base, width, t * 3.0, 150, 255),
         AgentState::Waking => presence::ring(c, cx, cy, base, width, 0.0, t, white(0.9)),
-        AgentState::Asleep => presence::ring(c, cx, cy, base * 0.94, width, 0.0, t, white(0.6)),
+        AgentState::Asleep => {
+            // It falls asleep: the ring draws in and dims, and what glowed
+            // around it goes out.
+            let k = a.asleep(now);
+            if k < 1.0 && !small {
+                presence::glow(c, cx, cy, base, width, base * 0.16, 0.1 * (1.0 - k));
+            }
+            presence::ring(c, cx, cy, base * (1.0 - 0.06 * k), width, 0.0, t, white(0.98 - 0.38 * k));
+        }
         AgentState::Off | AgentState::Error => {
             presence::ring(c, cx, cy, base * 0.9, (0.06 * base).max(1.5), 0.0, t, white(0.43));
         }
@@ -576,7 +601,7 @@ impl AgentWindow {
         }
         chrome::popup_frame(&mut ui.canvas);
         // Animate while there is something to animate.
-        let rate = if m.agent.active() { 16_000_000 } else { 250_000_000 };
+        let rate = if m.agent.active() || m.agent.settling(now) { 16_000_000 } else { 250_000_000 };
         ui.repaint_at(now + rate);
     }
 }

@@ -1024,7 +1024,7 @@ impl Shell {
         self.follow_conversation(called, now);
         // The orb is redrawn when something changed, and keeps moving
         // while the agent talks or listens (the wait wakes us for that).
-        if changed || self.model.agent.active() {
+        if changed || self.model.agent.active() || self.model.agent.settling(now) {
             self.invalidate_bar();
         }
         if changed && let Some(p) = &mut self.agent_win {
@@ -1868,8 +1868,9 @@ impl Shell {
         match &self.agent {
             Some(a) => {
                 items.push(WaitItem { handle: a.events_handle(), signals: readable, ..Default::default() });
-                // The tray's orb moves while the agent talks or listens.
-                if self.model.agent.active() {
+                // The tray's orb moves while the agent talks or listens,
+                // and as it falls asleep.
+                if self.model.agent.active() || self.model.agent.settling(runtime::time::now_ns()) {
                     deadline = deadline.min(runtime::time::now_ns() + 33_000_000);
                 }
             }

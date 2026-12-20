@@ -33,6 +33,11 @@ windows on the screen are **set aside** as Agentic Mode comes (they wait on
 the shelf), and **return as they were** when it goes: the same sizes, the
 same order, the one that was in front in front.
 
+Agentic Mode comes over 2.8 seconds: the desktop's wallpaper steps back,
+blurred and dimmed, and the workspace comes forward out of it. What is
+typed meanwhile is taken. The desktop returns at once. When a
+conversation is over, the agent's ring takes two seconds to fall asleep.
+
 ## The workspace
 
 The workspace moves between three compositions as the conversation and the

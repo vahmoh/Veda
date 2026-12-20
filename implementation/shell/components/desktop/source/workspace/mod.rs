@@ -47,6 +47,11 @@ use crate::{Action, Model};
 /// How fast the workspace moves between its compositions: all the way in
 /// a little under half a second.
 const PACE: f32 = 2.4;
+/// How long the desktop takes to turn into the workspace as Agentic Mode
+/// comes: the wallpaper steps back (blurred and dimmed) over the first
+/// part of it, and the workspace comes forward over the rest.
+const ARRIVAL_NS: u64 = 2_800_000_000;
+const STEPPED_BACK: f32 = 0.45;
 /// How often it is drawn while the agent's ring moves. At rest it is drawn
 /// when something asks for it: the caret as it blinks, the clock as the
 /// minute changes, a spinner as it turns.
@@ -71,6 +76,14 @@ pub struct Workspace {
     composer: composer::Composer,
     stage: stage::Stage,
     status: status::Status,
+    /// When the workspace was first drawn: the mode came then.
+    came_at: Option<u64>,
+}
+
+/// Smooth from 0 to 1.
+fn ease(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
 }
 
 impl Workspace {
@@ -81,6 +94,7 @@ impl Workspace {
             composer: composer::Composer::default(),
             stage: stage::Stage::default(),
             status: status::Status::default(),
+            came_at: None,
         }
     }
 
@@ -107,16 +121,29 @@ impl Workspace {
         // The pictures show once the stage has come to rest.
         let tiles = if work >= 1.0 { self.stage.tiles(&l, &scene.pictured) } else { Vec::new() };
         let holes = self.stage.holes(&scene.pictured, &tiles);
-        self.backdrop.draw(ui, m, &holes);
+        // As the mode comes, the desktop turns into the workspace: how far
+        // the wallpaper has stepped back, and how far the workspace has
+        // come forward.
+        let came = *self.came_at.get_or_insert(now);
+        let arrival = now.saturating_sub(came) as f32 / ARRIVAL_NS as f32;
+        let back = ease(arrival / STEPPED_BACK);
+        let forward = ease((arrival - STEPPED_BACK) / (1.0 - STEPPED_BACK));
+        self.backdrop.draw(ui, m, &holes, back);
         self.stage.draw(ui, m, &l, &scene, &tiles, self.backdrop.picture());
         self.status.draw(ui, m, &l);
         self.conversation.draw(ui, m, &l, talk * (1.0 - work));
         self.composer.draw(ui, m, &l);
+        // What has not come forward yet is under the backdrop still (and
+        // takes what is typed meanwhile).
+        if forward < 1.0 {
+            self.backdrop.cover(ui, m, &holes, back, 1.0 - forward);
+        }
         // Escape stops the agent, whatever the pointer is over.
         if ui.input.key(keys::ESC) && busy(m) {
             m.push(Action::AgentInterrupt);
         }
-        if m.agent.active() || talk.fract() != 0.0 || work.fract() != 0.0 {
+        let lively = m.agent.active() || m.agent.settling(now) || arrival < 1.0;
+        if lively || talk.fract() != 0.0 || work.fract() != 0.0 {
             ui.repaint_at(now + LIVELY_NS);
         }
     }

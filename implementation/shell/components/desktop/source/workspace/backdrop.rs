@@ -6,7 +6,10 @@
 //! plainly the same place as the desktop, stepped back from. It is made
 //! once for a wallpaper ([`Backdrop::picture`]) and copied each frame,
 //! around the places the window system draws itself (the live pictures on
-//! the stage: `shell::agentic::layout::around`).
+//! the stage: `shell::agentic::layout::around`). As the mode comes it is
+//! the wallpaper as the desktop shows it, stepping back into that
+//! ([`Backdrop::draw`]'s `back`), and what the workspace holds comes
+//! forward from under it ([`Backdrop::cover`]).
 
 use gfx::{Bitmap, Rect};
 use shell::agentic::layout::around;
@@ -66,14 +69,35 @@ impl Backdrop {
         &self.picture
     }
 
-    /// Paints the backdrop over the window, but for `holes`.
-    pub fn draw(&mut self, ui: &mut Ui, m: &Model, holes: &[Rect]) {
+    /// Paints the backdrop over the window, but for `holes`: the
+    /// wallpaper stepped `back` (0: as the desktop shows it; 1: blurred
+    /// and dimmed).
+    pub fn draw(&mut self, ui: &mut Ui, m: &Model, holes: &[Rect], back: f32) {
         if self.made_for != Some(m.wallpaper_generation) || self.picture.width != m.wallpaper.blurred.width {
             self.picture = dim(&m.wallpaper.blurred);
             self.made_for = Some(m.wallpaper_generation);
         }
+        self.cover(ui, m, holes, back, 1.0);
+    }
+
+    /// Paints the backdrop, stepped `back`, over what is drawn but for
+    /// `holes`, letting `1 - opacity` of that show through.
+    pub fn cover(&self, ui: &mut Ui, m: &Model, holes: &[Rect], back: f32, opacity: f32) {
+        let alpha = |of: f32| (of.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let sharp = &m.wallpaper.image;
         for r in around(ui.rect(), holes) {
-            ui.canvas.blit(&self.picture, r, r.x, r.y);
+            if back >= 1.0 && opacity >= 1.0 {
+                ui.canvas.blit(&self.picture, r, r.x, r.y);
+                continue;
+            }
+            // The wallpaper itself under what it steps back into: what
+            // shows of each is its share of `opacity`.
+            if back < 1.0 && sharp.width == self.picture.width {
+                ui.canvas.draw_bitmap_region(sharp, r, r.x, r.y, alpha(opacity));
+                ui.canvas.draw_bitmap_region(&self.picture, r, r.x, r.y, alpha(back));
+            } else {
+                ui.canvas.draw_bitmap_region(&self.picture, r, r.x, r.y, alpha(opacity));
+            }
         }
     }
 }
