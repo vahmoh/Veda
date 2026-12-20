@@ -94,7 +94,9 @@ catalogue's judgement from the 4B's showing, not a measurement.
 **Settings → Language models** shows what the computer has to run models
 with, the models Veda offers, and how each suits this computer. One is
 marked "Suggested for this computer". "Fetch" fetches a model, "Use" has
-the agent think with it, "Remove" removes it (after asking). On a
+the agent think with it, "Remove" removes it (after asking). The voice
+and the listener have a card of their own on the page, which says what
+they are and under which licences, and fetches and removes them. On a
 computer with a graphics card of NVIDIA's the page also offers NVIDIA's
 CUDA libraries, which it fetches from NVIDIA once you have said that you
 have read NVIDIA's licence and agree to it. The README's picture of
@@ -105,10 +107,10 @@ Once the agent thinks with a model on this computer, open Agentic Mode
 (Super+A) and write. It answers in writing, does what its tools do (opens
 applications, changes settings, plays music), asks before what needs
 asking, and stops on Esc. Nothing you write leaves the computer. To talk
-with it as well, fetch the computer's voice and its listener
-(`model speech fetch`, 964 MiB): the agent then answers aloud, hears what
-you say, and answers to its name, all on this computer. Without them the
-microphone and the voice are not offered.
+with it as well, fetch the computer's voice and its listener (their card
+on the same page, or `model speech fetch`; 964 MiB): the agent then
+answers aloud, hears what you say, and answers to its name, all on this
+computer. Without them the microphone and the voice are not offered.
 
 The Terminal has the same with `model`:
 
@@ -416,7 +418,8 @@ so that every Veda sounds and hears alike and nobody has to choose.
 | The listener | Nemotron Speech Streaming 0.6B, English | 696 MiB | NVIDIA Open Model License | The listener (transcribe.cpp) |
 | The end of a turn | Smart Turn v3.2 | 10 MiB | BSD-2-Clause | The listener |
 
-They are fetched together (`model speech fetch`, 964 MiB), from where
+They are fetched together (Settings → Language models, or
+`model speech fetch`; 964 MiB), from where
 each is published, checked against the size and SHA-256 Veda pins, kept
 where models are kept, and removed together (`models::speech`). They are
 not part of Veda's image. Nemotron's licence is NVIDIA's own and not a
@@ -583,6 +586,7 @@ In QEMU (`cargo automation script FILE`):
 | `verification/ui/models-speech.vts` | The voice and the listener with stand-ins: nothing said before they are fetched, a sentence said into a file and aloud, the recording heard word by word, a refusal, a voice that ends, the idle stop, removing |
 | `verification/ui/models-agent.vts` | The agent with a model on this computer: a typed turn answered in writing, a function called and its result used, the conversation going on, Esc |
 | `verification/ui/settings-models.vts` | Settings → Language models: the computer, fetching, "Use" and the agent answering with it, removing after asking |
+| `verification/ui/settings-speech.vts` | Settings → Language models: the card of the voice and the listener, fetching them, the agent finding them, removing them after asking, the agent writing again |
 | `verification/real/models.vts` | The real engine and Qwen3.5 0.8B on the processors |
 | `verification/real/models-speech.vts` | The real voice and the real listener on the processors: Kokoro says a sentence, Nemotron hears it word by word, Smart Turn judges its end |
 | `verification/real/agent-voice.vts` | The agent by voice with the real voice and the real listener (and a stand-in for the language model): called by its name, a question heard and answered aloud, an answer talked over, the quiet end. What the user says is said by the computer's own voice first, kept by the script and played into the microphone |

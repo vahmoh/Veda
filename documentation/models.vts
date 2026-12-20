@@ -12,7 +12,8 @@
 # engine (`cargo automation models`) and Qwen3.5 4B's file on the build
 # machine, as the scripts under verification/real do
 # (documentation/MODELS.md): the model is fetched from that copy, in the
-# Terminal, and the page's "Use" is clicked by position. The machine has
+# Terminal, and is the agent's from then on, since the agent thinks with
+# the model that is here unless it was set otherwise. The machine has
 # eight processors because the page says of each model how it suits the
 # computer it is on: with QEMU's usual four it calls this model slow and
 # suggests a smaller one, and the script stops there.
@@ -42,11 +43,8 @@ type "run settings models && exit"
 key ret
 wait-serial "started settings" 30
 wait-serial "language models: 8 offered, here: qwen3.5-4b; suggested: qwen3.5-4b" 30
+wait-serial "language models: the agent thinks with local/auto" 30
 wait 3
-
-# "Use" on the model's card: the agent thinks with it from now on.
-click 0.762 0.621
-wait-serial "language models: the agent thinks with local/qwen3.5-4b" 20
 move 0.97 0.08
 wait 8
 shot documentation/images/settings-models.png

@@ -397,10 +397,11 @@ list comes in pages (`proto::agent`'s `memories`), each within one message.
 ## By voice on this computer
 
 A conversation is by voice once the computer's voice and its listener
-are here ([Speech](MODELS.md#speech); `model speech fetch` in the
-Terminal), whichever language model the agent thinks with. The agent
-finds them by itself within seconds of their being fetched, and goes
-back to writing within seconds of their being removed. What is said near the
+are here ([Speech](MODELS.md#speech); Settings → Language models
+fetches them, as does `model speech fetch` in the Terminal), whichever
+language model the agent thinks with. The agent finds them by itself
+within seconds of their being fetched, and goes back to writing within
+seconds of their being removed. What is said near the
 computer and what the agent says go to those two models and nowhere
 else; with a model on this computer, nothing of a conversation leaves it
 at all. Which voice and which listener is not a setting.

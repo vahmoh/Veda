@@ -14,6 +14,11 @@
 //! agent leaves the computer then (a service's model is chosen again on
 //! the Agent page).
 //!
+//! The voice and the listener, with which the agent speaks and hears on
+//! this computer, have a card of their own: what they are, under which
+//! licences, and fetching and removing them. Which they are is Veda's
+//! choice, not a setting.
+//!
 //! On a computer with a graphics card of NVIDIA's the engine computes on
 //! the card with NVIDIA's CUDA libraries. They are NVIDIA's own software
 //! under NVIDIA's licence, and no part of Veda: the page fetches them from
@@ -32,7 +37,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use proto::agent::agent;
-use proto::models::{Cuda, Engine, Fit, Hardware, Kept, Model, Status, Store, models};
+use proto::models::{Cuda, Engine, Fit, Hardware, Kept, Model, SPEECH, Speech, Status, Store, models};
 use runtime::object::Event;
 use ui::{Align, ButtonKind, Color, Font, Icon, Rect, Ui};
 
@@ -71,6 +76,9 @@ enum Change {
     /// licence.
     FetchCuda,
     RemoveCuda,
+    /// Fetch the voice and the listener, or remove them.
+    FetchSpeech,
+    RemoveSpeech,
     /// Have the agent think with the model of this id.
     Use(String),
 }
@@ -252,6 +260,39 @@ fn cuda_words(status: &Status) -> String {
     }
 }
 
+/// The models speech is made of, as a list in words: each with what it is
+/// for and its licence.
+fn speech_parts(speech: &Speech) -> String {
+    let parts: Vec<String> = speech.parts.iter().map(|p| format!("{} ({}, {})", p.name, p.role, p.licence)).collect();
+    match parts.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// What the voice and the listener are, for their card.
+fn speech_words(speech: &Speech) -> String {
+    if !speech.usable {
+        return String::from("This computer cannot run them: the agent answers what you write, in writing.");
+    }
+    let parts = speech_parts(speech);
+    let made = if parts.is_empty() { String::new() } else { format!(" They are {parts}.") };
+    match speech.kept {
+        Kept::Here => format!(
+            "The agent listens and speaks with them, on this computer: no sound leaves it.{made} They take {} where \
+             models are kept.",
+            bytes(speech.size)
+        ),
+        _ => format!(
+            "With them the agent hears its name and what you say, and answers aloud, on this computer: no sound \
+             leaves it. Without them it answers what you write, in writing.{made} Fetching reads {}, kept where \
+             models are kept.",
+            bytes(speech.size.saturating_sub(speech.done))
+        ),
+    }
+}
+
 // ---- the services ----------------------------------------------------------
 
 /// What the page asks.
@@ -266,7 +307,8 @@ enum Request {
 enum Reply {
     /// The models service is not there, or did not answer.
     Unavailable,
-    Status(Box<Status>, Vec<Model>),
+    /// What the models service has: with speech, if it said.
+    Status(Box<Status>, Vec<Model>, Option<Speech>),
     Administrator(bool),
     /// The agent's language-model provider and model (`None`: the agent
     /// is not running).
@@ -380,7 +422,7 @@ fn worker(todo: Receiver<Request>, replies: Sender<Reply>, status_queued: &Atomi
         let answer = service.as_ref().and_then(|s| {
             let status = s.status().ok()?;
             let all = s.list().ok()?;
-            Some(Reply::Status(Box::new(status), all))
+            Some(Reply::Status(Box::new(status), all, s.speech().ok()))
         });
         // A connection that did not answer is dropped: the next request
         // makes another.
@@ -419,6 +461,8 @@ fn make(change: &Change) -> Result<(), String> {
         // and agrees to it, which is what `Change::FetchCuda` says.
         Change::FetchCuda => service.fetch_cuda(true, None),
         Change::RemoveCuda => service.remove_cuda(),
+        Change::FetchSpeech => service.fetch_speech(None),
+        Change::RemoveSpeech => service.remove_speech(),
         Change::Use(_) => return Ok(()),
     };
     match answer {
@@ -437,6 +481,7 @@ enum Ask {
     /// libraries are fetched only then.
     Cuda,
     RemoveCuda,
+    RemoveSpeech,
     /// Whether the model of this id is to be removed (its name, and the
     /// bytes that frees).
     Remove(String, String, u64),
@@ -449,6 +494,8 @@ pub struct ModelsPage {
     /// while it is not there: `unavailable`).
     status: Option<Status>,
     models: Vec<Model>,
+    /// The voice and the listener, as the service said last.
+    speech: Option<Speech>,
     unavailable: bool,
     /// Whether the account is an administrator's (`None` until the
     /// accounts service says).
@@ -481,6 +528,7 @@ impl ModelsPage {
             link,
             status: None,
             models: Vec::new(),
+            speech: None,
             unavailable: false,
             administrator: None,
             agent: None,
@@ -501,7 +549,7 @@ impl ModelsPage {
     /// Something is being fetched: the page follows it.
     fn fetching(&self) -> bool {
         self.status.as_ref().is_some_and(|s| !s.fetching.is_empty())
-            || self.waiting.iter().any(|c| matches!(c, Change::Fetch(_) | Change::FetchCuda))
+            || self.waiting.iter().any(|c| matches!(c, Change::Fetch(_) | Change::FetchCuda | Change::FetchSpeech))
     }
 
     /// Takes the services' answers, and asks again when due; returns when
@@ -519,12 +567,26 @@ impl ModelsPage {
                     }
                     self.status = None;
                     self.models.clear();
+                    self.speech = None;
                     self.unavailable = true;
                 }
-                Reply::Status(status, all) => {
+                Reply::Status(status, all, speech) => {
                     self.said(&status, &all);
+                    let kept = |speech: &Option<Speech>| speech.as_ref().map(|s| s.kept);
+                    if kept(&self.speech) != kept(&speech)
+                        && let Some(now) = kept(&speech)
+                    {
+                        let state = match now {
+                            Kept::Here => "here",
+                            Kept::Fetching => "being fetched",
+                            Kept::Partial => "here in part",
+                            Kept::Absent => "not here",
+                        };
+                        println!("language models: the voice and the listener are {state}");
+                    }
                     self.status = Some(*status);
                     self.models = all;
+                    self.speech = speech;
                     self.unavailable = false;
                 }
                 Reply::Administrator(administrator) => self.administrator = Some(administrator),
@@ -546,6 +608,8 @@ impl ModelsPage {
                         Change::Remove(id) => format!("removing {id}"),
                         Change::FetchCuda => String::from("fetching NVIDIA's CUDA libraries"),
                         Change::RemoveCuda => String::from("removing NVIDIA's CUDA libraries"),
+                        Change::FetchSpeech => String::from("fetching the voice and the listener"),
+                        Change::RemoveSpeech => String::from("removing the voice and the listener"),
                         Change::Use(id) => format!("having the agent think with {id}"),
                     };
                     match result {
@@ -564,6 +628,7 @@ impl ModelsPage {
             Some(_) if self.status.is_none() => true,
             Some(Ask::Cuda) => self.status.as_ref().is_some_and(|s| s.cuda != Cuda::Absent),
             Some(Ask::RemoveCuda) => self.status.as_ref().is_some_and(|s| s.cuda != Cuda::Here),
+            Some(Ask::RemoveSpeech) => self.speech.as_ref().is_none_or(|s| s.kept != Kept::Here),
             Some(Ask::Remove(id, ..)) => !self.models.iter().any(|m| m.id == *id && m.kept != Kept::Absent),
         };
         if gone {
@@ -617,6 +682,7 @@ impl ModelsPage {
         match &ask {
             Ask::Cuda => println!("language models: asking for the agreement to NVIDIA's licence"),
             Ask::RemoveCuda => println!("language models: asking whether to remove NVIDIA's CUDA libraries"),
+            Ask::RemoveSpeech => println!("language models: asking whether to remove the voice and the listener"),
             Ask::Remove(id, ..) => println!("language models: asking whether to remove {id}"),
         }
         self.dialog = Some(ask);
@@ -638,6 +704,8 @@ impl ModelsPage {
                 println!("language models: NVIDIA's licence is agreed to: fetching NVIDIA's CUDA libraries");
             }
             Change::RemoveCuda => println!("language models: removing NVIDIA's CUDA libraries"),
+            Change::FetchSpeech => println!("language models: fetching the voice and the listener"),
+            Change::RemoveSpeech => println!("language models: removing the voice and the listener"),
             Change::Use(id) => println!("language models: the agent is to think with {id}"),
         }
         if self.link.as_ref().is_some_and(|l| l.change(change.clone())) {
@@ -681,6 +749,9 @@ impl ModelsPage {
         y = draw_note(ui, r, y, Icon::Agent, &agent_words(provider, name)) + 14;
         if status.cuda != Cuda::Unneeded {
             y = self.draw_cuda(ui, r, y, &status) + 14;
+        }
+        if let Some(speech) = self.speech.clone() {
+            y = self.draw_speech(ui, r, y, &speech, &status) + 14;
         }
         // What went wrong.
         let mut problems = Vec::new();
@@ -919,6 +990,73 @@ impl ModelsPage {
         card.bottom()
     }
 
+    /// The card of the voice and the listener, from `y`: whether they are
+    /// here, what they are, and what the page offers of them; returns the
+    /// y below the card.
+    fn draw_speech(&mut self, ui: &mut Ui, r: Rect, y: i32, speech: &Speech, status: &Status) -> i32 {
+        let t = ui.theme().clone();
+        let fetching = speech.kept == Kept::Fetching || status.fetching == SPEECH;
+        let title = match speech.kept {
+            Kept::Here => "The voice and the listener are here",
+            _ if fetching => "Fetching the voice and the listener\u{2026}",
+            _ => "The voice and the listener are not here",
+        };
+        let words = speech_words(speech);
+        let tx = r.x + 22 + 48 + 18;
+        let tw = r.right() - tx - 22;
+        let size = t.font_size - 1.0;
+        let words_h = wrapped_height(ui, &words, size, tw);
+        let mine = self.administrator != Some(false);
+        let note_h = wrapped_height(ui, ADMINISTRATOR, size, tw - 28);
+        let below = match (speech.usable, mine) {
+            (false, _) => 0,
+            (true, true) => 36,
+            (true, false) => note_h.max(24),
+        };
+        let card = Rect::new(r.x, y, r.w, (46 + words_h + 14 + below + 20).max(96));
+        ui.card(card);
+        badge_of(ui, Rect::new(card.x + 22, card.y + 24, 48, 48), Icon::Speaker, speech.kept == Kept::Here);
+        ui.label(Rect::new(tx, card.y + 18, tw, 24), title, Font::Bold, t.font_size + 1.0, t.text, Align::Left);
+        ui.paragraph(Rect::new(tx, card.y + 46, tw, words_h), &words, size, t.text_dim);
+        let by = card.y + 46 + words_h + 14;
+        if !speech.usable {
+            return card.bottom();
+        }
+        if fetching {
+            ui.progress(Rect::new(tx, by + 4, (tw - 150).min(360), 6), fraction(speech.done, speech.size));
+            let line = format!("{} of {}", bytes(speech.done), bytes(speech.size));
+            ui.label(Rect::new(tx, by + 14, tw - 150, 20), &line, Font::Regular, t.small_size, t.text_dim, Align::Left);
+            let stopping = self.waiting.contains(&Change::Stop);
+            let label = if stopping { "Stopping\u{2026}" } else { "Stop" };
+            let button = Rect::new(card.right() - 22 - 120, by, 120, 34);
+            if mine && ui.button_full(button, Some(Icon::Stop), label, ButtonKind::Secondary) && !stopping {
+                self.begin(Change::Stop);
+            }
+        } else if !mine {
+            ui.icon(Rect::new(tx, by, 20, 24), Icon::Info, 16.0, t.text_faint);
+            ui.paragraph(Rect::new(tx + 28, by + 3, tw - 28, note_h), ADMINISTRATOR, size, t.text_dim);
+        } else if speech.kept == Kept::Here {
+            let removing = self.waiting.contains(&Change::RemoveSpeech);
+            let label = if removing { "Removing\u{2026}" } else { "Remove" };
+            if ui.button_full(Rect::new(tx, by, 130, 36), Some(Icon::Trash), label, ButtonKind::Secondary) && !removing
+            {
+                self.open(Ask::RemoveSpeech);
+            }
+        } else if self.waiting.contains(&Change::FetchSpeech) {
+            // Starting: the service has not said yet that it fetches.
+            ui.button_full(Rect::new(tx, by, 130, 36), None, "Fetching\u{2026}", ButtonKind::Secondary);
+        } else if speech.size.saturating_sub(speech.done) > status.hardware.store_free {
+            let none = "There is no room for them where models are kept.";
+            ui.label(Rect::new(tx, by, tw, 24), none, Font::Regular, size, t.text_faint, Align::Left);
+        } else if !status.fetching.is_empty() {
+            let wait = "Something else is being fetched: one thing is fetched at a time.";
+            ui.label(Rect::new(tx, by, tw, 24), wait, Font::Regular, size, t.text_faint, Align::Left);
+        } else if ui.button_full(Rect::new(tx, by, 130, 36), Some(Icon::Download), "Fetch", ButtonKind::Primary) {
+            self.begin(Change::FetchSpeech);
+        }
+        card.bottom()
+    }
+
     // ---- the dialogs ---------------------------------------------------------
 
     /// Draws the question open over the page, if one is, and does what the
@@ -932,6 +1070,12 @@ impl ModelsPage {
                 "Remove NVIDIA's CUDA libraries?",
                 "Models then run on the processors, and a model that runs on the graphics card is stopped. The \
                  libraries can be fetched from NVIDIA again.",
+            ),
+            Ask::RemoveSpeech => self.removal(
+                ui,
+                "Remove the voice and the listener?",
+                "The agent then answers what you write, in writing, and neither listens nor speaks. They can be \
+                 fetched again.",
             ),
             Ask::Remove(_, name, size) => {
                 let words = format!(
@@ -949,6 +1093,7 @@ impl ModelsPage {
             // fetch begins.
             (Outcome::Confirmed, Ask::Cuda) => self.begin(Change::FetchCuda),
             (Outcome::Confirmed, Ask::RemoveCuda) => self.begin(Change::RemoveCuda),
+            (Outcome::Confirmed, Ask::RemoveSpeech) => self.begin(Change::RemoveSpeech),
             (Outcome::Confirmed, Ask::Remove(id, ..)) => self.begin(Change::Remove(id)),
         }
         self.dialog = None;

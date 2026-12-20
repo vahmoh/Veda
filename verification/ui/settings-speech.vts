@@ -1,0 +1,56 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# Settings → Language models: the card of the voice and the listener
+# (1280x800 with the taskbar; documentation/MODELS.md), with stand-ins for
+# their models and the programs they run in ({speech}). The card says
+# what they are and that they are not here; "Fetch" fetches them, and the
+# agent finds them and holds its conversations by voice from then on;
+# "Remove" asks first, and takes them away again.
+web-server
+model-disk 64
+memory 4096
+boot-cmdline "run=settings:models {speech}"
+fail-on "PANIC"
+wait-serial "desktop ready" 90
+wait-serial "models: the voice and the listener have not been fetched" 30
+wait-serial "started settings" 60
+wait-serial "settings: language models: the voice and the listener are not here" 30
+wait 3
+# Maximise the window (Super+Up).
+key meta_l-up
+wait 3
+shot target/veda/settings-speech-1-absent.png
+# "Fetch": they are fetched, checked and kept, and the agent finds them.
+click 0.327 0.594
+wait-serial "settings: language models: fetching the voice and the listener" 20
+wait-serial "models: the voice and the listener are fetched (2 MiB)" 60
+wait-serial "settings: language models: the voice and the listener are here" 30
+wait-serial "agent: speech is on this computer: conversations are by voice" 30
+wait 2
+shot target/veda/settings-speech-2-here.png
+expect-different target/veda/settings-speech-1-absent.png target/veda/settings-speech-2-here.png 0.2 0.44 1 0.65
+# Removing asks first, with the keyboard on Cancel: Enter removes nothing.
+click 0.327 0.574
+wait-serial "settings: language models: asking whether to remove the voice and the listener" 20
+wait 2
+shot target/veda/settings-speech-3-removal.png
+key ret
+wait-serial "settings: language models: nothing is removed" 20
+wait 1
+# Asked again, and removed: Tab moves the keyboard to "Remove". The agent
+# answers in writing again.
+checkpoint
+click 0.327 0.574
+wait-serial "settings: language models: asking whether to remove the voice and the listener" 20
+wait 2
+key tab
+wait 1
+key ret
+wait-serial "settings: language models: removing the voice and the listener" 20
+wait-serial "models: the voice and the listener are removed" 30
+wait-serial "settings: language models: the voice and the listener are not here" 30
+wait-serial "agent: no speech on this computer: the agent answers in writing" 30
+wait 2
+shot target/veda/settings-speech-4-removed.png
+reject-serial "language models: the models service is not available"

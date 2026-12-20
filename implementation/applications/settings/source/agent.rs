@@ -1082,7 +1082,7 @@ impl AgentPage {
 fn speech_words(written: bool) -> &'static str {
     if written {
         "Not on this computer yet: the agent answers what you write, in writing. Fetch the voice and the listener \
-         with \u{201c}model speech fetch\u{201d} in the Terminal."
+         on the Language models page."
     } else {
         "The agent listens and speaks with a voice and a listener on this computer."
     }

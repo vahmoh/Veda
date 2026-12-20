@@ -27,23 +27,25 @@ shot target/veda/settings-models-1-offered.png
 click 0.6 0.6 wheel-down
 click 0.6 0.6 wheel-down
 click 0.6 0.6 wheel-down
+click 0.6 0.6 wheel-down
+click 0.6 0.6 wheel-down
 wait 2
 shot target/veda/settings-models-2-scrolled.png
 # The stand-in fits the model disk: "Fetch" on its card.
-click 0.902 0.711
+click 0.902 0.812
 wait-serial "settings: language models: fetching stand-in" 20
 wait-serial "models: stand-in is fetched" 60
 wait-serial "offered, here: stand-in; suggested: " 30
 wait 2
 shot target/veda/settings-models-3-here.png
 # "Use": the agent thinks with it from now, and the page says so.
-click 0.902 0.711
+click 0.902 0.812
 wait-serial "settings: language models: the agent is to think with stand-in" 20
 wait-serial "settings: language models: the agent thinks with local/stand-in" 30
 wait 2
 shot target/veda/settings-models-4-used.png
 # Removing asks first, with the keyboard on Cancel: Enter removes nothing.
-click 0.902 0.764
+click 0.902 0.865
 wait-serial "settings: language models: asking whether to remove stand-in" 20
 wait 2
 shot target/veda/settings-models-5-removal.png
@@ -64,7 +66,7 @@ wait-serial "the shell shows the desktop mode" 20
 wait 3
 # Asked again, and removed: Tab moves the keyboard to "Remove".
 checkpoint
-click 0.902 0.764
+click 0.902 0.865
 wait-serial "settings: language models: asking whether to remove stand-in" 20
 wait 2
 key tab

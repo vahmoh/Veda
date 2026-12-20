@@ -130,10 +130,9 @@ cargo automation run         # build Veda and boot it in QEMU
 
 The agent thinks, listens and speaks on the computer itself. Fetch a
 language model in **Settings → Language models** (Veda suggests the one
-that suits the computer) and choose **Use**, then press **Super+A** for
-Agentic Mode and write to it. For a conversation by voice, fetch the
-voice and the listener too (`model speech fetch` in the Terminal), then
-say **"Hey Veda"**, click the ring on the taskbar or press
+that suits the computer), then press **Super+A** for Agentic Mode and
+write to it. For a conversation by voice, fetch the voice and the
+listener on the same page, then say **"Hey Veda"**, click the ring on the taskbar or press
 **Super+Space**. Try *"Play Neon Horizon"*, *"Show me the lighthouse
 photo, full screen"* or *"Delete the City Lights photo"* (it asks you
 first).
