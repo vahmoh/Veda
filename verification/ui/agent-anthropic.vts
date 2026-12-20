@@ -1,0 +1,108 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# The agent with a model of Anthropic's (1280x800; documentation/AGENT.md):
+# the agent asks the service itself and keeps the conversation, in
+# writing. A stand-in on the host answers for the service
+# (`agent.anthropic=`; automation/source/thinktest.rs), as strict about
+# what it is sent as the service is, and is sent the word "test" in place
+# of a key. What is typed in Agentic Mode goes to the model with the
+# agent's instructions, the functions it may call, and a line of the
+# computer's with the time and what is on the screen. A function the model
+# calls runs, and the model goes on with what came of it; a call whose
+# arguments are not as the function takes them is not run, and the model
+# is told. The conversation goes back to the service as it was, with what
+# the model thought: the stand-in refuses a thought given back in another
+# conversation than its own. What the model declines ends the
+# conversation; an answer cut short runs no function; a refusal of the
+# service's is said in plain words. Escape stops an answer on its way.
+web-server
+memory 4096
+boot-cmdline "run=terminal agent.think=anthropic agent.anthropic=http://{web} agent.log-words"
+fail-on "PANIC"
+fail-on "waking ("
+wait-serial "desktop ready" 90
+wait-serial "agent: asking Anthropic at http://" 30
+wait-serial "started terminal" 60
+wait-serial "state: Asleep" 30
+key meta_l-a
+wait-serial "the shell shows the agentic mode" 20
+wait 3
+type "Hello there"
+key ret
+wait-serial "user (typed): Hello there" 20
+wait-serial "agent: asking claude-haiku-5-5 of Anthropic's" 30
+wait-serial "agent: agent: You said: Hello there [1 messages; claude-haiku-5-5; it was " 60
+expect-serial "Open windows: Terminal"
+wait-serial "state: Asleep" 30
+# A function the model calls, and what it makes of the result.
+checkpoint
+type "call get_status {}"
+key ret
+wait-serial "agent: call get_status {}" 60
+wait-serial "agent: result get_status" 60
+wait-serial "agent: agent: The tool said:" 60
+wait-serial "state: Asleep" 30
+wait 2
+shot target/veda/agent-anthropic.png
+# The conversation goes on: the service has the turns before, each as it
+# was sent before, with what the model thought in it.
+checkpoint
+type "And again"
+key ret
+wait-serial "agent: agent: You said: And again [7 messages" 60
+wait-serial "state: Asleep" 30
+# A call that is not as the function takes it is not run.
+checkpoint
+type "call get_status nothing"
+key ret
+wait-serial "agent: not run: " 60
+wait-serial "agent: agent: The tool failed:" 60
+wait-serial "state: Asleep" 30
+# A conversation the service does not take back with the model's
+# thoughts is asked again without them.
+checkpoint
+type "mistrust this"
+key ret
+wait-serial "agent: Anthropic did not take the conversation back" 60
+wait-serial "agent: agent: You said: mistrust this [13 messages" 60
+wait-serial "state: Asleep" 30
+# An answer cut short.
+checkpoint
+type "long story"
+key ret
+wait-serial "agent: the answer was cut short" 60
+wait-serial "agent: agent: This answer goes on and" 60
+wait-serial "state: Asleep" 30
+# Escape stops an answer on its way; the next is answered.
+checkpoint
+type "slowly count the stars"
+key ret
+wait-serial "state: Thinking" 30
+wait 3
+key esc
+wait-serial "agent: stopped by the user" 20
+wait-serial "state: Asleep" 20
+checkpoint
+type "Once more"
+key ret
+wait-serial "agent: agent: You said: Once more" 60
+wait-serial "state: Asleep" 30
+# What the service refuses is said in plain words.
+checkpoint
+type "status 429 now"
+key ret
+wait-serial "agent: Anthropic did not answer: 429" 60
+wait-serial "Anthropic is being asked too often just now" 20
+wait-serial "state: Asleep" 60
+# What the model declines ends the conversation: the next begins afresh.
+checkpoint
+type "refuse this"
+key ret
+wait-serial "agent: the model declined to answer" 60
+wait-serial "agent: agent: I can't help with that." 20
+wait-serial "state: Asleep" 30
+checkpoint
+type "Hello again"
+key ret
+wait-serial "agent: agent: You said: Hello again [1 messages" 60

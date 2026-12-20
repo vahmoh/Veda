@@ -82,11 +82,30 @@ impl Call {
     }
 }
 
+/// How a model's answer ended.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum End {
+    /// The model came to its end: it has answered, or calls functions.
+    #[default]
+    Whole,
+    /// It was cut short: it had no room left for more.
+    Cut,
+    /// The model, or its service, declined to answer.
+    Refused,
+}
+
 /// A model's answer, as it comes.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Reply {
     pub text: String,
     pub calls: Vec<Call>,
+    pub end: End,
+    /// The answer as its service gave it, block by block, where the
+    /// service is to be given it back as it was (`crate::think`): what the
+    /// model thought before it answered, which only its service reads,
+    /// among them. A function's arguments are not kept here: they are the
+    /// call's ([`Call::arguments`]).
+    pub blocks: Vec<Value>,
     /// At the end: the tokens of the answer, and how many came a second.
     pub tokens: Option<u64>,
     pub rate: Option<f64>,
@@ -138,6 +157,15 @@ impl Reply {
         if let Some(tokens) = v["usage"]["completion_tokens"].as_u64() {
             self.tokens = self.tokens.or(Some(tokens));
         }
+        if let Some(read) = v["usage"]["prompt_tokens"].as_u64() {
+            self.read = self.read.or(Some(read));
+            self.kept = self.kept.or(v["usage"]["prompt_tokens_details"]["cached_tokens"].as_u64());
+        }
+        match v["choices"][0]["finish_reason"].as_str() {
+            Some("length") => self.end = End::Cut,
+            Some("content_filter") => self.end = End::Refused,
+            _ => {}
+        }
     }
 
     /// The answer when all of it has come: the text without the space
@@ -172,6 +200,27 @@ fn chars(message: &Value) -> usize {
     let text = |v: &Value| v.as_str().map_or(0, str::len);
     let calls: usize = message["tool_calls"].as_array().into_iter().flatten().map(|c| c.to_string().len()).sum();
     text(&message["content"]) + text(&message[NOW]) + text(&message[SCREEN]) + calls + 16
+}
+
+/// What a turn of the agent's is kept with, and only the service that
+/// gave it is sent: the answer block by block ([`Reply::blocks`]).
+const BLOCKS: &str = "blocks";
+/// What a result is kept with when the function was not run for what the
+/// model wrote as its arguments.
+const FAILED: &str = "failed";
+
+/// A turn of the conversation, as a service that is not given `messages`
+/// with roles reads it (`crate::think`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Turn<'a> {
+    /// What the user wrote, or a notice, as a model that is given
+    /// functions reads it: after the moment's line, where it has one.
+    User(String),
+    /// The agent's turn: its words, the functions it called, and the
+    /// answer block by block where its service gave it so.
+    Agent { text: &'a str, calls: Vec<Call>, blocks: &'a [Value] },
+    /// What came of a call.
+    Result { id: &'a str, content: &'a str, failed: bool },
 }
 
 /// What a turn of the user's is kept with, and a model is not sent as it
@@ -243,18 +292,79 @@ impl History {
                 .collect();
             message["tool_calls"] = Value::Array(calls);
         }
+        if !reply.blocks.is_empty() {
+            message[BLOCKS] = Value::Array(reply.blocks.clone());
+        }
         self.messages.push(message);
     }
 
-    /// What came of call `id`: at most [`RESULT_CHARS`] of it.
+    /// What came of call `id`: at most [`RESULT_CHARS`] of it. It follows
+    /// the turn that called, with what came of that turn's other calls:
+    /// before anything written since, which a model reads after the
+    /// results it waits for.
     pub fn result(&mut self, id: &str, content: &str) {
         let mut end = content.len().min(RESULT_CHARS);
         while !content.is_char_boundary(end) {
             end -= 1;
         }
         let cut = if end < content.len() { " … (the rest is left out: it is too long)" } else { "" };
-        self.messages
-            .push(json!({ "role": "tool", "tool_call_id": id, "content": format!("{}{cut}", &content[..end]) }));
+        let result = json!({ "role": "tool", "tool_call_id": id, "content": format!("{}{cut}", &content[..end]) });
+        let turn = self.messages.iter().rposition(|m| m["role"] == "assistant").map_or(0, |at| at + 1);
+        let results = self.messages[turn..].iter().take_while(|m| m["role"] == "tool").count();
+        self.messages.insert(turn + results, result);
+    }
+
+    /// What came of call `id` when the function was not run: `content`
+    /// says why, for the model to call it again as it should.
+    pub fn failed(&mut self, id: &str, content: &str) {
+        self.result(id, content);
+        if let Some(result) = self.messages.iter_mut().rfind(|m| m["tool_call_id"] == id) {
+            result[FAILED] = json!(true);
+        }
+    }
+
+    /// Forgets what the model thought before it answered, in every turn
+    /// kept. A service checks that the conversation it is given back is
+    /// the one such thoughts were thought in; once turns before them are
+    /// left out, or the instructions have changed, it is not, and the
+    /// service refuses them. All of them may always be left out.
+    pub fn forget_thinking(&mut self) {
+        for message in &mut self.messages {
+            if let Some(blocks) = message.get_mut(BLOCKS).and_then(Value::as_array_mut) {
+                blocks.retain(|b| !matches!(b["type"].as_str(), Some("thinking" | "redacted_thinking")));
+            }
+        }
+    }
+
+    /// The conversation turn by turn ([`Turn`]).
+    pub fn turns(&self) -> Vec<Turn<'_>> {
+        fn turn(message: &Value) -> Option<Turn<'_>> {
+            let content = message["content"].as_str().unwrap_or_default();
+            Some(match message["role"].as_str()? {
+                "user" => Turn::User(written(message, true)),
+                "assistant" => Turn::Agent {
+                    text: content,
+                    calls: message["tool_calls"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|c| Call {
+                            id: c["id"].as_str().unwrap_or_default().to_string(),
+                            name: c["function"]["name"].as_str().unwrap_or_default().to_string(),
+                            arguments: c["function"]["arguments"].as_str().unwrap_or_default().to_string(),
+                        })
+                        .collect(),
+                    blocks: message[BLOCKS].as_array().map_or(&[], Vec::as_slice),
+                },
+                "tool" => Turn::Result {
+                    id: message["tool_call_id"].as_str().unwrap_or_default(),
+                    content,
+                    failed: message[FAILED] == true,
+                },
+                _ => return None,
+            })
+        }
+        self.messages.iter().filter_map(turn).collect()
     }
 
     /// The calls of the agent's last turn that have no result yet.
@@ -276,6 +386,8 @@ impl History {
             let Some(next) = self.messages.iter().skip(1).position(|m| m["role"] == "user") else { return };
             let dropped: usize = self.messages.drain(..=next).map(|m| chars(&m)).sum();
             total = total.saturating_sub(dropped);
+            // What the model thought was thought with those turns before it.
+            self.forget_thinking();
         }
     }
 
@@ -288,33 +400,48 @@ impl History {
     /// Qwen3.5 0.8B, 2026-12-09), and its instructions, which are short
     /// enough to read again, tell it the time ([`plain`]).
     pub fn request(&self, instructions: &str, tools: &[Value]) -> Vec<u8> {
+        self.body(instructions, tools).to_string().into_bytes()
+    }
+
+    /// The request as a value ([`History::request`]), for a service that
+    /// is asked for more with it (`crate::think`).
+    pub fn body(&self, instructions: &str, tools: &[Value]) -> Value {
         let mut messages = Vec::with_capacity(self.messages.len() + 1);
         messages.push(json!({ "role": "system", "content": instructions }));
         for message in &self.messages {
-            let Some(now) = message[NOW].as_str() else {
-                messages.push(message.clone());
+            if message["role"] == "user" {
+                messages.push(json!({ "role": "user", "content": written(message, !tools.is_empty()) }));
                 continue;
-            };
-            let text = message["content"].as_str().unwrap_or_default();
-            let content = if tools.is_empty() {
-                text.to_string()
-            } else {
-                let mut lines = moment(now, message[SCREEN].as_str().unwrap_or_default());
-                if let Some(recall) = message[RECALL].as_str() {
-                    lines.push_str("\n[");
-                    lines.extend(recall.chars().map(|c| if c.is_control() { ' ' } else { c }));
-                    lines.push(']');
-                }
-                format!("{lines}\n{text}")
-            };
-            messages.push(json!({ "role": "user", "content": content }));
+            }
+            // Only what a conversation is made of is sent.
+            let mut message = message.clone();
+            if let Some(kept) = message.as_object_mut() {
+                kept.remove(BLOCKS);
+                kept.remove(FAILED);
+            }
+            messages.push(message);
         }
         let mut request = json!({ "messages": messages });
         if !tools.is_empty() {
             request["tools"] = Value::Array(tools.to_vec());
         }
-        request.to_string().into_bytes()
+        request
     }
+}
+
+/// A turn of the user's as a model reads it: with `moment`, after a line
+/// of the computer's with the time and what was on the screen then, where
+/// the turn was written with one ([`History::written`]).
+fn written(message: &Value, with_moment: bool) -> String {
+    let text = message["content"].as_str().unwrap_or_default();
+    let Some(now) = message[NOW].as_str().filter(|_| with_moment) else { return text.to_string() };
+    let mut lines = moment(now, message[SCREEN].as_str().unwrap_or_default());
+    if let Some(recall) = message[RECALL].as_str() {
+        lines.push_str("\n[");
+        lines.extend(recall.chars().map(|c| if c.is_control() { ' ' } else { c }));
+        lines.push(']');
+    }
+    format!("{lines}\n{text}")
 }
 
 /// A model's words without the marks some models put around words for
@@ -624,6 +751,40 @@ mod tests {
         // Without functions, none are named.
         let plain: Value = serde_json::from_slice(&history.request("Be brief.", &[])).unwrap();
         assert!(plain.get("tools").is_none());
+    }
+
+    #[test]
+    fn what_came_of_a_call_stays_beside_the_call() {
+        // Two calls in one turn, and something written while they run: a
+        // model reads the results first, in the order they came, and what
+        // was written after them. (A service refuses a conversation in
+        // which anything stands between a call and what came of it.)
+        let mut history = History::default();
+        history.user("Do both.");
+        let mut both = call("c1");
+        both.calls.push(Call { id: "c2".into(), ..both.calls[0].clone() });
+        history.assistant(&both);
+        history.user("And hurry.");
+        assert_eq!(history.unanswered(), ["c1", "c2"]);
+        history.result("c2", "second");
+        history.failed("c1", "first");
+        assert!(history.unanswered().is_empty());
+        let request: Value = serde_json::from_slice(&history.request("Be brief.", &[])).unwrap();
+        let read: Vec<(&str, &str)> = request["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| (m["role"].as_str().unwrap(), m["content"].as_str().unwrap_or_default()))
+            .collect();
+        assert_eq!(
+            read[1..],
+            [("user", "Do both."), ("assistant", ""), ("tool", "second"), ("tool", "first"), ("user", "And hurry.")]
+        );
+        // That a function was not run is the agent's to know: a model on
+        // this computer reads why in what came of it.
+        assert!(request["messages"][4].get("failed").is_none());
+        assert!(matches!(history.turns()[3], Turn::Result { failed: true, .. }));
+        assert!(matches!(history.turns()[2], Turn::Result { failed: false, .. }));
     }
 
     #[test]

@@ -530,6 +530,26 @@ message! {
 }
 
 message! {
+    /// A language model service the agent may think with, beside a model
+    /// on this computer and those Deepgram runs: asked directly, with the
+    /// user's own key for it.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct ThinkService {
+        /// What [`AgentConfig::think_provider`] calls it (`"anthropic"`,
+        /// `"openai"`).
+        pub id: String,
+        /// What people call it ("Anthropic").
+        pub name: String,
+        /// The model of it that is asked until the user chooses another.
+        pub model: String,
+        /// A key for it is stored.
+        pub has_key: bool,
+        /// The last characters of that key ("…a652"), never the key itself.
+        pub key_hint: String,
+    }
+}
+
+message! {
     /// The models and voices Deepgram offers.
     #[derive(Debug, Clone, PartialEq, Eq, Default)]
     pub struct ModelCatalog {
@@ -559,11 +579,12 @@ enumeration! {
         NotFound = 2,
         /// An invalid setting.
         BadConfig = 3,
-        /// Deepgram could not be reached.
+        /// The service asked (Deepgram, or a language model's) could not
+        /// be reached.
         Network = 4,
-        /// No Deepgram key is set.
+        /// No key for it is set.
         NoKey = 5,
-        /// Deepgram refused the key.
+        /// It refused the key.
         BadKey = 6,
         Busy = 7,
         /// What was to be remembered holds a secret (a password, a card
@@ -662,6 +683,17 @@ protocol! {
         33 => fn forget_habits() -> Result<(), AgentError>;
         /// Forgets the recent conversation.
         34 => fn forget_conversation() -> Result<(), AgentError>;
+        /// Settings: the language model services the agent may think with,
+        /// and whether a key is stored for each.
+        35 => fn services() -> Result<Vec<ThinkService>, AgentError>;
+        /// Stores the user's key for a service (an empty key removes it).
+        /// `NotFound` for a service there is none of, `BadConfig` for what
+        /// is no key.
+        36 => fn set_service_key(service: String, key: String) -> Result<(), AgentError>;
+        /// The models of a service that the stored key may use (asks the
+        /// service): `NoKey` without one, `BadKey` if the service does not
+        /// accept it.
+        37 => fn service_models(service: String) -> Result<Vec<ModelChoice>, AgentError>;
     }
 }
 

@@ -1,0 +1,91 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# The agent with a model of OpenAI's (1280x800; documentation/AGENT.md):
+# as with one of Anthropic's (agent-anthropic.vts), the agent asks the
+# service itself and keeps the conversation, in writing. A stand-in on the
+# host answers for the service (`agent.openai=`;
+# automation/source/thinktest.rs), as strict about what it is sent as the
+# service is. `agent.think=openai:gpt-5-mini` names the model. A function
+# the model calls runs, and the model goes on with what came of it; a call
+# whose arguments are not as the function takes them is not run. What the
+# service refuses is said in plain words. Escape stops an answer on its
+# way.
+web-server
+memory 4096
+boot-cmdline "run=terminal agent.think=openai:gpt-5-mini agent.openai=http://{web} agent.log-words"
+fail-on "PANIC"
+fail-on "waking ("
+wait-serial "desktop ready" 90
+wait-serial "agent: asking OpenAI at http://" 30
+wait-serial "started terminal" 60
+wait-serial "state: Asleep" 30
+key meta_l-a
+wait-serial "the shell shows the agentic mode" 20
+wait 3
+type "Hello there"
+key ret
+wait-serial "user (typed): Hello there" 20
+wait-serial "agent: asking gpt-5-mini of OpenAI's" 30
+wait-serial "agent: agent: You said: Hello there [2 messages; gpt-5-mini; it was " 60
+expect-serial "Open windows: Terminal"
+wait-serial "state: Asleep" 30
+# A function the model calls, and what it makes of the result.
+checkpoint
+type "call get_status {}"
+key ret
+wait-serial "agent: call get_status {}" 60
+wait-serial "agent: result get_status" 60
+wait-serial "agent: agent: The tool said:" 60
+wait-serial "state: Asleep" 30
+# The conversation goes on: the service has the turns before.
+checkpoint
+type "And again"
+key ret
+wait-serial "agent: agent: You said: And again [8 messages" 60
+wait-serial "state: Asleep" 30
+# A call that is not as the function takes it is not run.
+checkpoint
+type "call get_status nothing"
+key ret
+wait-serial "agent: not run: " 60
+wait-serial "agent: agent: The tool failed:" 60
+wait-serial "state: Asleep" 30
+# An answer cut short, and one the model declines.
+checkpoint
+type "long story"
+key ret
+wait-serial "agent: the answer was cut short" 60
+wait-serial "agent: agent: This answer goes on and" 60
+wait-serial "state: Asleep" 30
+# Escape stops an answer on its way; the next is answered.
+checkpoint
+type "slowly count the stars"
+key ret
+wait-serial "state: Thinking" 30
+wait 3
+key esc
+wait-serial "agent: stopped by the user" 20
+wait-serial "state: Asleep" 20
+checkpoint
+type "Once more"
+key ret
+wait-serial "agent: agent: You said: Once more" 60
+wait-serial "state: Asleep" 30
+# What the service refuses is said in plain words.
+checkpoint
+type "status 401 now"
+key ret
+wait-serial "agent: OpenAI did not answer: 401" 60
+wait-serial "OpenAI did not accept the key" 20
+wait-serial "state: Asleep" 60
+checkpoint
+type "refuse this"
+key ret
+wait-serial "agent: the model declined to answer" 60
+wait-serial "agent: agent: I can't help with that." 20
+wait-serial "state: Asleep" 30
+checkpoint
+type "Hello again"
+key ret
+wait-serial "agent: agent: You said: Hello again [2 messages" 60

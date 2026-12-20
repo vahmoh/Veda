@@ -43,6 +43,7 @@ mod runner;
 mod script;
 mod system;
 mod target;
+mod thinktest;
 mod toolchain;
 mod util;
 mod voice;

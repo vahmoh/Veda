@@ -66,10 +66,17 @@ impl Agent {
         self.rest_at = None;
         let (configured, enabled) = {
             let s = self.shared.lock();
-            (s.key.is_some() || !deepgram::is_deepgram(&self.endpoint) || s.config.local(), s.config.enabled)
+            let configured = s.can_ask().unwrap_or_else(|| s.key.is_some() || !deepgram::is_deepgram(&self.endpoint));
+            (configured, s.config.enabled)
         };
+        let service = self.config().service();
         if !enabled {
             self.set_state(AgentState::Off, "The agent is switched off in Settings.");
+        } else if let Some(service) = service.filter(|_| !configured) {
+            self.set_state(
+                AgentState::Off,
+                &format!("Add your {} API key in Settings to talk with me.", service.name()),
+            );
         } else if !configured {
             self.set_state(AgentState::Off, "Add your Deepgram API key in Settings to talk with me.");
         } else {
@@ -83,9 +90,9 @@ impl Agent {
     pub(crate) fn update_listening(&mut self) {
         let (key, name, wanted) = {
             let s = self.shared.lock();
-            // With a model on this computer the agent does not listen:
+            // With a model it asks itself the agent does not listen:
             // hearing is Deepgram's (`crate::chat`).
-            let wanted = s.config.enabled && s.config.listen_for_name && !s.config.local();
+            let wanted = s.config.enabled && s.config.listen_for_name && !s.config.direct();
             (s.key.clone(), s.config.name.clone(), wanted)
         };
         let url = match &self.listen_endpoint {
@@ -143,19 +150,19 @@ impl Agent {
         }
         let (key, enabled, local) = {
             let s = self.shared.lock();
-            (s.key.clone(), s.config.enabled, s.config.local())
+            (s.key.clone(), s.config.enabled, s.config.direct())
         };
         if !enabled {
             self.rest();
             return;
         }
         if local {
-            // A model on this computer answers what woke the agent, in
+            // A model the agent asks itself answers what woke it, in
             // writing: no conversation by voice begins (`crate::chat`).
             let given = core::mem::take(&mut self.on_wake);
             if given.is_empty() {
                 println!(
-                    "no conversation by voice ({reason}): the agent answers in writing, with a model on this computer"
+                    "no conversation by voice ({reason}): the agent answers in writing, with a model it asks itself"
                 );
             }
             for (text, kind) in given {
@@ -225,7 +232,7 @@ impl Agent {
             // bears on what was said lately and on what the conversation
             // begins with (by voice: in writing, what bears on each line
             // comes with it, `crate::chat`), and more as it fits.
-            let written = s.config.local();
+            let written = s.config.direct();
             s.memory.expire(&worker::today());
             let recall = s.memory.recall(&format!("{recap}{}", line.unwrap_or("")), written);
             s.memory.note_used(&recall.relevant, unix);
@@ -862,8 +869,8 @@ impl Agent {
         if gc != self.seen_config {
             self.chat_settings_changed();
             // A conversation by voice does not go on once the agent
-            // thinks with a model on this computer.
-            if self.local() && (self.session.is_some() || self.connector.is_some()) {
+            // asks the model itself.
+            if self.direct() && (self.session.is_some() || self.connector.is_some()) {
                 self.end_conversation(None);
             }
             if self.session.is_none() && self.connector.is_none() && !self.chat.answering() {

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! Serving Settings: the agent's configuration, the Deepgram key, the
-//! models and voices to choose from, voice previews, memory and
-//! permissions.
+//! models and voices to choose from, voice previews, the keys for the
+//! language model services and their models, memory and permissions.
 //!
 //! Only the Settings application gets here (the main loop checks the
 //! registry's identity of every connection). Its requests may wait on the
@@ -17,10 +17,11 @@ use std::sync::Arc;
 use ::agent::config::{self, Config};
 use ::agent::deepgram;
 use ::agent::memory::{self, Moment};
+use ::agent::think::Service;
 use abi::{WaitItem, signals};
 use proto::agent::{
-    AgentConfig, AgentError, AgentStatus, MemoryEdit, MemoryOverview, ModelCatalog, ModelChoice, Permission, UiLink,
-    agent,
+    AgentConfig, AgentError, AgentStatus, MemoryEdit, MemoryOverview, ModelCatalog, ModelChoice, Permission,
+    ThinkService, UiLink, agent,
 };
 use proto::audio::{OutputStream, StreamSpec, audio, ring};
 use proto::init::ClientIdentity;
@@ -406,6 +407,69 @@ impl agent::Server for Session<'_> {
         s.memory.forget_turns();
         s.save_memory_changed();
         Ok(())
+    }
+
+    fn services(&mut self) -> Result<Vec<ThinkService>, AgentError> {
+        let s = self.admin.shared.lock();
+        let shown = |service: Service| {
+            let key = s.service_key(service);
+            ThinkService {
+                id: service.id().to_string(),
+                name: service.name().to_string(),
+                model: service.model().to_string(),
+                has_key: key.is_some(),
+                key_hint: key.map(config::key_hint).unwrap_or_default(),
+            }
+        };
+        Ok(Service::ALL.into_iter().map(shown).collect())
+    }
+
+    fn set_service_key(&mut self, service: String, key: String) -> Result<(), AgentError> {
+        let service = Service::of(&service).ok_or(AgentError::NotFound)?;
+        let key = key.trim().to_string();
+        let mut s = self.admin.shared.lock();
+        if key.is_empty() {
+            s.set_service_key(service, None);
+            println!("{} key removed", service.name());
+            return Ok(());
+        }
+        if !service.valid_key(&key) {
+            return Err(AgentError::BadConfig);
+        }
+        s.set_service_key(service, Some(key));
+        println!("{} key stored", service.name());
+        Ok(())
+    }
+
+    /// The service is asked with the key: that it answers says the key
+    /// works.
+    fn service_models(&mut self, service: String) -> Result<Vec<ModelChoice>, AgentError> {
+        let service = Service::of(&service).ok_or(AgentError::NotFound)?;
+        let (endpoint, key) = {
+            let s = self.admin.shared.lock();
+            (s.endpoint(service).to_string(), s.sent_key(service))
+        };
+        let request = service.models(&endpoint, &key.ok_or(AgentError::NoKey)?);
+        let headers: Vec<(&str, &str)> = request.headers.iter().map(|(name, value)| (*name, value.as_str())).collect();
+        let start = runtime::time::now_ns();
+        let r = web::http::fetch("GET", &request.url, &headers, &[], NET_TIMEOUT, 4 << 20);
+        log_fetch(&request.url, start, r.as_ref().map(|r| r.body.len()).ok());
+        match r {
+            Ok(r) if r.status == 401 || r.status == 403 => Err(AgentError::BadKey),
+            Ok(r) if (200..300).contains(&r.status) => Ok(service
+                .listed(&r.text())
+                .into_iter()
+                .map(|(id, name)| ModelChoice { id, name, provider: service.id().to_string(), detail: String::new() })
+                .collect()),
+            Ok(r) => {
+                println!("{} answered {} for its models", service.name(), r.status);
+                Err(AgentError::Network)
+            }
+            Err(e) => {
+                println!("cannot reach {}: {}", service.name(), e);
+                Err(AgentError::Network)
+            }
+        }
     }
 
     fn permissions(&mut self) -> Result<Vec<Permission>, AgentError> {

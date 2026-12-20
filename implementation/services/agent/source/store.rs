@@ -25,6 +25,14 @@ pub const DIR: &str = "/home/.private/agent";
 pub const CONFIG: &str = "config.json";
 /// The Deepgram key.
 pub const KEY: &str = "deepgram-key";
+
+/// The user's key for a language model service.
+pub fn service_key(service: agent::think::Service) -> &'static str {
+    match service {
+        agent::think::Service::Anthropic => "anthropic-key",
+        agent::think::Service::OpenAi => "openai-key",
+    }
+}
 /// What the agent remembers about the user.
 pub const MEMORY: &str = "memory.json";
 /// The memory file as it was when it could not be read, kept aside.

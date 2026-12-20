@@ -8,9 +8,12 @@
 //!   that Deepgram accepts it.
 //! * **Voice**: the agent's name, its voice (Deepgram's Aura-2 voices, with
 //!   a spoken preview) and speaking rate.
-//! * **Intelligence**: the language model it thinks with (Deepgram's
-//!   catalogue, marked with Deepgram's price tier) and the speech
-//!   recognition model.
+//! * **Intelligence**: the language model it thinks with, and the speech
+//!   recognition model. The model is one on this computer, one of a
+//!   service's the agent asks itself (Anthropic's, OpenAI's: the user's
+//!   key for it is typed here, kept by the agent, and never shown again;
+//!   the service lists the models the key may use), or one of Deepgram's
+//!   catalogue, marked with Deepgram's price tier.
 //! * **Listening**: answering to its name, and how long a quiet
 //!   conversation lasts.
 //! * **Memory**: whether the agent learns and uses what it remembers, and a
@@ -32,7 +35,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use proto::agent::{AgentConfig, AgentError, AgentStatus, ModelCatalog, ModelChoice, Permission, agent};
+use proto::agent::{AgentConfig, AgentError, AgentStatus, ModelCatalog, ModelChoice, Permission, ThinkService, agent};
 use runtime::object::Event;
 use ui::{Align, ButtonKind, Color, Font, Icon, Rect, Ui};
 
@@ -45,23 +48,34 @@ enum Request {
     Catalog,
     Preview(String),
     Revoke(String),
+    /// Stores the key for a language model service (an empty one removes
+    /// it).
+    SetServiceKey(String, String),
+    /// Asks a service for the models the key may use.
+    ServiceModels(String),
 }
 
 enum Reply {
     /// The agent service is not running.
     Unavailable,
-    State {
-        config: AgentConfig,
-        status: AgentStatus,
-        memory: Option<MemoryState>,
-        permissions: Vec<Permission>,
-    },
+    State(Box<Loaded>),
+    ServiceKeySaved(String, Result<(), AgentError>),
+    ServiceModels(String, Result<Vec<ModelChoice>, AgentError>),
     ConfigSaved(Result<(), AgentError>),
     KeySaved(Result<(), AgentError>),
     KeyChecked(Result<String, AgentError>),
     Catalog(Result<ModelCatalog, AgentError>),
     Previewed(Result<(), AgentError>),
     Failed(AgentError),
+}
+
+/// What the agent says of itself when asked.
+struct Loaded {
+    config: AgentConfig,
+    status: AgentStatus,
+    memory: Option<MemoryState>,
+    permissions: Vec<Permission>,
+    services: Vec<ThinkService>,
 }
 
 /// Talks to the agent service from a background thread, which ends with
@@ -187,6 +201,20 @@ fn serve(c: &agent::Client, req: Request, replies: &Sender<Reply>) -> bool {
             }
             true
         }
+        Request::SetServiceKey(service, key) => match c.set_service_key(service.clone(), key) {
+            Ok(r) => {
+                push(Reply::ServiceKeySaved(service, r));
+                true
+            }
+            Err(_) => return false,
+        },
+        Request::ServiceModels(service) => match c.service_models(service.clone()) {
+            Ok(r) => {
+                push(Reply::ServiceModels(service, r));
+                false
+            }
+            Err(_) => return false,
+        },
     };
     if reload {
         let config = match c.config() {
@@ -200,12 +228,14 @@ fn serve(c: &agent::Client, req: Request, replies: &Sender<Reply>) -> bool {
         let Ok(status) = c.status() else { return false };
         let Ok(memory) = c.memories(0) else { return false };
         let Ok(permissions) = c.permissions() else { return false };
-        push(Reply::State {
+        let Ok(services) = c.services() else { return false };
+        push(Reply::State(Box::new(Loaded {
             config,
             status,
             memory: memory.ok().map(|m| MemoryState { total: m.total, learn: m.learn, recall: m.recall }),
             permissions: permissions.unwrap_or_default(),
-        });
+            services: services.unwrap_or_default(),
+        })));
     }
     true
 }
@@ -216,6 +246,73 @@ struct MemoryState {
     total: u32,
     learn: bool,
     recall: bool,
+}
+
+/// A language model service on the page: what the agent says of it, and
+/// what the user is doing with it here.
+struct Service {
+    info: ThinkService,
+    /// The key being typed.
+    key: String,
+    reveal: bool,
+    /// The key field is shown though a key is stored: it is being replaced.
+    editing: bool,
+    /// The outcome of saving the key or listing the models: (good, message).
+    message: Option<(bool, String)>,
+    /// The models the key may use, once the service has listed them.
+    models: Vec<ModelChoice>,
+    asked: bool,
+    listed: bool,
+}
+
+impl Service {
+    fn new(info: ThinkService) -> Service {
+        Service {
+            info,
+            key: String::new(),
+            reveal: false,
+            editing: false,
+            message: None,
+            models: Vec::new(),
+            asked: false,
+            listed: false,
+        }
+    }
+
+    /// Whether the key field shows.
+    fn field(&self) -> bool {
+        !self.info.has_key || self.editing
+    }
+
+    /// How many rows its models take: one that says they are on their way
+    /// until they are listed.
+    fn model_rows(&self) -> i32 {
+        match (self.info.has_key, self.models.len()) {
+            (false, _) => 0,
+            (true, 0) => i32::from(!self.listed),
+            (true, n) => n as i32,
+        }
+    }
+
+    /// How tall it is in the list of models.
+    fn height(&self) -> i32 {
+        36 + if self.field() { 40 } else { 0 }
+            + if self.message.is_some() { 24 } else { 0 }
+            + self.model_rows() * 36
+            + 8
+    }
+
+    /// What went wrong with it, in the user's words.
+    fn explain(&self, e: AgentError) -> String {
+        let name = &self.info.name;
+        match e {
+            AgentError::BadKey => format!("{name} did not accept this key."),
+            AgentError::Network => format!("{name} could not be reached. Check the Internet connection."),
+            AgentError::NoKey => format!("Add your {name} API key first."),
+            AgentError::BadConfig => String::from("That does not look like an API key."),
+            e => format!("The agent refused: {e}."),
+        }
+    }
 }
 
 /// Which list is unfolded.
@@ -325,6 +422,8 @@ pub struct AgentPage {
     status: Option<AgentStatus>,
     memory: Option<MemoryState>,
     permissions: Vec<Permission>,
+    /// The language model services the agent may ask itself.
+    services: Vec<Service>,
     catalog: Option<ModelCatalog>,
     catalog_asked: bool,
     catalog_error: Option<String>,
@@ -383,6 +482,7 @@ impl AgentPage {
             status: None,
             memory: None,
             permissions: Vec::new(),
+            services: Vec::new(),
             catalog: None,
             catalog_asked: false,
             catalog_error: None,
@@ -446,8 +546,15 @@ impl AgentPage {
                         self.saving = 0;
                         self.sent = Edits::default();
                     }
-                    Reply::State { config, status, memory, permissions } => {
+                    Reply::State(loaded) => {
+                        let Loaded { config, status, memory, permissions, services } = *loaded;
                         self.available = true;
+                        for info in services {
+                            match self.services.iter_mut().find(|s| s.info.id == info.id) {
+                                Some(service) => service.info = info,
+                                None => self.services.push(Service::new(info)),
+                            }
+                        }
                         if !self.loaded || self.reset_name {
                             self.name = config.name.clone();
                             self.reset_name = false;
@@ -463,6 +570,39 @@ impl AgentPage {
                         self.memory = memory;
                         self.permissions = permissions;
                         self.loaded = true;
+                    }
+                    Reply::ServiceKeySaved(id, r) => {
+                        let Some(service) = self.services.iter_mut().find(|s| s.info.id == id) else { continue };
+                        match r {
+                            Ok(()) => {
+                                // The service says, by listing its models,
+                                // whether it takes the key.
+                                service.key.clear();
+                                service.editing = false;
+                                service.message = None;
+                                service.models.clear();
+                                (service.asked, service.listed) = (false, false);
+                            }
+                            Err(e) => {
+                                println!("agent settings: the {} key is not stored ({e})", service.info.name);
+                                service.message = Some((false, service.explain(e)));
+                            }
+                        }
+                    }
+                    Reply::ServiceModels(id, r) => {
+                        let Some(service) = self.services.iter_mut().find(|s| s.info.id == id) else { continue };
+                        service.listed = true;
+                        match r {
+                            Ok(models) => {
+                                println!("agent settings: {} lists {} models", service.info.name, models.len());
+                                service.models = models;
+                                service.message = None;
+                            }
+                            Err(e) => {
+                                println!("agent settings: {} does not list its models ({e})", service.info.name);
+                                service.message = Some((false, service.explain(e)));
+                            }
+                        }
                     }
                     Reply::ConfigSaved(r) => {
                         self.saving = self.saving.saturating_sub(1);
@@ -588,9 +728,17 @@ impl AgentPage {
         } else {
             match (&self.status, &self.config) {
                 (Some(_), Some(c)) if !c.enabled => format!("{} is switched off.", c.name),
-                (Some(_), Some(c)) if !c.has_key => format!("{} needs a Deepgram API key to talk.", c.name),
+                (Some(s), Some(c)) if !s.configured => {
+                    match self.services.iter().find(|x| x.info.id == c.think_provider) {
+                        Some(service) => format!("{} needs your {} API key to answer.", c.name, service.info.name),
+                        None => format!("{} needs a Deepgram API key to talk.", c.name),
+                    }
+                }
                 (Some(s), _) if !s.detail.is_empty() && matches!(s.state, proto::agent::AgentState::Error) => {
                     s.detail.clone()
+                }
+                (Some(s), Some(c)) if s.written => {
+                    format!("{} answers what you write in Agentic Mode (Win+A).", c.name)
                 }
                 (Some(_), Some(c)) if c.listen_for_name => {
                     format!(
@@ -837,9 +985,15 @@ impl AgentPage {
         let c = self.config.clone().unwrap_or_else(default_config);
         let models: Vec<ModelChoice> = self.catalog.as_ref().map(|k| k.think.clone()).unwrap_or_default();
         let listen: Vec<ModelChoice> = self.catalog.as_ref().map(|k| k.listen.clone()).unwrap_or_else(default_listen);
-        // With the models of Deepgram's, one of this computer's: its row,
-        // and a line on what it changes.
-        let list_h = if self.open == Some(Open::Models) { (models.len().max(1) as i32) * 36 + 44 + 36 + 40 } else { 0 };
+        // With the models of Deepgram's, one of this computer's (its row,
+        // and a line on what it changes) and those of the services the
+        // agent asks itself, after a line on them.
+        let services_h = 40 + self.services.iter().map(Service::height).sum::<i32>();
+        let list_h = if self.open == Some(Open::Models) {
+            (models.len().max(1) as i32) * 36 + 44 + 36 + 40 + services_h
+        } else {
+            0
+        };
         let h = 74 + 46 + list_h + 30 + listen.len() as i32 * 38 + 14;
         let card = Rect::new(x, y, w, h);
         ui.card(card);
@@ -856,11 +1010,16 @@ impl AgentPage {
         ui.label(Rect::new(ix, row, 140, 34), "Language model", Font::Regular, t.font_size, t.text, Align::Left);
         let current = models.iter().find(|m| m.id == c.think_model && m.provider == c.think_provider);
         let local = c.think_provider == LOCAL;
-        let label = match current {
+        let service = self.services.iter().find(|s| s.info.id == c.think_provider);
+        let label = match (service, current) {
             _ if local => String::from("A model on this computer \u{00b7} in writing only"),
-            Some(m) if !m.detail.is_empty() => format!("{} \u{00b7} {} tier", m.name, m.detail),
-            Some(m) => m.name.clone(),
-            None => c.think_model.clone(),
+            (Some(s), _) => {
+                let model = s.models.iter().find(|m| m.id == c.think_model).map_or(&c.think_model, |m| &m.name);
+                format!("{model} \u{00b7} {} \u{00b7} in writing only", s.info.name)
+            }
+            (None, Some(m)) if !m.detail.is_empty() => format!("{} \u{00b7} {} tier", m.name, m.detail),
+            (None, Some(m)) => m.name.clone(),
+            (None, None) => c.think_model.clone(),
         };
         ui.label(
             Rect::new(ix + 150, row, iw - 150 - 110, 34),
@@ -921,6 +1080,7 @@ impl AgentPage {
                 );
                 row += 40;
             }
+            row = self.services_rows(ui, &c, ix, row, iw);
             ui.paragraph(
                 Rect::new(ix, row, iw, 36),
                 "Deepgram's: Standard models cost less per minute of conversation; Advanced models are larger.",
@@ -995,6 +1155,156 @@ impl AgentPage {
             row += 38;
         }
         y + h + 16
+    }
+
+    /// The services the agent asks itself, in the list of models: for
+    /// each, its key (typed here, kept by the agent, shown again by its
+    /// last characters alone) and, with a key, the models the service
+    /// lists for it. Returns the row after them.
+    fn services_rows(&mut self, ui: &mut Ui, c: &AgentConfig, ix: i32, row: i32, iw: i32) -> i32 {
+        let t = ui.theme().clone();
+        let mut row = row;
+        ui.paragraph(
+            Rect::new(ix, row, iw, 36),
+            "A service's model: the agent asks the service itself, with your own key for it. The key is kept on this \
+             computer and goes to that service alone. The agent answers what you write in Agentic Mode.",
+            t.small_size,
+            t.text_dim,
+        );
+        row += 40;
+        let mut services = core::mem::take(&mut self.services);
+        let mut requests = Vec::new();
+        let mut chosen = None;
+        for s in &mut services {
+            let (id, name) = (s.info.id.clone(), s.info.name.clone());
+            ui.label(Rect::new(ix + 12, row, 200, 34), &name, Font::Bold, t.font_size, t.text, Align::Left);
+            let right = ix + iw;
+            if s.field() && !s.info.has_key {
+                let needs = "Needs your API key";
+                ui.label(
+                    Rect::new(right - 252, row, 240, 34),
+                    needs,
+                    Font::Regular,
+                    t.small_size,
+                    t.text_dim,
+                    Align::Right,
+                );
+            } else if !s.field() {
+                let saved = format!("Key saved ({})", s.info.key_hint);
+                ui.label(
+                    Rect::new(right - 440, row, 240, 34),
+                    &saved,
+                    Font::Regular,
+                    t.small_size,
+                    t.text_dim,
+                    Align::Right,
+                );
+                if ui.button(Rect::new(right - 188, row, 90, 34), "Replace") {
+                    s.editing = true;
+                    s.message = None;
+                    ui.repaint();
+                }
+                if ui.button_full(Rect::new(right - 90, row, 90, 34), None, "Remove", ButtonKind::Danger) {
+                    println!("agent settings: removing the {name} key");
+                    requests.push(Request::SetServiceKey(id.clone(), String::new()));
+                    s.message = None;
+                }
+            }
+            row += 36;
+            if s.field() {
+                let field = Rect::new(ix + 12, row, (iw - 12 - 250).min(420), 34);
+                let placeholder = format!("{name} API key");
+                let resp = ui.password_input(field, &format!("service-key-{id}"), &mut s.key, &placeholder, s.reveal);
+                if ui.button(Rect::new(field.right() + 8, row, 60, 34), if s.reveal { "Hide" } else { "Show" }) {
+                    s.reveal = !s.reveal;
+                    ui.repaint();
+                }
+                let save =
+                    ui.button_full(Rect::new(field.right() + 76, row, 80, 34), None, "Save", ButtonKind::Primary);
+                if (save || resp.submitted) && !s.key.trim().is_empty() {
+                    requests.push(Request::SetServiceKey(id.clone(), s.key.trim().to_string()));
+                    s.message = Some((true, "Saving\u{2026}".into()));
+                }
+                if s.info.has_key && ui.button(Rect::new(field.right() + 164, row, 80, 34), "Cancel") {
+                    s.editing = false;
+                    s.key.clear();
+                    s.message = None;
+                    ui.repaint();
+                }
+                row += 40;
+            }
+            if let Some((good, message)) = &s.message {
+                let color = if *good { t.text_dim } else { Color::rgba(255, 140, 120, 255) };
+                ui.label(
+                    Rect::new(ix + 12, row, iw - 24, 22),
+                    message,
+                    Font::Regular,
+                    t.small_size,
+                    color,
+                    Align::Left,
+                );
+                row += 24;
+            }
+            // With a key, the service lists what the key may use.
+            if s.info.has_key && !s.asked {
+                s.asked = true;
+                requests.push(Request::ServiceModels(id.clone()));
+            }
+            if s.info.has_key && s.models.is_empty() && !s.listed {
+                let loading = "Loading the models\u{2026}";
+                ui.label(
+                    Rect::new(ix + 24, row, iw - 36, 34),
+                    loading,
+                    Font::Regular,
+                    t.small_size,
+                    t.text_dim,
+                    Align::Left,
+                );
+                row += 36;
+            }
+            for m in s.models.iter().filter(|_| s.info.has_key) {
+                let rr = Rect::new(ix, row, iw, 34);
+                let resp = ui.interact(ui.id(&format!("model-{id}-{}", m.id)), rr);
+                let selected = c.think_provider == id && c.think_model == m.id;
+                ui.row_background(rr, ui::RowState { selected, hovered: resp.hovered, focused: false });
+                ui.label(
+                    Rect::new(rr.x + 24, rr.y, rr.w - 300, 34),
+                    &m.name,
+                    Font::Regular,
+                    t.font_size,
+                    t.text,
+                    Align::Left,
+                );
+                // What the service calls it, where that is not its name.
+                if m.id != m.name {
+                    ui.label(
+                        Rect::new(rr.right() - 270, rr.y, 258, 34),
+                        &m.id,
+                        Font::Regular,
+                        t.small_size,
+                        t.text_dim,
+                        Align::Right,
+                    );
+                }
+                if resp.clicked && !selected {
+                    chosen = Some((id.clone(), m.id.clone()));
+                }
+                row += 36;
+            }
+            row += 8;
+        }
+        self.services = services;
+        for request in requests {
+            self.send(request);
+        }
+        if let Some((provider, model)) = chosen {
+            println!("agent settings: the agent thinks with {model} of {provider}");
+            self.change(|c| {
+                c.think_model = model;
+                c.think_provider = provider;
+            });
+        }
+        row
     }
 
     fn listening_card(&mut self, ui: &mut Ui, x: i32, y: i32, w: i32) -> i32 {

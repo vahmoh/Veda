@@ -256,4 +256,16 @@ impl agent::Server for Client<'_> {
     fn forget_conversation(&mut self) -> Result<(), AgentError> {
         Err(AgentError::Denied)
     }
+
+    fn services(&mut self) -> Result<Vec<proto::agent::ThinkService>, AgentError> {
+        Err(AgentError::Denied)
+    }
+
+    fn set_service_key(&mut self, _service: String, _key: String) -> Result<(), AgentError> {
+        Err(AgentError::Denied)
+    }
+
+    fn service_models(&mut self, _service: String) -> Result<Vec<proto::agent::ModelChoice>, AgentError> {
+        Err(AgentError::Denied)
+    }
 }

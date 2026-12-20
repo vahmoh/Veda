@@ -15,10 +15,12 @@ The agent can also think with a language model that runs on the computer
 itself, with no service of Deepgram's. It is then a conversation in
 writing only: it answers what is written in Agentic Mode, with the same
 tools, approvals and memory, and neither listens nor speaks.
-[Language models](MODELS.md#the-agent) describes that; the rest of this
-document is the agent by voice.
+[Language models](MODELS.md#the-agent) describes that. It can think with
+a model of Anthropic's or OpenAI's as well, which it asks itself with
+your own key for that service: [A service's model](#a-services-model).
+The rest of this document is the agent by voice.
 
-**Contents:** [How a conversation works](#how-a-conversation-works) · [The voice pipeline](#the-voice-pipeline) · [What it can do](#what-it-can-do) · [Applications in the background](#applications-in-the-background) · [Consent and safety](#consent-and-safety) · [Memory](#memory) · [Settings](#settings) · [Making an application agent-compatible](#making-an-application-agent-compatible) · [Testing](#testing) · [Limitations](#limitations)
+**Contents:** [How a conversation works](#how-a-conversation-works) · [The voice pipeline](#the-voice-pipeline) · [What it can do](#what-it-can-do) · [Applications in the background](#applications-in-the-background) · [Consent and safety](#consent-and-safety) · [Memory](#memory) · [A service's model](#a-services-model) · [Settings](#settings) · [Making an application agent-compatible](#making-an-application-agent-compatible) · [Testing](#testing) · [Limitations](#limitations)
 
 ## How a conversation works
 
@@ -310,6 +312,9 @@ needs it is held, and runs only after you click Allow.
   services, over TLS; a test endpoint (`agent.endpoint=…`) is sent the word
   `test` instead. The private store replaces a file in one step, through a
   temporary name, so a crash never loses one.
+* **The keys for Anthropic and OpenAI** are kept the same way, one file
+  each, and each goes to its own service's address alone, over TLS
+  ([A service's model](#a-services-model)).
 * **The conversation stays out of the system log**, which every program
   can read (`dmesg`), which goes out of the serial port and which a live
   system keeps on its stick: the log says that something was said, that a
@@ -379,8 +384,9 @@ a conversation on.
 All of it lives in `/home/.private/agent/memory.json`, on your computer;
 a file it cannot read is kept aside as `memory-broken.json`, and it starts
 afresh. What each conversation's instructions carry goes to Deepgram and
-the language model's provider with what you say; with a model on this
-computer, nothing leaves it.
+the language model's provider with what you say; with a model of
+Anthropic's or OpenAI's that the agent asks itself, to that service
+alone; with a model on this computer, nothing leaves it.
 
 **Settings → Memory** shows all of it: every memory by kind, with where it
 came from (what you said, asked for or wrote there), when, until when, and
@@ -394,13 +400,66 @@ you, and keeps everything) and *Note which applications you open*. What
 you change there reaches a conversation that is going on at once. The
 list comes in pages (`proto::agent`'s `memories`), each within one message.
 
+## A service's model
+
+The agent can think with a model of Anthropic's or of OpenAI's, which it
+asks itself: the provider `anthropic` or `openai` in its settings
+(Deepgram's own `open_ai` is a model Deepgram asks, in a conversation by
+voice). As with a model on this computer, it is a conversation in writing
+for now: the agent answers what is written in Agentic Mode, with the same
+tools, approvals and memory, and neither listens nor speaks. The agent
+keeps the conversation and gives all of it to the service with each turn.
+
+| Part | What it does |
+|------|--------------|
+| `implementation/services/agent/source/think.rs` | The two services' protocols: the request for a turn, the answer read event by event, the models a key may use, why a request was refused |
+| `implementation/services/agent/source/remote.rs` | A thread that sends a request and hands the answer to the agent's loop as it arrives |
+| `implementation/services/agent/source/chat.rs` | The conversation: the turns, the functions called, what is said |
+| `implementation/libraries/web` (`http::send`) | The request, over Veda's own HTTP and TLS |
+
+The agent is `no_std` Rust on Veda, so it speaks the services' HTTP
+protocols itself and uses none of their libraries.
+
+* **Anthropic**: the Messages API (`POST /v1/messages`, version
+  `2026-10-21`), answered as a stream. The instructions and the functions
+  are marked to be kept by the service from one turn to the next, so that
+  a turn costs little more than what is new in it. What a model thought
+  before answering comes back as a block the agent cannot read; the agent
+  gives it back unchanged, since the service takes such a block only in
+  the conversation it was thought in. So the agent never leaves out
+  anything in the middle of its own turn; when it leaves out the oldest
+  turns of a long conversation, or its instructions change, it forgets
+  those blocks, which is always allowed; and if the service still refuses
+  them, it asks once more without them. For the larger models (Claude
+  Fable, Opus and Sonnet 5.5) the request lets Anthropic have another of
+  its models answer what the first declines (`fallbacks`, in beta).
+* **OpenAI**: Chat Completions (`POST /v1/chat/completions`), answered as
+  a stream.
+* **What a function is given** arrives as the model writes it, unchecked.
+  The agent checks it against what the function takes before running it;
+  a call that does not fit is not run, and the model is told why.
+* **An answer the model declines** is said as such and ends the
+  conversation; **one cut short** for its length runs no function.
+* **The key** is typed in Settings, kept in the agent's private directory
+  (`anthropic-key`, `openai-key`) and shown again by its last characters
+  alone. It goes to `api.anthropic.com` or `api.openai.com` and nowhere
+  else; a test's stand-in is sent the word `test`. The service says
+  whether it takes the key by listing its models, which Settings shows.
+* **What is bounded**: a conversation is kept within about 200,000
+  characters, an answer within 8 MiB, one event of it within 1 MiB; a
+  service that says nothing for two minutes is given up.
+
+A refusal by the service is said in plain words: a key it does not
+accept, a model the key may not use, too many requests, no credit left,
+or a service that cannot answer just now.
+
 ## Settings
 
 | Settings → Agent | Sets | Default |
 |------------------|------|---------|
 | Deepgram | The API key, checked with Deepgram when saved | |
 | Voice | Name (which it answers to), voice (Deepgram's Aura-2, with a spoken preview), speaking rate | Veda, Aura-2 Helena |
-| Intelligence | Language model (a model on this computer, in writing only: [Language models](MODELS.md); or Deepgram's catalogue with its price tier: Standard costs less per minute than Advanced), speech recognition model | OpenAI's gpt-4.1-mini (Standard), Flux |
+| Intelligence | Language model (a model on this computer, in writing only: [Language models](MODELS.md); a model of Anthropic's or OpenAI's, with your key for it, in writing only: [A service's model](#a-services-model); or Deepgram's catalogue with its price tier: Standard costs less per minute than Advanced), speech recognition model | OpenAI's gpt-4.1-mini (Standard), Flux |
 | Listening | Answering to its name; how long a quiet conversation lasts | On, 40 seconds |
 | Memory | Whether it learns, and a way to Settings → Memory ([Memory](#memory)) | Learning |
 | Always allowed | The actions always allowed, to take back | |
@@ -511,7 +570,10 @@ Any program may register, so the agent bounds what one says about itself
 | Host unit tests | The agent's library, and the `audio` library's echo canceller and voice detector | `cargo automation test` |
 | `verification/agent/` | The agent in Veda, with a stand-in for Deepgram: offline, free, deterministic ([Agentic Mode](AGENTIC.md#testing)'s among them, `agentic.vts`) | `cargo automation test --ui` |
 | `verification/ui/models-agent.vts` | The agent with a model on this computer (a stand-in for the engine): in writing, with its tools ([Language models](MODELS.md#testing)) | `cargo automation test --ui` |
+| `verification/ui/agent-anthropic.vts`, `agent-openai.vts` | The agent with a service's model (stand-ins for the services): in writing, with its tools, a call that does not fit, an answer declined or cut short, a refusal by the service | `cargo automation test --ui` |
+| `verification/ui/settings-agent-services.vts` | Settings → Agent: a service's key stored and removed, its models listed, one chosen and answering | `cargo automation test --ui` |
 | `verification/real/agent-*.vts` | The agent with the real Deepgram, which bills them | By hand |
+| `verification/real/agent-anthropic.vts` | The agent with a real model of Anthropic's, which bills it: three short turns in writing | By hand |
 
 Scripts shorten how long applications in the background are kept with
 `agent.keep-background=SECONDS` on the kernel command line
@@ -526,8 +588,17 @@ with `mic-*` commands and `say` (Deepgram's text to speech, on the host),
 all listed in `automation/source/script.rs`. Scripts with `mic-echo` (the
 machine's output fed back into the microphone) run alone, after the others.
 
-The real tests type the key from `$DEEPGRAM_API_KEY` into Settings with
-`type-env`, so it appears in neither scripts nor logs:
+The stand-ins for Anthropic and OpenAI, `automation/source/thinktest.rs`,
+answer on the tests' web server (`agent.anthropic=http://{web}`,
+`agent.openai=http://{web}` on the kernel command line; `agent.think=`
+names the service and the model). They answer by rule, from what was
+written last, and refuse what the services refuse: turns out of order, a
+call without what came of it right after, a thought given back in another
+conversation than its own.
+
+The real tests type the key from `$DEEPGRAM_API_KEY` or
+`$ANTHROPIC_API_KEY` into Settings with `type-env`, so it appears in
+neither scripts nor logs, and delete the disk it was stored on:
 
 ```bash
 export DEEPGRAM_API_KEY=...
@@ -542,6 +613,9 @@ cargo automation script verification/real/agent-deepgram.vts
 * You must be louder at the microphone than the echo to talk over the
   agent or music, or to call it over music: with loud speakers right next
   to it, speak up or use headphones.
+* With a model of Anthropic's or OpenAI's the agent answers in writing
+  only, as with one on this computer. OpenAI's is tested with a stand-in
+  alone.
 * By voice the agent needs the Internet and a Deepgram account (in
   writing, with a model on this computer, it needs neither). Asleep, only the
   name listener's short recognitions are billed; every conversation minute

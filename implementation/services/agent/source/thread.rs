@@ -158,7 +158,8 @@ impl Agent {
         let text = &notice::untrusted_line(text, SAY_MAX);
         let (configured, enabled) = {
             let s = self.shared.lock();
-            (s.key.is_some() || !deepgram::is_deepgram(&self.endpoint) || s.config.local(), s.config.enabled)
+            let configured = s.can_ask().unwrap_or_else(|| s.key.is_some() || !deepgram::is_deepgram(&self.endpoint));
+            (configured, s.config.enabled)
         };
         if !enabled || !configured {
             self.rest();
@@ -214,9 +215,9 @@ impl Agent {
             let step = self.take_step(call);
             self.step(step, StepState::Cancelled, None);
         }
-        if self.local() {
-            // A model on this computer: its answer is dropped where it
-            // was, and it waits for the user (`crate::chat`).
+        if self.direct() {
+            // A model the agent asks itself: its answer is dropped where
+            // it was, and it waits for the user (`crate::chat`).
             if self.chat.answering() || asked > 0 {
                 println!("stopped by the user ({} call(s) not started)", dropped.len());
                 self.chat_drop("the user stopped it");

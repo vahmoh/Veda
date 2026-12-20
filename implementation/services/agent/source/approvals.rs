@@ -148,8 +148,9 @@ impl Agent {
             }
         };
         println!("result {} {}", name, said::start(&content, 200));
-        if self.local() {
-            // A model on this computer has it, and goes on (`crate::chat`).
+        if self.direct() {
+            // A model the agent asks itself has it, and goes on
+            // (`crate::chat`).
             self.chat_result(&id, &content, ending);
             return;
         }

@@ -999,7 +999,8 @@ fn package_files() -> &'static std::collections::BTreeMap<String, Vec<u8>> {
 /// installer (`/nvidia/driver.run`), the stand-in for a language model
 /// (`/models/stand-in.gguf`) and the models this computer has a copy of
 /// (`/models/NAME`), or else nothing found; `/drop` and `/never` are
-/// answered with nothing at all.
+/// answered with nothing at all. What is asked under `/v1/` is for the
+/// stand-ins for the language model services (`crate::thinktest`).
 fn answer(mut stream: TcpStream) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
@@ -1010,6 +1011,12 @@ fn answer(mut stream: TcpStream) {
             Ok(0) | Err(_) => return,
             Ok(n) => head.extend_from_slice(&buf[..n]),
         }
+    }
+    // The language model services' stand-ins take a request whole, its
+    // body too.
+    if head.split(|&b| b == b' ').nth(1).is_some_and(|path| path.starts_with(crate::thinktest::PREFIX)) {
+        crate::thinktest::answer(&head, &mut stream);
+        return;
     }
     let path = head.strip_prefix(b"GET ").and_then(|rest| rest.split(|&b| b == b' ').next()).unwrap_or_default();
     // Pages that do not come: one whose connection closes with nothing

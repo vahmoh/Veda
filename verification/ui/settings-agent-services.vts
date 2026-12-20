@@ -1,0 +1,96 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# Settings → Agent → Intelligence with the language model services the
+# agent asks itself (1280x800 with the taskbar; documentation/AGENT.md):
+# the key for a service is typed on the page, kept by the agent and shown
+# again by its last characters alone; the service then lists the models
+# the key may use, and one of them is chosen for the agent to think with.
+# Stand-ins on the host answer for the services (`agent.anthropic=`,
+# `agent.openai=`; automation/source/thinktest.rs): what is typed here as
+# a key is stored and goes nowhere, for a stand-in is sent the word "test"
+# in its place.
+web-server
+memory 4096
+boot-cmdline "run=settings:agent agent.anthropic=http://{web} agent.openai=http://{web} agent.log-words"
+fail-on "PANIC"
+wait-serial "desktop ready" 90
+wait-serial "started settings" 60
+wait 4
+# Maximise the window (Super+Up), and scroll to the Intelligence card.
+key meta_l-up
+wait 3
+click 0.6 0.6 wheel-down
+click 0.6 0.6 wheel-down
+click 0.6 0.6 wheel-down
+wait 2
+# "Change" unfolds the models: one on this computer, then the services.
+click 0.917 0.591
+wait 2
+shot target/veda/settings-agent-services-1-list.png
+# What is no key is not stored.
+click 0.43 0.839
+type "short"
+key ret
+wait-serial "agent settings: the Anthropic key is not stored" 20
+wait 1
+shot target/veda/settings-agent-services-2-refused.png
+# A key for Anthropic: stored, and the service lists its models.
+type "-key-0123456789abcd"
+key ret
+wait-serial "agent: Anthropic key stored" 20
+wait-serial "agent settings: Anthropic lists 3 models" 30
+wait 2
+shot target/veda/settings-agent-services-3-models.png
+# One of them is chosen: the agent thinks with it from now.
+click 0.6 0.884
+wait-serial "agent settings: the agent thinks with claude-sonnet-5-5 of anthropic" 20
+wait-serial "agent: settings changed" 20
+wait 2
+shot target/veda/settings-agent-services-4-chosen.png
+# The agent answers what is written to it, with that model.
+key meta_l-a
+wait-serial "the shell shows the agentic mode" 20
+wait 3
+type "Hello there"
+key ret
+wait-serial "agent: asking claude-sonnet-5-5 of Anthropic's" 30
+wait-serial "agent: agent: You said: Hello there [1 messages; claude-sonnet-5-5" 60
+wait-serial "state: Asleep" 30
+key meta_l-a
+wait-serial "the shell shows the desktop mode" 20
+wait 3
+# OpenAI's, further down: its key, its models, and one of them chosen.
+click 0.6 0.6 wheel-down
+click 0.6 0.6 wheel-down
+click 0.6 0.6 wheel-down
+wait 2
+click 0.43 0.849
+type "sk-stand-in-0123456789abcdef"
+key ret
+wait-serial "agent: OpenAI key stored" 20
+wait-serial "agent settings: OpenAI lists 2 models" 30
+wait 2
+shot target/veda/settings-agent-services-5-openai.png
+click 0.6 0.894
+wait-serial "agent settings: the agent thinks with gpt-5-mini of openai" 20
+wait-serial-count "agent: settings changed" 2 20
+wait 2
+# The conversation goes on with the other service's model.
+key meta_l-a
+wait-serial "the shell shows the agentic mode" 20
+wait 3
+type "Once more"
+key ret
+wait-serial "agent: asking gpt-5-mini of OpenAI's" 30
+wait-serial "agent: agent: You said: Once more [4 messages; gpt-5-mini" 60
+wait-serial "state: Asleep" 30
+key meta_l-a
+wait-serial "the shell shows the desktop mode" 20
+wait 3
+# A key is removed: its service's models go with it.
+click 0.92 0.614
+wait-serial "agent settings: removing the Anthropic key" 20
+wait-serial "agent: Anthropic key removed" 20
+wait 3
+shot target/veda/settings-agent-services-6-removed.png

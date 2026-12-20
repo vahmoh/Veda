@@ -1,11 +1,13 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The agent with a language model on this computer: it answers what the
+//! The agent with a language model it asks itself: it answers what the
 //! user writes, in writing ([MODELS](../../../../documentation/MODELS.md),
-//! `::agent::local`).
+//! `::agent::local`, `::agent::think`).
 //!
-//! The model is one the models service has (`proto::models`), set in
+//! The model is one the models service has on this computer
+//! (`proto::models`), or one of a service's, Anthropic's or OpenAI's,
+//! asked with the user's own key for it ([`crate::remote`]): set in
 //! Settings as the language model the agent thinks with. Speech is
 //! Deepgram's, and this mode asks nothing of Deepgram: the agent does not
 //! listen, for its name or otherwise, the microphone stays closed, and
@@ -38,13 +40,21 @@
 //! * **A conversation ends** when the model ends it, or after a quiet
 //!   spell ([`QUIET_NS`]); the next begins afresh, with how the last one
 //!   went in the instructions, as by voice.
+//! * **A service's model** is given the conversation as it was given it
+//!   before, with the new turn after it: the service keeps what it has
+//!   read, and takes back what a model thought only in the conversation
+//!   it was thought in (`::agent::think`). So nothing of a conversation is
+//!   left out in the middle of the agent's turn, and when turns are left
+//!   out, or the instructions change, those thoughts are forgotten. What
+//!   is written while functions run waits for what comes of them.
 
 use std::sync::Arc;
 
 use ::agent::deepgram::Role;
 use ::agent::given::Kind;
-use ::agent::local::{self, History, Reply};
+use ::agent::local::{self, End, History, Reply};
 use ::agent::said;
+use ::agent::think::{self, Heard, Service, Why};
 use ::agent::tools;
 use abi::RawHandle;
 use proto::agent::AgentState;
@@ -56,6 +66,7 @@ use runtime::sync::Mutex;
 
 use crate::Agent;
 use crate::conversation::ERROR_SHOWN_NS;
+use crate::remote::{Asked, Piece};
 use crate::worker::{self, Job};
 
 /// How long a conversation in writing is kept up with nothing said: the
@@ -85,6 +96,11 @@ pub(crate) struct Chat {
     shown: Vec<u64>,
     asking: Option<Asking>,
     answer: Option<Answer>,
+    /// An answer being asked of a service, and the service.
+    asked: Option<(Asked, Service)>,
+    /// The answer on its way was asked for again without what the model
+    /// thought before, which the service did not take back.
+    again: bool,
     reply: Reply,
     /// The user wrote in this conversation: it is attended.
     attended: bool,
@@ -142,6 +158,9 @@ impl Chat {
         if let Some(answer) = &self.answer {
             handles.push((answer.channel().raw(), abi::signals::READABLE | abi::signals::PEER_CLOSED));
         }
+        if let Some((asked, _)) = &self.asked {
+            handles.push(asked.handle());
+        }
         if let Some(asking) = self.warm.as_ref().and_then(|warm| warm.asking.as_ref()) {
             handles.push((asking.event.raw(), abi::signals::SIGNALED));
         }
@@ -158,7 +177,7 @@ impl Chat {
 
     /// An answer is on its way.
     pub(crate) fn answering(&self) -> bool {
-        self.asking.is_some() || self.answer.is_some()
+        self.asking.is_some() || self.answer.is_some() || self.asked.is_some()
     }
 }
 
@@ -176,9 +195,10 @@ fn model(service: &models::Client, set: &str) -> Result<(String, bool), Failure>
 }
 
 impl Agent {
-    /// Whether the agent thinks with a model on this computer.
-    pub(crate) fn local(&self) -> bool {
-        self.shared.lock().config.local()
+    /// Whether the agent asks the language model itself: one on this
+    /// computer, or a service's.
+    pub(crate) fn direct(&self) -> bool {
+        self.shared.lock().config.direct()
     }
 
     /// A turn for the model: what the user wrote, or a notice.
@@ -196,6 +216,9 @@ impl Agent {
             if !self.chat.history.is_empty() && !self.prompt_stale {
                 self.chat.history.clear();
             }
+            // What a model thought, it thought with the instructions as
+            // they were.
+            self.chat.history.forget_thinking();
             self.chat_instructions(Some(text));
             self.chat.attended = false;
             self.chat.ending = false;
@@ -208,7 +231,13 @@ impl Agent {
         }
         self.chat.attended |= kind == Kind::Users;
         self.chat.rounds = 0;
+        self.chat.again = false;
         self.chat.last_ns = now;
+        // A service's model has room for a long conversation: the oldest
+        // turns are left out here alone, between two turns.
+        if self.config().service().is_some() {
+            self.chat.history.trim(think::HISTORY_CHARS);
+        }
         if kind == Kind::Users {
             // Theirs comes with the moment it was written in: the time,
             // what was on the screen, and the memories that bear on it.
@@ -222,7 +251,11 @@ impl Agent {
         } else {
             self.chat.history.user(text);
         }
-        self.chat_ask();
+        // While functions run, the model is asked once it has what came
+        // of them ([`Agent::chat_result`]): it reads this after that.
+        if self.chat.history.unanswered().is_empty() {
+            self.chat_ask();
+        }
     }
 
     /// The instructions a conversation is held with, as things are now:
@@ -271,6 +304,11 @@ impl Agent {
 
     /// Asks the model for its next turn.
     fn chat_ask(&mut self) {
+        let config = self.config();
+        if let Some(service) = config.service() {
+            self.chat_ask_service(service, &config.think_model);
+            return;
+        }
         self.chat.history.trim(local::HISTORY_CHARS);
         let acting = self.chat.history.request(&self.chat.instructions, &local::tools(&tools::definitions()));
         let conversing = self.chat.history.request(&self.chat.plain, &[]);
@@ -281,6 +319,65 @@ impl Agent {
         self.chat.asking = Some(asking);
         self.chat.reply = Reply::default();
         self.set_state(AgentState::Thinking, "");
+    }
+
+    /// Asks a service's model for its next turn.
+    fn chat_ask_service(&mut self, service: Service, model: &str) {
+        let (endpoint, key) = {
+            let s = self.shared.lock();
+            (s.endpoint(service).to_string(), s.sent_key(service))
+        };
+        let Some(key) = key else {
+            self.chat_failed(&format!("Add your {} API key in Settings to talk with me.", service.name()));
+            return;
+        };
+        let request =
+            service.request(&endpoint, &key, model, &self.chat.history, &self.chat.instructions, &tools::definitions());
+        println!("asking {model} of {}'s ({} bytes)", service.name(), request.body.len());
+        let Some(asked) = Asked::start(request) else {
+            self.chat_failed("The agent could not start an answer.");
+            return;
+        };
+        self.chat.asked = Some((asked, service));
+        self.chat.reply = Reply::default();
+        self.set_state(AgentState::Thinking, "");
+    }
+
+    /// Takes what has come of the answer a service was asked for.
+    fn chat_poll_service(&mut self) {
+        let Some((asked, service)) = &self.chat.asked else { return };
+        let service = *service;
+        for piece in asked.take() {
+            let failed = match piece {
+                Piece::Event(data) => match service.heard(&mut self.chat.reply, &data) {
+                    Heard::More => continue,
+                    Heard::Done => None,
+                    Heard::Failed(said) => Some((Why::Busy, said)),
+                },
+                // A service that sent an answer and no word of its end has
+                // answered; one that sent nothing has not.
+                Piece::Ended if self.chat.reply != Reply::default() => None,
+                Piece::Ended => Some((Why::Busy, String::from("it sent no answer"))),
+                Piece::Refused(status, body) => {
+                    let (why, said) = service.refused(status, &body);
+                    Some((why, format!("{status} {said}")))
+                }
+                Piece::Failed(said) => Some((Why::Other, format!("not reached: {said}"))),
+            };
+            self.chat.asked = None;
+            match failed {
+                None => self.chat_answered(),
+                Some((Why::Thinking, said)) if !self.chat.again => {
+                    // It may answer without what the model thought before.
+                    println!("{} did not take the conversation back ({said}): asked again", service.name());
+                    self.chat.history.forget_thinking();
+                    self.chat.again = true;
+                    self.chat_ask();
+                }
+                Some((why, said)) => self.chat_refused_by(service, why, &said),
+            }
+            return;
+        }
     }
 
     /// Has the model read the agent's instructions and functions ahead of
@@ -337,6 +434,7 @@ impl Agent {
     /// Takes what has come of the answer.
     pub(crate) fn chat_poll(&mut self) {
         self.chat_poll_warm();
+        self.chat_poll_service();
         if let Some(asking) = &self.chat.asking {
             let _ = asking.event.clear();
             let Some(asked) = asking.result.lock().take() else { return };
@@ -373,13 +471,45 @@ impl Agent {
     fn chat_answered(&mut self) {
         self.chat.turns += 1;
         self.chat.last_ns = runtime::time::now_ns();
-        let reply = core::mem::take(&mut self.chat.reply).finish(self.chat.turns);
-        if let (Some(tokens), Some(rate)) = (reply.tokens, reply.rate) {
-            let read = match (reply.read, reply.read_rate) {
-                (Some(read), Some(rate)) if read > 0 => format!(", after reading {read} at {rate:.0} a second"),
-                _ => String::new(),
-            };
-            println!("answered with {tokens} tokens, {rate:.0} a second{read}");
+        let mut reply = core::mem::take(&mut self.chat.reply).finish(self.chat.turns);
+        match (reply.tokens, reply.rate, reply.read) {
+            (Some(tokens), Some(rate), _) => {
+                let read = match (reply.read, reply.read_rate) {
+                    (Some(read), Some(rate)) if read > 0 => format!(", after reading {read} at {rate:.0} a second"),
+                    _ => String::new(),
+                };
+                println!("answered with {tokens} tokens, {rate:.0} a second{read}");
+            }
+            // A service says how much it read, and how much of that it
+            // had kept from before.
+            (Some(tokens), None, Some(read)) => {
+                println!("answered with {tokens} tokens, after reading {read} ({} kept)", reply.kept.unwrap_or(0));
+            }
+            _ => {}
+        }
+        match reply.end {
+            End::Whole => {}
+            // What the model declined is not a turn of the conversation,
+            // and the next thing written begins another: one that goes on
+            // from what was declined is declined again.
+            End::Refused => {
+                println!("the model declined to answer");
+                println!("agent: I can't help with that.");
+                self.said(Role::Assistant, "I can't help with that.");
+                self.chat_end();
+                self.chat_rest();
+                return;
+            }
+            // Cut short, its calls are not run: what a function was to be
+            // given may be cut too.
+            End::Cut => {
+                println!("the answer was cut short ({} call(s) not run)", reply.calls.len());
+                reply.calls.clear();
+                reply.blocks.clear();
+                if reply.text.is_empty() {
+                    reply.text = String::from("My answer was cut short: it grew too long.");
+                }
+            }
         }
         self.chat.history.assistant(&reply);
         if !reply.text.is_empty() {
@@ -402,8 +532,17 @@ impl Agent {
             self.chat_rest();
             return;
         }
+        // A service's model wrote its arguments unchecked: a call that
+        // is not as the function takes it is not run, and the model is
+        // told why.
+        let definitions = if self.config().service().is_some() { tools::definitions() } else { Vec::new() };
         for call in reply.calls {
             println!("call {} {}", call.name, said::start(&call.arguments, 200));
+            if let Some(flaw) = Some(&definitions).filter(|d| !d.is_empty()).and_then(|d| think::flaw(&call, d)) {
+                println!("not run: {}", said::start(&flaw, 200));
+                self.chat.history.failed(&call.id, &flaw);
+                continue;
+            }
             let args = call.args();
             if !self.chat.attended && !tools::allowed_unattended(&call.name, &args) {
                 println!("refused: nobody has written in this conversation");
@@ -464,6 +603,7 @@ impl Agent {
         }
         self.chat.asking = None;
         self.chat.answer = None;
+        self.chat.asked = None;
         // What it had said of it so far is its turn.
         let partial = core::mem::take(&mut self.chat.reply);
         if !partial.text.trim().is_empty() {
@@ -492,6 +632,27 @@ impl Agent {
         self.chat_failed(said);
     }
 
+    /// A service refused, or was not reached: said in the user's words,
+    /// with the service's own in the log.
+    fn chat_refused_by(&mut self, service: Service, why: Why, said: &str) {
+        let (name, model) = (service.name(), self.config().think_model);
+        println!("{name} did not answer: {said}");
+        let said = match why {
+            Why::Key => format!("{name} did not accept the key. Check it in Settings."),
+            Why::Model => {
+                format!("{name} has no model called {model} for this key. Choose another in Settings.")
+            }
+            Why::Limit => format!("{name} is being asked too often just now. Try again in a moment."),
+            Why::Credit => format!("The {name} account has no credit left."),
+            Why::Busy => format!("{name} cannot answer just now. Try again in a moment."),
+            Why::Other if said.starts_with("not reached") => {
+                format!("{name} could not be reached. Check the network.")
+            }
+            Why::Other | Why::Thinking => format!("{name} refused the request."),
+        };
+        self.chat_failed(&said);
+    }
+
     fn chat_failed(&mut self, said: &str) {
         self.chat_drop("it failed");
         self.shared.lock().save_memory();
@@ -501,15 +662,17 @@ impl Agent {
 
     /// What the settings changing means for a conversation in writing: it
     /// ends when the agent is switched off or given a model of
-    /// Deepgram's, and goes on with another model of this computer's.
+    /// Deepgram's, and goes on with another model the agent asks itself.
     pub(crate) fn chat_settings_changed(&mut self) {
         let config = self.config();
-        if !config.enabled || !config.local() {
+        if !config.local() {
+            // What was being read ahead is nobody's now.
+            self.chat.warm = None;
+        }
+        if !config.enabled || !config.direct() {
             if !self.chat.history.is_empty() || self.chat.answering() {
                 self.chat_end();
             }
-            // What was being read ahead is nobody's now.
-            self.chat.warm = None;
         } else {
             // It may be another model that answers now, which has read
             // nothing yet.

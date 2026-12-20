@@ -1,0 +1,67 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# The agent with a real model of Anthropic's, on the real Internet
+# (1280x800; documentation/AGENT.md): the API key is typed into Settings →
+# Agent → Intelligence, where Anthropic lists the models the key may use,
+# then a short conversation in writing in Agentic Mode: a question
+# answered, an application opened by a function the model calls, and a
+# goodbye. `agent.think=anthropic` has the agent think with the model
+# Anthropic is asked for first (Claude Haiku 5.5). Three short turns, of
+# about six thousand tokens read each (the agent's instructions and
+# functions, which Anthropic keeps from one to the next). Uses (and is
+# billed to) the key in $ANTHROPIC_API_KEY, so it is not part of
+# `cargo automation test`:
+#
+#   ANTHROPIC_API_KEY="$(cat ~/.config/veda/anthropic-key)" \
+#       cargo automation script verification/real/agent-anthropic.vts
+#
+# The key is typed with `type-env`, so it appears in neither this script
+# nor the logs, and the disk it was stored on is deleted after the run.
+fail-on "PANIC"
+boot-cmdline "run=settings:agent agent.think=anthropic agent.log-words"
+wait-serial "desktop ready" 120
+wait-serial "started settings" 60
+wait 4
+# Maximise the window (Super+Up), scroll to the Intelligence card and
+# unfold the models.
+key meta_l-up
+wait 3
+click 0.6 0.6 wheel-down
+click 0.6 0.6 wheel-down
+click 0.6 0.6 wheel-down
+wait 2
+click 0.917 0.591
+wait 2
+# The key goes in Anthropic's key field; Anthropic says whether it takes
+# it by listing its models.
+click 0.43 0.839
+type-env ANTHROPIC_API_KEY
+key ret
+wait-serial "agent: Anthropic key stored" 20
+wait-serial "agent settings: Anthropic lists " 60
+reject-serial "does not list its models"
+# Agentic Mode: what is typed is the user's turn.
+key meta_l-a
+wait-serial "the shell shows the agentic mode" 20
+wait 3
+type "What is seven times eight? Answer with the number alone."
+key ret
+wait-serial "agent: asking claude-haiku-5-5 of Anthropic's" 30
+wait-serial "agent: agent: " 120
+expect-serial "56"
+wait-serial "state: Asleep" 60
+# A function the model calls.
+checkpoint
+type "Please open the text editor."
+key ret
+wait-serial "agent: call " 120
+wait-serial "started editor" 60
+wait-serial "state: Asleep" 120
+# The model ends the conversation.
+checkpoint
+type "Thanks, that is all. Goodbye."
+key ret
+wait-serial "agent: agent: " 120
+wait-serial "state: Asleep" 60
+reject-serial "did not answer"

@@ -63,7 +63,7 @@ impl core::fmt::Display for ConfigError {
 }
 
 /// Model and voice ids are short ASCII words.
-fn valid_id(s: &str) -> bool {
+pub fn valid_id(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 80
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/' | b':'))
@@ -77,6 +77,18 @@ impl Config {
         self.think_provider == crate::local::PROVIDER
     }
 
+    /// The service whose model the agent thinks with, asked directly with
+    /// the user's own key for it (`crate::think`), if it is one.
+    pub fn service(&self) -> Option<crate::think::Service> {
+        crate::think::Service::of(&self.think_provider)
+    }
+
+    /// The agent asks the language model itself, one on this computer or
+    /// a service's, and keeps the conversation: it answers in writing.
+    pub fn direct(&self) -> bool {
+        self.local() || self.service().is_some()
+    }
+
     /// Checks a configuration from Settings.
     pub fn validate(&self) -> Result<(), ConfigError> {
         let name = self.name.trim();
@@ -86,7 +98,7 @@ impl Config {
         if ![&self.listen_model, &self.think_provider, &self.think_model, &self.voice].iter().all(|s| valid_id(s)) {
             return Err(ConfigError("invalid model or voice"));
         }
-        if !self.local() && !crate::deepgram::managed_provider(&self.think_provider) {
+        if !self.direct() && !crate::deepgram::managed_provider(&self.think_provider) {
             return Err(ConfigError("Deepgram does not run that language model provider"));
         }
         if !(0.7..=1.5).contains(&self.speed) {
@@ -158,10 +170,27 @@ mod tests {
         for bad in [
             Config { name: "".into(), ..Config::default() },
             Config { think_provider: "groq".into(), ..Config::default() },
+            Config { think_provider: "Anthropic".into(), ..Config::default() },
             Config { voice: "bad voice".into(), ..Config::default() },
             Config { idle_timeout_s: 1, ..Config::default() },
         ] {
             assert!(bad.validate().is_err());
+        }
+    }
+
+    #[test]
+    fn the_agent_asks_a_model_itself_or_has_deepgram_ask() {
+        let with = |provider: &str| Config { think_provider: provider.into(), ..Config::default() };
+        for (provider, local, service, direct) in [
+            ("local", true, None, true),
+            ("anthropic", false, Some(crate::think::Service::Anthropic), true),
+            ("openai", false, Some(crate::think::Service::OpenAi), true),
+            ("open_ai", false, None, false),
+            ("google", false, None, false),
+        ] {
+            let c = with(provider);
+            assert!(c.validate().is_ok(), "{provider}");
+            assert_eq!((c.local(), c.service(), c.direct()), (local, service, direct), "{provider}");
         }
     }
 

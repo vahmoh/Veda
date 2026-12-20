@@ -42,6 +42,7 @@ mod conversation;
 mod listen;
 mod lock;
 mod registrar;
+mod remote;
 mod server;
 mod session;
 mod shared;
@@ -60,6 +61,7 @@ use ::agent::feed::Feed;
 use ::agent::gate::EchoGate;
 use ::agent::given::Kind;
 use ::agent::quiet::Quiet;
+use ::agent::think::Service;
 use abi::{WaitItem, signals};
 use proto::agent::{AgentEvent, AgentState, AgentStatus, agent};
 use proto::init::AppInfo;
@@ -190,11 +192,11 @@ impl Agent {
             state: self.state,
             name: s.config.name.clone(),
             muted: self.muted,
-            configured: s.key.is_some() || s.config.local(),
+            configured: s.can_ask().unwrap_or(s.key.is_some()),
             detail: self.detail.clone(),
             pending: self.approvals.len() as u32,
             voice: self.voice_on,
-            written: s.config.local(),
+            written: s.config.direct(),
             preparing: self.chat.warming(),
         }
     }
@@ -400,11 +402,36 @@ fn run() -> i32 {
     let mut listen_endpoint = None;
     let mut keep_background = ::agent::background::KEEP_NS;
     let mut local = false;
+    let mut think: Option<(String, String)> = None;
+    let mut stand_ins: Vec<(Service, String)> = Vec::new();
     for a in runtime::env::args().iter().skip(1) {
         wake_at_start |= a == "agent.wake";
         // A test has the agent think with a model on this computer,
         // whatever its settings say (`chat`).
         local |= a == "agent.local";
+        // Or with a model of a service's, by default the one the service
+        // is asked for first: `agent.think=anthropic`,
+        // `agent.think=openai:gpt-5`.
+        if let Some(set) = a.strip_prefix("agent.think=") {
+            let (provider, model) = set.split_once(':').unwrap_or((set, ""));
+            if let Some(service) = Service::of(provider) {
+                let model = if model.is_empty() { service.model() } else { model };
+                think = Some((service.id().to_string(), model.to_string()));
+            }
+        }
+        // A test's stand-in for a language model service:
+        // `agent.anthropic=http://10.0.2.2:5000`. It is sent the word
+        // "test" in place of the user's key, which goes to the service's
+        // own address alone (`Shared::sent_key`).
+        for service in Service::ALL {
+            let option = format!("agent.{}=", service.id());
+            if let Some(e) = a.strip_prefix(option.as_str())
+                && (e.starts_with("http://") || e.starts_with("https://"))
+            {
+                println!("asking {} at {}", service.name(), e);
+                stand_ins.push((service, e.to_string()));
+            }
+        }
         // A test follows the conversation by the log, which otherwise has
         // none of its words (`said`).
         if a == "agent.log-words" {
@@ -436,13 +463,23 @@ fn run() -> i32 {
         s.config.think_model = ::agent::local::AUTO.into();
     }
     {
-        let s = shared.lock();
+        let mut s = shared.lock();
+        if let Some((provider, model)) = think {
+            s.config.think_provider = provider;
+            s.config.think_model = model;
+        }
+        for (service, endpoint) in &stand_ins {
+            s.set_endpoint(*service, endpoint);
+        }
+        let key = match s.config.service() {
+            Some(service) if s.service_key(service).is_some() => format!("{} key set", service.name()),
+            Some(service) => format!("no {} key yet", service.name()),
+            None if s.key.is_some() => String::from("Deepgram key set"),
+            None => String::from("no Deepgram key yet"),
+        };
         println!(
-            "{} is here ({}; thinks with {}, speaks as {})",
-            s.config.name,
-            if s.key.is_some() { "Deepgram key set" } else { "no Deepgram key yet" },
-            s.config.think_model,
-            s.config.voice
+            "{} is here ({key}; thinks with {}, speaks as {})",
+            s.config.name, s.config.think_model, s.config.voice
         );
     }
     let listener = match proto::register(agent::NAME) {

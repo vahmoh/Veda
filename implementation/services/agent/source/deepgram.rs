@@ -479,8 +479,11 @@ pub fn tier(model: &str) -> &'static str {
 }
 
 /// Providers Deepgram runs itself (others need the user's own account).
+/// Anthropic's models are not among them here: the agent asks Anthropic
+/// itself, with the user's key for it (`crate::think`), and the name is
+/// that service's.
 pub fn managed_provider(provider: &str) -> bool {
-    matches!(provider, "open_ai" | "anthropic" | "google" | "nvidia")
+    matches!(provider, "open_ai" | "google" | "nvidia")
 }
 
 /// Parses the think-model catalog, keeping models Deepgram runs itself.

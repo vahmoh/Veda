@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use agent::config::Config;
 use agent::memory::Memory;
 use agent::policy::{self, Permissions};
+use agent::think::Service;
 use agent::{notice, tools};
 use proto::agent::{ActionSpec, AppAgentInfo, ParamSpec, Presentation, Risk};
 use serde_json::{Value, json};
@@ -38,6 +39,11 @@ pub struct Shared {
     pub store: Store,
     pub config: Config,
     pub key: Option<String>,
+    /// The user's keys for the language model services, and where each
+    /// service is asked (its own address, unless a test has a stand-in
+    /// for it), in the order of [`Service::ALL`].
+    service_keys: [Option<String>; 2],
+    endpoints: [String; 2],
     pub memory: Memory,
     pub permissions: Permissions,
     /// What each application offered when it last ran (by application id).
@@ -184,6 +190,10 @@ impl Shared {
         let store = Store::open();
         let config = store.read(store::CONFIG).map(|t| Config::from_json(&t)).unwrap_or_default();
         let key = store.read(store::KEY).map(|k| k.trim().to_string()).filter(|k| agent::config::valid_key(k));
+        let service_keys = Service::ALL.map(|service| {
+            let key = store.read(store::service_key(service)).map(|k| k.trim().to_string());
+            key.filter(|k| service.valid_key(k))
+        });
         let memory = load_memory(&store);
         let mut apps = BTreeMap::new();
         if let Some(v) = store.read(APPS).and_then(|t| serde_json::from_str::<Value>(&t).ok())
@@ -217,6 +227,8 @@ impl Shared {
             store,
             config,
             key,
+            service_keys,
+            endpoints: Service::ALL.map(|service| service.address().to_string()),
             memory,
             permissions,
             apps,
@@ -252,6 +264,57 @@ impl Shared {
         }
         self.config_generation += 1;
         self.signal_change();
+    }
+
+    /// The user's key for `service`, if one is stored.
+    pub fn service_key(&self, service: Service) -> Option<&str> {
+        self.service_keys[service as usize].as_deref()
+    }
+
+    /// Stores (or removes) the user's key for `service`, and tells the
+    /// main loop.
+    pub fn set_service_key(&mut self, service: Service, key: Option<String>) {
+        match &key {
+            Some(k) => {
+                self.store.write(store::service_key(service), k);
+            }
+            None => self.store.remove(store::service_key(service)),
+        }
+        self.service_keys[service as usize] = key;
+        self.config_generation += 1;
+        self.signal_change();
+    }
+
+    /// Where `service` is asked.
+    pub fn endpoint(&self, service: Service) -> &str {
+        &self.endpoints[service as usize]
+    }
+
+    /// Has `service` asked at `endpoint`: a test's stand-in for it.
+    pub fn set_endpoint(&mut self, service: Service, endpoint: &str) {
+        self.endpoints[service as usize] = endpoint.trim_end_matches('/').to_string();
+    }
+
+    /// The key a request to `service` carries: the user's key for it at
+    /// the service's own address, and the word "test" anywhere else, where
+    /// the user's key never goes. `None` where the service itself would be
+    /// asked and no key is stored.
+    pub fn sent_key(&self, service: Service) -> Option<String> {
+        if service.own(self.endpoint(service)) {
+            self.service_key(service).map(str::to_string)
+        } else {
+            Some(String::from("test"))
+        }
+    }
+
+    /// Whether the agent has what it needs to ask the language model it
+    /// is set to think with itself: nothing for one on this computer, a
+    /// key for a service's. `None` where Deepgram asks the model.
+    pub fn can_ask(&self) -> Option<bool> {
+        match self.config.service() {
+            Some(service) => Some(self.sent_key(service).is_some()),
+            None => self.config.local().then_some(true),
+        }
     }
 
     /// Stores what the agent remembers.
