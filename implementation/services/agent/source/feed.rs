@@ -16,6 +16,11 @@
 //!   ([`Feed::said`]). What the computer tells the agent
 //!   ([`crate::notice`]) is the user's turn to the language model alone,
 //!   and never a line.
+//! * **Lines grow.** A line is told while it is being said
+//!   ([`Feed::growing`]): again under its number as its words come, and
+//!   a last time when it is whole, or was cut off ([`Feed::stop`]), or
+//!   came to nothing ([`Feed::withdraw`]). Each speaker has one such line
+//!   at a time.
 //! * **Steps come further.** A step is told as it starts, and again under
 //!   the same number whenever its state changes ([`Feed::advance`]).
 //! * **Kept, a little.** The last [`KEEP`] lines and steps are kept for an
@@ -58,6 +63,16 @@ impl Item {
 pub struct Feed {
     next: u64,
     items: VecDeque<Item>,
+    /// The line being said: the user's, and the agent's.
+    open: [Option<u64>; 2],
+}
+
+/// Where a speaker's line being said is remembered.
+fn place(speaker: Speaker) -> usize {
+    match speaker {
+        Speaker::User => 0,
+        Speaker::Agent => 1,
+    }
 }
 
 /// `text` as a line: its spaces single, cut to [`MAX_LINE`] characters.
@@ -80,7 +95,7 @@ impl Feed {
     /// A feed whose first line or step has the number `start`: the time,
     /// so that a later feed's numbers are greater than an earlier one's.
     pub fn new(start: u64) -> Feed {
-        Feed { next: start.max(1), items: VecDeque::new() }
+        Feed { next: start.max(1), items: VecDeque::new(), open: [None, None] }
     }
 
     fn number(&mut self) -> u64 {
@@ -97,31 +112,125 @@ impl Feed {
     }
 
     /// A line of `speaker`'s: the line to tell, or none for an empty one.
-    fn line(&mut self, speaker: Speaker, text: &str, typed: bool) -> Option<Line> {
+    fn line(&mut self, speaker: Speaker, text: &str, typed: bool, more: bool, cut: bool) -> Option<Line> {
         let text = tidy(text);
         if text.is_empty() {
             return None;
         }
-        let line = Line { id: self.number(), speaker, text, typed };
+        let line = Line { id: self.number(), speaker, text, typed, more, cut };
         self.keep(Item::Line(line.clone()));
         Some(line)
     }
 
+    /// The line of `speaker`'s that is being said, if it is still kept.
+    fn open_line(&mut self, speaker: Speaker) -> Option<&mut Line> {
+        let id = self.open[place(speaker)]?;
+        self.items.iter_mut().find_map(|i| match i {
+            Item::Line(l) if l.id == id => Some(l),
+            _ => None,
+        })
+    }
+
+    /// `speaker` is saying something, and `text` is what there is of it
+    /// so far: the line to tell, or none where nothing changed. The line
+    /// is told again under its number until it is whole
+    /// ([`Feed::spoken`], [`Feed::said`]), cut off ([`Feed::stop`]) or
+    /// taken away ([`Feed::withdraw`]).
+    pub fn growing(&mut self, speaker: Speaker, text: &str) -> Option<Line> {
+        let text = tidy(text);
+        if text.is_empty() {
+            return None;
+        }
+        if let Some(line) = self.open_line(speaker) {
+            if line.text == text {
+                return None;
+            }
+            line.text = text;
+            return Some(line.clone());
+        }
+        let line = self.line(speaker, &text, false, true, false)?;
+        self.open[place(speaker)] = Some(line.id);
+        Some(line)
+    }
+
+    /// The line `speaker` was saying is whole, and reads `text`: the line
+    /// to tell, under the number it had. Where none was being said,
+    /// a line of its own; with no words, the line being said is taken
+    /// away.
+    fn whole(&mut self, speaker: Speaker, text: &str, cut: bool) -> Option<Line> {
+        let Some(id) = self.open[place(speaker)].take() else {
+            return self.line(speaker, text, false, false, cut);
+        };
+        let text = tidy(text);
+        let at = self.items.iter().position(|i| matches!(i, Item::Line(l) if l.id == id));
+        let Some(at) = at else {
+            // It is kept no more: told as it ends all the same.
+            return Some(Line { id, speaker, text, typed: false, more: false, cut });
+        };
+        if text.is_empty() {
+            self.items.remove(at);
+            return Some(Line { id, speaker, text, typed: false, more: false, cut: false });
+        }
+        let Some(Item::Line(line)) = self.items.get_mut(at) else { return None };
+        line.text = text;
+        line.more = false;
+        line.cut = cut;
+        Some(line.clone())
+    }
+
     /// The user typed `text`: the line to tell, or none for an empty one.
     pub fn typed(&mut self, text: &str) -> Option<Line> {
-        self.line(Speaker::User, text, true)
+        self.line(Speaker::User, text, true, false, false)
     }
 
     /// The user said `text`, heard on this computer: the line to tell,
     /// or none for an empty one. It is theirs however it reads, and they
-    /// may say the same thing twice.
+    /// may say the same thing twice. It is the line that was growing as
+    /// they said it, if one was.
     pub fn spoken(&mut self, text: &str) -> Option<Line> {
-        self.line(Speaker::User, text, false)
+        self.whole(Speaker::User, text, false)
     }
 
     /// The agent said `text`: the line to tell, or none for an empty one.
+    /// It is the line that was growing as the agent said it, if one was.
     pub fn said(&mut self, text: &str) -> Option<Line> {
-        self.line(Speaker::Agent, text, false)
+        self.whole(Speaker::Agent, text, false)
+    }
+
+    /// The agent says `text` of its own accord, whole as it is told, and
+    /// beside whatever it is saying of an answer: the line to tell, or
+    /// none for an empty one.
+    pub fn remark(&mut self, text: &str) -> Option<Line> {
+        self.line(Speaker::Agent, text, false, false, false)
+    }
+
+    /// The agent was cut off in what it was saying: the line to tell, as
+    /// it stands and marked so; none where no line was being said.
+    pub fn stop(&mut self) -> Option<Line> {
+        let text = self.open_line(Speaker::Agent)?.text.clone();
+        self.whole(Speaker::Agent, &text, true)
+    }
+
+    /// Nothing came of what `speaker` began to say: the line to tell,
+    /// without words, for the interface to take away; none where no line
+    /// was being said.
+    pub fn withdraw(&mut self, speaker: Speaker) -> Option<Line> {
+        self.open[place(speaker)]?;
+        self.whole(speaker, "", false)
+    }
+
+    /// Whether a line of `speaker`'s is being said.
+    pub fn saying(&self, speaker: Speaker) -> bool {
+        self.open[place(speaker)].is_some()
+    }
+
+    /// The words of the line `speaker` is saying, as far as it was told.
+    pub fn shows(&self, speaker: Speaker) -> Option<&str> {
+        let id = self.open[place(speaker)]?;
+        self.items.iter().find_map(|i| match i {
+            Item::Line(l) if l.id == id => Some(l.text.as_str()),
+            _ => None,
+        })
     }
 
     /// The agent starts doing what `what` describes: the step to tell.
@@ -227,6 +336,79 @@ mod tests {
         feed.typed("Open the editor");
         assert!(feed.spoken("Open the editor").is_some());
         assert_eq!(feed.spoken("  \n "), None);
+    }
+
+    #[test]
+    fn a_line_grows_under_its_number_until_it_is_whole() {
+        let mut feed = Feed::new(1);
+        let first = feed.growing(Speaker::User, "Play").unwrap();
+        assert_eq!((first.id, first.text.as_str(), first.more, first.cut), (1, "Play", true, false));
+        // The same words again are not told again; nor are none.
+        assert_eq!(feed.growing(Speaker::User, " Play "), None);
+        assert_eq!(feed.growing(Speaker::User, "  "), None);
+        let more = feed.growing(Speaker::User, "Play Neon").unwrap();
+        assert_eq!((more.id, more.text.as_str(), more.more), (1, "Play Neon", true));
+        // The agent's line grows beside it, under a number of its own.
+        let agents = feed.growing(Speaker::Agent, "Playing").unwrap();
+        assert_eq!((agents.id, agents.speaker, agents.more), (2, Speaker::Agent, true));
+        assert!(feed.saying(Speaker::User) && feed.saying(Speaker::Agent));
+        // Whole, it is the same line, and the next is another.
+        let whole = feed.spoken("Play Neon Horizon.").unwrap();
+        assert_eq!((whole.id, whole.text.as_str(), whole.more, whole.typed), (1, "Play Neon Horizon.", false, false));
+        assert!(!feed.saying(Speaker::User));
+        let said = feed.said("Playing Neon Horizon.").unwrap();
+        assert_eq!((said.id, said.more, said.cut), (2, false, false));
+        assert_eq!(feed.said("Anything else?").unwrap().id, 3);
+        // What is kept is each line as it stands.
+        let kept: Vec<(u64, String, bool)> = feed
+            .items()
+            .filter_map(|i| match i {
+                Item::Line(l) => Some((l.id, l.text.clone(), l.more)),
+                Item::Step(_) => None,
+            })
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                (1, "Play Neon Horizon.".to_string(), false),
+                (2, "Playing Neon Horizon.".to_string(), false),
+                (3, "Anything else?".to_string(), false)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_line_cut_off_says_so_and_one_that_came_to_nothing_is_taken_away() {
+        let mut feed = Feed::new(1);
+        feed.growing(Speaker::Agent, "Done. The dunes look");
+        let cut = feed.stop().unwrap();
+        assert_eq!((cut.id, cut.text.as_str(), cut.more, cut.cut), (1, "Done. The dunes look", false, true));
+        // Nothing was being said: nothing is cut off, and the next line
+        // is whole.
+        assert_eq!(feed.stop(), None);
+        assert!(!feed.saying(Speaker::Agent));
+        assert!(feed.said("Playing").is_some_and(|l| l.id == 2 && !l.cut));
+        // What began and came to nothing is told without words, and kept
+        // no more.
+        let began = feed.growing(Speaker::User, "Uh").unwrap();
+        let gone = feed.withdraw(Speaker::User).unwrap();
+        assert_eq!((gone.id, gone.text.as_str(), gone.more), (began.id, "", false));
+        assert!(feed.items().all(|i| i.id() != began.id));
+        assert_eq!(feed.withdraw(Speaker::User), None);
+        // Whole with no words, it is taken away as well.
+        let began = feed.growing(Speaker::Agent, "One").unwrap();
+        assert_eq!(feed.said(" ").map(|l| (l.id, l.text, l.cut)), Some((began.id, String::new(), false)));
+        // What the agent says of its own accord is a line of its own,
+        // beside the answer it is saying.
+        let answer = feed.growing(Speaker::Agent, "Here").unwrap();
+        let remark = feed.remark("I stopped there.").unwrap();
+        assert!(remark.id > answer.id && !remark.more && feed.saying(Speaker::Agent));
+        assert_eq!(feed.said("Here it is.").map(|l| l.id), Some(answer.id));
+        // A typed line is never the line being said.
+        feed.growing(Speaker::User, "Open");
+        let typed = feed.typed("Stop").unwrap();
+        assert!(typed.typed && !typed.more && feed.saying(Speaker::User));
+        assert!(feed.spoken("Open the editor").is_some_and(|l| l.id < typed.id));
     }
 
     #[test]

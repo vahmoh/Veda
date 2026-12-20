@@ -259,7 +259,7 @@ fn waiting(timeout: Duration) -> Result<usize, String> {
 }
 
 /// Has the model do what `words` say about what the agent asked it last:
-/// `call NAME ARGUMENTS`, `say WORDS`, `speak SECONDS`, or `nothing` (it
+/// `call NAME ARGUMENTS`, `say WORDS`, `write WORDS`, `speak SECONDS`, or `nothing` (it
 /// ends its turn without a word). The number of what the agent asked,
 /// among all it asked.
 pub fn act(words: &str, timeout: Duration) -> Result<usize, String> {
@@ -585,12 +585,15 @@ fn rule(text: &str, result: Option<(&str, bool)>, tools: bool, messages: usize, 
     }
 }
 
-/// What a script has the model do: `say WORDS`, `nothing` (the model
-/// ends its turn without a word), or what a rule has it do (`call`,
-/// `speak`, `refuse`, `long`).
+/// What a script has the model do: `say WORDS`, `write WORDS` (the same,
+/// a word a second), `nothing` (the model ends its turn without a word),
+/// or what a rule has it do (`call`, `speak`, `refuse`, `long`).
 fn played(words: &str, model: &str) -> Rule {
     if words == "nothing" {
         return Rule::Say { words: String::new(), slowly: false };
+    }
+    if let Some(written) = words.strip_prefix("write ") {
+        return Rule::Say { words: written.to_string(), slowly: true };
     }
     match words.strip_prefix("say ") {
         Some(said) => Rule::Say { words: said.to_string(), slowly: false },

@@ -651,7 +651,8 @@ takes from it the turns a script writes to it (`agent-text user "…"`).
 The stand-in holds everything the agent asks until the script says what
 the model does: call a function (`agent-call`, which waits for what
 comes of it, or `agent-begin`, which does not), say something
-(`agent-text agent "…"`, `agent-speak`), or end its turn without a word
+(`agent-text agent "…"`, `agent-speak`, or `agent-write`, a word a
+second while the script goes on), or end its turn without a word
 (`agent-done`). Where the agent is asking nothing, a call first has it
 given a notice to ask about, as a timer that comes due gives it one.
 `agent-result` and `agent-expect` look at what the agent then sends the

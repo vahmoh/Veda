@@ -22,14 +22,49 @@
 //! * **What is said** ([`voiced`]): the words, without the marks a model
 //!   puts around them for emphasis, in front of a list's items or of a
 //!   heading. What has no letter or digit in it is not said.
+//! * **What was heard** ([`heard`]) of sentences whose sound plays: the
+//!   words the voice has come to, taking a sentence's sound to be spread
+//!   over its letters.
 
 use alloc::string::String;
+use alloc::vec::Vec;
 
 use crate::local::unmarked;
 
 /// The most the voice is given at once (bytes): what the models service
 /// takes (`proto::models::SPEAK_BYTES`).
 pub const SENTENCE_BYTES: usize = 480;
+
+/// What has been heard of `said`, sentences given to the voice's stream
+/// one after the other, each with the frames its sound takes, when
+/// `played` frames of them have sounded: the sentences that are over,
+/// and of the one that sounds the words the voice has come to. A
+/// sentence's sound is taken to be spread evenly over its letters, which
+/// is near enough for words to appear as they are said. A sentence
+/// without words (a line that is shown otherwise) only takes its time.
+pub fn heard(said: &[(&str, usize)], played: usize) -> String {
+    let mut words: Vec<&str> = Vec::new();
+    let mut before = 0usize;
+    for (text, frames) in said {
+        let sounded = played.saturating_sub(before).min(*frames) as u64;
+        before = before.saturating_add(*frames);
+        if sounded == 0 {
+            break;
+        }
+        let letters: u64 = text.split_whitespace().map(|word| word.chars().count() as u64).sum();
+        let mut passed = 0u64;
+        for word in text.split_whitespace() {
+            // The voice has come to a word when the sound of the letters
+            // before it has played.
+            if passed * (*frames as u64) >= sounded * letters {
+                break;
+            }
+            words.push(word);
+            passed += word.chars().count() as u64;
+        }
+    }
+    words.join(" ")
+}
 
 /// Short forms whose full stop ends no sentence.
 const SHORT_FORMS: [&str; 7] = ["e.g", "i.e", "mr", "mrs", "ms", "dr", "vs"];
@@ -173,6 +208,29 @@ mod tests {
     use alloc::vec::Vec;
 
     use super::*;
+
+    #[test]
+    fn words_are_heard_as_the_voice_comes_to_them() {
+        // Ten letters in a second of sound: a tenth of a second a letter.
+        let said = [("One two for.", 1000), ("Done.", 500)];
+        assert_eq!(heard(&said, 0), "");
+        // The first word shows as the sentence begins to sound.
+        assert_eq!(heard(&said, 1), "One");
+        assert_eq!(heard(&said, 300), "One");
+        assert_eq!(heard(&said, 301), "One two");
+        assert_eq!(heard(&said, 600), "One two");
+        assert_eq!(heard(&said, 601), "One two for.");
+        assert_eq!(heard(&said, 1000), "One two for.");
+        // The next sentence as its own sound begins.
+        assert_eq!(heard(&said, 1001), "One two for. Done.");
+        assert_eq!(heard(&said, 9000), "One two for. Done.");
+        // A sentence without words takes its time and shows nothing; one
+        // without sound shows nothing either.
+        assert_eq!(heard(&[("", 400), ("Yes.", 100)], 400), "");
+        assert_eq!(heard(&[("", 400), ("Yes.", 100)], 401), "Yes.");
+        assert_eq!(heard(&[("Never.", 0), ("Yes.", 100)], 50), "");
+        assert_eq!(heard(&[], 50), "");
+    }
 
     /// The sentences of `text`, given all at once.
     fn all(text: &str) -> Vec<String> {

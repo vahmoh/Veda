@@ -4,8 +4,12 @@
 //! The conversation on the screen: what the interface is told of it, and
 //! what the user does to it there (`proto::agent`, [`::agent::feed`]).
 //!
-//! * **Told as it goes.** What the agent answers becomes a line
-//!   ([`Agent::said`]), as what the user says or writes does; each
+//! * **Told as it goes.** What the agent answers becomes a line as it
+//!   is written, or by voice as it is said, and is whole in the end
+//!   ([`Agent::answered`]), or cut off where the user stopped it
+//!   (`crate::chat`, `crate::spoken`); what it says of its own accord is
+//!   a line at once ([`Agent::said`]), as what the user says or writes
+//!   is; each
 //!   function the language model calls becomes a step as it is queued
 //!   ([`Agent::begin_step`]), which comes further as the call does
 //!   ([`crate::approvals`]): done, failed, held for the user, declined,
@@ -84,10 +88,26 @@ impl Agent {
         }
     }
 
-    /// The agent said `text`: a line of the conversation.
+    /// The agent says `text` of its own accord: a line of the
+    /// conversation, whole at once.
     pub(crate) fn said(&mut self, text: &str) {
+        let line = self.feed.remark(text);
+        self.tell_line(line);
+    }
+
+    /// The model's answer is whole and reads `text`: the line that grew
+    /// as it was written or said, or a line at once where none did.
+    pub(crate) fn answered(&mut self, text: &str) {
         let line = self.feed.said(text);
         self.tell_line(line);
+    }
+
+    /// The agent was cut off in what it was saying: its line ends where
+    /// it stands, and says so.
+    pub(crate) fn cut_line(&mut self) {
+        let Some(line) = self.feed.stop() else { return };
+        println!("agent (cut): {}", said::said(&line.text));
+        self.tell_line(Some(line));
     }
 
     /// The call `call` of function `name` with `args` was queued: a step
@@ -178,6 +198,8 @@ impl Agent {
         let spoke = self.silence() | self.talk_hush();
         if spoke {
             println!("the user stops the agent: voice stopped");
+            // An answer it was still saying ends where it was heard.
+            self.talk_cut();
         }
         // The model's answer is dropped where it was, what it had asked
         // for that has not started is not done, and the agent waits for

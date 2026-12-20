@@ -10,7 +10,9 @@
 //!   line saying what it is doing.
 //! * **The thread** is typography, not bubbles: what the user said in a
 //!   dimmer voice, what the agent answered in a brighter and larger one,
-//!   and between them what the agent did, a line a step, each with how it
+//!   each growing as it is said; an answer that was cut off ends in a
+//!   dash and says "Stopped"; and between them what the agent did, a line
+//!   a step, each with how it
 //!   stands (a spinner while it runs; done, failed, waiting for the user,
 //!   declined, dropped) and the application it works in. It starts under
 //!   the presence and follows its end as it grows; the wheel reads back.
@@ -38,6 +40,12 @@ const USER_SIZE: f32 = 15.0;
 const AGENT_SIZE: f32 = 16.5;
 const STEP_SIZE: f32 = 13.5;
 const STEP_H: f32 = 28.0;
+/// The mark after an answer that was cut off: its words, their size, and
+/// the room it takes with the space before it.
+const CUT_MARK: &str = "Stopped";
+const CUT_SIZE: f32 = 11.5;
+const CUT_PAD: f32 = 9.0;
+const CUT_GAP: f32 = 8.0;
 /// The space under what was said, and under a list of steps.
 const SAID_GAP: f32 = 18.0;
 const STEPS_GAP: f32 = 14.0;
@@ -100,6 +108,30 @@ fn state_mark(ui: &Ui, state: StepState) -> (Option<Icon>, Color) {
     }
 }
 
+/// What is drawn of something said: its words, with a dash after an
+/// answer that was cut off.
+fn said_text(text: &str, cut: bool) -> String {
+    if cut { format!("{text} \u{2014}") } else { text.to_string() }
+}
+
+/// How something said is laid out `width` wide at `size`: how many lines
+/// its words take, and where the mark of an answer that was cut off goes:
+/// how far along which line (after its last word where there is room,
+/// else on a line of its own).
+fn said_layout(ui: &Ui, text: &str, size: f32, width: i32, unit: f32, cut: bool) -> (usize, Option<(usize, i32)>) {
+    let regular = ui.ctx.font(Font::Regular);
+    let lines = ui.ctx.text.wrap(regular, size, text, width as f32);
+    let count = lines.len().max(1);
+    if !cut {
+        return (count, None);
+    }
+    let last = lines.last().map_or("", |range| &text[range.clone()]);
+    let along = ui.ctx.text.measure(regular, size, last.trim_end()).ceil() as i32 + (CUT_GAP * unit).round() as i32;
+    let mark =
+        ui.measure(CUT_MARK, Font::Regular, CUT_SIZE * unit).ceil() as i32 + (2.0 * CUT_PAD * unit).round() as i32;
+    if along + mark <= width { (count, Some((count - 1, along))) } else { (count + 1, Some((count, 0))) }
+}
+
 /// What a settled step says of how it ended, beside its title.
 fn state_note(step: &Step) -> &str {
     match step.state {
@@ -120,9 +152,9 @@ impl Conversation {
         }
         let px = |units: f32| (units * unit).round() as i32;
         let regular = ui.ctx.font(Font::Regular);
-        let lines = |text: &str, size: f32| {
-            let n = ui.ctx.text.wrap(regular, size * unit, text, width as f32).len().max(1) as f32;
-            (n * ui.ctx.text.metrics(regular, size * unit).line_height).ceil() as i32
+        let lines = |text: &str, size: f32, cut: bool| {
+            let (n, _) = said_layout(ui, &said_text(text, cut), size * unit, width, unit, cut);
+            (n as f32 * ui.ctx.text.metrics(regular, size * unit).line_height).ceil() as i32
         };
         self.heights = m
             .agent
@@ -130,9 +162,11 @@ impl Conversation {
             .blocks()
             .iter()
             .map(|block| match block {
-                Block::Said { speaker: Speaker::User, text, .. } => px(LABEL_H) + lines(text, USER_SIZE) + px(SAID_GAP),
-                Block::Said { speaker: Speaker::Agent, text, .. } => {
-                    px(LABEL_H) + lines(text, AGENT_SIZE) + px(SAID_GAP)
+                Block::Said { speaker: Speaker::User, text, cut, .. } => {
+                    px(LABEL_H) + lines(text, USER_SIZE, *cut) + px(SAID_GAP)
+                }
+                Block::Said { speaker: Speaker::Agent, text, cut, .. } => {
+                    px(LABEL_H) + lines(text, AGENT_SIZE, *cut) + px(SAID_GAP)
                 }
                 Block::Steps(steps) => steps.len() as i32 * px(STEP_H) + px(STEPS_GAP),
             })
@@ -247,7 +281,7 @@ impl Conversation {
 fn draw_block(ui: &mut Ui, m: &Model, l: &Layout, block: &Block, r: Rect, agent_name: &str, shown: f32) {
     let px = |units: f32| l.px(units);
     match block {
-        Block::Said { speaker, text, .. } => {
+        Block::Said { speaker, text, cut, .. } => {
             let (label, size, ink) = match speaker {
                 Speaker::User => ("You", USER_SIZE, 0.66),
                 Speaker::Agent => (agent_name, AGENT_SIZE, 0.96),
@@ -255,7 +289,19 @@ fn draw_block(ui: &mut Ui, m: &Model, l: &Layout, block: &Block, r: Rect, agent_
             let head = Rect::new(r.x, r.y, r.w, px(LABEL_H));
             ui.label(head, label, Font::Bold, LABEL_SIZE * l.unit, white(0.38 * shown), Align::Left);
             let body = Rect::new(r.x, r.y + px(LABEL_H), r.w, r.h - px(LABEL_H));
-            ui.paragraph(body, text, size * l.unit, white(ink * shown));
+            let text = said_text(text, *cut);
+            ui.paragraph(body, &text, size * l.unit, white(ink * shown));
+            // Cut off: it says so where it ends.
+            if let (_, Some((line, along))) = said_layout(ui, &text, size * l.unit, r.w, l.unit, *cut) {
+                let regular = ui.ctx.font(Font::Regular);
+                let line_h = ui.ctx.text.metrics(regular, size * l.unit).line_height;
+                let w = ui.measure(CUT_MARK, Font::Regular, CUT_SIZE * l.unit).ceil() as i32 + 2 * px(CUT_PAD);
+                let h = px(20.0);
+                let y = body.y + (line as f32 * line_h + (line_h - h as f32) / 2.0).round() as i32;
+                let mark = Rect::new(body.x + along, y, w, h);
+                ui.canvas.fill_rounded_rect(mark, h as f32 / 2.0, white(0.1 * shown));
+                ui.label(mark, CUT_MARK, Font::Regular, CUT_SIZE * l.unit, white(0.62 * shown), Align::Center);
+            }
         }
         Block::Steps(steps) => {
             // A hairline joins the steps: one piece of work.

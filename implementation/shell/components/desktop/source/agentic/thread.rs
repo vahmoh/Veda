@@ -7,13 +7,17 @@
 //!
 //! The agent service tells the shell lines and steps as they come
 //! (`proto::agent`): a [`Thread`] keeps them in order of their numbers, a
-//! step told again taking the place of what it was. It outlives the agent:
-//! should the agent's service go away, what it was doing is over
+//! step told again taking the place of what it was. A line is told while
+//! it is being said, again and again under its number as its words come:
+//! it grows where it stands, and one that came to nothing (told without
+//! words) is taken away. The thread outlives the agent: should the
+//! agent's service go away, what it was doing or saying is over
 //! ([`Thread::agent_gone`]), and what its successor tells joins the same
 //! thread, as its numbers are later ones.
 //!
 //! The thread is drawn as [`Block`]s: what one speaker said in one go is
-//! one paragraph, and the steps between two things said are one list.
+//! one paragraph, and the steps between two things said are one list. A
+//! line that was cut off ends its paragraph, which says so.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -43,8 +47,9 @@ impl Entry {
 /// A part of the thread as it is drawn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Block<'a> {
-    /// What one speaker said in one go: its lines, joined.
-    Said { speaker: Speaker, text: String, typed: bool },
+    /// What one speaker said in one go: its lines, joined. `more` of the
+    /// last is to come; `cut`, it was cut off where it ends.
+    Said { speaker: Speaker, text: String, typed: bool, more: bool, cut: bool },
     /// What the agent did between two things said.
     Steps(Vec<&'a Step>),
 }
@@ -74,10 +79,20 @@ impl Thread {
         true
     }
 
-    /// Something was said. Whether the thread changed (a line it has is
-    /// told again as the shell attaches to the agent).
+    /// Something was said, or more of it. Whether the thread changed (a
+    /// line it has is told again as the shell attaches to the agent). A
+    /// line without words is taken away: nothing came of it.
     pub fn said(&mut self, line: Line) -> bool {
-        self.put(Entry::Line(line))
+        if !line.text.is_empty() {
+            return self.put(Entry::Line(line));
+        }
+        let Ok(at) = self.entries.binary_search_by_key(&line.id, Entry::id) else { return false };
+        if !matches!(self.entries[at], Entry::Line(_)) {
+            return false;
+        }
+        self.entries.remove(at);
+        self.revision += 1;
+        true
     }
 
     /// The agent started a step, or one came further. Whether the thread
@@ -87,15 +102,21 @@ impl Thread {
     }
 
     /// The agent's service went away: what it was doing, and what it held
-    /// for the user's answer, is over. Whether the thread changed.
+    /// for the user's answer, is over, and no more comes of a line that
+    /// was being said. Whether the thread changed.
     pub fn agent_gone(&mut self) -> bool {
         let mut changed = false;
         for entry in &mut self.entries {
-            if let Entry::Step(s) = entry
-                && !s.state.settled()
-            {
-                s.state = StepState::Cancelled;
-                changed = true;
+            match entry {
+                Entry::Step(s) if !s.state.settled() => {
+                    s.state = StepState::Cancelled;
+                    changed = true;
+                }
+                Entry::Line(l) if l.more => {
+                    l.more = false;
+                    changed = true;
+                }
+                _ => {}
             }
         }
         if changed {
@@ -159,13 +180,22 @@ impl Thread {
         let mut blocks: Vec<Block> = Vec::new();
         for entry in &self.entries {
             match (entry, blocks.last_mut()) {
-                (Entry::Line(l), Some(Block::Said { speaker, text, .. })) if *speaker == l.speaker => {
+                // What was cut off ends there: the next thing said is
+                // another paragraph.
+                (Entry::Line(l), Some(Block::Said { speaker, text, more, cut, .. }))
+                    if *speaker == l.speaker && !*cut =>
+                {
                     text.push(' ');
                     text.push_str(&l.text);
+                    (*more, *cut) = (l.more, l.cut);
                 }
-                (Entry::Line(l), _) => {
-                    blocks.push(Block::Said { speaker: l.speaker, text: l.text.clone(), typed: l.typed })
-                }
+                (Entry::Line(l), _) => blocks.push(Block::Said {
+                    speaker: l.speaker,
+                    text: l.text.clone(),
+                    typed: l.typed,
+                    more: l.more,
+                    cut: l.cut,
+                }),
                 (Entry::Step(s), Some(Block::Steps(steps))) => steps.push(s),
                 (Entry::Step(s), _) => blocks.push(Block::Steps(alloc::vec![s])),
             }
@@ -180,7 +210,7 @@ mod tests {
     use alloc::string::ToString;
 
     fn line(id: u64, speaker: Speaker, text: &str) -> Line {
-        Line { id, speaker, text: text.into(), typed: false }
+        Line { id, speaker, text: text.into(), typed: false, more: false, cut: false }
     }
 
     fn step(id: u64, title: &str, app: &str, state: StepState) -> Step {
@@ -210,7 +240,7 @@ mod tests {
     #[test]
     fn what_was_said_in_one_go_is_one_paragraph() {
         let mut t = Thread::default();
-        t.said(Line { id: 1, speaker: Speaker::User, text: "Count the words in my notes.".into(), typed: true });
+        t.said(Line { typed: true, ..line(1, Speaker::User, "Count the words in my notes.") });
         t.step(step(2, "Read notes.txt", "", StepState::Done));
         t.step(step(3, "New document", "editor", StepState::Running));
         t.said(line(4, Speaker::Agent, "There are 412."));
@@ -220,7 +250,13 @@ mod tests {
         assert_eq!(blocks.len(), 4);
         assert_eq!(
             blocks[0],
-            Block::Said { speaker: Speaker::User, text: "Count the words in my notes.".into(), typed: true }
+            Block::Said {
+                speaker: Speaker::User,
+                text: "Count the words in my notes.".into(),
+                typed: true,
+                more: false,
+                cut: false
+            }
         );
         let Block::Steps(steps) = &blocks[1] else { panic!("{:?}", blocks[1]) };
         assert_eq!(steps.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["Read notes.txt", "New document"]);
@@ -229,9 +265,58 @@ mod tests {
             Block::Said {
                 speaker: Speaker::Agent,
                 text: "There are 412. I've put the tally in a new document.".into(),
-                typed: false
+                typed: false,
+                more: false,
+                cut: false
             }
         );
+    }
+
+    #[test]
+    fn a_line_grows_where_it_stands_and_one_cut_off_ends_its_paragraph() {
+        let said = |t: &Thread| -> Vec<(String, bool, bool)> {
+            t.blocks()
+                .into_iter()
+                .filter_map(|b| match b {
+                    Block::Said { text, more, cut, .. } => Some((text, more, cut)),
+                    Block::Steps(_) => None,
+                })
+                .collect()
+        };
+        let mut t = Thread::default();
+        // Told as it is said: the same line, longer each time.
+        assert!(t.said(Line { more: true, ..line(1, Speaker::User, "Switch my") }));
+        assert!(t.said(Line { more: true, ..line(1, Speaker::User, "Switch my wallpaper") }));
+        assert_eq!(said(&t), [("Switch my wallpaper".to_string(), true, false)]);
+        assert!(t.said(line(1, Speaker::User, "Switch my wallpaper to the dunes.")));
+        assert_eq!(t.entries().len(), 1);
+        // The agent's answer grows too, and is cut off: its paragraph ends
+        // there, and what it says next is another.
+        assert!(t.said(Line { more: true, ..line(2, Speaker::Agent, "Done. The dunes") }));
+        assert!(t.said(Line { cut: true, ..line(2, Speaker::Agent, "Done. The dunes look") }));
+        assert!(t.said(line(3, Speaker::Agent, "Yes?")));
+        assert_eq!(
+            said(&t),
+            [
+                ("Switch my wallpaper to the dunes.".to_string(), false, false),
+                ("Done. The dunes look".to_string(), false, true),
+                ("Yes?".to_string(), false, false)
+            ]
+        );
+        // A line that came to nothing is taken away; one the thread does
+        // not have changes nothing, and a step is not a line.
+        assert!(t.said(Line { more: true, ..line(4, Speaker::User, "Uh") }));
+        let before = t.revision();
+        assert!(t.said(line(4, Speaker::User, "")));
+        assert!(t.revision() > before && t.entries().len() == 3);
+        assert!(!t.said(line(4, Speaker::User, "")));
+        t.step(step(5, "Open file", "editor", StepState::Done));
+        assert!(!t.said(line(5, Speaker::User, "")));
+        assert_eq!(t.entries().len(), 4);
+        // An agent that goes away says no more of what it was saying.
+        assert!(t.said(Line { more: true, ..line(6, Speaker::Agent, "One moment") }));
+        assert!(t.agent_gone());
+        assert_eq!(said(&t).last(), Some(&("One moment".to_string(), false, false)));
     }
 
     #[test]

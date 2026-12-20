@@ -201,7 +201,11 @@ impl Agent {
     /// a moment before the agent rests. The conversation with the model
     /// outlasts it ([`crate::chat`]), and so do the calls that run.
     pub(crate) fn end_conversation(&mut self, error: Option<&str>) {
-        if let Some(talk) = self.talk.take() {
+        if let Some(mut talk) = self.talk.take() {
+            // The line of an answer the voice was still saying is whole.
+            if let Some(text) = talk.said_whole() {
+                self.answered(&text);
+            }
             let lasted = runtime::time::now_ns().saturating_sub(talk.started_ns());
             println!("conversation ended after {} s", lasted / 1_000_000_000);
             let g = &mut self.gate;

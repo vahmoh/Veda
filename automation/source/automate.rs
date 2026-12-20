@@ -730,6 +730,7 @@ fn run_step(s: &mut Session, x: &mut Extras, step: &Step, disk: &Path, script: &
         Step::AgentDone => thinktest::act("nothing", AGENT_WAIT).map(|_| ())?,
         Step::AgentText { agent: true, text } => thinktest::act(&format!("say {text}"), AGENT_WAIT).map(|_| ())?,
         Step::AgentText { agent: false, text } => thinktest::user_says(text, AGENT_WAIT)?,
+        Step::AgentWrite(text) => thinktest::act(&format!("write {text}"), AGENT_WAIT).map(|_| ())?,
     }
     Ok(())
 }

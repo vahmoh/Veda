@@ -89,6 +89,12 @@ In Agentic Mode the conversation is one thread: a new conversation after a
 quiet spell carries on from what is on the screen, where on the desktop
 each starts afresh ([How a conversation works](AGENT.md#how-a-conversation-works)).
 
+What is said shows as it is said. Your words appear as the listener
+hears them. The agent's answer appears a word at a time: as its voice
+comes to each word where it speaks, and as the model writes where it
+answers in writing. An answer you stop or talk over ends where it was,
+in a dash, and says "Stopped".
+
 ## Watching the work
 
 Each function the language model calls shows in the thread as a **step**,
@@ -191,10 +197,17 @@ a library tested on the host.
   again without the other: the service tells a shell that attaches the
   conversation as it stands, and a shell that outlives the service ends
   what was running and joins what the next one tells to the same thread.
-* **Told once.** A line is told when it is whole: what the user wrote as
-  they send it, what they said when the listener has the turn, what the
-  agent said when its answer ends or is cut. The computer's notices to
-  the agent are never lines.
+* **Told as it is said.** A line is told while it is being said, again
+  under its number as its words come, and a last time when it is whole
+  (`agent::feed`): what the user says as the listener hears it, and what
+  the agent answers as the model writes it or, by voice, as the voice
+  comes to each word (the sound of a sentence is taken to be spread over
+  its letters: `agent::sentences::heard`). A line says whether more of
+  it is to come and whether it was cut off; one that came to nothing (a
+  cough the listener made no words of) is told again without words, and
+  the shell takes it away. What the user writes is a line as they send
+  it, and what the agent says of its own accord (its greeting) a line at
+  once. The computer's notices to the agent are never lines.
 * **The layout** is a function of the screen and of how far the workspace
   is between its compositions, so drawing every step of a transition is
   drawing a layout. Sizes follow the screen's height, as the lock screen's
@@ -211,10 +224,12 @@ a library tested on the host.
 | Tests | What they check | Run by |
 |-------|-----------------|--------|
 | `cargo test -p shell` | The thread, the layout on screens from 1024×768 to 4K, staging, the greeting, the choices kept | `cargo automation test` |
-| `cargo test -p agent` | Steps' wording and bounds, the feed (numbering, typed and spoken lines), the turns given, the instructions of each mode | `cargo automation test` |
+| `cargo test -p agent` | Steps' wording and bounds, the feed (numbering, typed and spoken lines, lines that grow, are cut off or come to nothing), the words heard of what the voice says, the turns given, the instructions of each mode | `cargo automation test` |
 | `cargo test -p compositor` | The workspace: whose it is, its layer, the keyboard, the stage, the shell's keys | `cargo automation test` |
 | `verification/agent/agentic.vts` | The mode in Veda, with the script as the agent's language model: switching, windows set aside and returned, a typed turn, steps, the stage, consent in the thread, stopping, the agent switching, the mode kept across a shell restart | `cargo automation test --ui` |
 | `verification/agent/unattended.vts` | A conversation that a notice starts is not the user's until they write in it | `cargo automation test --ui` |
+| `verification/agent/words.vts` | An answer shown as it is written, a word at a time; Escape cutting it off, and its line saying so | `cargo automation test --ui` |
+| `verification/agent/stop-running.vts` | Escape while a function runs: it runs to its end, and the model has what came of it with the next turn | `cargo automation test --ui` |
 
 The script plays the agent's language model, as in the agent's other
 tests ([Testing](AGENT.md#testing)): it writes the user's turns with
@@ -224,10 +239,6 @@ pictures of the modes come from `documentation/modes.vts`.
 
 ## Limitations
 
-* What you say shows in the thread once the listener has the whole
-  turn, not word by word.
-* What the agent says shows as a line once its answer is whole, not as
-  it is written.
 * One application is in front at a time; arranging several side by side is
   what Desktop Mode is for.
 * The agent serves the computer's first account ([Accounts](ACCOUNTS.md)):

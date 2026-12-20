@@ -58,7 +58,7 @@ use ::agent::said;
 use ::agent::think::{self, Heard, Service, Why};
 use ::agent::tools;
 use abi::RawHandle;
-use proto::agent::{AgentState, StepState};
+use proto::agent::{AgentState, Speaker, StepState};
 use proto::models::{Answer, Failure, Kept, ModelsError, Said, models};
 use proto::shell::Mode;
 use runtime::object::Event;
@@ -414,6 +414,8 @@ impl Agent {
             }
             return;
         }
+        // More of the answer has come: its line grows.
+        self.chat_line();
     }
 
     /// Has the model read the agent's instructions and functions ahead of
@@ -483,11 +485,15 @@ impl Agent {
                 }
             }
         }
+        let mut grew = false;
         for _ in 0..PIECES {
-            let Some(answer) = &mut self.chat.answer else { return };
+            let Some(answer) = &mut self.chat.answer else { break };
             match answer.poll() {
-                Said::Piece(piece) => self.chat.reply.push(&piece),
-                Said::Nothing => return,
+                Said::Piece(piece) => {
+                    self.chat.reply.push(&piece);
+                    grew = true;
+                }
+                Said::Nothing => break,
                 Said::Done => {
                     self.chat.answer = None;
                     self.chat_answered();
@@ -500,6 +506,26 @@ impl Agent {
                 }
             }
         }
+        if grew {
+            self.chat_line();
+        }
+    }
+
+    /// The answer's line on the screen, as far as the model has written
+    /// it. Where the voice says the answer, the line follows the voice
+    /// instead (`crate::spoken`).
+    fn chat_line(&mut self) {
+        if self.talk_voices() {
+            return;
+        }
+        let text = local::unmarked(self.chat.written().trim());
+        let line = self.feed.growing(Speaker::Agent, &text);
+        if said::logs_words()
+            && let Some(line) = &line
+        {
+            println!("writes: {}", said::start(&line.text, 200));
+        }
+        self.tell_line(line);
     }
 
     /// The model's turn has come whole: its line, and the functions it
@@ -536,6 +562,9 @@ impl Agent {
             End::Refused => {
                 println!("the model declined to answer");
                 println!("agent: I can't help with that.");
+                // What it had begun to write is not its answer.
+                let begun = self.feed.withdraw(Speaker::Agent);
+                self.tell_line(begun);
                 self.said("I can't help with that.");
                 self.talk_say("I can't help with that.");
                 self.chat_end();
@@ -559,7 +588,14 @@ impl Agent {
             println!("agent: {}", said::start(&reply.text, 200));
             let unix = runtime::time::unix_time_ns() / 1_000_000_000;
             self.shared.lock().memory.add_turn(Role::Assistant, &reply.text, unix);
-            self.said(&reply.text);
+            // Its line is whole: by voice, once the voice has said it.
+            if !self.talk_line_later(&reply.text) {
+                self.answered(&reply.text);
+            }
+        } else {
+            // Nothing came of what it began to write.
+            let line = self.feed.withdraw(Speaker::Agent);
+            self.tell_line(line);
         }
         if reply.calls.is_empty() {
             self.chat_rest();
@@ -677,6 +713,8 @@ impl Agent {
         if !partial.text.trim().is_empty() {
             let partial = Reply { text: partial.text.trim().to_string(), ..Reply::default() };
             self.chat.history.assistant(&partial);
+            // Its line ends where it stands, and says that it was cut off.
+            self.cut_line();
         }
         let asked = self.chat.history.unanswered();
         let mut waiting: Vec<String> = self.steps.keys().cloned().collect();

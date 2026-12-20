@@ -51,7 +51,7 @@ use ::agent::presence::Presence;
 use ::agent::said;
 use ::agent::wake;
 use ::audio::vad::Vad;
-use proto::agent::{AgentState, SAY_MAX};
+use proto::agent::{AgentState, SAY_MAX, Speaker};
 use proto::models::{Failure, Kept, ModelsError, models};
 use runtime::println;
 
@@ -127,6 +127,9 @@ pub(crate) struct Talk {
     /// The user's turn being heard.
     ears: Option<Ears>,
     mouth: Mouth,
+    /// The answer the model has written whole and the voice is still
+    /// saying: its line is whole on the screen once it is said.
+    saying: Option<String>,
     last_activity_ns: u64,
     /// The model ended the conversation: it is over once its goodbye is
     /// said.
@@ -145,6 +148,7 @@ impl Talk {
             before: VecDeque::with_capacity(BEFORE),
             ears: None,
             mouth: Mouth::default(),
+            saying: None,
             last_activity_ns: now,
             ending: false,
         }
@@ -153,6 +157,12 @@ impl Talk {
     /// When it began.
     pub(crate) fn started_ns(&self) -> u64 {
         self.started_ns
+    }
+
+    /// The answer whose line waited for the voice, if one did: the
+    /// conversation is over, and the line is whole.
+    pub(crate) fn said_whole(&mut self) -> Option<String> {
+        self.saying.take()
     }
 
     /// What to wait on besides the microphone and the voice's stream.
@@ -273,6 +283,7 @@ impl Agent {
             // saying, as talking over it does.
             if kind == Kind::Users && self.talk_hush() {
                 println!("typed over: voice stopped");
+                self.talk_cut();
             }
             self.chat_turn(&text, kind);
         }
@@ -327,10 +338,70 @@ impl Agent {
     }
 
     /// A new answer of the model's begins: its text is given from its
-    /// start.
+    /// start. The line of the one before it is whole now, though the
+    /// voice may still be saying it.
     pub(crate) fn talk_answer_begins(&mut self) {
-        if let Some(talk) = &mut self.talk {
-            talk.mouth.begin();
+        let Some(talk) = &mut self.talk else { return };
+        talk.mouth.begin();
+        if let Some(text) = talk.saying.take() {
+            self.answered(&text);
+        }
+    }
+
+    /// Whether the voice says the answer on its way: its line on the
+    /// screen then follows the voice, not the writing.
+    pub(crate) fn talk_voices(&self) -> bool {
+        self.voice_on && self.talk.as_ref().is_some_and(|talk| !talk.mouth.silent())
+    }
+
+    /// The model's answer is whole and reads `text`. Whether its line
+    /// waits for the voice, which is still saying it: it is then whole on
+    /// the screen once it is said ([`Agent::talk_line_follows`]).
+    pub(crate) fn talk_line_later(&mut self, text: &str) -> bool {
+        let speaking = self.voice.as_ref().is_some_and(Voice::speaking);
+        if !self.talk_voices() {
+            return false;
+        }
+        let Some(talk) = &mut self.talk else { return false };
+        if !talk.mouth.busy() && !speaking {
+            return false;
+        }
+        talk.saying = Some(text.to_string());
+        true
+    }
+
+    /// The answer's line on the screen, as far as the voice has said it:
+    /// a word as the voice comes to it, and the whole once all of it is
+    /// said, or once the voice says no more of it.
+    fn talk_line_follows(&mut self) {
+        let unplayed = self.voice.as_ref().map_or(0, Voice::unplayed);
+        let speaking = self.voice.as_ref().is_some_and(Voice::speaking);
+        let voices = self.talk_voices();
+        let answering = self.chat.answering();
+        let Some(talk) = &mut self.talk else { return };
+        if !voices || !(talk.mouth.busy() || speaking) {
+            if let Some(text) = talk.saying.take() {
+                self.answered(&text);
+            }
+            return;
+        }
+        if answering || talk.saying.is_some() {
+            let heard = talk.mouth.heard(unplayed);
+            if said::logs_words() && !heard.is_empty() && self.feed.shows(Speaker::Agent) != Some(heard.as_str()) {
+                println!("says: {heard}");
+            }
+            let line = self.feed.growing(Speaker::Agent, &heard);
+            self.tell_line(line);
+        }
+    }
+
+    /// The voice was stopped in an answer the model had written whole:
+    /// its line ends where it was heard, and says so.
+    pub(crate) fn talk_cut(&mut self) {
+        if let Some(talk) = &mut self.talk
+            && talk.saying.take().is_some()
+        {
+            self.cut_line();
         }
     }
 
@@ -431,15 +502,18 @@ impl Agent {
                 v.stop_speaking();
             }
             println!("interrupted by the user: voice stopped");
+            // Its line ends where it was heard, and says that it was cut
+            // off.
             if answering {
+                let line = self.feed.growing(Speaker::Agent, &heard);
+                self.tell_line(line);
                 self.chat_drop("the user talks over it");
-                // Its line so far is what was heard of it.
                 if !heard.is_empty() {
-                    println!("agent (cut): {}", said::said(&heard));
                     let unix = runtime::time::unix_time_ns() / 1_000_000_000;
                     self.shared.lock().memory.add_turn(Role::Assistant, &heard, unix);
-                    self.said(&heard);
                 }
+            } else {
+                self.talk_cut();
             }
         }
         self.set_state(AgentState::Listening, "");
@@ -453,6 +527,7 @@ impl Agent {
         let text = notice::untrusted_line(text, SAY_MAX);
         if text.is_empty() {
             println!("heard no words");
+            self.heard_nothing();
             return;
         }
         println!("user: {}", said::said(&text));
@@ -471,6 +546,20 @@ impl Agent {
         let unix = runtime::time::unix_time_ns() / 1_000_000_000;
         self.shared.lock().memory.add_turn(Role::User, text, unix);
         let line = self.feed.spoken(text);
+        self.tell_line(line);
+    }
+
+    /// What the user is saying, as far as it is heard: their line on the
+    /// screen, which grows as they speak.
+    fn hears_line(&mut self, words: &str) {
+        let line = self.feed.growing(Speaker::User, &notice::untrusted_line(words, SAY_MAX));
+        self.tell_line(line);
+    }
+
+    /// Nothing came of what the user began to say: the line that grew
+    /// with it is taken away.
+    fn heard_nothing(&mut self) {
+        let line = self.feed.withdraw(Speaker::User);
         self.tell_line(line);
     }
 
@@ -504,6 +593,7 @@ impl Agent {
                     if said::logs_words() {
                         println!("hears: {words}");
                     }
+                    self.hears_line(&words);
                 }
                 Heard::Said(text) => {
                     talk.ears = None;
@@ -511,6 +601,7 @@ impl Agent {
                 }
                 Heard::Failed(failure) => {
                     talk.ears = None;
+                    self.heard_nothing();
                     self.talk_deaf(&failure);
                 }
             }
@@ -523,6 +614,7 @@ impl Agent {
         if let Some(v) = &mut self.voice {
             talk.mouth.poll(v, now);
         }
+        self.talk_line_follows();
         self.talk_state();
     }
 

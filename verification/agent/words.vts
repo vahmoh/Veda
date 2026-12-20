@@ -1,0 +1,54 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# The agent's answer on the screen as it is written, with the script as
+# the agent's language model, which writes a word a second here. The line
+# is told as it grows, under one number, and is whole in the end. Escape
+# in the middle of an answer cuts its line off where it stands: it ends
+# in a dash and says "Stopped", and the next answer is another line.
+fail-on "PANIC"
+wait-serial "desktop ready" 120
+agent-connected 120
+key meta_l-a
+wait-serial "agent: the shell shows the agentic mode" 20
+wait 3
+# An answer of four words, a second apart: each is told as it comes.
+type "Tell me of the dunes"
+key ret
+wait-serial "user (typed): Tell me of the dunes" 10
+agent-write "The dunes are lovely."
+wait-serial "agent: writes: The" 20
+wait-serial "agent: writes: The dunes" 10
+shot target/veda/agent-words-1-growing.png now
+wait-serial "agent: writes: The dunes are" 10
+wait-serial "agent: agent: The dunes are lovely." 10
+wait-serial "state: Asleep" 10
+wait 1
+shot target/veda/agent-words-2-whole.png
+expect-different target/veda/agent-words-1-growing.png target/veda/agent-words-2-whole.png 0.2 0.3 0.8 0.4
+reject-serial "agent (cut)"
+# Escape while the next answer is being written: its line is cut off.
+checkpoint
+type "And the sea?"
+key ret
+wait-serial "user (typed): And the sea?" 10
+agent-write "The sea is wide and grey and cold today."
+wait-serial "agent: writes: The sea is" 20
+key esc
+wait-serial "agent: the answer on its way is dropped: the user stopped it" 10
+wait-serial "agent: agent (cut): The sea is" 10
+wait-serial "state: Asleep" 10
+wait 2
+shot target/veda/agent-words-3-cut.png
+reject-serial "agent: writes: The sea is wide and grey and cold"
+reject-serial "agent: agent: The sea"
+# What is written next is answered in a line of its own.
+checkpoint
+type "Thanks"
+key ret
+wait-serial "user (typed): Thanks" 10
+agent-text agent "Any time."
+wait-serial "agent: agent: Any time." 10
+wait-serial "state: Asleep" 10
+wait 1
+shot target/veda/agent-words-4-next.png

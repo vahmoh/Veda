@@ -66,6 +66,7 @@
 //! agent-result "opened"            # fail unless what came of the last call contains the text
 //! agent-result '"page":"processes","shown":1'  # ... or these JSON members, in one object, in any order
 //! agent-text agent "Forty-two."    # the model answers with these words, which ends its turn
+//! agent-write "One two three."     # the model answers with these words, a word a second: the script goes on meanwhile
 //! agent-speak 4                    # the model answers with sentences the stand-in for the voice takes 4 s to say
 //! agent-done                       # the model ends its turn without a word
 //! agent-text user "Play some music"  # the user writes this to the agent, which asks the model about it
@@ -483,6 +484,8 @@ pub enum Step {
         agent: bool,
         text: String,
     },
+    /// What the model answers a word a second, while the script goes on.
+    AgentWrite(String),
 }
 
 impl Script {
@@ -560,6 +563,7 @@ impl Script {
                     | Step::AgentSpeak(_)
                     | Step::AgentDone
                     | Step::AgentText { .. }
+                    | Step::AgentWrite(_)
             )
         })
     }
@@ -898,6 +902,7 @@ impl Line {
                 };
                 Step::AgentText { agent, text: self.text("what was said")? }
             }
+            "agent-write" => Step::AgentWrite(self.text("what the model writes")?),
             // How the machine starts.
             "boot-cmdline" => {
                 let argument = self.text("arguments")?;
@@ -1149,6 +1154,7 @@ mod tests {
             steps(r#"agent-begin open_app '{"app":"editor"}'"#),
             [Step::AgentBegin { name: "open_app".into(), arguments: r#"{"app":"editor"}"#.into() }]
         );
+        assert_eq!(steps(r#"agent-write "One two.""#), [Step::AgentWrite("One two.".into())]);
     }
 
     #[test]

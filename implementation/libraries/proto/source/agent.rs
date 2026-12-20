@@ -292,15 +292,23 @@ enumeration! {
 message! {
     /// Something said in the conversation, in words: the user's as speech
     /// recognition heard them (or as they typed them), the agent's as it
-    /// speaks them.
+    /// speaks them. A line is told as it is being said: again under the
+    /// same number as words come, and a last time when it is whole.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Line {
         /// Its number: later lines and steps have greater ones.
         pub id: u64,
         pub speaker: Speaker,
+        /// The words so far. A line told again with none is taken away:
+        /// nothing came of what began to be said.
         pub text: String,
         /// The user typed it rather than said it.
         pub typed: bool,
+        /// More of it is to come, under the same number.
+        pub more: bool,
+        /// It was cut off where it ends: the user talked over the agent,
+        /// or stopped it.
+        pub cut: bool,
     }
 }
 
@@ -762,8 +770,21 @@ mod tests {
 
     #[test]
     fn the_conversation_travels_as_lines_and_steps() {
-        let line = Line { id: 7, speaker: Speaker::User, text: "Play some music".into(), typed: true };
+        let line = Line {
+            id: 7,
+            speaker: Speaker::User,
+            text: "Play some music".into(),
+            typed: true,
+            more: false,
+            cut: false,
+        };
         assert_eq!(roundtrip(AgentEvent::Said { line: line.clone() }), AgentEvent::Said { line });
+        let growing =
+            Line { id: 8, speaker: Speaker::Agent, text: "Playing".into(), typed: false, more: true, cut: false };
+        assert_eq!(roundtrip(AgentEvent::Said { line: growing.clone() }), AgentEvent::Said { line: growing });
+        let cut =
+            Line { id: 8, speaker: Speaker::Agent, text: "Playing Neon".into(), typed: false, more: false, cut: true };
+        assert_eq!(roundtrip(AgentEvent::Said { line: cut.clone() }), AgentEvent::Said { line: cut });
         for state in [
             StepState::Running,
             StepState::Done,

@@ -19,15 +19,17 @@
 //!   plays out and does not wait for more of it.
 //! * **Stopped at once** ([`Mouth::stop`]): what waits is dropped, and the
 //!   voice is told to say no more of what it was asked for (its channels
-//!   close). What was said by then is known to the sentence
-//!   ([`Mouth::heard`]).
+//!   close).
+//! * **Heard as far as it has sounded** ([`Mouth::heard`]): the words of
+//!   the answer the voice has come to, which is what the screen shows of
+//!   it while it is said, and where its line ends if it is cut off.
 //! * **A voice that fails** says nothing of that sentence, and the next
 //!   is tried; one that is not there (its models were removed) leaves the
 //!   answer in writing alone.
 
 use std::collections::VecDeque;
 
-use ::agent::sentences::{SENTENCE_BYTES, Sentences};
+use ::agent::sentences::{self, SENTENCE_BYTES, Sentences};
 use abi::{RawHandle, signals};
 use proto::models::{ModelsError, SPEAK_BYTES, Sound, Spoken, models};
 use runtime::println;
@@ -52,6 +54,8 @@ const PIECES: usize = 64;
 /// A sentence asked of the voice.
 struct Saying {
     text: String,
+    /// It is of the model's answer, not a line of the agent's own.
+    answer: bool,
     spoken: Spoken,
     /// Its sound that has come and is not yet given to the stream.
     sound: Vec<i16>,
@@ -64,12 +68,14 @@ struct Saying {
 pub(crate) struct Mouth {
     service: Option<models::Client>,
     sentences: Sentences,
-    /// Sentences not yet asked of the voice.
-    waiting: VecDeque<String>,
+    /// Sentences not yet asked of the voice, and whether each is of the
+    /// model's answer.
+    waiting: VecDeque<(String, bool)>,
     asked: VecDeque<Saying>,
-    /// What was given to the stream of this answer, sentence by sentence:
-    /// the text, and its length in frames.
-    said: Vec<(String, usize)>,
+    /// What was given to the stream since this answer began, sentence by
+    /// sentence: the text, its length in frames, and whether it is of
+    /// the answer.
+    said: Vec<(String, usize, bool)>,
     retry_at: u64,
     /// This answer was stopped: no more of it is said.
     stopped: bool,
@@ -94,7 +100,7 @@ impl Mouth {
             return;
         }
         while let Some(sentence) = self.sentences.next(text, end) {
-            self.waiting.push_back(sentence);
+            self.waiting.push_back((sentence, true));
         }
     }
 
@@ -104,13 +110,19 @@ impl Mouth {
         self.mute = false;
         let mut sentences = Sentences::default();
         while let Some(sentence) = sentences.next(line, true) {
-            self.waiting.push_back(sentence);
+            self.waiting.push_back((sentence, false));
         }
     }
 
     /// Something is still to be said, or its sound still to come.
     pub(crate) fn busy(&self) -> bool {
         !self.waiting.is_empty() || !self.asked.is_empty()
+    }
+
+    /// The voice is not there, or this answer was stopped: no more of it
+    /// is said.
+    pub(crate) fn silent(&self) -> bool {
+        self.mute || self.stopped
     }
 
     /// What says that sound has come.
@@ -131,7 +143,7 @@ impl Mouth {
     /// asked.
     fn ask(&mut self, now: u64) {
         while self.asked.len() <= AHEAD && now >= self.retry_at && !self.mute {
-            let Some(sentence) = self.waiting.front() else { return };
+            let Some((sentence, _)) = self.waiting.front() else { return };
             if self.service.is_none() {
                 self.service = proto::connect(models::NAME).ok().map(models::Client::new);
                 if let Some(service) = &self.service {
@@ -144,8 +156,8 @@ impl Mouth {
             };
             match asked {
                 Ok(spoken) => {
-                    let text = self.waiting.pop_front().unwrap_or_default();
-                    self.asked.push_back(Saying { text, spoken, sound: Vec::new(), done: false });
+                    let (text, answer) = self.waiting.pop_front().unwrap_or_default();
+                    self.asked.push_back(Saying { text, answer, spoken, sound: Vec::new(), done: false });
                 }
                 // It has sentences waiting, ours among them: soon.
                 Err(failure) if failure.error == ModelsError::Busy => {
@@ -193,9 +205,9 @@ impl Mouth {
         while let Some(saying) = self.asked.front_mut() {
             if !saying.sound.is_empty() {
                 voice.speak(&saying.sound);
-                match self.said.last_mut().filter(|(text, _)| *text == saying.text) {
-                    Some((_, frames)) => *frames += saying.sound.len(),
-                    None => self.said.push((saying.text.clone(), saying.sound.len())),
+                match self.said.last_mut().filter(|(text, ..)| *text == saying.text) {
+                    Some((_, frames, _)) => *frames += saying.sound.len(),
+                    None => self.said.push((saying.text.clone(), saying.sound.len(), saying.answer)),
                 }
                 saying.sound.clear();
             }
@@ -217,20 +229,16 @@ impl Mouth {
     }
 
     /// What of this answer has been heard when `unplayed` frames of what
-    /// the stream was given have not played: the sentences that have
-    /// begun to sound, each whole.
+    /// the stream was given have not played: the words the voice has
+    /// come to (`::agent::sentences::heard`). A line of the agent's own
+    /// takes its time and is no part of it.
     pub(crate) fn heard(&self, unplayed: usize) -> String {
-        let given: usize = self.said.iter().map(|(_, frames)| frames).sum();
-        let played = given.saturating_sub(unplayed);
-        let mut before = 0;
-        let mut heard = Vec::new();
-        for (text, frames) in &self.said {
-            if before >= played {
-                break;
-            }
-            heard.push(text.as_str());
-            before += frames;
-        }
-        heard.join(" ")
+        let given: usize = self.said.iter().map(|(_, frames, _)| frames).sum();
+        let said: Vec<(&str, usize)> = self
+            .said
+            .iter()
+            .map(|(text, frames, answer)| (if *answer { text.as_str() } else { "" }, *frames))
+            .collect();
+        sentences::heard(&said, given.saturating_sub(unplayed))
     }
 }
