@@ -69,9 +69,9 @@ wait-serial "state: Speaking" 20
 reject-serial "agent: greets the user"
 reject-serial "agent: cannot listen for its name"
 reject-serial "agent: the user was not heard"
-# The voice and the listener are removed while the agent listens: the
-# next thing said cannot be heard, the agent finds that they are gone,
-# and answers in writing from then on. Fetched again, it listens again.
+# The voice and the listener are removed while the agent listens, and
+# nothing is said: the agent finds within seconds that they are gone, and
+# answers in writing from then on. Fetched again, it listens again.
 mic-say "call end_conversation {}"
 wait-serial "agent: conversation ended after" 60
 wait-serial "agent: listening for its name" 10
@@ -80,8 +80,6 @@ checkpoint
 type "model speech remove; logger speech-removed-$?"
 key ret
 wait-serial "terminal: speech-removed-0" 30
-mic-say "Is anybody there?"
-wait-serial "agent: cannot listen for its name" 20
 wait-serial "agent: no speech on this computer: the agent answers in writing" 20
 reject-serial "agent: woken by its name"
 checkpoint

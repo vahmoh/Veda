@@ -317,7 +317,7 @@ impl Agent {
             // The voice and the listener may be fetched or removed while
             // the agent rests, and a listener that could not hear is
             // begun anew: it looks now and then (`Agent::housekeeping`).
-            if self.state == AgentState::Asleep && self.listener.is_none() {
+            if self.state == AgentState::Asleep {
                 deadline = deadline.min(self.listen_retry_at.max(now + 1));
             }
             let _ = runtime::object::wait_many(&mut items, deadline);

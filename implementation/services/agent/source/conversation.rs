@@ -371,11 +371,11 @@ impl Agent {
         if self.state == AgentState::Error && self.rest_at.is_some_and(|at| now >= at) {
             self.rest();
         }
-        // The microphone may not have been there when the agent fell asleep.
-        if self.listener.is_none() && self.state == AgentState::Asleep && now >= self.listen_retry_at {
+        // The microphone may not have been there when the agent fell
+        // asleep, nor the voice and the listener; and those may have been
+        // removed since, while nothing was said for the listener to hear.
+        if self.state == AgentState::Asleep && now >= self.listen_retry_at {
             self.listen_retry_at = now + 5_000_000_000;
-            // Nor the voice and the listener, where the agent would use
-            // them.
             self.speech_check(now);
             self.update_listening();
         }
