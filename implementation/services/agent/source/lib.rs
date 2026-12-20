@@ -34,6 +34,9 @@
 //! * [`activity`]: each function the language model calls, in plain words,
 //!   and [`feed`]: the conversation as the interface is told it, what was
 //!   said and what was done, which the shell's Agentic Mode shows.
+//! * [`turn`]: when someone the agent hears with the listener on this
+//!   computer has finished speaking, and [`sentences`]: its answer cut
+//!   into sentences for the voice on this computer, as it is written.
 //! * [`given`]: the turns the agent gives Deepgram as the user's (what was
 //!   typed, the computer's notices), told apart from the user's voice as
 //!   Deepgram reports them, and [`quiet`]: what of the agent is held back
@@ -59,8 +62,10 @@ pub mod presence;
 pub mod prompt;
 pub mod quiet;
 pub mod said;
+pub mod sentences;
 pub mod think;
 pub mod tools;
+pub mod turn;
 pub mod wake;
 
 #[cfg(test)]
