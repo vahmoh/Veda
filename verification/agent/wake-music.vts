@@ -1,0 +1,57 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# The agent while music plays, with the script as its language model and
+# the stand-ins for the voice and the listener ({speech}). The music's
+# sound comes back into the microphone as from loudspeakers. Asleep, the
+# agent does not take it for someone speaking (what the echo canceller
+# leaves of it is no louder than its echo can be). In a conversation the
+# music plays quieter (ducked), and is nobody speaking then either: it
+# stops nothing the agent says. Calling the agent over it, louder than
+# its echo, is listened to. (Whether the call then wakes it is not
+# checked here: while music plays, the echo canceller holds back much of
+# a sound as steady as the tests' voice, which the stand-in for the
+# listener then cannot always read.)
+# Only the music comes back (no startup sound).
+boot-cmdline "startup-sound=off"
+boot-cmdline "run=music"
+web-server
+model-disk 64
+memory 4096
+boot-cmdline "run=model:speech,fetch {speech}"
+fail-on "PANIC"
+wait-serial "desktop ready" 120
+mic-echo -6 250
+mic-silence 2
+agent-connected 120
+wait-serial "agent: speech is on this computer: conversations are by voice" 60
+wait-serial "listening for its name" 30
+wait-serial "music: library: 7 track(s)" 90
+wait-serial "music: covers: 7 ready" 60
+wait 1
+checkpoint
+click 0.6188 0.8125
+wait-serial "music: playing Neon Horizon" 30
+wait 30
+reject-serial "someone is speaking"
+# Woken, the agent has the music play quieter, and answers over it
+# without being stopped by it.
+checkpoint
+key meta_l-spc
+wait-serial "agent: waking (asked)" 20
+wait-serial "ducking the other sound" 10
+wait-serial "state: Listening" 30
+agent-speak 6
+wait-serial "state: Speaking" 30
+wait 9
+reject-serial "agent: interrupted by the user"
+reject-serial "agent: hears:"
+agent-call end_conversation '{}' 30
+agent-done
+wait-serial "agent: conversation ended" 30
+wait-serial "listening for its name" 20
+wait 3
+# A call over the music, louder than its echo can be, is listened to.
+checkpoint
+mic-say "Hey Veda." 30000
+wait-serial "someone is speaking" 20

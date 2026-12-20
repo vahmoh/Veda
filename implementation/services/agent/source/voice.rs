@@ -38,12 +38,12 @@ pub const MIC_RATE: u32 = 16_000;
 pub const VOICE_RATE: u32 = 24_000;
 /// Microphone audio goes out in 20 ms packets.
 pub const MIC_PACKET: usize = (MIC_RATE / 50) as usize;
-/// The voice stream's buffer (Deepgram's voice arrives faster than real
+/// The voice stream's buffer, at least (the voice arrives faster than real
 /// time and is written ahead).
 const STREAM_FRAMES: u32 = VOICE_RATE * 4;
-/// Voice samples kept to measure the audible level: everything the stream
-/// may still be playing, and a little more.
-const RECENT: usize = (STREAM_FRAMES + VOICE_RATE) as usize;
+/// Voice samples kept to measure the audible level, beyond what the
+/// stream's buffer holds: what has left it and is not played yet.
+const RECENT_PLAYING: u32 = VOICE_RATE;
 /// An answer starts playing once this much of it is here (in ms), at
 /// least and at most ...
 const PREBUFFER_MIN_MS: u32 = 250;
@@ -80,10 +80,12 @@ pub struct Voice {
     ran_dry: bool,
     /// The stream is marked as ended (all of an answer is in it).
     ended: bool,
-    /// The most recent voice samples written; `recent_end` is the frame
-    /// index just after the last one.
+    /// The most recent voice samples written, as many as the stream may
+    /// still be playing (`recent_most`: its buffer may be longer than was
+    /// asked for); `recent_end` is the frame index just after the last one.
     recent: VecDeque<i16>,
     recent_end: u64,
+    recent_most: usize,
     /// How loud the microphone is.
     mic_meter: LevelMeter,
     scratch: Vec<i16>,
@@ -105,8 +107,9 @@ impl Voice {
             prebuffer_ms: PREBUFFER_MIN_MS,
             ran_dry: false,
             ended: false,
-            recent: VecDeque::with_capacity(RECENT),
+            recent: VecDeque::with_capacity((STREAM_FRAMES + RECENT_PLAYING) as usize),
             recent_end: 0,
+            recent_most: (STREAM_FRAMES + RECENT_PLAYING) as usize,
             mic_meter,
             scratch: vec![0; 4096],
         })
@@ -194,6 +197,7 @@ impl Voice {
         match OutputStream::open(&self.client, spec) {
             Ok(s) => {
                 self.recent_end = s.written();
+                self.recent_most = (s.ring().capacity() + RECENT_PLAYING) as usize;
                 self.speaker = Some(s);
                 true
             }
@@ -286,7 +290,7 @@ impl Voice {
             }
             let written = s.write(&self.scratch[..n]);
             for &x in &self.scratch[..written] {
-                if self.recent.len() >= RECENT {
+                if self.recent.len() >= self.recent_most {
                     self.recent.pop_front();
                 }
                 self.recent.push_back(x);

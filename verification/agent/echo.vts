@@ -1,0 +1,52 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# The agent does not hear itself, with the script as its language model
+# and the stand-ins for the voice and the listener ({speech}). The
+# machine's sound output comes back into the test microphone a quarter of
+# a second later and only 6 dB quieter (loudspeakers right next to the
+# microphone, as on a laptop), and while the agent speaks nothing of it
+# reaches the listener, which would take it for the user and stop the
+# agent. Talking over the agent, louder than its echo, still does.
+# Only the agent's own voice comes back (no startup sound).
+boot-cmdline "startup-sound=off"
+web-server
+model-disk 64
+memory 4096
+boot-cmdline "run=model:speech,fetch {speech}"
+fail-on "PANIC"
+wait-serial "desktop ready" 120
+mic-echo -6 250
+mic-silence 1
+agent-connected 120
+wait-serial "agent: speech is on this computer: conversations are by voice" 60
+wait 1
+# The agent talks; its echo is held back from its first word to the end.
+checkpoint
+agent-speak 6
+wait-serial "state: Speaking" 60
+wait 8
+reject-serial "the user talks over the agent"
+reject-serial "agent: interrupted by the user"
+reject-serial "agent: hears:"
+# Again, and the user talks over it.
+checkpoint
+agent-speak 8
+wait-serial "state: Speaking" 30
+wait 1.5
+mic-tone 2.5 16000
+wait-serial "the user talks over the agent" 10
+wait-serial "agent: interrupted by the user: voice stopped" 10
+wait 3
+# Once the agent is done (and its echo is over), the microphone goes
+# through as it is: even quiet speech, far below what talking over the
+# agent takes. (The gate once kept the level of the agent's last syllable
+# after it stopped, and held the microphone back between its answers.)
+wait 5
+checkpoint
+agent-speak 2
+wait-serial "state: Speaking" 30
+wait 4
+mic-say "Are you there?" 1500
+wait-serial "agent: user: Are you there?" 20
+reject-serial "the user talks over the agent"

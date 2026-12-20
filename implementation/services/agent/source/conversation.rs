@@ -788,7 +788,11 @@ impl Agent {
             let mic_db = rms_dbfs(p);
             let playing_db = self.playing_pending.get(at.clone()).map_or(voice_db, rms_dbfs);
             let recorded_db = self.recorded_pending.get(at).map_or(mic_db, rms_dbfs);
-            let verdict = self.gate.packet(mic_db, recorded_db, playing_db, voice_db);
+            // In a conversation the agent hears on this computer, all the
+            // computer plays is its own, as it is while it listens for its
+            // name: music under the conversation is nobody speaking.
+            let own_db = if self.talk.is_some() { playing_db } else { voice_db };
+            let verdict = self.gate.packet(mic_db, recorded_db, playing_db, own_db);
             packets.push((verdict, p.to_vec(), self.gate.expected_db()));
         }
         self.mic_pending.drain(..whole);
