@@ -338,6 +338,32 @@ impl StepState {
     }
 }
 
+union! {
+    /// What came of a step, for the interface to show under it once it is
+    /// done: most steps show nothing but themselves.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum Shown {
+        1 => Nothing {},
+        /// A few words of its own: a sum and what it comes to ("80 × 15% =
+        /// 12"), what was remembered, with a note under them ("Kept on
+        /// this computer"). An application's words are the application's:
+        /// the interface shows them beside its name.
+        2 => Words { text: String, note: String },
+        /// The desktop's picture is now the one called `name`: the
+        /// interface shows it among the pictures it has itself.
+        3 => Wallpaper { name: String },
+    }
+}
+
+/// The parts of the system that do a step where no application does
+/// ([`Step::part`]), which the interface names and gives a tile.
+pub mod part {
+    pub const SETTINGS: &str = "settings";
+    pub const FILES: &str = "files";
+    pub const TIMER: &str = "timer";
+    pub const MEMORY: &str = "memory";
+}
+
 message! {
     /// One thing the agent does for the user (a function it calls), as the
     /// interface shows it. It is told when it starts and again whenever its
@@ -354,6 +380,24 @@ message! {
         /// own.
         pub app: String,
         pub state: StepState,
+        /// The part of the system that does it ([`part`]), where no
+        /// application does and one is worth naming; else empty.
+        pub part: String,
+        /// What came of it, once it is done.
+        pub shown: Shown,
+    }
+}
+
+message! {
+    /// A timer or reminder the agent keeps, as the interface shows it.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct TimerInfo {
+        pub id: u64,
+        /// What it is for ("Stretch").
+        pub label: String,
+        /// When it is due, in seconds of the clock timers are kept by
+        /// (`runtime::time::unix_time_ns`).
+        pub due: u64,
     }
 }
 
@@ -372,6 +416,10 @@ union! {
         /// The agent started doing something, or a step it told of before
         /// (by its number) came further.
         5 => Step { step: Step },
+        /// The timers and reminders that are still to come due, soonest
+        /// first: told as one is set, cancelled or comes due, and as the
+        /// interface attaches.
+        6 => Timers { timers: Vec<TimerInfo> },
     }
 }
 
@@ -794,6 +842,8 @@ mod tests {
             StepState::Cancelled,
         ] {
             let step = Step {
+                part: part::MEMORY.into(),
+                shown: Shown::Words { text: "I ship on Saturdays".into(), note: "Kept on this computer".into() },
                 id: 8,
                 title: "Write word_count.rs".into(),
                 detail: "~/Documents/word_count.rs".into(),
@@ -804,6 +854,11 @@ mod tests {
             // Only a step that is being done, or held for the user, is not over.
             assert_eq!(state.settled(), !matches!(state, StepState::Running | StepState::Waiting));
         }
+        for shown in [Shown::Nothing {}, Shown::Wallpaper { name: "Dunes".into() }] {
+            assert_eq!(roundtrip(shown.clone()), shown);
+        }
+        let timers = alloc::vec![TimerInfo { id: 2, label: "Stretch".into(), due: 1_800_000_000 }];
+        assert_eq!(roundtrip(AgentEvent::Timers { timers: timers.clone() }), AgentEvent::Timers { timers });
         assert_eq!(roundtrip(crate::shell::Mode::Agentic), crate::shell::Mode::Agentic);
     }
 

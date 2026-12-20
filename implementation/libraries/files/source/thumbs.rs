@@ -84,6 +84,11 @@ impl Thumbnailer {
         self.cache.remove(path);
     }
 
+    /// Whether a thumbnail asked for is still to come.
+    pub fn pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     /// The event signalled when thumbnails are ready.
     pub fn event_handle(&self) -> RawHandle {
         self.event.raw()

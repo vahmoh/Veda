@@ -108,12 +108,26 @@ from the moment it is queued:
 | Waiting | A lock: the agent needs your OK, which the card under the thread asks for |
 | Declined, stopped | Dimmed, with which |
 
-A step reads like an item on a list ("Search Pictures for “lighthouse”",
-"Text Editor · Save", "Set the volume to 40%"), with the application it
-works in and what it acts on. The words are the agent service's
-(`agent::activity`); what they name comes from the call, and is kept to one
-short line without the marker of the computer's own notices, so nothing a
-call carries can pass for more than a name on the screen.
+A step reads like an item on a list ("Files · Search Pictures for
+“lighthouse”", "Text Editor · Save", "Settings · Set the volume to 40%"),
+with the application it works in, or the part of the system that does it
+(Settings, Files, Timer, Memory), and what it acts on. The words are the
+agent service's (`agent::activity`); what they name comes from the call,
+and is kept to one short line without the marker of the computer's own
+notices, so nothing a call carries can pass for more than a name on the
+screen.
+
+A step that is done may show what came of it, under its line:
+
+| What was done | Shows |
+|---------------|-------|
+| A sum, a conversion | The Calculator's own line on a card ("80×15% = 12"): what an application gives as `summary` |
+| Something remembered | The words on a card, and "Kept on this computer" |
+| The wallpaper set | The system's pictures in a row, the chosen one marked |
+
+A timer or reminder that is set shows on the shelf, counting down to when
+it is due, until it comes due or is cancelled. The shelf shows the three
+soonest.
 
 An application the agent works in that is not open runs in the background
 ([Applications in the background](AGENT.md#applications-in-the-background)),
@@ -208,6 +222,12 @@ a library tested on the host.
   the shell takes it away. What the user writes is a line as they send
   it, and what the agent says of its own accord (its greeting) a line at
   once. The computer's notices to the agent are never lines.
+* **What came of it.** A step that ends well is told with what it shows
+  (`proto::agent::Shown`, worked out by `agent::activity::outcome` from
+  the call and its result): words, or the name of the desktop's new
+  picture, which the shell looks up among the system's own wallpapers and
+  draws from its own small copies. The timers still to come due are told
+  whole whenever one is set, cancelled or due, and as the shell attaches.
 * **The layout** is a function of the screen and of how far the workspace
   is between its compositions, so drawing every step of a transition is
   drawing a layout. Sizes follow the screen's height, as the lock screen's
@@ -223,11 +243,12 @@ a library tested on the host.
 
 | Tests | What they check | Run by |
 |-------|-----------------|--------|
-| `cargo test -p shell` | The thread, the layout on screens from 1024×768 to 4K, staging, the greeting, the choices kept | `cargo automation test` |
+| `cargo test -p shell` | The thread, the layout on screens from 1024×768 to 4K, staging, the greeting, a timer's countdown, the choices kept | `cargo automation test` |
 | `cargo test -p agent` | Steps' wording and bounds, the feed (numbering, typed and spoken lines, lines that grow, are cut off or come to nothing), the words heard of what the voice says, the turns given, the instructions of each mode | `cargo automation test` |
 | `cargo test -p compositor` | The workspace: whose it is, its layer, the keyboard, the stage, the shell's keys | `cargo automation test` |
 | `verification/agent/agentic.vts` | The mode in Veda, with the script as the agent's language model: switching, windows set aside and returned, a typed turn, steps, the stage, consent in the thread, stopping, the agent switching, the mode kept across a shell restart | `cargo automation test --ui` |
 | `verification/agent/unattended.vts` | A conversation that a notice starts is not the user's until they write in it | `cargo automation test --ui` |
+| `verification/agent/results.vts` | What came of a step shown under it (the wallpapers, a sum, a memory), the system's parts named, a timer counting down on the shelf and leaving it | `cargo automation test --ui` |
 | `verification/agent/words.vts` | An answer shown as it is written, a word at a time; Escape cutting it off, and its line saying so | `cargo automation test --ui` |
 | `verification/agent/stop-running.vts` | Escape while a function runs: it runs to its end, and the model has what came of it with the next turn | `cargo automation test --ui` |
 

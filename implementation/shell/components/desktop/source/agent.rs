@@ -27,7 +27,7 @@
 //! the user also writes in ([`AgentLink::say`]).
 
 use gfx::{Align, Canvas, Color, Rect};
-use proto::agent::{AGENT_EVENT, AgentEvent, AgentState, AgentStatus, ApprovalRequest, Live, agent};
+use proto::agent::{AGENT_EVENT, AgentEvent, AgentState, AgentStatus, ApprovalRequest, Live, TimerInfo, agent};
 use proto::display::WindowInfo;
 use proto::shell::Mode;
 use runtime::object::Channel;
@@ -162,6 +162,8 @@ pub struct AgentModel {
     /// The conversation as the agent tells it: what was said, and what it
     /// did. Agentic Mode's workspace shows it.
     pub thread: Thread,
+    /// The timers and reminders the agent keeps, soonest first.
+    pub timers: Vec<TimerInfo>,
     /// Voice levels (agent, microphone), smoothed for drawing.
     pub levels: (f32, f32),
     pub window_open: bool,

@@ -46,6 +46,9 @@ pub fn tile_colors(id: &str) -> (Color, Color) {
         "trash" => (Color::hex(0xEEF1F6), Color::hex(0xAAB3C3)),
         // Notifications about problems.
         "warning" => (Color::hex(0xFFC14D), Color::hex(0xE0761F)),
+        // The agent's timers, and what it remembers.
+        "timer" => (Color::hex(0xFF9F5A), Color::hex(0xE2572B)),
+        "memory" => (Color::hex(0xB08CFF), Color::hex(0x6A45D9)),
         _ => {
             // Stable colours for unknown apps, from a small palette.
             const PALETTE: [(u32, u32); 5] = [
@@ -65,6 +68,24 @@ pub fn tile_colors(id: &str) -> (Color, Color) {
 /// The glyph shown on an app's tile.
 pub fn icon_for(app: &AppInfo) -> Icon {
     Icon::by_name(&app.icon).or_else(|| Icon::by_name(&app.id)).unwrap_or(Icon::Grid)
+}
+
+/// How a part of the system that does a step of the agent's, where no
+/// application does (`proto::agent::part`), is named and pictured: as the
+/// application of that name where one is installed.
+pub fn part(apps: &[AppInfo], part: &str) -> Option<(String, Icon)> {
+    use proto::agent::part::{FILES, MEMORY, SETTINGS, TIMER};
+    if let Some(app) = apps.iter().find(|a| a.id == part) {
+        return Some((app.name.clone(), icon_for(app)));
+    }
+    let (name, icon) = match part {
+        SETTINGS => ("Settings", Icon::Settings),
+        FILES => ("Files", Icon::Folder),
+        TIMER => ("Timer", Icon::Clock),
+        MEMORY => ("Memory", Icon::Heart),
+        _ => return None,
+    };
+    Some((name.into(), icon))
 }
 
 /// The colour of the glyph on a tile: white, but dark on the Trash's light

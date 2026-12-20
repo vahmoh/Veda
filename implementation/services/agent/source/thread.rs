@@ -40,7 +40,7 @@ use ::agent::feed::Item;
 use ::agent::given::{Kind, Role};
 use ::agent::notice;
 use ::agent::said;
-use proto::agent::{AgentError, AgentEvent, Line, SAY_MAX, Step, StepState};
+use proto::agent::{AgentError, AgentEvent, Line, SAY_MAX, Shown, Step, StepState, TimerInfo};
 use proto::shell::Mode;
 use runtime::println;
 use serde_json::Value;
@@ -86,6 +86,7 @@ impl Agent {
                 Item::Step(step) => AgentEvent::Step { step },
             });
         }
+        self.tell_timers(true);
     }
 
     /// The agent says `text` of its own accord: a line of the
@@ -135,15 +136,41 @@ impl Agent {
         self.tell_step(step);
     }
 
-    /// Step `step` ended with `result`, a call's result for the language
-    /// model (`{"ok": …}`): done, or failed with what it says.
-    pub(crate) fn step_ended(&mut self, step: Option<u64>, result: &str) {
+    /// Step `step`, the call of function `name` with `args`, ended with
+    /// `result`, its result for the language model (`{"ok": …}`): done,
+    /// with what it shows of what came of it, or failed with what it says.
+    pub(crate) fn step_ended(&mut self, step: Option<u64>, name: &str, args: &Value, result: &str) {
         let v: Value = serde_json::from_str(result).unwrap_or(Value::Null);
         if v["ok"].as_bool() == Some(false) {
             let why = activity::failure(v["error"].as_str().unwrap_or(""));
             self.step(step, StepState::Failed, Some(&why));
-        } else {
-            self.step(step, StepState::Done, None);
+        } else if let Some(id) = step {
+            let shown = activity::outcome(name, args, &v["result"]);
+            match &shown {
+                Shown::Nothing {} => {}
+                Shown::Words { text, .. } => println!("step shows: {}", said::said(text)),
+                Shown::Wallpaper { name } => println!("step shows: the wallpaper {name}"),
+            }
+            let step = self.feed.done(id, shown);
+            self.tell_step(step);
+        }
+        // A call may have set or cancelled a timer.
+        self.tell_timers(false);
+    }
+
+    /// The timers still to come due, as the interface shows them.
+    fn timers(&self) -> Vec<TimerInfo> {
+        let shared = self.shared.lock();
+        shared.timers.iter().map(|t| TimerInfo { id: t.id, label: t.label.clone(), due: t.due }).collect()
+    }
+
+    /// Tells the interface the timers if they are not as it was told last,
+    /// or whatever it was told if `again` (it has just attached).
+    pub(crate) fn tell_timers(&mut self, again: bool) {
+        let timers = self.timers();
+        if again || timers != self.timers_told {
+            self.timers_told = timers.clone();
+            self.tell(AgentEvent::Timers { timers });
         }
     }
 

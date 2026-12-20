@@ -40,6 +40,7 @@ impl Agent {
             }
             self.notice(&Notice::TimerDue { label: &t.label });
         }
+        self.tell_timers(false);
     }
 
     /// When the main loop should look at the timers again at the latest.

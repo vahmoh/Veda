@@ -14,16 +14,21 @@
 //!   dash and says "Stopped"; and between them what the agent did, a line
 //!   a step, each with how it
 //!   stands (a spinner while it runs; done, failed, waiting for the user,
-//!   declined, dropped) and the application it works in. It starts under
-//!   the presence and follows its end as it grows; the wheel reads back.
+//!   declined, dropped) and the application it works in, or the part
+//!   of the system that does it. A step that is done may show what came
+//!   of it under its line: a few words on a card (a sum and what it
+//!   comes to, what was remembered), or the desktop's new picture among
+//!   the others. The thread starts under the presence and follows its
+//!   end as it grows; the wheel reads back.
 //! * **Consent** is asked at the thread's end ([`crate::approval`]), where
 //!   the step that waits for it is.
 //!
 //! What a block of the thread takes is measured once for a thread and a
 //! width, so that drawing costs what is seen of it.
 
-use gfx::{Align, Color, Rect};
-use proto::agent::{AgentState, Speaker, Step, StepState};
+use files::thumbs::Thumbnailer;
+use gfx::{Align, Color, Filter, Rect};
+use proto::agent::{AgentState, Shown, Speaker, Step, StepState};
 use shell::agentic::greeting;
 use shell::agentic::layout::Layout;
 use shell::agentic::thread::Block;
@@ -46,6 +51,19 @@ const CUT_MARK: &str = "Stopped";
 const CUT_SIZE: f32 = 11.5;
 const CUT_PAD: f32 = 9.0;
 const CUT_GAP: f32 = 8.0;
+/// What a step shows of what came of it: a card of words (their size, a
+/// note's, the card's height without and with a note) and a strip of
+/// pictures (how many at most, how high each is), and the space under
+/// either.
+const WORDS_SIZE: f32 = 19.0;
+const NOTE_SIZE: f32 = 12.0;
+const WORDS_H: f32 = 46.0;
+const NOTED_H: f32 = 64.0;
+const STRIP: usize = 5;
+const STRIP_H: f32 = 62.0;
+const SHOWN_GAP: f32 = 8.0;
+/// How far a step's words are from its mark.
+const STEP_INDENT: f32 = 28.0;
 /// The space under what was said, and under a list of steps.
 const SAID_GAP: f32 = 18.0;
 const STEPS_GAP: f32 = 14.0;
@@ -73,6 +91,35 @@ pub struct Conversation {
     /// What the view last followed to its end: the thread, and the
     /// approval asked.
     followed: (u64, Option<u64>),
+    /// The small pictures of the wallpapers, made as a step first shows
+    /// them.
+    thumbs: Option<Thumbnailer>,
+}
+
+/// The wallpapers a step that set the one called `name` shows: the
+/// system's own, [`STRIP`] of them at most with the chosen one among
+/// them, and which of them it is. None if the picture is not one of the
+/// system's.
+fn strip<'a>(m: &'a Model, name: &str) -> Option<(&'a [String], usize)> {
+    let chosen = m.wallpapers.iter().position(|p| files::path::file_stem(p) == name)?;
+    let first = chosen.saturating_sub(STRIP / 2).min(m.wallpapers.len().saturating_sub(STRIP));
+    let last = (first + STRIP).min(m.wallpapers.len());
+    Some((&m.wallpapers[first..last], chosen - first))
+}
+
+/// How high what step `step` shows of what came of it is, in units, with
+/// the space under it: nothing unless it is done and has something to
+/// show.
+fn shown_height(m: &Model, step: &Step) -> f32 {
+    if step.state != StepState::Done {
+        return 0.0;
+    }
+    match &step.shown {
+        Shown::Nothing {} => 0.0,
+        Shown::Words { note, .. } if note.is_empty() => WORDS_H + SHOWN_GAP,
+        Shown::Words { .. } => NOTED_H + SHOWN_GAP,
+        Shown::Wallpaper { name } => strip(m, name).map_or(0.0, |_| STRIP_H + SHOWN_GAP),
+    }
 }
 
 /// The line under the agent's name: what it is doing.
@@ -168,7 +215,9 @@ impl Conversation {
                 Block::Said { speaker: Speaker::Agent, text, cut, .. } => {
                     px(LABEL_H) + lines(text, AGENT_SIZE, *cut) + px(SAID_GAP)
                 }
-                Block::Steps(steps) => steps.len() as i32 * px(STEP_H) + px(STEPS_GAP),
+                Block::Steps(steps) => {
+                    steps.iter().map(|s| px(STEP_H) + px(shown_height(m, s))).sum::<i32>() + px(STEPS_GAP)
+                }
             })
             .collect();
         self.measured = Some(now);
@@ -248,13 +297,17 @@ impl Conversation {
         let blocks = m.agent.thread.blocks();
         let agent_name = m.agent.name().to_string();
         let heights = &self.heights;
+        let thumbs = &mut self.thumbs;
+        if let Some(t) = thumbs {
+            t.collect();
+        }
         let mut asked = None;
         ui.scroll_area(view, "thread", content, |ui, offset| {
             let mut y = view.y - offset;
             for (block, &h) in blocks.iter().zip(heights) {
                 // Only what is seen is drawn.
                 if y + h >= view.y && y <= view.bottom() {
-                    draw_block(ui, m, l, block, Rect::new(view.x, y, width, h), &agent_name, shown);
+                    draw_block(ui, m, l, block, Rect::new(view.x, y, width, h), &agent_name, shown, thumbs);
                 }
                 y += h;
             }
@@ -278,7 +331,17 @@ impl Conversation {
 }
 
 /// Draws one block of the thread in `r`.
-fn draw_block(ui: &mut Ui, m: &Model, l: &Layout, block: &Block, r: Rect, agent_name: &str, shown: f32) {
+#[allow(clippy::too_many_arguments)]
+fn draw_block(
+    ui: &mut Ui,
+    m: &Model,
+    l: &Layout,
+    block: &Block,
+    r: Rect,
+    agent_name: &str,
+    shown: f32,
+    thumbs: &mut Option<Thumbnailer>,
+) {
     let px = |units: f32| l.px(units);
     match block {
         Block::Said { speaker, text, cut, .. } => {
@@ -304,15 +367,103 @@ fn draw_block(ui: &mut Ui, m: &Model, l: &Layout, block: &Block, r: Rect, agent_
             }
         }
         Block::Steps(steps) => {
+            // Where each step's line is: under the one before and what
+            // that shows.
+            let mut tops = Vec::with_capacity(steps.len());
+            let mut y = r.y;
+            for step in steps.iter() {
+                tops.push(y);
+                y += px(STEP_H) + px(shown_height(m, step));
+            }
             // A hairline joins the steps: one piece of work.
             let rail = r.x + px(8.0);
-            if steps.len() > 1 {
-                let (top, bottom) =
-                    (r.y + px(STEP_H) / 2, r.y + (steps.len() as i32 - 1) * px(STEP_H) + px(STEP_H) / 2);
+            if let (Some(first), Some(last)) = (tops.first(), tops.last())
+                && steps.len() > 1
+            {
+                let (top, bottom) = (first + px(STEP_H) / 2, last + px(STEP_H) / 2);
                 ui.canvas.fill_rect(Rect::new(rail, top, 1, bottom - top), white(0.12 * shown));
             }
-            for (i, step) in steps.iter().enumerate() {
-                draw_step(ui, m, l, step, Rect::new(r.x, r.y + i as i32 * px(STEP_H), r.w, px(STEP_H)), shown);
+            for (step, &top) in steps.iter().zip(&tops) {
+                let row = Rect::new(r.x, top, r.w, px(STEP_H));
+                draw_step(ui, m, l, step, row, shown);
+                let under = px(shown_height(m, step)) - px(SHOWN_GAP);
+                if under > 0 {
+                    let at = Rect::new(r.x + px(STEP_INDENT), row.bottom(), r.w - px(STEP_INDENT), under);
+                    draw_shown(ui, m, l, step, at, shown, thumbs);
+                }
+            }
+        }
+    }
+}
+
+/// Draws what step `step` shows of what came of it, in `r` under its
+/// line.
+fn draw_shown(ui: &mut Ui, m: &Model, l: &Layout, step: &Step, r: Rect, shown: f32, thumbs: &mut Option<Thumbnailer>) {
+    let px = |units: f32| l.px(units);
+    match &step.shown {
+        Shown::Nothing {} => {}
+        Shown::Words { text, note } => {
+            // A card as wide as its words, within the thread.
+            let (size, small) = (WORDS_SIZE * l.unit, NOTE_SIZE * l.unit);
+            let pad = px(16.0);
+            let room = (r.w - 2 * pad).max(0) as f32;
+            let bold = ui.ctx.font(Font::Bold);
+            let regular = ui.ctx.font(Font::Regular);
+            let words = ui.ctx.text.ellipsize(bold, size, text, room);
+            let noted = ui.ctx.text.ellipsize(regular, small, note, room);
+            let wide = ui.measure(&words, Font::Bold, size).max(ui.measure(&noted, Font::Regular, small));
+            let card = Rect::new(r.x, r.y, (wide.ceil() as i32 + 2 * pad).min(r.w), r.h);
+            let radius = 12.0 * l.unit;
+            ui.canvas.fill_rounded_rect(card, radius, white(0.07 * shown));
+            ui.canvas.stroke_rounded_rect(card, radius, 1.0, white(0.12 * shown));
+            let inner = Rect::new(card.x + pad, card.y, card.w - 2 * pad, card.h);
+            if note.is_empty() {
+                ui.label(inner, &words, Font::Bold, size, white(0.96 * shown), Align::Left);
+            } else {
+                let top = Rect::new(inner.x, inner.y + px(9.0), inner.w, px(26.0));
+                ui.label(top, &words, Font::Bold, size, white(0.96 * shown), Align::Left);
+                let under = Rect::new(inner.x, top.bottom() + px(2.0), inner.w, px(18.0));
+                ui.label(under, &noted, Font::Regular, small, white(0.5 * shown), Align::Left);
+            }
+        }
+        Shown::Wallpaper { name } => {
+            let Some((pictures, chosen)) = strip(m, name) else { return };
+            let thumbs = match thumbs {
+                Some(t) => t,
+                None => match Thumbnailer::new(320, 200) {
+                    Some(t) => thumbs.insert(t),
+                    None => return,
+                },
+            };
+            let (h, gap) = (r.h, px(8.0));
+            let w = (h * 16 / 10).min((r.w - gap * (STRIP as i32 - 1)) / STRIP as i32);
+            // Pictures are clipped to their places, which are square.
+            let radius = 2.0;
+            for (i, path) in pictures.iter().enumerate() {
+                let at = Rect::new(r.x + i as i32 * (w + gap), r.y, w, h);
+                ui.canvas.fill_rect(at, white(0.08 * shown));
+                if let Some(picture) = thumbs.get(path) {
+                    // Covering its place: the middle of the picture.
+                    let (pw, ph) = (picture.width.max(1) as f32, picture.height.max(1) as f32);
+                    let scale = (at.w as f32 / pw).max(at.h as f32 / ph);
+                    let (pw, ph) = ((pw * scale) as i32 + 1, (ph * scale) as i32 + 1);
+                    let dest = Rect::new(at.x + (at.w - pw) / 2, at.y + (at.h - ph) / 2, pw, ph);
+                    ui.canvas.save();
+                    ui.canvas.clip_to(at);
+                    ui.canvas.draw_bitmap_scaled(picture, dest, Filter::Bilinear, (255.0 * shown) as u8);
+                    ui.canvas.restore();
+                }
+                if i == chosen {
+                    let edge = ui.theme().accent.fade(shown);
+                    ui.canvas.stroke_rounded_rect(at.inflate(2), radius, (2.0 * l.unit).max(1.5), edge);
+                } else {
+                    // The others stand back.
+                    ui.canvas.fill_rect(at, Color::rgba(0, 0, 0, (110.0 * shown) as u8));
+                }
+            }
+            // Until every picture is here, look again shortly.
+            if thumbs.pending() {
+                ui.repaint_at(ui.now() + 150_000_000);
             }
         }
     }
@@ -335,19 +486,23 @@ fn draw_step(ui: &mut Ui, m: &Model, l: &Layout, step: &Step, r: Rect, shown: f3
             ui.spinner(mark.center().0, mark.center().1, 6.0 * l.unit);
         }
     }
-    let mut x = r.x + px(28.0);
-    // The application it works in, as its tile and its name.
-    let app = m.app(&step.app);
-    if let Some(app) = app {
+    let mut x = r.x + px(STEP_INDENT);
+    // The application it works in, or the part of the system that does
+    // it, as its tile and its name.
+    let by = match m.app(&step.app) {
+        Some(app) => Some((app.id.as_str(), app.name.clone(), apps::icon_for(app))),
+        None => apps::part(&m.apps, &step.part).map(|(name, icon)| (step.part.as_str(), name, icon)),
+    };
+    if let Some((id, _, icon)) = &by {
         let tile = Rect::new(x, r.y + (r.h - px(18.0)) / 2, px(18.0), px(18.0));
-        apps::draw_tile(&mut ui.canvas, tile, &app.id, apps::icon_for(app));
+        apps::draw_tile(&mut ui.canvas, tile, id, *icon);
         x += px(26.0);
     }
     let over = step.state.settled() && step.state != StepState::Done;
     let ink = if over && step.state != StepState::Failed { 0.5 } else { 0.86 };
     let size = STEP_SIZE * l.unit;
-    let title = match app {
-        Some(app) => format!("{} \u{00b7} {}", app.name, step.title),
+    let title = match &by {
+        Some((_, name, _)) => format!("{name} \u{00b7} {}", step.title),
         None => step.title.clone(),
     };
     let room = (r.right() - x) as f32;
@@ -355,8 +510,11 @@ fn draw_step(ui: &mut Ui, m: &Model, l: &Layout, step: &Step, r: Rect, shown: f3
     let title = ui.ctx.text.ellipsize(regular, size, &title, room);
     let used = ui.measure(&title, Font::Regular, size) as i32;
     ui.label(Rect::new(x, r.y, used + 2, r.h), &title, Font::Regular, size, white(ink * shown), Align::Left);
-    // Beside it, more faintly: how it ended, or what it acts on.
-    let note = match (state_note(step), step.detail.as_str()) {
+    // Beside it, more faintly: how it ended, or what it acts on (which
+    // words under it say again).
+    let said_under = step.state == StepState::Done && matches!(step.shown, Shown::Words { .. });
+    let detail = if said_under { "" } else { step.detail.as_str() };
+    let note = match (state_note(step), detail) {
         ("", detail) => detail.to_string(),
         (note, "") => note.to_string(),
         (note, detail) => format!("{note} \u{00b7} {detail}"),

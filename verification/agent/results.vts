@@ -1,0 +1,84 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# What came of a step shows under it in Agentic Mode, with the script as
+# the agent's language model (1280x800; documentation/AGENTIC.md). The
+# system's own steps name the part that does them (Settings, Memory,
+# Timer). Setting the wallpaper shows it among the system's others; a sum
+# shows on a card in the calculator's own words; what is remembered shows
+# with where it is kept; and a timer counts down on the shelf until it is
+# cancelled or due.
+fail-on "PANIC"
+wait-serial "desktop ready" 120
+wait 5
+key meta_l-a
+wait-serial "the shell shows the agentic mode" 20
+wait 3
+# The wallpaper: the step is Settings', and shows the pictures.
+type "Switch my wallpaper to the dunes"
+key ret
+wait-serial "user (typed): Switch my wallpaper to the dunes" 20
+agent-connected 60
+agent-call wallpaper '{"operation":"set","picture":"dunes"}' 30
+agent-result '"wallpaper":"Dunes"'
+wait-serial "agent: step shows: the wallpaper Dunes" 10
+agent-text agent "Done."
+wait-serial "agent: agent: Done." 10
+wait-serial "state: Asleep" 10
+wait 6
+shot target/veda/agent-results-1-wallpaper.png
+# A sum: the calculator's own line, on a card.
+type "Fifteen percent of eighty?"
+key ret
+wait-serial "user (typed): Fifteen percent of eighty?" 20
+agent-call use_app '{"app":"calculator","action":"calculate","arguments":{"expression":"80*15%"}}' 60
+agent-result '"result":"12"'
+wait-serial "agent: step shows: 80×15% = 12" 10
+agent-text agent "Twelve."
+wait-serial "agent: agent: Twelve." 10
+wait-serial "state: Asleep" 10
+# Something to remember, in the user's own words: kept without asking.
+type "Remember: I ship on Saturdays"
+key ret
+wait-serial "user (typed): Remember: I ship on Saturdays" 20
+agent-call memory '{"operation":"remember","text":"I ship on Saturdays"}' 30
+agent-result '"remembered"'
+wait-serial "agent: step shows: I ship on Saturdays" 10
+agent-text agent "Kept."
+wait-serial "agent: agent: Kept." 10
+wait-serial "state: Asleep" 10
+wait 3
+shot target/veda/agent-results-2-cards.png
+expect-different target/veda/agent-results-1-wallpaper.png target/veda/agent-results-2-cards.png 0.2 0.3 0.8 0.9
+# A timer: the shell is told of it, and it counts down on the shelf.
+checkpoint
+type "Remind me to stretch in twenty minutes"
+key ret
+wait-serial "user (typed): Remind me to stretch in twenty minutes" 20
+agent-call timer '{"operation":"set","label":"Stretch","seconds":1200}' 30
+agent-result '"label":"Stretch"'
+wait-serial "the agent keeps 1 timer(s)" 10
+agent-text agent "I will."
+wait-serial "agent: agent: I will." 10
+wait-serial "state: Asleep" 10
+wait 2
+shot target/veda/agent-results-3-timer.png now
+wait 3
+shot target/veda/agent-results-4-later.png now
+# The pill came, and its time moves.
+expect-different target/veda/agent-results-2-cards.png target/veda/agent-results-3-timer.png 0.5 0.9 0.9 1
+expect-different target/veda/agent-results-3-timer.png target/veda/agent-results-4-later.png 0.5 0.9 0.9 1
+# Cancelled, it leaves the shelf.
+checkpoint
+type "Never mind the reminder"
+key ret
+wait-serial "user (typed): Never mind the reminder" 20
+agent-call timer '{"operation":"cancel","label":"stretch"}' 30
+agent-result '"cancelled":"Stretch"'
+wait-serial "the agent keeps 0 timer(s)" 10
+agent-text agent "Cancelled."
+wait-serial "agent: agent: Cancelled." 10
+wait-serial "state: Asleep" 10
+wait 2
+shot target/veda/agent-results-5-cancelled.png
+expect-different target/veda/agent-results-4-later.png target/veda/agent-results-5-cancelled.png 0.5 0.9 0.9 1

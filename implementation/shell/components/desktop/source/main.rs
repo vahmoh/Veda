@@ -243,6 +243,9 @@ pub struct Model {
     pub wallpaper: Wallpaper,
     /// Incremented whenever the wallpaper changes.
     pub wallpaper_generation: u64,
+    /// The pictures the system comes with, which the desktop's may be
+    /// chosen among.
+    pub wallpapers: Vec<String>,
     /// The audio system's state (`None` without the audio service).
     pub audio: Option<AudioStatus>,
     /// The Wi-Fi state (`None` without the Wi-Fi service).
@@ -998,6 +1001,10 @@ impl Shell {
                 }
                 proto::agent::AgentEvent::Step { step } => {
                     self.model.agent.thread.step(step);
+                }
+                proto::agent::AgentEvent::Timers { timers } => {
+                    println!("the agent keeps {} timer(s)", timers.len());
+                    self.model.agent.timers = timers;
                 }
                 proto::agent::AgentEvent::ApprovalDone { id } => {
                     self.model.agent.approvals.retain(|r| r.id != id);
@@ -2073,6 +2080,7 @@ fn run() -> i32 {
         previews,
         wallpaper,
         wallpaper_generation: 0,
+        wallpapers: vfs.as_ref().map(wallpaper::list).unwrap_or_default(),
         audio: None,
         wifi: None,
         wifi_networks: Vec::new(),

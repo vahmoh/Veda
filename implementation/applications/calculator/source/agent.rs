@@ -205,6 +205,9 @@ pub fn invoke(c: &mut Calculator, action: &str, args: &Value) -> Result<Value, S
                 }
                 v["exact"] = json!(ans.is_exact());
             }
+            // The calculator's own line, as its display has it: what the
+            // agent's interface shows under the step.
+            v["summary"] = json!(format!("{} = {}", screen.above.trim_end_matches(" =").trim(), screen.main));
             Ok(v)
         }
         "convert" => {
@@ -236,7 +239,9 @@ pub fn invoke(c: &mut Calculator, action: &str, args: &Value) -> Result<Value, S
             c.converter.set_input(&input.replace('-', "\u{2212}"));
             let (from, to) = (c.converter.from_unit(), c.converter.to_unit());
             let result = c.converter.result().map_err(|e| e.to_string())?;
-            Ok(json!({ "value": input, "from": from.name, "to": to.name, "result": plain(result) }))
+            let result = plain(result);
+            let summary = format!("{input} {} = {result} {}", from.name, to.name);
+            Ok(json!({ "value": input, "from": from.name, "to": to.name, "result": result, "summary": summary }))
         }
         "set_mode" => {
             let m = arg_str(args, "mode")?;

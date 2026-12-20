@@ -214,7 +214,8 @@ mod tests {
     }
 
     fn step(id: u64, title: &str, app: &str, state: StepState) -> Step {
-        Step { id, title: title.into(), detail: String::new(), app: app.into(), state }
+        let (part, shown) = (String::new(), proto::agent::Shown::Nothing {});
+        Step { part, shown, id, title: title.into(), detail: String::new(), app: app.into(), state }
     }
 
     #[test]

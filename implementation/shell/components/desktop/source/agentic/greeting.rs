@@ -4,7 +4,8 @@
 //! The words of a quiet workspace: how it greets whoever is signed in, and
 //! a few things one might ask, for someone who does not know where to
 //! start. They are the shell's own words, the same for everyone: what is
-//! said after them is the agent's.
+//! said after them is the agent's. So is how a timer counts down on the
+//! shelf.
 
 use alloc::format;
 use alloc::string::String;
@@ -54,9 +55,24 @@ pub fn invitation(name: &str, listens: bool) -> String {
     }
 }
 
+/// How long until a timer is due, as a clock counts it down: "19:58",
+/// "1:04:10".
+pub fn countdown(seconds: u64) -> String {
+    let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_timer_counts_down_like_a_clock() {
+        assert_eq!(countdown(1198), "19:58");
+        assert_eq!(countdown(59), "0:59");
+        assert_eq!(countdown(0), "0:00");
+        assert_eq!(countdown(3850), "1:04:10");
+    }
 
     #[test]
     fn greets_by_the_time_of_day_and_the_first_name() {

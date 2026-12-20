@@ -595,7 +595,10 @@ The built-in applications follow these conventions
 * **Invoke**: the same code as the keyboard and mouse, so the window shows
   the result. Return a small JSON object saying what happened, or a
   sentence the agent can say ("there is no folder called Holidays in
-  ~/Pictures").
+  ~/Pictures"). Where what came of it is worth a line of its own on the
+  screen, give that line as `summary` in the object ("80×15% = 12", as
+  the Calculator does): in Agentic Mode it shows on a card under the
+  step, beside the application's name, cut to one short line.
 * **Paths**: accept `~/…`, absolute and home-relative paths (`arg_path`);
   show them with `show_path`.
 * **Where it runs**: an action that exists to put something in front of

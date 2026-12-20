@@ -129,6 +129,8 @@ struct Agent {
     /// the steps' numbers of the calls that are not over, by call.
     feed: Feed,
     steps: BTreeMap<String, u64>,
+    /// The timers as the interface was told them last.
+    timers_told: Vec<proto::agent::TimerInfo>,
     /// The agent answers aloud.
     voice_on: bool,
     /// The mode the shell shows, which the instructions follow; they are
@@ -534,6 +536,7 @@ fn run() -> i32 {
         // before this one.
         feed: Feed::new(runtime::time::unix_time_ns() / 1000),
         steps: BTreeMap::new(),
+        timers_told: Vec::new(),
         voice_on: true,
         mode: Mode::Desktop,
         prompt_stale: false,

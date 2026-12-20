@@ -20,13 +20,16 @@
 //!   conversation has the middle of it), names everything open: what is in
 //!   front, what waits (the windows set aside as the mode came, and those
 //!   the user sent there), and what the agent works in. A click brings one
-//!   in front, or sends the one in front back to wait.
+//!   in front, or sends the one in front back to wait. After them, what the
+//!   agent keeps that is no window: each timer, counting down to when it
+//!   is due.
 //!
 //! A mirror is made only for a picture the stage shows, and an application
 //! in the background draws only while its picture is seen.
 
 use gfx::{Align, Bitmap, Color, FillRule, Path, Rect};
 use proto::display::{WindowInfo, WindowState};
+use shell::agentic::greeting;
 use shell::agentic::layout::{self, Layout, TILES, Tile};
 use ui::window::Display;
 use ui::{Cursor, Font, Icon, Ui};
@@ -221,10 +224,22 @@ impl Stage {
     }
 }
 
-/// The shelf: a pill for everything open, in the middle of the stage's
-/// foot.
+/// The most timers the shelf shows: the soonest.
+const TIMERS: usize = 3;
+
+/// The shelf: a pill for everything open, and one for each timer, in the
+/// middle of the stage's foot.
 fn shelf(ui: &mut Ui, m: &mut Model, l: &Layout, scene: &Scene) {
-    if scene.shelf.is_empty() {
+    let clock = runtime::time::unix_time_ns();
+    let timers: Vec<(String, String)> = m
+        .agent
+        .timers
+        .iter()
+        .filter(|t| t.due > clock / 1_000_000_000)
+        .take(TIMERS)
+        .map(|t| (t.label.clone(), greeting::countdown(t.due - clock / 1_000_000_000)))
+        .collect();
+    if scene.shelf.is_empty() && timers.is_empty() {
         return;
     }
     let th = ui.theme().clone();
@@ -238,7 +253,7 @@ fn shelf(ui: &mut Ui, m: &mut Model, l: &Layout, scene: &Scene) {
     let (gap, pad, tile) = (px(8.0), px(12.0), px(20.0));
     let names: Vec<String> = scene.shelf.iter().map(|w| app_name(m, w)).collect();
     // Each as wide as its name, up to a limit that lets them all fit.
-    let n = scene.shelf.len() as i32;
+    let n = (scene.shelf.len() + timers.len()) as i32;
     let most = ((row.w - gap * (n - 1)) / n).clamp(tile + 2 * pad, px(190.0));
     let widths: Vec<i32> = names
         .iter()
@@ -246,8 +261,52 @@ fn shelf(ui: &mut Ui, m: &mut Model, l: &Layout, scene: &Scene) {
             (tile + px(8.0) + ui.measure(name, Font::Regular, size).ceil() as i32 + px(4.0) + 2 * pad).min(most)
         })
         .collect();
-    let total: i32 = widths.iter().sum::<i32>() + gap * (n - 1);
-    let mut x = row.x + (row.w - total).max(0) / 2;
+    // A timer's pill has room for its time, whatever its label takes.
+    let clock_widths: Vec<i32> =
+        timers.iter().map(|(_, time)| ui.measure(time, Font::Bold, size).ceil() as i32).collect();
+    let timer_widths: Vec<i32> = timers
+        .iter()
+        .zip(&clock_widths)
+        .map(|((label, _), clock_w)| {
+            let label_w = ui.measure(label, Font::Regular, size).ceil() as i32;
+            let least = tile + px(8.0) + clock_w + px(4.0) + 2 * pad;
+            (least + label_w + px(8.0)).min(most.max(least))
+        })
+        .collect();
+    let total: i32 = widths.iter().chain(&timer_widths).sum::<i32>() + gap * (n - 1);
+    let start = row.x + (row.w - total).max(0) / 2;
+    // The timers, after everything open.
+    let mut x = start + widths.iter().sum::<i32>() + gap * widths.len() as i32;
+    for (((label, time), &width), &time_w) in timers.iter().zip(&timer_widths).zip(&clock_widths) {
+        let r = Rect::new(x, row.y + px(3.0), width, row.h - px(6.0));
+        x += width + gap;
+        if r.right() > row.right() {
+            break;
+        }
+        let radius = r.h as f32 / 2.0;
+        ui.canvas.fill_rounded_rect(r, radius, white(0.06 * shown));
+        ui.canvas.stroke_rounded_rect(r, radius, 1.0, white(0.14 * shown));
+        let icon = Rect::new(r.x + pad, r.y + (r.h - tile) / 2, tile, tile);
+        apps::draw_tile(&mut ui.canvas, icon, proto::agent::part::TIMER, Icon::Clock);
+        let at = Rect::new(r.right() - pad - time_w, r.y, time_w + px(2.0), r.h);
+        ui.label(at, time, Font::Bold, size, white(0.92 * shown), Align::Left);
+        let room = at.x - px(8.0) - icon.right() - px(8.0);
+        if room > px(16.0) {
+            let regular = ui.ctx.font(Font::Regular);
+            let text = ui.ctx.text.ellipsize(regular, size, label, room as f32);
+            let name = Rect::new(icon.right() + px(8.0), r.y, room, r.h);
+            ui.label(name, &text, Font::Regular, size, white(0.72 * shown), Align::Left);
+        }
+        let id = ui.id(&format!("shelf-timer-{label}"));
+        if ui.interact(id, r).hovered {
+            ui.tooltip(id, r, &format!("{label} \u{00b7} due in {time}"));
+        }
+    }
+    // They count down by the second.
+    if !timers.is_empty() {
+        ui.repaint_at(ui.now() + 1_000_000_000 - clock % 1_000_000_000 + 20_000_000);
+    }
+    let mut x = start;
     for ((w, name), &width) in scene.shelf.iter().zip(&names).zip(&widths) {
         let r = Rect::new(x, row.y + px(3.0), width, row.h - px(6.0));
         x += width + gap;

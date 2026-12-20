@@ -31,7 +31,7 @@ use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use proto::agent::{Line, Speaker, Step, StepState};
+use proto::agent::{Line, Shown, Speaker, Step, StepState};
 
 use crate::activity::Described;
 
@@ -241,6 +241,8 @@ impl Feed {
             detail: what.detail,
             app: what.app,
             state: StepState::Running,
+            part: what.part,
+            shown: Shown::Nothing {},
         };
         self.keep(Item::Step(step.clone()));
         step
@@ -261,6 +263,18 @@ impl Feed {
         if let Some(d) = detail {
             step.detail = d.into();
         }
+        Some(step.clone())
+    }
+
+    /// Step `id` is done, and shows `shown` of what came of it: the step
+    /// to tell again, or none as for [`Feed::advance`].
+    pub fn done(&mut self, id: u64, shown: Shown) -> Option<Step> {
+        self.advance(id, StepState::Done, None)?;
+        let step = self.items.iter_mut().find_map(|i| match i {
+            Item::Step(s) if s.id == id => Some(s),
+            _ => None,
+        })?;
+        step.shown = shown;
         Some(step.clone())
     }
 
@@ -291,7 +305,7 @@ mod tests {
     use alloc::string::ToString;
 
     fn step(title: &str) -> Described {
-        Described { title: title.into(), detail: String::new(), app: "editor".into() }
+        Described { title: title.into(), detail: String::new(), app: "editor".into(), part: String::new() }
     }
 
     #[test]
@@ -436,6 +450,23 @@ mod tests {
         assert_eq!(feed.advance(s.id, StepState::Done, None), None);
         assert_eq!(feed.advance(99, StepState::Done, None), None);
         assert_eq!(feed.items().last(), Some(&Item::Step(failed)));
+    }
+
+    #[test]
+    fn a_step_that_is_done_shows_what_came_of_it() {
+        let mut feed = Feed::new(1);
+        let s = feed.begin(Described { part: "memory".into(), ..step("Remember") });
+        assert_eq!((s.part.as_str(), &s.shown), ("memory", &Shown::Nothing {}));
+        let words = Shown::Words { text: "I ship on Saturdays".into(), note: "Kept on this computer".into() };
+        let done = feed.done(s.id, words.clone()).unwrap();
+        assert_eq!((done.state, &done.shown), (StepState::Done, &words));
+        assert_eq!(feed.items().last(), Some(&Item::Step(done)));
+        // Over, it stays as it ended; one that failed shows nothing.
+        assert_eq!(feed.done(s.id, Shown::Nothing {}), None);
+        let f = feed.begin(step("Save"));
+        feed.advance(f.id, StepState::Failed, Some("The disk is full"));
+        assert_eq!(feed.done(f.id, words), None);
+        assert!(matches!(feed.items().last(), Some(Item::Step(s)) if s.shown == Shown::Nothing {}));
     }
 
     #[test]

@@ -86,7 +86,7 @@ impl Agent {
             // An approved action: tell the agent how it went (a result can
             // be a failure: the file was gone by then, say).
             match &outcome {
-                Outcome::Result(r) => self.step_ended(step, r),
+                Outcome::Result(r) => self.step_ended(step, &name, &args, r),
                 _ => self.step(step, StepState::Failed, Some("It could not be done")),
             }
             match &outcome {
@@ -110,7 +110,7 @@ impl Agent {
         let mut ending = false;
         let content = match outcome {
             Outcome::Result(r) => {
-                self.step_ended(step, &r);
+                self.step_ended(step, &name, &args, &r);
                 if stopped {
                     println!("{name} ran to its end after the answer that asked for it was dropped");
                 }
@@ -132,7 +132,7 @@ impl Agent {
                     Ok(()) => tools::ok(serde_json::json!({ "locked": true })),
                     Err(e) => tools::error(e),
                 };
-                self.step_ended(step, &locked);
+                self.step_ended(step, &name, &args, &locked);
                 locked
             }
         };
