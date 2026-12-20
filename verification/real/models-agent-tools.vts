@@ -4,8 +4,8 @@
 # The agent's functions with a real language model on this computer
 # (1280x800; documentation/MODELS.md): Qwen3.5 4B in Veda's own engine,
 # on the processors, from the copy the host's web server has (as in
-# models.vts). `agent.local` has the agent think with a model on this
-# computer. This model is given the agent's functions, with the agent's
+# models.vts). An agent that was never set otherwise thinks with a model
+# on this computer. This model is given the agent's functions, with the agent's
 # whole instructions.
 #
 # When the shell shows Agentic Mode the model is loaded and reads the
@@ -29,7 +29,7 @@ requires native-speed
 web-server
 model-disk 4096
 memory 8192
-boot-cmdline "run=terminal agent.local models.from={web} agent.log-words"
+boot-cmdline "run=terminal models.from={web} agent.log-words"
 fail-on "PANIC"
 fail-on "waking ("
 fail-on "the instructions were not read ahead"

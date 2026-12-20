@@ -1,21 +1,19 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The agent with a language model it asks itself: it answers what the
+//! The agent's conversation with its language model: it answers what the
 //! user writes or says ([MODELS](../../../../documentation/MODELS.md),
 //! `::agent::local`, `::agent::think`).
 //!
 //! The model is one the models service has on this computer
 //! (`proto::models`), or one of a service's, Anthropic's or OpenAI's,
 //! asked with the user's own key for it ([`crate::remote`]): set in
-//! Settings as the language model the agent thinks with. This mode asks
-//! nothing of Deepgram. Where the voice and the listener are on this
-//! computer, the conversation is by voice too ([`crate::spoken`]): what
-//! the user says is a turn here as what they write is, and what the model
-//! answers is said as it is written. Without them the agent does not
-//! listen, for its name or otherwise, the microphone stays closed, and
-//! nothing is spoken. Everything else is as in a conversation through
-//! Deepgram:
+//! Settings as the language model the agent thinks with. Where the voice
+//! and the listener are on this computer, the conversation is by voice
+//! too ([`crate::spoken`]): what the user says is a turn here as what they
+//! write is, and what the model answers is said as it is written. Without
+//! them the agent does not listen, for its name or otherwise, the
+//! microphone stays closed, and nothing is spoken.
 //!
 //! * **Turns** ([`Agent::chat_turn`]). What the user writes
 //!   (`crate::thread`) and what the computer tells the agent
@@ -37,13 +35,13 @@
 //!   reads for minutes before its first word. When the shell shows Agentic
 //!   Mode, where the user writes, the model is loaded and reads them
 //!   ahead; the engine keeps what it has read for a conversation that
-//!   begins with the very same instructions. So the instructions of a
-//!   conversation in writing hold nothing of the moment: the time and
-//!   what is on the screen come with each thing the user writes
+//!   begins with the very same instructions. So the instructions hold
+//!   nothing of the moment: the time and what is on the screen come with
+//!   each thing the user writes or says
 //!   (`::agent::local::History::written`).
 //! * **A conversation ends** when the model ends it, or after a quiet
 //!   spell ([`QUIET_NS`]); the next begins afresh, with how the last one
-//!   went in the instructions, as by voice.
+//!   went in the instructions.
 //! * **A service's model** is given the conversation as it was given it
 //!   before, with the new turn after it: the service keeps what it has
 //!   read, and takes back what a model thought only in the conversation
@@ -54,8 +52,7 @@
 
 use std::sync::Arc;
 
-use ::agent::deepgram::Role;
-use ::agent::given::Kind;
+use ::agent::given::{Kind, Role};
 use ::agent::local::{self, End, History, Reply};
 use ::agent::said;
 use ::agent::think::{self, Heard, Service, Why};
@@ -86,7 +83,7 @@ struct Asking {
     event: Event,
 }
 
-/// The conversation in writing with a model on this computer.
+/// The conversation with the language model.
 #[derive(Default)]
 pub(crate) struct Chat {
     history: History,
@@ -209,12 +206,6 @@ fn model(service: &models::Client, set: &str) -> Result<(String, bool), Failure>
 }
 
 impl Agent {
-    /// Whether the agent asks the language model itself: one on this
-    /// computer, or a service's.
-    pub(crate) fn direct(&self) -> bool {
-        self.shared.lock().config.direct()
-    }
-
     /// A turn for the model: what the user wrote, or a notice.
     pub(crate) fn chat_turn(&mut self, text: &str, kind: Kind) {
         let now = runtime::time::now_ns();
@@ -531,7 +522,7 @@ impl Agent {
             End::Refused => {
                 println!("the model declined to answer");
                 println!("agent: I can't help with that.");
-                self.said(Role::Assistant, "I can't help with that.");
+                self.said("I can't help with that.");
                 self.talk_say("I can't help with that.");
                 self.chat_end();
                 self.chat_rest();
@@ -554,7 +545,7 @@ impl Agent {
             println!("agent: {}", said::start(&reply.text, 200));
             let unix = runtime::time::unix_time_ns() / 1_000_000_000;
             self.shared.lock().memory.add_turn(Role::Assistant, &reply.text, unix);
-            self.said(Role::Assistant, &reply.text);
+            self.said(&reply.text);
         }
         if reply.calls.is_empty() {
             self.chat_rest();
@@ -566,7 +557,7 @@ impl Agent {
             for call in &reply.calls {
                 self.chat.history.result(&call.id, &tools::error("too many steps in a row: answer the user now"));
             }
-            self.said(Role::Assistant, "I stopped there: that took more steps than I may take in a row.");
+            self.said("I stopped there: that took more steps than I may take in a row.");
             self.talk_say("I stopped there: that took more steps than I may take in a row.");
             self.chat_rest();
             return;
@@ -707,16 +698,15 @@ impl Agent {
         self.rest_at = Some(runtime::time::now_ns() + ERROR_SHOWN_NS);
     }
 
-    /// What the settings changing means for a conversation in writing: it
-    /// ends when the agent is switched off or given a model of
-    /// Deepgram's, and goes on with another model the agent asks itself.
+    /// What the settings changing means for the conversation: it ends
+    /// when the agent is switched off, and goes on with another model.
     pub(crate) fn chat_settings_changed(&mut self) {
         let config = self.config();
         if !config.local() {
             // What was being read ahead is nobody's now.
             self.chat.warm = None;
         }
-        if !config.enabled || !config.direct() {
+        if !config.enabled {
             if !self.chat.history.is_empty() || self.chat.answering() {
                 self.chat_end();
             }

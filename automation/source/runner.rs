@@ -318,8 +318,8 @@ impl Drop for Killed {
 }
 
 /// The GUI scripts `test --ui` runs: verification/ui's, then the agent's
-/// (with the stand-in for Deepgram; verification/real, which talks to the
-/// real one, is left out), each group's own and those that hold only on
+/// (with the script as the agent's language model; verification/real,
+/// which asks real models, is left out), each group's own and those that hold only on
 /// the architecture's machine (`architectures/<architecture>/`).
 fn ui_scripts() -> Result<Vec<PathBuf>> {
     let mut scripts = Vec::new();

@@ -26,7 +26,6 @@ audio = { workspace = true }
 testvoice = { path = "../verification/testvoice" }
 serde_json = { workspace = true }
 crc32fast = { workspace = true }
-tungstenite = { workspace = true }
 bootinfo = { workspace = true }
 # What says a loader is Veda's: the build checks that the loader has it.
 bootorder = { workspace = true }

@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! A conversation by voice with a language model the agent asks itself,
-//! heard and spoken on this computer
+//! A conversation by voice with the agent's language model, heard and
+//! spoken on this computer
 //! ([MODELS](../../../../documentation/MODELS.md),
 //! [AGENT](../../../../documentation/AGENT.md)).
 //!
@@ -44,9 +44,8 @@
 
 use std::collections::VecDeque;
 
-use ::agent::deepgram::{Role, ServerMessage};
 use ::agent::gate::Verdict;
-use ::agent::given::Kind;
+use ::agent::given::{Kind, Role};
 use ::agent::notice;
 use ::agent::presence::Presence;
 use ::agent::said;
@@ -198,8 +197,7 @@ fn load() {
 }
 
 impl Agent {
-    /// Whether conversations are by voice: the agent asks its model
-    /// itself, and speech is on this computer.
+    /// Whether conversations are by voice: speech is on this computer.
     pub(crate) fn spoken(&self) -> bool {
         self.speech.here
     }
@@ -210,14 +208,14 @@ impl Agent {
         self.speech.next_ask = 0;
     }
 
-    /// Looks whether speech is on this computer, where the agent asks its
-    /// model itself: its instructions and the interface say so.
+    /// Looks whether speech is on this computer: the agent's instructions
+    /// and the interface say so.
     pub(crate) fn speech_check(&mut self, now: u64) {
         if now < self.speech.next_ask {
             return;
         }
         self.speech.next_ask = now + SPEECH_ASK_NS;
-        let here = self.direct() && self.voice.is_some() && self.speech.ask();
+        let here = self.voice.is_some() && self.speech.ask();
         if here == self.speech.here {
             return;
         }
@@ -314,7 +312,7 @@ impl Agent {
         println!("agent: {}", said::said(line));
         let unix = runtime::time::unix_time_ns() / 1_000_000_000;
         self.shared.lock().memory.add_turn(Role::Assistant, line, unix);
-        self.said(Role::Assistant, line);
+        self.said(line);
         self.talk_say(line);
     }
 
@@ -422,7 +420,7 @@ impl Agent {
         let speaking = self.voice.as_ref().is_some_and(Voice::speaking);
         let Some(talk) = &mut self.talk else { return };
         talk.last_activity_ns = now;
-        talk.presence.heard(&ServerMessage::UserStartedSpeaking);
+        talk.presence.started();
         let answering = self.chat.answering();
         if talk.mouth.busy() || speaking || answering {
             let heard = talk.mouth.heard(unplayed);
@@ -440,7 +438,7 @@ impl Agent {
                     println!("agent (cut): {}", said::said(&heard));
                     let unix = runtime::time::unix_time_ns() / 1_000_000_000;
                     self.shared.lock().memory.add_turn(Role::Assistant, &heard, unix);
-                    self.said(Role::Assistant, &heard);
+                    self.said(&heard);
                 }
             }
         }
@@ -461,7 +459,7 @@ impl Agent {
         if let Some(talk) = &mut self.talk {
             talk.last_activity_ns = now;
             talk.ending = false;
-            talk.presence.heard(&ServerMessage::ConversationText { role: Role::User, content: String::new() });
+            talk.presence.said();
         }
         self.heard_line(&text);
         self.chat_turn(&text, Kind::Users);
@@ -556,12 +554,6 @@ impl Agent {
     /// The agent was called by its name, with `said` from the call on:
     /// what was asked with it is the first thing the user said.
     pub(crate) fn called(&mut self, said: String) {
-        if !self.direct() {
-            // Deepgram gives it back as the user's turn.
-            self.on_wake.push((said, Kind::Users));
-            self.wake("its name", true);
-            return;
-        }
         let name = self.config().name;
         // Its name alone wakes it, and it greets.
         if wake::addressed(&said, &name).is_some_and(|asked| !asked.is_empty()) && !self.locked {

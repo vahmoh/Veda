@@ -2,25 +2,25 @@
 # SPDX-License-Identifier: GPL-3.0-only
 
 # Settings' agent interface, with the script as the agent's language model:
-# the agent shows a page and changes its own speaking rate and, with the
-# user's OK, its name; the conversation picks the changes up at once. It
-# reads the System page, and shows the licences on the About page: Veda's,
+# the agent shows a page, lists the language models it may think with and,
+# with the user's OK, changes its name and its model; the conversation
+# picks a new name up at once. It reads the System page, and shows the licences on the About page: Veda's,
 # the other parts' (the driver VM's Linux among them), and a part's texts.
 fail-on "PANIC"
 wait-serial "desktop ready" 120
 agent-connected 120
 agent-call use_app '{"app":"settings","action":"show_page","arguments":{"page":"agent"}}' 60
 agent-result '"showing":"agent"'
-wait-serial "settings offers 9 action(s)" 10
+wait-serial "settings offers 7 action(s)" 10
 agent-call use_app '{"app":"settings","action":"show_page","arguments":{"page":"wallpapers"}}' 30
 agent-result "no page called wallpapers"
-# "Talk a little slower".
-agent-call use_app '{"app":"settings","action":"set_agent_voice","arguments":{"speed":0.85}}' 30
-agent-result '"speaking_rate":0.85'
+# The language models it may think with: one on this computer, and those
+# of the services the user has given a key for (none here).
+agent-call use_app '{"app":"settings","action":"list_models"}' 30
+agent-result '"name":"A model on this computer"'
+agent-result '"of":"this computer"'
 agent-call read_app '{"app":"settings"}' 30
-agent-result '"speaking_rate":0.85'
-agent-call use_app '{"app":"settings","action":"set_agent_voice","arguments":{"speed":3}}' 30
-agent-result "0.7 to 1.5"
+agent-result '"language_model_of":"anthropic"'
 # A new name needs the user's OK; then the agent knows itself by it.
 agent-call use_app '{"app":"settings","action":"rename_agent","arguments":{"name":"Sam"}}' 30
 agent-result waiting_for_approval
@@ -35,6 +35,16 @@ wait 2
 shot target/veda/agent-app-settings.png now
 agent-call read_app '{"app":"settings"}' 30
 agent-result '"name":"Sam"'
+# Another model needs the user's OK too, and one that is not there is not
+# chosen.
+agent-call use_app '{"app":"settings","action":"set_agent_model","arguments":{"model":"gpt-9"}}' 30
+agent-result waiting_for_approval
+wait-serial "approval 2 requested" 10
+wait 2
+agent-mark
+click 0.9375 0.8275
+wait-serial "approval 2 allowed" 10
+agent-expect "there is no language model called gpt-9" 20
 # What the System page shows.
 agent-call use_app '{"app":"settings","action":"show_page","arguments":{"page":"system"}}' 30
 agent-result '"showing":"system"'

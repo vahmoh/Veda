@@ -24,8 +24,9 @@
 //!   locks by itself: never, or 1, 5, 15 or 30 minutes (until one is chosen,
 //!   5 minutes when your account has a password and never without), through
 //!   the lock service ([`lock`]).
-//! * **Agent**: the voice agent: Deepgram API key, name and voice, language
-//!   and speech models, listening, and the actions it may do unasked.
+//! * **Agent**: the voice agent: its name, the language model it thinks
+//!   with (and the keys for the services'), listening, and the actions it
+//!   may do unasked.
 //! * **Memory**: what the agent remembers about you, and whether it learns
 //!   and uses it: every memory, to search, add, change, pin or forget; the
 //!   applications you open most; the recent conversation it keeps
@@ -123,7 +124,7 @@ const SECTIONS: [(Section, &str, Icon, &str); 13] = [
     (Section::Screensaver, "Screensaver", Icon::Moon, "Idle screen, preview"),
     (Section::Users, "Users", Icon::User, "Accounts, passwords"),
     (Section::Lock, "Lock screen", Icon::Lock, "Locking by itself"),
-    (Section::Agent, "Agent", Icon::Agent, "Voice, model, permissions"),
+    (Section::Agent, "Agent", Icon::Agent, "Name, model, permissions"),
     (Section::Memory, "Memory", Icon::Heart, "What the agent knows"),
     (Section::Network, "Network & Internet", Icon::Wifi, "Wi-Fi, Ethernet, status"),
     (Section::Bluetooth, "Bluetooth", Icon::Bluetooth, "Headphones, devices"),

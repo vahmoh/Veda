@@ -1456,9 +1456,11 @@ same code as the keyboard and mouse.
 ## The voice agent
 
 The agent service (`implementation/services/agent`) holds the conversation
-with Deepgram's Voice Agent API (a WebSocket over TLS through `web` and
-`tls`), the microphone and the voice, and listens for its name while
-asleep (a local voice detector, then Deepgram's streaming recognition). A
+with its language model: one the models service runs on the computer, or
+one of a service's that it asks itself over HTTPS (`web` and `tls`). It
+hears and speaks through the models service's listener and voice, on the
+computer, and listens for its name while asleep (a voice detector, then
+that listener). A
 worker thread runs what the language model calls: system functions and
 the actions every `ui` application offers over the `agentapp` protocol
 (describe, state, invoke). [The agent](AGENT.md) describes it in full.
@@ -1478,8 +1480,8 @@ the actions every `ui` application offers over the `agentapp` protocol
   While it is unlocked, the agent tells the window system that the user is
   there as they talk with it (`agent::presence`), which counts as
   input for the idle lock: in a conversation they asked for (a click,
-  Super+Space, its name), when Deepgram hears them start to speak and
-  gives their words, and while its voice answers. Nothing it hears while
+  Super+Space, its name), when the listener hears them start to speak
+  and writes their words, and while its voice answers. Nothing it hears while
   it only listens for its name counts, its name included, nor anything in
   a conversation that a notice started (a reminder that came due): the
   microphone hears whatever is said near the computer (a television,
@@ -1489,8 +1491,8 @@ the actions every `ui` application offers over the `agentapp` protocol
   key, memory and permissions it keeps: in another account's session it
   neither listens nor talks, as while the screen is locked, so that nothing
   of the first account's reaches another ([Accounts](ACCOUNTS.md)).
-- **Private store.** The settings, the Deepgram key, memory and permissions
-  live in `/home/.private/agent`. The worker reaches the user's files
+- **Private store.** The settings, the keys for language model services,
+  memory and permissions live in `/home/.private/agent`. The worker reaches the user's files
   through a connection of its own, which has given up private access, and
   checks every path.
 - **On the screen.** The agent tells the shell the conversation as it
@@ -1513,7 +1515,7 @@ the actions every `ui` application offers over the `agentapp` protocol
 |---------|------|
 | `cargo automation test` | the host's unit tests, the driver VM programs' tests on Linux, the `gl` tests on the host's GPU through virglrenderer and through the renderer's decoder where the machine has them, then `systest` inside Veda |
 | `cargo automation test --ui` | also every GUI and agent script |
-| `cargo automation script verification/real/...` | by hand: the scripts that need the Internet and a Deepgram key |
+| `cargo automation script verification/real/...` | by hand: the scripts that need the Internet, real models or a service's key |
 
 - **Host unit tests** cover every library with platform-independent logic,
   in one Cargo run (`runtime`'s in one of its own), and a test of the build
@@ -1546,8 +1548,8 @@ the actions every `ui` application offers over the `agentapp` protocol
   before the system is built, once, and each boots an overlay of the disk
   image within a deadline. QEMU's machine has an IOMMU, so the driver VM
   runs in every script. The agent's scripts (`verification/agent/*.vts`)
-  talk to a stand-in for Deepgram, with a test microphone fed from the
-  host.
+  play the agent's language model themselves, with a test microphone
+  fed from the host.
 - **Simulated hardware.** `gpio::sim` is a GPIO controller as its
   registers behave, which `device-manager` drives when a test's ACPI table
   describes one (`drivervm-gpio.vts`).

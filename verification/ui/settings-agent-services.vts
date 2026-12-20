@@ -17,19 +17,15 @@ fail-on "PANIC"
 wait-serial "desktop ready" 90
 wait-serial "started settings" 60
 wait 4
-# Maximise the window (Super+Up), and scroll to the Intelligence card.
+# Maximise the window (Super+Up).
 key meta_l-up
 wait 3
-click 0.6 0.6 wheel-down
-click 0.6 0.6 wheel-down
-click 0.6 0.6 wheel-down
-wait 2
 # "Change" unfolds the models: one on this computer, then the services.
-click 0.917 0.591
+click 0.917 0.531
 wait 2
 shot target/veda/settings-agent-services-1-list.png
 # What is no key is not stored.
-click 0.43 0.839
+click 0.43 0.779
 type "short"
 key ret
 wait-serial "agent settings: the Anthropic key is not stored" 20
@@ -43,7 +39,7 @@ wait-serial "agent settings: Anthropic lists 3 models" 30
 wait 2
 shot target/veda/settings-agent-services-3-models.png
 # One of them is chosen: the agent thinks with it from now.
-click 0.6 0.884
+click 0.6 0.824
 wait-serial "agent settings: the agent thinks with claude-sonnet-5-5 of anthropic" 20
 wait-serial "agent: settings changed" 20
 wait 2
@@ -65,14 +61,14 @@ click 0.6 0.6 wheel-down
 click 0.6 0.6 wheel-down
 click 0.6 0.6 wheel-down
 wait 2
-click 0.43 0.849
+click 0.43 0.789
 type "sk-stand-in-0123456789abcdef"
 key ret
 wait-serial "agent: OpenAI key stored" 20
 wait-serial "agent settings: OpenAI lists 2 models" 30
 wait 2
 shot target/veda/settings-agent-services-5-openai.png
-click 0.6 0.894
+click 0.6 0.834
 wait-serial "agent settings: the agent thinks with gpt-5-mini of openai" 20
 wait-serial-count "agent: settings changed" 2 20
 wait 2
@@ -89,7 +85,7 @@ key meta_l-a
 wait-serial "the shell shows the desktop mode" 20
 wait 3
 # A key is removed: its service's models go with it.
-click 0.92 0.614
+click 0.92 0.554
 wait-serial "agent settings: removing the Anthropic key" 20
 wait-serial "agent: Anthropic key removed" 20
 wait 3

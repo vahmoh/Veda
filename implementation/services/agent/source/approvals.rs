@@ -6,12 +6,10 @@
 //! the outcome of an allowed action is told as a notice, with what the
 //! action said as data ([`agent::notice`]).
 //!
-//! Calls the user cancelled by speaking again (`FunctionCallCancelled`) are
-//! taken out of the worker's queue if they have not started; one that had
-//! started runs to the end, is not answered as a call (Deepgram no longer
-//! waits for it), and if it may have changed something, what it did is
-//! told. A cancelled call that would have asked the user, or ended the
-//! conversation, does nothing.
+//! Calls of an answer the user stopped are taken out of the worker's
+//! queue if they have not started (`crate::thread`); one that had started
+//! runs to its end, and what came of it is its step's alone: the model no
+//! longer waits for it (`crate::chat`).
 //!
 //! Each call is also a step of the conversation the interface shows
 //! ([`crate::thread`]), which comes further here as the call does: held
@@ -22,16 +20,14 @@
 //! withdrawn as the screen locks, and none is asked or answered while it
 //! is ([`crate::lock`]).
 
-use agent::deepgram;
 use agent::notice::Notice;
 use agent::said;
 use agent::tools::{self, Risk};
-use proto::agent::{AgentError, AgentEvent, AgentState, ApprovalRequest, StepState};
+use proto::agent::{AgentError, AgentEvent, ApprovalRequest, StepState};
 use runtime::println;
 use serde_json::{Value, json};
 
 use crate::Agent;
-use crate::voice::Voice;
 use crate::worker::{Done, Job, Outcome, Pending};
 
 /// An approval request expires after this long.
@@ -109,21 +105,6 @@ impl Agent {
         }
         self.calls_in_flight = self.calls_in_flight.saturating_sub(1);
         let step = self.take_step(&id);
-        if self.session.as_ref().is_some_and(|s| s.cancelled.contains(&id)) {
-            // It ran to its end all the same; what would have asked the
-            // user, or ended the conversation, did nothing.
-            match &outcome {
-                Outcome::Result(r) => self.step_ended(step, r),
-                _ => self.step(step, StepState::Cancelled, None),
-            }
-            if let Outcome::Result(r) = &outcome
-                && tools::changes_something(&name, &args)
-            {
-                println!("{name} ran although the user had moved on");
-                self.notice(&Notice::RanAnyway { function: &name, outcome: &outcome_value(r) });
-            }
-            return;
-        }
         let mut ending = false;
         let content = match outcome {
             Outcome::Result(r) => {
@@ -131,9 +112,6 @@ impl Agent {
                 r
             }
             Outcome::End => {
-                if let Some(s) = &mut self.session {
-                    s.request_end(runtime::time::now_ns());
-                }
                 ending = true;
                 tools::ok(Value::Null)
             }
@@ -148,38 +126,8 @@ impl Agent {
             }
         };
         println!("result {} {}", name, said::start(&content, 200));
-        if self.direct() {
-            // A model the agent asks itself has it, and goes on
-            // (`crate::chat`).
-            self.chat_result(&id, &content, ending);
-            return;
-        }
-        self.send(&deepgram::function_response(&id, &name, &content));
-        if self.calls_in_flight == 0 && self.state == AgentState::Thinking {
-            // The language model has all it asked for: its answer is due.
-            // What it said before the call may still be playing.
-            if self.voice.as_ref().is_some_and(Voice::speaking) {
-                self.set_state(AgentState::Speaking, "");
-            }
-            self.expect_answer(runtime::time::now_ns());
-        }
-    }
-
-    /// The user cancelled these calls by speaking again (see the module
-    /// documentation).
-    pub(crate) fn cancel_calls(&mut self, ids: Vec<String>) {
-        let taken = self.worker.cancel(&ids);
-        if !taken.is_empty() {
-            println!("{} call(s) cancelled before they ran", taken.len());
-        }
-        self.calls_in_flight = self.calls_in_flight.saturating_sub(taken.len());
-        for call in &taken {
-            let step = self.take_step(call);
-            self.step(step, StepState::Cancelled, None);
-        }
-        if let Some(s) = &mut self.session {
-            s.cancelled.extend(ids.into_iter().filter(|id| !taken.contains(id)));
-        }
+        // The model has it, and goes on (`crate::chat`).
+        self.chat_result(&id, &content, ending);
     }
 
     /// Asks the user (through the shell) to approve an action, whose step
@@ -282,7 +230,9 @@ impl Agent {
                     let _ = ui.send(AgentEvent::ApprovalDone { id });
                 }
                 self.step(a.step, StepState::Cancelled, Some("Nobody answered in time"));
-                if self.session.is_some() {
+                // Told while the conversation by voice it was asked in
+                // goes on: the agent is not woken to say so.
+                if self.talk.is_some() {
                     self.notice(&Notice::Expired { action: &a.pending.action });
                 }
             }

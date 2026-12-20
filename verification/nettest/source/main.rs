@@ -20,7 +20,7 @@
 //! * `nettest ipv6`: TCP over IPv6 to example.com.
 //! * `nettest https`: HTTPS requests with `tls` (and `web`'s HTTP):
 //!   `GET /` from example.com (expects 200 and the page) and
-//!   `GET /v1/projects` from api.deepgram.com without a key (expects 401),
+//!   `GET /v1/models` from api.anthropic.com without a key (expects 401),
 //!   reporting the TLS version, cipher suite, key exchange and the
 //!   handshake time.
 //! * `nettest wifi SSID [PASSWORD]`: joins a Wi-Fi network through the
@@ -535,8 +535,8 @@ fn main() -> i32 {
             ("https example.com", &|| {
                 check_https("example.com", "/", 200, Some("Example Domain"), Connect::Separately)
             }),
-            ("https api.deepgram.com", &|| {
-                check_https("api.deepgram.com", "/v1/projects", 401, None, Connect::Together)
+            ("https api.anthropic.com", &|| {
+                check_https("api.anthropic.com", "/v1/models", 401, None, Connect::Together)
             }),
         ]),
         "local" => {

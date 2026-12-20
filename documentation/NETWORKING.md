@@ -432,15 +432,16 @@ libcurl, with OpenSSL of their own ([curl on Veda](CURL.md)).
 | `tls` | Handshakes with an in-memory rustls server: every cipher suite, key exchange group and certificate type, data both ways, closing from either side, key updates, records split down to single bytes, expired, future, misnamed, untrusted and client-only certificates, broken servers, every bit of the server's first flight damaged in turn, session resumption (TLS 1.3 tickets and TLS 1.2 sessions, shared by cloned configurations, isolated between configurations, evicted when full, and a refused ticket falling back to a full handshake); the chains of api.deepgram.com, example.com and www.google.com (captured on 2026-10-03) against the built-in roots |
 | Test vectors | RFC 8439 (the smoltcp port's ChaCha20), RFC 3394, RFC 4493, IEEE 802.11's PSK, PRF, CCMP and SAE vectors; for TLS, RFC 8448's handshake trace, RFC 4231, RFC 8032, the TLS 1.2 PRF and RSA signatures made by OpenSSL; the kernel's generator against its known answers |
 
-`cargo test -p tls -- --ignored --nocapture` connects to those three
-servers for real with each cipher suite and group.
+`cargo test -p tls -- --ignored --nocapture` connects to real servers
+(api.anthropic.com, api.openai.com, example.com and www.google.com) with
+each cipher suite and group.
 
 **In Veda**, `nettest` runs from the kernel command line:
 
 | Command line | Checks |
 |--------------|--------|
 | `run=nettest` | DNS, UDP, TCP, HTTP and ping over the default route, Ethernet or Wi-Fi |
-| `run=nettest:https` | HTTPS requests to example.com (200 and the page) and api.deepgram.com (401 without a key), with the TLS version, cipher suite and handshake time |
+| `run=nettest:https` | HTTPS requests to example.com (200 and the page) and api.anthropic.com (401 without a key), with the TLS version, cipher suite and handshake time |
 | `run=nettest:wifi,SSID,PASSWORD` | Joins a network before its checks |
 
 The first two reach real Internet hosts through QEMU's NAT, so the host

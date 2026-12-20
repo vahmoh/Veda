@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! State shared by the agent's threads: settings, the Deepgram key, memory,
-//! permissions, the catalogue of applications and timers — all persisted in
+//! State shared by the agent's threads: settings, the user's keys for the
+//! language model services, memory, permissions, the catalogue of
+//! applications and timers — all persisted in
 //! the private directory. What is read back is checked like any file: the
 //! catalogue is bounded as applications' own descriptions are when they
 //! register, and only permissions for sensitive actions the agent knows of
@@ -38,7 +39,6 @@ const MAX_LABEL: usize = 120;
 pub struct Shared {
     pub store: Store,
     pub config: Config,
-    pub key: Option<String>,
     /// The user's keys for the language model services, and where each
     /// service is asked (its own address, unless a test has a stand-in
     /// for it), in the order of [`Service::ALL`].
@@ -189,7 +189,13 @@ impl Shared {
     pub fn load() -> Shared {
         let store = Store::open();
         let config = store.read(store::CONFIG).map(|t| Config::from_json(&t)).unwrap_or_default();
-        let key = store.read(store::KEY).map(|k| k.trim().to_string()).filter(|k| agent::config::valid_key(k));
+        // The key of a speech service an earlier version used: nothing
+        // asks for it any more, and the user can no longer see or remove
+        // it in Settings, so it does not stay on the disk.
+        if store.exists(store::RETIRED_KEY) {
+            store.remove(store::RETIRED_KEY);
+            println!("removed the key of a speech service this version does not use");
+        }
         let service_keys = Service::ALL.map(|service| {
             let key = store.read(store::service_key(service)).map(|k| k.trim().to_string());
             key.filter(|k| service.valid_key(k))
@@ -226,7 +232,6 @@ impl Shared {
         Shared {
             store,
             config,
-            key,
             service_keys,
             endpoints: Service::ALL.map(|service| service.address().to_string()),
             memory,
@@ -250,18 +255,6 @@ impl Shared {
     /// Stores the settings, and tells the main loop they changed.
     pub fn save_config(&mut self) {
         self.store.write(store::CONFIG, &self.config.to_json());
-        self.config_generation += 1;
-        self.signal_change();
-    }
-
-    /// Stores (or removes) the Deepgram key, and tells the main loop.
-    pub fn save_key(&mut self) {
-        match &self.key {
-            Some(k) => {
-                self.store.write(store::KEY, k);
-            }
-            None => self.store.remove(store::KEY),
-        }
         self.config_generation += 1;
         self.signal_change();
     }
@@ -308,12 +301,12 @@ impl Shared {
     }
 
     /// Whether the agent has what it needs to ask the language model it
-    /// is set to think with itself: nothing for one on this computer, a
-    /// key for a service's. `None` where Deepgram asks the model.
-    pub fn can_ask(&self) -> Option<bool> {
+    /// is set to think with: nothing for one on this computer, a key for
+    /// a service's.
+    pub fn can_ask(&self) -> bool {
         match self.config.service() {
-            Some(service) => Some(self.sent_key(service).is_some()),
-            None => self.config.local().then_some(true),
+            Some(service) => self.sent_key(service).is_some(),
+            None => true,
         }
     }
 

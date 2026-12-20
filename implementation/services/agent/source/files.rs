@@ -5,7 +5,7 @@
 //!
 //! The agent service is a system service, and the file system lets it into
 //! its own private directory (`/home/.private/agent`), where its settings,
-//! the Deepgram key, memory and permissions live. Its file actions act for
+//! the keys, memory and permissions live. Its file actions act for
 //! the user, with paths that come from the language model, from documents
 //! and from the Trash's records (which any program can write): every path
 //! they act on — sources and destinations alike — is resolved here, and

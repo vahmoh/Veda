@@ -2,21 +2,21 @@
 # SPDX-License-Identifier: GPL-3.0-only
 
 # The agent with a language model on this computer (1280x800;
-# documentation/MODELS.md): it answers what is written to it, in writing,
-# and neither listens nor speaks. A stand-in for the engine answers
-# ({models}; `agent.local` has the agent think with a model on this
-# computer whatever its settings say). When the shell shows Agentic Mode
-# the model is loaded and reads the agent's instructions ahead. What is
+# documentation/MODELS.md): without the voice and the listener, it answers
+# what is written to it, in writing, and neither listens nor speaks. A
+# stand-in for the engine answers ({models}): an agent that was never set
+# otherwise thinks with a model on this computer. When the shell shows
+# Agentic Mode the model is loaded and reads the agent's instructions ahead. What is
 # typed there goes to the model, with those instructions, the functions it
 # may call, and a line of the computer's with the time and what is on the
 # screen; what the model says is the agent's line. A function the model
 # calls runs as in a conversation by voice, and the model goes on with
 # what came of it. Escape stops an answer on its way. No conversation by
-# voice begins: nothing is asked of Deepgram.
+# voice begins.
 web-server
 model-disk 64
 memory 4096
-boot-cmdline "run=terminal agent.local {models} agent.log-words"
+boot-cmdline "run=terminal {models} agent.log-words"
 fail-on "PANIC"
 fail-on "waking ("
 wait-serial "desktop ready" 90
@@ -26,7 +26,7 @@ wait 3
 type "model fetch stand-in; logger model-fetched-$?"
 key ret
 wait-serial "terminal: model-fetched-0" 60
-# The agent rests, without a key of Deepgram's and without listening.
+# The agent rests: it needs no key, and does not listen.
 wait-serial "state: Asleep" 30
 # Agentic Mode: what is typed is the user's turn.
 key meta_l-a

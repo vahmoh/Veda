@@ -41,7 +41,7 @@ use alloc::vec::Vec;
 
 use serde_json::{Value, json};
 
-use crate::deepgram::Role;
+use crate::given::Role;
 
 /// The most memories kept: past it the least valuable one gives way.
 pub const MAX_ITEMS: usize = 500;

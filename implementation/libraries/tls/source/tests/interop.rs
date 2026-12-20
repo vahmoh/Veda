@@ -158,8 +158,8 @@ fn fetch(host: &str, path: &str, config: &ClientConfig) -> Result<Outcome, TlsEr
 #[ignore = "connects to servers on the Internet"]
 fn real_servers() {
     let targets = [
-        ("agent.deepgram.com", "/", None),
-        ("api.deepgram.com", "/v1/projects", Some("401")),
+        ("api.anthropic.com", "/v1/models", Some("401")),
+        ("api.openai.com", "/v1/models", Some("401")),
         ("example.com", "/", Some("200")),
         ("www.google.com", "/", Some("200")),
     ];

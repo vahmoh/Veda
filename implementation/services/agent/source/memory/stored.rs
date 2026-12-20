@@ -20,7 +20,7 @@ use super::{
     AppUse, Category, Item, MAX_ITEMS, MAX_SAID, MAX_TEXT, MAX_TURNS, Memory, Settings, Source, Turn, date_of,
     one_line, subject_of, turn_text,
 };
-use crate::deepgram::Role;
+use crate::given::Role;
 
 /// What is stored is not a memory: not JSON, or not an object.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

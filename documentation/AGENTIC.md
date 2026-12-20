@@ -74,16 +74,13 @@ Voice and writing are equals, and mix freely in one conversation.
   saying, as talking over it does.
 * **Stopping**: Escape, or the field's button, whenever the agent is
   thinking, saying or doing something. Its voice stops at once, and what
-  it had asked for that has not started is not done. The language model
-  stops too, and knows that you stopped it and how far it had come: when
-  you speak again it follows you, and does not take up what it was saying.
-  A call that had started runs to its end, and the agent is told what it
-  did, as when you talk over it. It then waits, without a word.
+  it had asked for that has not started is not done. The answer on its
+  way is dropped: the language model has what it had said until then as
+  its turn, and goes on from your next one. A call that had started runs
+  to its end. The agent then waits, without a word.
 * **Without its voice** (the speaker beside the field) the agent answers
   in writing alone, and still listens. The choice is kept for the account.
-  Deepgram gives each sentence as it comes to speak it, so the agent has
-  it speak as fast as it can then: an answer is written at about the pace
-  one reads.
+  Nothing is asked of the computer's voice then.
 * **The microphone** (beside it) is the one switch there is: off, the
   agent hears nothing, in a conversation or for its name.
 
@@ -175,18 +172,16 @@ a library tested on the host.
 | `proto::display` | `WindowKind::Workspace`, `set_stage`, and `WindowEvent::ModeKey` |
 | `compositor::workspace` | The workspace in the window system: under every window, the keyboard when none has it, the stage as the work area, the shell's keys |
 | `agent::activity`, `agent::feed` | How each call reads as a step; the conversation as the interface is told it, numbered, told once, kept for an interface that attaches later |
-| `agent::given`, `agent::quiet` | The turns given to Deepgram as the user's, told apart from the user's voice as it reports them; what of the agent is held back once it was stopped or typed over |
+| `agent::given` | The turns the language model is given as the user's: what the user wrote or said, told apart from the computer's notices |
 | `agent`'s `thread` | The service's side: lines and steps as they happen, typed turns, stopping, the voice, the mode in the instructions |
 | `shell::agentic` | The thread, the layout of every composition on any screen, what becomes of windows as the mode comes and goes, the greeting, each account's choices |
 | `shell`'s `workspace` | The workspace's window: backdrop, conversation, field, stage and shelf, status and power menu |
 
-* **Stopping.** Deepgram has no message that stops an answer in silence;
-  what stops one is a turn of the user's. So a stop is a notice given as
-  one (`agent::notice`): Deepgram drops the answer where it was, forgets
-  what of it was not said, and cancels the calls it waited for. The notice
-  asks the language model to say nothing, and since a model may answer
-  even that, what it answers is neither played nor shown (`agent::quiet`),
-  until the next turn.
+* **Stopping.** The agent keeps the conversation itself, so a stop needs
+  no word to the language model: the answer on its way is dropped where
+  it was, what was said of it is the agent's turn, and the calls that
+  wait are taken out of the worker's queue and given an end. The model is
+  asked nothing more until the user's next turn.
 * **The feed.** The agent service tells the shell lines and steps on the
   link it already had for the ring and approvals. Each has a number, from
   the clock as the service starts and greater than the last, and a step is
@@ -194,10 +189,10 @@ a library tested on the host.
   again without the other: the service tells a shell that attaches the
   conversation as it stands, and a shell that outlives the service ends
   what was running and joins what the next one tells to the same thread.
-* **Told once.** Deepgram reports a turn as live text and as history, and
-  gives back what was typed as the user's turn: a line the last line
-  already says is not told again, and the computer's notices to the agent
-  are never lines.
+* **Told once.** A line is told when it is whole: what the user wrote as
+  they send it, what they said when the listener has the turn, what the
+  agent said when its answer ends or is cut. The computer's notices to
+  the agent are never lines.
 * **The layout** is a function of the screen and of how far the workspace
   is between its compositions, so drawing every step of a transition is
   drawing a layout. Sizes follow the screen's height, as the lock screen's
@@ -214,7 +209,7 @@ a library tested on the host.
 | Tests | What they check | Run by |
 |-------|-----------------|--------|
 | `cargo test -p shell` | The thread, the layout on screens from 1024×768 to 4K, staging, the greeting, the choices kept | `cargo automation test` |
-| `cargo test -p agent` | Steps' wording and bounds, the feed (numbering, a turn told once, typed lines, notices), the turns given and what a stop holds back, the instructions of each mode | `cargo automation test` |
+| `cargo test -p agent` | Steps' wording and bounds, the feed (numbering, typed and spoken lines), the turns given, the instructions of each mode | `cargo automation test` |
 | `cargo test -p compositor` | The workspace: whose it is, its layer, the keyboard, the stage, the shell's keys | `cargo automation test` |
 | `verification/agent/agentic.vts` | The mode in Veda, with the script as the agent's language model: switching, windows set aside and returned, a typed turn, steps, the stage, consent in the thread, stopping, the agent switching, the mode kept across a shell restart | `cargo automation test --ui` |
 | `verification/agent/unattended.vts` | A conversation that a notice starts is not the user's until they write in it | `cargo automation test --ui` |
@@ -227,16 +222,10 @@ pictures of the modes come from `documentation/modes.vts`.
 
 ## Limitations
 
-* The agent still needs the Internet and a Deepgram account, typed turns
-  included: the language model is reached through Deepgram's Voice Agent
-  API.
-* What you say shows in the thread once the recogniser has the whole
+* What you say shows in the thread once the listener has the whole
   turn, not word by word.
-* What the agent writes comes sentence by sentence, as Deepgram would
-  speak it: faster without its voice, but not as fast as a language model
-  writes.
-* A stop reaches Deepgram in a fraction of a second: the sentence it had
-  just begun may still be written, unspoken.
+* What the agent says shows as a line once its answer is whole, not as
+  it is written.
 * One application is in front at a time; arranging several side by side is
   what Desktop Mode is for.
 * The agent serves the computer's first account ([Accounts](ACCOUNTS.md)):

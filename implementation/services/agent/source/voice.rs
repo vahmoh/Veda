@@ -8,8 +8,9 @@
 //!   hearing itself. Beside the cleaned microphone the audio service
 //!   delivers what was playing when it was recorded and the microphone as
 //!   recorded, for the echo gate (`agent::gate`).
-//! * The voice: a 24 kHz mono playback stream. Deepgram's speech arrives in
-//!   bursts, at times ahead of what plays and at times behind; what does
+//! * The voice: a 24 kHz mono playback stream. Speech arrives in bursts,
+//!   a sentence at a time as the models service's voice has made it, at
+//!   times ahead of what plays and at times behind; what does
 //!   not fit in the stream's ring waits in a queue. An answer starts
 //!   playing once some of it has arrived (or all of it), a quarter of a
 //!   second at first: starting on the first packet would turn every late
@@ -32,9 +33,9 @@ use ::audio::level::{self, LevelMeter};
 use abi::{RawHandle, signals};
 use proto::audio::{InputSpec, InputStream, OutputStream, StreamSpec, audio, ring};
 
-/// Microphone rate (what Deepgram receives).
+/// Microphone rate (what the listener takes).
 pub const MIC_RATE: u32 = 16_000;
-/// Voice rate (what Deepgram sends).
+/// Voice rate (what the voice gives).
 pub const VOICE_RATE: u32 = 24_000;
 /// Microphone audio goes out in 20 ms packets.
 pub const MIC_PACKET: usize = (MIC_RATE / 50) as usize;

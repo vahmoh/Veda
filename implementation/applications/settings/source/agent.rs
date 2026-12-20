@@ -3,17 +3,13 @@
 
 //! The "Agent" page: the voice agent as an OS setting.
 //!
-//! * **Deepgram**: the API key (stored by the agent in its private
-//!   directory; this page only ever sees its last characters) and a check
-//!   that Deepgram accepts it.
-//! * **Voice**: the agent's name, its voice (Deepgram's Aura-2 voices, with
-//!   a spoken preview) and speaking rate.
-//! * **Intelligence**: the language model it thinks with, and the speech
-//!   recognition model. The model is one on this computer, one of a
-//!   service's the agent asks itself (Anthropic's, OpenAI's: the user's
-//!   key for it is typed here, kept by the agent, and never shown again;
-//!   the service lists the models the key may use), or one of Deepgram's
-//!   catalogue, marked with Deepgram's price tier.
+//! * **Voice**: the agent's name, and whether it listens and speaks: it
+//!   does where the voice and the listener are on this computer, which are
+//!   the models service's own and not chosen here.
+//! * **Intelligence**: the language model it thinks with: one on this
+//!   computer, or one of a service's the agent asks itself (Anthropic's,
+//!   OpenAI's: the user's key for it is typed here, kept by the agent, and
+//!   never shown again; the service lists the models the key may use).
 //! * **Listening**: answering to its name, and how long a quiet
 //!   conversation lasts.
 //! * **Memory**: whether the agent learns and uses what it remembers, and a
@@ -21,9 +17,8 @@
 //! * **Always allowed**: the actions the user allowed for good, which can
 //!   be asked about again.
 //!
-//! Requests go to the agent service from a background thread (checking the
-//! key and fetching catalogues wait on the network), so the page never
-//! freezes.
+//! Requests go to the agent service from a background thread (a service
+//! is asked for its models over the network), so the page never freezes.
 //!
 //! What the user changes is sent once it settles, as the fields changed
 //! ([`Edits`]): the agent's settings are read again and only those fields
@@ -35,7 +30,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use proto::agent::{AgentConfig, AgentError, AgentStatus, ModelCatalog, ModelChoice, Permission, ThinkService, agent};
+use proto::agent::{AgentConfig, AgentError, AgentStatus, ModelChoice, Permission, ThinkService, agent};
 use runtime::object::Event;
 use ui::{Align, ButtonKind, Color, Font, Icon, Rect, Ui};
 
@@ -43,10 +38,6 @@ enum Request {
     Load,
     /// Writes these fields over the agent's settings as they are.
     Edit(Edits),
-    SetKey(String),
-    CheckKey,
-    Catalog,
-    Preview(String),
     Revoke(String),
     /// Stores the key for a language model service (an empty one removes
     /// it).
@@ -62,10 +53,6 @@ enum Reply {
     ServiceKeySaved(String, Result<(), AgentError>),
     ServiceModels(String, Result<Vec<ModelChoice>, AgentError>),
     ConfigSaved(Result<(), AgentError>),
-    KeySaved(Result<(), AgentError>),
-    KeyChecked(Result<String, AgentError>),
-    Catalog(Result<ModelCatalog, AgentError>),
-    Previewed(Result<(), AgentError>),
     Failed(AgentError),
 }
 
@@ -110,7 +97,7 @@ impl Link {
     }
 
     fn send(&self, r: Request) {
-        // Refreshes pile up while a slow request (checking the key) runs.
+        // Refreshes pile up while a slow request (a service's models) runs.
         if matches!(r, Request::Load) && self.refresh_queued.swap(true, Ordering::AcqRel) {
             return;
         }
@@ -167,34 +154,6 @@ fn serve(c: &agent::Client, req: Request, replies: &Sender<Reply>) -> bool {
             push(Reply::ConfigSaved(saved));
             true
         }
-        Request::SetKey(k) => match c.set_api_key(k) {
-            Ok(r) => {
-                push(Reply::KeySaved(r));
-                true
-            }
-            Err(_) => return false,
-        },
-        Request::CheckKey => match c.check_key() {
-            Ok(r) => {
-                push(Reply::KeyChecked(r));
-                false
-            }
-            Err(_) => return false,
-        },
-        Request::Catalog => match c.catalog() {
-            Ok(r) => {
-                push(Reply::Catalog(r));
-                false
-            }
-            Err(_) => return false,
-        },
-        Request::Preview(v) => match c.preview_voice(v) {
-            Ok(r) => {
-                push(Reply::Previewed(r));
-                false
-            }
-            Err(_) => return false,
-        },
         Request::Revoke(k) => {
             if c.revoke(k).is_err() {
                 return false;
@@ -315,23 +274,13 @@ impl Service {
     }
 }
 
-/// Which list is unfolded.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Open {
-    Voices,
-    Models,
-}
-
 /// Settings changed on the page: the fields, and what they were changed to.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Edits {
     enabled: Option<bool>,
     name: Option<String>,
-    listen_model: Option<String>,
     /// The language model's provider and model, changed together.
     think: Option<(String, String)>,
-    voice: Option<String>,
-    speed: Option<f32>,
     listen_for_name: Option<bool>,
     idle_timeout_s: Option<u32>,
 }
@@ -349,17 +298,8 @@ impl Edits {
         if before.name != after.name {
             self.name = Some(after.name.clone());
         }
-        if before.listen_model != after.listen_model {
-            self.listen_model = Some(after.listen_model.clone());
-        }
         if (&before.think_provider, &before.think_model) != (&after.think_provider, &after.think_model) {
             self.think = Some((after.think_provider.clone(), after.think_model.clone()));
-        }
-        if before.voice != after.voice {
-            self.voice = Some(after.voice.clone());
-        }
-        if before.speed != after.speed {
-            self.speed = Some(after.speed);
         }
         if before.listen_for_name != after.listen_for_name {
             self.listen_for_name = Some(after.listen_for_name);
@@ -374,10 +314,7 @@ impl Edits {
         let l = later.clone();
         self.enabled = l.enabled.or(self.enabled);
         self.name = l.name.or(self.name.take());
-        self.listen_model = l.listen_model.or(self.listen_model.take());
         self.think = l.think.or(self.think.take());
-        self.voice = l.voice.or(self.voice.take());
-        self.speed = l.speed.or(self.speed);
         self.listen_for_name = l.listen_for_name.or(self.listen_for_name);
         self.idle_timeout_s = l.idle_timeout_s.or(self.idle_timeout_s);
     }
@@ -390,18 +327,9 @@ impl Edits {
         if let Some(v) = &self.name {
             c.name = v.clone();
         }
-        if let Some(v) = &self.listen_model {
-            c.listen_model = v.clone();
-        }
         if let Some((provider, model)) = &self.think {
             c.think_provider = provider.clone();
             c.think_model = model.clone();
-        }
-        if let Some(v) = &self.voice {
-            c.voice = v.clone();
-        }
-        if let Some(v) = self.speed {
-            c.speed = v;
         }
         if let Some(v) = self.listen_for_name {
             c.listen_for_name = v;
@@ -424,19 +352,9 @@ pub struct AgentPage {
     permissions: Vec<Permission>,
     /// The language model services the agent may ask itself.
     services: Vec<Service>,
-    catalog: Option<ModelCatalog>,
-    catalog_asked: bool,
-    catalog_error: Option<String>,
-    key: String,
-    reveal: bool,
-    /// The key field is shown (no key yet, or replacing it).
-    editing_key: bool,
-    /// The outcome of saving or checking the key: (good, message).
-    key_message: Option<(bool, String)>,
-    checking: bool,
     name: String,
-    open: Option<Open>,
-    previewing: Option<String>,
+    /// The list of language models is unfolded.
+    open: bool,
     /// The Memory page is to be shown.
     open_memory: bool,
     error: Option<String>,
@@ -460,9 +378,9 @@ const SETTLE_NS: u64 = 350_000_000;
 
 fn explain(e: AgentError) -> String {
     match e {
-        AgentError::BadKey => "Deepgram did not accept this key.".into(),
-        AgentError::Network => "Deepgram could not be reached. Check the Internet connection.".into(),
-        AgentError::NoKey => "Add a Deepgram API key first.".into(),
+        AgentError::BadKey => "The service did not accept the key.".into(),
+        AgentError::Network => "The service could not be reached. Check the Internet connection.".into(),
+        AgentError::NoKey => "Add the service's API key first.".into(),
         AgentError::BadConfig => "That setting is not valid.".into(),
         e => format!("The agent refused: {e}."),
     }
@@ -483,17 +401,8 @@ impl AgentPage {
             memory: None,
             permissions: Vec::new(),
             services: Vec::new(),
-            catalog: None,
-            catalog_asked: false,
-            catalog_error: None,
-            key: String::new(),
-            reveal: false,
-            editing_key: false,
-            key_message: None,
-            checking: false,
             name: String::new(),
-            open: None,
-            previewing: None,
+            open: false,
             open_memory: false,
             error: None,
             loaded: false,
@@ -522,9 +431,12 @@ impl AgentPage {
         self.link.as_ref().map(|l| l.event.raw())
     }
 
-    /// Deepgram's catalogue, if fetched.
-    pub fn catalog(&self) -> Option<&ModelCatalog> {
-        self.catalog.as_ref()
+    /// The language models to choose from, as far as the page knows them:
+    /// one on this computer, and those each service listed for its key.
+    pub fn models(&self) -> Vec<ModelChoice> {
+        let mut models = vec![local_choice()];
+        models.extend(self.services.iter().filter(|s| s.info.has_key).flat_map(|s| s.models.iter().cloned()));
+        models
     }
 
     fn send(&self, r: Request) {
@@ -540,8 +452,6 @@ impl AgentPage {
                 match r {
                     Reply::Unavailable => {
                         self.available = false;
-                        self.checking = false;
-                        self.previewing = None;
                         // Nothing sent reached it.
                         self.saving = 0;
                         self.sent = Edits::default();
@@ -559,7 +469,6 @@ impl AgentPage {
                             self.name = config.name.clone();
                             self.reset_name = false;
                         }
-                        self.editing_key |= !config.has_key;
                         // The agent's settings, with what the user changed
                         // and the agent has not confirmed yet over them.
                         let mut config = config;
@@ -614,42 +523,6 @@ impl AgentPage {
                             self.reset_name = true;
                             // What the agent has is shown again.
                             self.send(Request::Load);
-                        }
-                    }
-                    Reply::KeySaved(r) => match r {
-                        Ok(()) => {
-                            self.key.clear();
-                            self.editing_key = false;
-                            self.key_message = Some((true, "Key saved. Checking it with Deepgram\u{2026}".into()));
-                            self.checking = true;
-                            self.send(Request::CheckKey);
-                        }
-                        Err(AgentError::BadConfig) => {
-                            self.key_message = Some((false, "That does not look like a Deepgram API key.".into()))
-                        }
-                        Err(e) => self.key_message = Some((false, explain(e))),
-                    },
-                    Reply::KeyChecked(r) => {
-                        self.checking = false;
-                        self.key_message = Some(match r {
-                            Ok(msg) => (true, msg),
-                            Err(e) => (false, explain(e)),
-                        });
-                        if self.catalog.is_none() {
-                            self.catalog_asked = false;
-                        }
-                    }
-                    Reply::Catalog(r) => match r {
-                        Ok(c) => {
-                            self.catalog = Some(c);
-                            self.catalog_error = None;
-                        }
-                        Err(e) => self.catalog_error = Some(explain(e)),
-                    },
-                    Reply::Previewed(r) => {
-                        self.previewing = None;
-                        if let Err(e) = r {
-                            self.error = Some(explain(e));
                         }
                     }
                     Reply::Failed(AgentError::Denied) => {
@@ -731,7 +604,7 @@ impl AgentPage {
                 (Some(s), Some(c)) if !s.configured => {
                     match self.services.iter().find(|x| x.info.id == c.think_provider) {
                         Some(service) => format!("{} needs your {} API key to answer.", c.name, service.info.name),
-                        None => format!("{} needs a Deepgram API key to talk.", c.name),
+                        None => format!("{} cannot answer yet.", c.name),
                     }
                 }
                 (Some(s), _) if !s.detail.is_empty() && matches!(s.state, proto::agent::AgentState::Error) => {
@@ -769,7 +642,6 @@ impl AgentPage {
         if ui.toggle(sw, "agent-enabled", &mut on) {
             self.change(|c| c.enabled = on);
         }
-        y = self.deepgram_card(ui, r.x, y, r.w);
         y = self.voice_card(ui, r.x, y, r.w);
         y = self.intelligence_card(ui, r.x, y, r.w);
         y = self.listening_card(ui, r.x, y, r.w);
@@ -810,74 +682,13 @@ impl AgentPage {
         );
     }
 
-    fn deepgram_card(&mut self, ui: &mut Ui, x: i32, y: i32, w: i32) -> i32 {
-        let t = ui.theme().clone();
-        let c = self.config.clone().unwrap_or_else(default_config);
-        let h = 74 + 56 + if self.key_message.is_some() { 26 } else { 0 };
-        let card = Rect::new(x, y, w, h);
-        ui.card(card);
-        Self::card_title(
-            ui,
-            card,
-            Icon::Lock,
-            "Deepgram",
-            "The agent listens, thinks and speaks through Deepgram, with your API key.",
-        );
-        let row = card.y + 74;
-        let ix = card.x + 62;
-        if self.editing_key {
-            let field = Rect::new(ix, row, (w - 62 - 22 - 220).min(420), 34);
-            let resp = ui.password_input(field, "agent-key", &mut self.key, "Deepgram API key", self.reveal);
-            if ui.button(Rect::new(field.right() + 8, row, 60, 34), if self.reveal { "Hide" } else { "Show" }) {
-                self.reveal = !self.reveal;
-                ui.repaint();
-            }
-            let save = ui.button_full(Rect::new(field.right() + 76, row, 90, 34), None, "Save", ButtonKind::Primary);
-            if (save || resp.submitted) && !self.key.trim().is_empty() {
-                let k = self.key.trim().to_string();
-                self.send(Request::SetKey(k));
-                self.key_message = Some((true, "Saving\u{2026}".into()));
-            }
-            if c.has_key && ui.button(Rect::new(field.right() + 174, row, 80, 34), "Cancel") {
-                self.editing_key = false;
-                self.key.clear();
-            }
-        } else {
-            let text = format!("Key saved ({})", c.key_hint);
-            ui.label(Rect::new(ix, row, 260, 34), &text, Font::Regular, t.font_size, t.text, Align::Left);
-            let bx = card.right() - 22 - 3 * 98;
-            if ui.button(Rect::new(bx, row, 90, 34), if self.checking { "Checking\u{2026}" } else { "Check" })
-                && !self.checking
-            {
-                self.checking = true;
-                self.key_message = None;
-                self.send(Request::CheckKey);
-            }
-            if ui.button(Rect::new(bx + 98, row, 90, 34), "Replace") {
-                self.editing_key = true;
-                self.key_message = None;
-            }
-            if ui.button_full(Rect::new(bx + 196, row, 90, 34), None, "Remove", ButtonKind::Danger) {
-                self.send(Request::SetKey(String::new()));
-                self.key_message = None;
-            }
-        }
-        if let Some((good, msg)) = &self.key_message {
-            let color = if *good { t.text_dim } else { Color::rgba(255, 140, 120, 255) };
-            ui.label(Rect::new(ix, row + 40, w - 84, 22), msg, Font::Regular, t.small_size, color, Align::Left);
-        }
-        y + h + 16
-    }
-
     fn voice_card(&mut self, ui: &mut Ui, x: i32, y: i32, w: i32) -> i32 {
         let t = ui.theme().clone();
         let c = self.config.clone().unwrap_or_else(default_config);
-        let voices: Vec<ModelChoice> = self.catalog.as_ref().map(|k| k.voices.clone()).unwrap_or_default();
-        let list_h = if self.open == Some(Open::Voices) { (voices.len().max(1) as i32) * 40 + 8 } else { 0 };
-        let h = 74 + 3 * 46 + list_h + 8;
+        let h = 74 + 46 + 46 + 8;
         let card = Rect::new(x, y, w, h);
         ui.card(card);
-        Self::card_title(ui, card, Icon::Speaker, "Voice", "What the agent is called, and how it sounds.");
+        Self::card_title(ui, card, Icon::Speaker, "Voice", "What the agent is called, and how it listens and speaks.");
         let ix = card.x + 62;
         let iw = w - 62 - 22;
         let mut row = card.y + 74;
@@ -893,133 +704,37 @@ impl AgentPage {
             self.change(|c| c.name = trimmed.clone());
         }
         row += 46;
-        ui.label(Rect::new(ix, row, 140, 34), "Voice", Font::Regular, t.font_size, t.text, Align::Left);
-        let current = voices.iter().find(|v| v.id == c.voice);
-        let label = match current {
-            Some(v) => format!("{} \u{2014} {}", v.name, v.detail),
-            None => voice_name(&c.voice),
-        };
-        let font = ui.ctx.font(Font::Regular);
-        let label = ui.ctx.text.ellipsize(font, t.font_size, &label, (iw - 150 - 210) as f32);
-        ui.label(
-            Rect::new(ix + 150, row, iw - 150 - 210, 34),
-            &label,
-            Font::Regular,
-            t.font_size,
-            t.text_dim,
-            Align::Left,
-        );
-        let busy = self.previewing.is_some();
-        if ui.button(Rect::new(card.right() - 22 - 200, row, 96, 34), if busy { "Playing\u{2026}" } else { "Listen" })
-            && !busy
-        {
-            self.previewing = Some(c.voice.clone());
-            self.send(Request::Preview(c.voice.clone()));
-        }
-        if ui.button(
-            Rect::new(card.right() - 22 - 96, row, 96, 34),
-            if self.open == Some(Open::Voices) { "Done" } else { "Change" },
-        ) {
-            self.open = if self.open == Some(Open::Voices) { None } else { Some(Open::Voices) };
-            self.want_catalog();
-            ui.repaint();
-        }
-        row += 46;
-        if self.open == Some(Open::Voices) {
-            if voices.is_empty() {
-                let msg = self.catalog_error.clone().unwrap_or_else(|| "Loading the voices\u{2026}".into());
-                ui.label(Rect::new(ix, row, iw, 32), &msg, Font::Regular, t.small_size, t.text_dim, Align::Left);
-                row += 40;
-            }
-            for v in &voices {
-                let rr = Rect::new(ix, row, iw, 38);
-                let resp = ui.interact(ui.id(&format!("voice-{}", v.id)), rr);
-                ui.row_background(
-                    rr,
-                    ui::RowState { selected: v.id == c.voice, hovered: resp.hovered, focused: false },
-                );
-                ui.label(Rect::new(rr.x + 12, rr.y, 130, 38), &v.name, Font::Bold, t.font_size, t.text, Align::Left);
-                let detail = ui.ctx.text.ellipsize(font, t.small_size, &v.detail, (rr.w - 160 - 50) as f32);
-                ui.label(
-                    Rect::new(rr.x + 150, rr.y, rr.w - 200, 38),
-                    &detail,
-                    Font::Regular,
-                    t.small_size,
-                    t.text_dim,
-                    Align::Left,
-                );
-                if ui.icon_button(Rect::new(rr.right() - 40, rr.y + 2, 34, 34), Icon::Play, "Listen")
-                    && self.previewing.is_none()
-                {
-                    self.previewing = Some(v.id.clone());
-                    self.send(Request::Preview(v.id.clone()));
-                } else if resp.clicked && v.id != c.voice {
-                    let id = v.id.clone();
-                    self.change(|c| c.voice = id);
-                }
-                row += 40;
-            }
-            row += 8;
-        }
-        ui.label(Rect::new(ix, row, 140, 34), "Speaking rate", Font::Regular, t.font_size, t.text, Align::Left);
-        let mut speed = c.speed;
-        if ui.slider(Rect::new(ix + 150, row, (iw - 150 - 70).min(320), 34), "agent-speed", &mut speed, 0.7, 1.5) {
-            let s = (speed * 20.0).round() / 20.0;
-            if (s - c.speed).abs() > 0.001 {
-                self.change(|c| c.speed = s);
-            }
-        }
-        ui.label(
-            Rect::new(ix + 150 + (iw - 150 - 70).min(320) + 10, row, 60, 34),
-            &format!("{:.2}\u{00d7}", c.speed),
-            Font::Regular,
-            t.small_size,
-            t.text_dim,
-            Align::Left,
-        );
+        // The voice and the listener are the models service's own: one of
+        // each, with nothing to choose.
+        ui.label(Rect::new(ix, row, 140, 34), "Speech", Font::Regular, t.font_size, t.text, Align::Left);
+        let written = self.status.as_ref().is_none_or(|s| s.written);
+        ui.paragraph(Rect::new(ix + 150, row, iw - 150, 40), speech_words(written), t.small_size, t.text_dim);
         y + h + 16
     }
 
     fn intelligence_card(&mut self, ui: &mut Ui, x: i32, y: i32, w: i32) -> i32 {
         let t = ui.theme().clone();
         let c = self.config.clone().unwrap_or_else(default_config);
-        let models: Vec<ModelChoice> = self.catalog.as_ref().map(|k| k.think.clone()).unwrap_or_default();
-        let listen: Vec<ModelChoice> = self.catalog.as_ref().map(|k| k.listen.clone()).unwrap_or_else(default_listen);
-        // With the models of Deepgram's, one of this computer's (its row,
-        // and a line on what it changes) and those of the services the
-        // agent asks itself, after a line on them.
+        // One of this computer's (its row, and a line on what it means)
+        // and those of the services, after a line on them.
         let services_h = 40 + self.services.iter().map(Service::height).sum::<i32>();
-        let list_h = if self.open == Some(Open::Models) {
-            (models.len().max(1) as i32) * 36 + 44 + 36 + 40 + services_h
-        } else {
-            0
-        };
-        let h = 74 + 46 + list_h + 30 + listen.len() as i32 * 38 + 14;
+        let list_h = if self.open { 36 + 40 + services_h } else { 0 };
+        let h = 74 + 46 + list_h + 8;
         let card = Rect::new(x, y, w, h);
         ui.card(card);
-        Self::card_title(
-            ui,
-            card,
-            Icon::Cpu,
-            "Intelligence",
-            "The language model the agent thinks with, and how it understands speech.",
-        );
+        Self::card_title(ui, card, Icon::Cpu, "Intelligence", "The language model the agent thinks with.");
         let ix = card.x + 62;
         let iw = w - 62 - 22;
         let mut row = card.y + 74;
         ui.label(Rect::new(ix, row, 140, 34), "Language model", Font::Regular, t.font_size, t.text, Align::Left);
-        let current = models.iter().find(|m| m.id == c.think_model && m.provider == c.think_provider);
         let local = c.think_provider == LOCAL;
-        let service = self.services.iter().find(|s| s.info.id == c.think_provider);
-        let label = match (service, current) {
-            _ if local => String::from("A model on this computer \u{00b7} in writing only"),
-            (Some(s), _) => {
+        let label = match self.services.iter().find(|s| s.info.id == c.think_provider) {
+            _ if local => String::from(LOCAL_NAME),
+            Some(s) => {
                 let model = s.models.iter().find(|m| m.id == c.think_model).map_or(&c.think_model, |m| &m.name);
-                format!("{model} \u{00b7} {} \u{00b7} in writing only", s.info.name)
+                format!("{model} \u{00b7} {}", s.info.name)
             }
-            (None, Some(m)) if !m.detail.is_empty() => format!("{} \u{00b7} {} tier", m.name, m.detail),
-            (None, Some(m)) => m.name.clone(),
-            (None, None) => c.think_model.clone(),
+            None => c.think_model.clone(),
         };
         ui.label(
             Rect::new(ix + 150, row, iw - 150 - 110, 34),
@@ -1029,130 +744,50 @@ impl AgentPage {
             t.text_dim,
             Align::Left,
         );
-        if ui.button(
-            Rect::new(card.right() - 22 - 96, row, 96, 34),
-            if self.open == Some(Open::Models) { "Done" } else { "Change" },
-        ) {
-            self.open = if self.open == Some(Open::Models) { None } else { Some(Open::Models) };
-            self.want_catalog();
+        if ui.button(Rect::new(card.right() - 22 - 96, row, 96, 34), if self.open { "Done" } else { "Change" }) {
+            self.open = !self.open;
             ui.repaint();
         }
         row += 46;
-        if self.open == Some(Open::Models) {
-            // A model on this computer, before Deepgram's: which one is
-            // chosen on the Language models page.
-            {
-                let rr = Rect::new(ix, row, iw, 34);
-                let resp = ui.interact(ui.id("model-on-this-computer"), rr);
-                ui.row_background(rr, ui::RowState { selected: local, hovered: resp.hovered, focused: false });
-                let name = "A model on this computer";
-                ui.label(
-                    Rect::new(rr.x + 12, rr.y, rr.w - 200, 34),
-                    name,
-                    Font::Regular,
-                    t.font_size,
-                    t.text,
-                    Align::Left,
-                );
-                let how = "No Deepgram \u{00b7} in writing only";
-                ui.label(
-                    Rect::new(rr.right() - 240, rr.y, 228, 34),
-                    how,
-                    Font::Regular,
-                    t.small_size,
-                    t.text_dim,
-                    Align::Right,
-                );
-                if resp.clicked && !local {
-                    println!("agent settings: the agent thinks with a model on this computer");
-                    self.change(|c| {
-                        c.think_model = LOCAL_MODEL.into();
-                        c.think_provider = LOCAL.into();
-                    });
-                }
-                row += 36;
-                ui.paragraph(
-                    Rect::new(ix, row, iw, 36),
-                    "With a model on this computer the agent answers what you write in Agentic Mode, and neither \
-                     listens nor speaks: speech is Deepgram's. Models are fetched on the Language models page.",
-                    t.small_size,
-                    t.text_dim,
-                );
-                row += 40;
-            }
-            row = self.services_rows(ui, &c, ix, row, iw);
-            ui.paragraph(
-                Rect::new(ix, row, iw, 36),
-                "Deepgram's: Standard models cost less per minute of conversation; Advanced models are larger.",
-                t.small_size,
-                t.text_dim,
-            );
-            row += 36;
-            if models.is_empty() {
-                let msg = self.catalog_error.clone().unwrap_or_else(|| "Loading the models\u{2026}".into());
-                ui.label(Rect::new(ix, row, iw, 32), &msg, Font::Regular, t.small_size, t.text_dim, Align::Left);
-                row += 36;
-            }
-            let mut sorted = models.clone();
-            sorted.sort_by_key(|m| (m.detail != "Standard", m.provider.clone(), m.name.clone()));
-            for m in &sorted {
-                let rr = Rect::new(ix, row, iw, 34);
-                let resp = ui.interact(ui.id(&format!("model-{}-{}", m.provider, m.id)), rr);
-                let selected = m.id == c.think_model && m.provider == c.think_provider;
-                ui.row_background(rr, ui::RowState { selected, hovered: resp.hovered, focused: false });
-                ui.label(
-                    Rect::new(rr.x + 12, rr.y, rr.w - 200, 34),
-                    &m.name,
-                    Font::Regular,
-                    t.font_size,
-                    t.text,
-                    Align::Left,
-                );
-                let tier = if m.detail.is_empty() {
-                    provider_name(&m.provider).to_string()
-                } else {
-                    format!("{} \u{00b7} {}", provider_name(&m.provider), m.detail)
-                };
-                ui.label(
-                    Rect::new(rr.right() - 200, rr.y, 188, 34),
-                    &tier,
-                    Font::Regular,
-                    t.small_size,
-                    t.text_dim,
-                    Align::Right,
-                );
-                if resp.clicked && !selected {
-                    let (id, p) = (m.id.clone(), m.provider.clone());
-                    self.change(|c| {
-                        c.think_model = id;
-                        c.think_provider = p;
-                    });
-                }
-                row += 36;
-            }
-            row += 8;
-        }
-        ui.label(Rect::new(ix, row, iw, 26), "Speech recognition", Font::Regular, t.font_size, t.text, Align::Left);
-        row += 30;
-        for l in &listen {
+        if self.open {
+            // A model on this computer: which one is chosen on the
+            // Language models page.
             let rr = Rect::new(ix, row, iw, 34);
-            let resp = ui.interact(ui.id(&format!("listen-{}", l.id)), rr);
-            let selected = l.id == c.listen_model;
-            ui.row_background(rr, ui::RowState { selected, hovered: resp.hovered, focused: false });
-            ui.label(Rect::new(rr.x + 12, rr.y, 160, 34), &l.name, Font::Regular, t.font_size, t.text, Align::Left);
+            let resp = ui.interact(ui.id("model-on-this-computer"), rr);
+            ui.row_background(rr, ui::RowState { selected: local, hovered: resp.hovered, focused: false });
             ui.label(
-                Rect::new(rr.x + 170, rr.y, rr.w - 180, 34),
-                &l.detail,
+                Rect::new(rr.x + 12, rr.y, rr.w - 280, 34),
+                LOCAL_NAME,
+                Font::Regular,
+                t.font_size,
+                t.text,
+                Align::Left,
+            );
+            ui.label(
+                Rect::new(rr.right() - 280, rr.y, 268, 34),
+                "Nothing leaves this computer",
                 Font::Regular,
                 t.small_size,
                 t.text_dim,
-                Align::Left,
+                Align::Right,
             );
-            if resp.clicked && !selected {
-                let id = l.id.clone();
-                self.change(|c| c.listen_model = id);
+            if resp.clicked && !local {
+                println!("agent settings: the agent thinks with a model on this computer");
+                self.change(|c| {
+                    c.think_model = LOCAL_MODEL.into();
+                    c.think_provider = LOCAL.into();
+                });
             }
-            row += 38;
+            row += 36;
+            ui.paragraph(
+                Rect::new(ix, row, iw, 36),
+                "With a model on this computer, nothing you say or write to the agent leaves it. Models are fetched \
+                 on the Language models page, where the one the agent thinks with is chosen.",
+                t.small_size,
+                t.text_dim,
+            );
+            row += 40;
+            self.services_rows(ui, &c, ix, row, iw);
         }
         y + h + 16
     }
@@ -1167,7 +802,7 @@ impl AgentPage {
         ui.paragraph(
             Rect::new(ix, row, iw, 36),
             "A service's model: the agent asks the service itself, with your own key for it. The key is kept on this \
-             computer and goes to that service alone. The agent answers what you write in Agentic Mode.",
+             computer and goes to that service alone. The service is sent the conversation in words, never as sound.",
             t.small_size,
             t.text_dim,
         );
@@ -1357,7 +992,8 @@ impl AgentPage {
         row += 46;
         ui.paragraph(
             Rect::new(ix, row, iw, 36),
-            "While waiting for its name, speech near the computer is sent to Deepgram to be recognised. Conversations are billed by Deepgram per minute.",
+            "What is said near the computer is recognised on the computer itself, while it waits for its name and \
+             in a conversation: no sound leaves it.",
             t.small_size,
             t.text_faint,
         );
@@ -1439,13 +1075,16 @@ impl AgentPage {
         }
         y + h + 16
     }
+}
 
-    fn want_catalog(&mut self) {
-        if !self.catalog_asked && self.catalog.is_none() {
-            self.catalog_asked = true;
-            self.catalog_error = None;
-            self.send(Request::Catalog);
-        }
+/// What the Voice card says of speech: `written` if the voice and the
+/// listener are not on this computer.
+fn speech_words(written: bool) -> &'static str {
+    if written {
+        "Not on this computer yet: the agent answers what you write, in writing. Fetch the voice and the listener \
+         with \u{201c}model speech fetch\u{201d} in the Terminal."
+    } else {
+        "The agent listens and speaks with a voice and a listener on this computer."
     }
 }
 
@@ -1453,57 +1092,22 @@ fn default_config() -> AgentConfig {
     AgentConfig {
         enabled: true,
         name: "Veda".into(),
-        listen_model: "flux-general-en".into(),
-        think_provider: "open_ai".into(),
-        think_model: "gpt-4.1-mini".into(),
-        voice: "aura-2-helena-en".into(),
-        speed: 1.0,
+        think_provider: LOCAL.into(),
+        think_model: LOCAL_MODEL.into(),
         listen_for_name: true,
         idle_timeout_s: 40,
-        has_key: false,
-        key_hint: String::new(),
     }
-}
-
-fn default_listen() -> Vec<ModelChoice> {
-    [
-        ("flux-general-en", "Flux", "English, knows when you have finished speaking"),
-        ("nova-3", "Nova-3", "English, general recognition"),
-    ]
-    .iter()
-    .map(|(id, name, d)| ModelChoice {
-        id: (*id).into(),
-        name: (*name).into(),
-        provider: String::new(),
-        detail: (*d).into(),
-    })
-    .collect()
 }
 
 /// The language-model provider that is this computer, and the model of
 /// it that is whichever the models service has ready (`agent::local` in
 /// the agent service).
-const LOCAL: &str = "local";
-const LOCAL_MODEL: &str = "auto";
+pub const LOCAL: &str = "local";
+pub const LOCAL_MODEL: &str = "auto";
+/// What a model on this computer is called in the list of models.
+pub const LOCAL_NAME: &str = "A model on this computer";
 
-fn provider_name(p: &str) -> &str {
-    match p {
-        "open_ai" => "OpenAI",
-        "anthropic" => "Anthropic",
-        "google" => "Google",
-        "nvidia" => "NVIDIA",
-        other => other,
-    }
-}
-
-/// "aura-2-helena-en" → "Helena".
-fn voice_name(id: &str) -> String {
-    let core = id.trim_start_matches("aura-2-").trim_end_matches("-en");
-    let mut out = String::new();
-    let mut chars = core.chars();
-    if let Some(c) = chars.next() {
-        out.extend(c.to_uppercase());
-        out.push_str(chars.as_str());
-    }
-    out
+/// A model on this computer, as a choice among the language models.
+pub fn local_choice() -> ModelChoice {
+    ModelChoice { id: LOCAL_MODEL.into(), name: LOCAL_NAME.into(), provider: LOCAL.into(), detail: String::new() }
 }

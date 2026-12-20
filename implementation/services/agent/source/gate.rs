@@ -856,7 +856,7 @@ mod tests {
 
     #[test]
     fn the_user_still_talking_as_the_voice_starts_is_not_learnt_as_echo() {
-        // As seen with the real Deepgram, which took a pause in a sentence
+        // As seen with a real recogniser, which took a pause in a sentence
         // for its end: the answer's voice starts while the user is still
         // talking (at -18 dBFS, for three seconds), and is stopped 160 ms
         // later. No echo to speak of (a virtual machine's microphone). What
@@ -985,7 +985,7 @@ mod tests {
 
     #[test]
     fn the_user_starting_within_the_first_second_is_heard_and_not_learnt() {
-        // As seen with the real Deepgram on a virtual machine's microphone
+        // As seen with a real recogniser on a virtual machine's microphone
         // (no echo): the user says a long sentence (5.6 s, as loud as the
         // agent's voice or louder) from a second before the agent's very
         // first answer to a second after its start. Before the echo's

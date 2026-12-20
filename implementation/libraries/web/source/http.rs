@@ -637,7 +637,7 @@ mod tests {
 
     #[test]
     fn writes_requests() {
-        let url = Url::parse("https://api.deepgram.com/v1/models?x=1").unwrap();
+        let url = Url::parse("https://api.example.com/v1/models?x=1").unwrap();
         let mut c = TestConn::new(b"", 1);
         write_request(
             &mut c,
@@ -648,7 +648,7 @@ mod tests {
         )
         .unwrap();
         let text = String::from_utf8(c.output).unwrap();
-        assert!(text.starts_with("POST /v1/models?x=1 HTTP/1.1\r\nHost: api.deepgram.com\r\n"));
+        assert!(text.starts_with("POST /v1/models?x=1 HTTP/1.1\r\nHost: api.example.com\r\n"));
         assert!(text.contains("Authorization: Token abc\r\n"));
         assert!(text.contains("Content-Length: 2\r\n"));
         assert!(text.contains(concat!("User-Agent: Veda/", env!("CARGO_PKG_VERSION"), "\r\n")));

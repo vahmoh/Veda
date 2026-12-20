@@ -3,8 +3,7 @@
 
 # Language models on this computer
 
-How Veda runs language models itself, beside the agent's conversation by
-voice through Deepgram: which models it offers, how it tells which suit a
+How Veda runs language models itself: which models it offers, how it tells which suit a
 computer, how a model gets onto the computer and is kept, the engine it
 runs in (on the processors, and on NVIDIA's cards), how the agent thinks
 with one, the computer's own voice and its listener, who may do what,
@@ -320,19 +319,19 @@ GPU VM's toolchain with llama.cpp's CUDA backend
 
 ## The agent
 
-The agent's "language model" setting has one more provider, `local`: a
+The agent's "language model" setting starts at the provider `local`: a
 model on this computer, either one by name or whichever is ready
-(`auto`: the one loaded, else the first of those that are here).
-Choosing it (Settings → Language models → "Use", or Settings → Agent)
-makes the agent a conversation it holds itself (`agent::local`,
-`chat.rs`). With the voice and the listener here ([Speech](#speech)) it
+(`auto`: the one loaded, else the first of those that are here). It is
+chosen in Settings → Language models ("Use") or Settings → Agent, where
+a model of a service's can be chosen instead
+([a service's model](AGENT.md#a-services-model)). The agent holds the
+conversation itself (`agent::local`, `chat.rs`). With the voice and the listener here ([Speech](#speech)) it
 is by voice, on this computer alone
 ([the agent by voice on this computer](AGENT.md#by-voice-on-this-computer));
 without them it is in writing:
 
-* It needs no key of Deepgram's and opens no connection to Deepgram. In
-  writing it does not listen for its name, and keeps the microphone
-  closed. Its status says so (`written`), and the shell offers neither
+* It needs no key and opens no connection to anywhere. In writing it
+  does not listen for its name, and keeps the microphone closed. Its status says so (`written`), and the shell offers neither
   the microphone nor the voice then.
 * What is typed in Agentic Mode, and what the system tells the agent
   (a notice), is a turn of a conversation the agent keeps itself: its
@@ -499,7 +498,7 @@ the person.
 * **One model that acts has been run**, Qwen3.5 4B
   ([Where it stands](#where-it-stands)); for the others the catalogue's
   judgement stands untested. The agent's instructions were written for
-  the models Deepgram reaches, and a model of a few billion parameters
+  larger models, and a model of a few billion parameters
   follows them less exactly, and errs. In the runs made (three of five
   questions, four of the test's three) the 4B once reached for the
   Terminal where it was asked to use the Calculator (the approval for
@@ -582,7 +581,7 @@ In QEMU (`cargo automation script FILE`):
 |--------|----------------|
 | `verification/ui/models.vts` | `model` with the stand-in engine: listing, fetching and its resuming, asking, removing |
 | `verification/ui/models-speech.vts` | The voice and the listener with stand-ins: nothing said before they are fetched, a sentence said into a file and aloud, the recording heard word by word, a refusal, a voice that ends, the idle stop, removing |
-| `verification/ui/models-agent.vts` | The agent with a model on this computer: a typed turn answered in writing, a function called and its result used, the conversation going on, Esc; nothing asked of Deepgram |
+| `verification/ui/models-agent.vts` | The agent with a model on this computer: a typed turn answered in writing, a function called and its result used, the conversation going on, Esc |
 | `verification/ui/settings-models.vts` | Settings → Language models: the computer, fetching, "Use" and the agent answering with it, removing after asking |
 | `verification/real/models.vts` | The real engine and Qwen3.5 0.8B on the processors |
 | `verification/real/models-speech.vts` | The real voice and the real listener on the processors: Kokoro says a sentence, Nemotron hears it word by word, Smart Turn judges its end |
@@ -611,6 +610,4 @@ through the GPU VM has been seen there only.
 The options tests give the service on the kernel command line
 (`models.source=`, `models.from=`, `models.entry=`, `models.speech=`,
 `models.engine=`, `models.idle=`, `models.in-memory`) are in
-`models::options`, and
-`agent.local` has the agent think with a model on this computer whatever
-its settings say.
+`models::options`.

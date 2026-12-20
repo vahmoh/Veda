@@ -539,14 +539,14 @@ mod tests {
 
     #[test]
     fn handshake_checks_the_answer() {
-        let url = Url::parse("wss://agent.deepgram.com/v1/agent/converse").unwrap();
+        let url = Url::parse("wss://agent.example.com/v1/agent/converse").unwrap();
         // The test RNG makes the key predictable: compute it the same way.
         let mut probe = TestConn::new(b"", 1);
         // A first attempt to learn the key from the request.
         let res = WebSocket::handshake(&mut probe as &mut TestConn, &url, &[("Authorization", "Token k")]);
         assert!(res.is_err());
         let request = String::from_utf8(probe.output.clone()).unwrap();
-        assert!(request.starts_with("GET /v1/agent/converse HTTP/1.1\r\nHost: agent.deepgram.com\r\n"));
+        assert!(request.starts_with("GET /v1/agent/converse HTTP/1.1\r\nHost: agent.example.com\r\n"));
         assert!(request.contains("Authorization: Token k\r\n"));
         let key = request.lines().find_map(|l| l.strip_prefix("Sec-WebSocket-Key: ")).unwrap().to_string();
         assert_eq!(Base64::decode_vec(&key).unwrap().len(), 16);

@@ -47,8 +47,9 @@
 //! system service of that name (as the registry identifies the client):
 //! only it can see and change what is inside, and `.private` does not
 //! appear in listings of `/home` for anyone else. Services keep secrets and
-//! personal data there (the agent its Deepgram key and what it remembers
-//! about the user), on the home disk like everything in `/home`. A renamed
+//! personal data there (the agent its keys for the language model
+//! services and what it remembers about the user), on the home disk like
+//! everything in `/home`. A renamed
 //! service's directory follows the service: it moves from the old name to
 //! the new as the file system starts (`filesystem::renamed`). A
 //! connection can give that access up (`vfs::renounce_private`).

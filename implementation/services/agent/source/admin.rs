@@ -1,13 +1,13 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Serving Settings: the agent's configuration, the Deepgram key, the
-//! models and voices to choose from, voice previews, the keys for the
-//! language model services and their models, memory and permissions.
+//! Serving Settings: the agent's configuration, the keys for the language
+//! model services and their models, memory and permissions.
 //!
 //! Only the Settings application gets here (the main loop checks the
 //! registry's identity of every connection). Its requests may wait on the
-//! network — checking the key, fetching catalogues, a voice preview — so
+//! network — a service is asked for its models, which also says whether
+//! the key works — so
 //! they are served off the main loop, on one thread for all of Settings'
 //! connections (Settings opens one for each change it makes for the
 //! agent), in turn, sharing the agent's state.
@@ -15,31 +15,26 @@
 use std::sync::Arc;
 
 use ::agent::config::{self, Config};
-use ::agent::deepgram;
 use ::agent::memory::{self, Moment};
 use ::agent::think::Service;
 use abi::{WaitItem, signals};
 use proto::agent::{
-    AgentConfig, AgentError, AgentStatus, MemoryEdit, MemoryOverview, ModelCatalog, ModelChoice, Permission,
-    ThinkService, UiLink, agent,
+    AgentConfig, AgentError, AgentStatus, MemoryEdit, MemoryOverview, ModelChoice, Permission, ThinkService, UiLink,
+    agent,
 };
-use proto::audio::{OutputStream, StreamSpec, audio, ring};
 use proto::init::ClientIdentity;
 use runtime::object::{Channel, Event};
 use runtime::sync::Mutex;
 use runtime::time::Duration;
-use web::WebError;
 
 use crate::registrar::Registrar;
 use crate::shared::Shared;
 
 const NET_TIMEOUT: Duration = Duration::from_secs(15);
-/// What a voice preview says.
-const PREVIEW: &str = "Hi, this is how I sound. I'm here whenever you need me.";
 /// Settings' connections served at once; one beyond them is closed.
 const MAX_CONNECTIONS: usize = 16;
 
-/// Logs how long a request to Deepgram took (the path only: queries can
+/// Logs how long a request to a service took (the path only: queries can
 /// be long).
 fn log_fetch(url: &str, start: u64, bytes: Option<usize>) {
     let ms = (runtime::time::now_ns() - start) / 1_000_000;
@@ -147,46 +142,15 @@ struct Session<'a> {
     who: &'a ClientIdentity,
 }
 
-/// The configuration as Settings sees it (never the key itself).
-pub fn to_message(c: &Config, key: Option<&str>) -> AgentConfig {
+/// The configuration as Settings sees it.
+pub fn to_message(c: &Config) -> AgentConfig {
     AgentConfig {
         enabled: c.enabled,
         name: c.name.clone(),
-        listen_model: c.listen_model.clone(),
         think_provider: c.think_provider.clone(),
         think_model: c.think_model.clone(),
-        voice: c.voice.clone(),
-        speed: c.speed,
         listen_for_name: c.listen_for_name,
         idle_timeout_s: c.idle_timeout_s,
-        has_key: key.is_some(),
-        key_hint: key.map(config::key_hint).unwrap_or_default(),
-    }
-}
-
-impl Session<'_> {
-    fn key(&self) -> Result<String, AgentError> {
-        self.admin.shared.lock().key.clone().ok_or(AgentError::NoKey)
-    }
-
-    /// GET with the key; maps failures to agent errors.
-    fn get(&self, url: &str) -> Result<String, AgentError> {
-        let auth = format!("Token {}", self.key()?);
-        let start = runtime::time::now_ns();
-        let r = web::http::fetch("GET", url, &[("Authorization", &auth)], &[], NET_TIMEOUT, 4 << 20);
-        log_fetch(url, start, r.as_ref().map(|r| r.body.len()).ok());
-        match r {
-            Ok(r) if r.status == 401 || r.status == 403 => Err(AgentError::BadKey),
-            Ok(r) if (200..300).contains(&r.status) => Ok(r.text()),
-            Ok(r) => {
-                println!("Deepgram answered {} for {}", r.status, url);
-                Err(AgentError::Network)
-            }
-            Err(e) => {
-                println!("cannot reach Deepgram: {}", e);
-                Err(AgentError::Network)
-            }
-        }
     }
 }
 
@@ -241,8 +205,7 @@ impl agent::Server for Session<'_> {
     }
 
     fn config(&mut self) -> Result<AgentConfig, AgentError> {
-        let s = self.admin.shared.lock();
-        Ok(to_message(&s.config, s.key.as_deref()))
+        Ok(to_message(&self.admin.shared.lock().config))
     }
 
     fn set_config(&mut self, c: AgentConfig) -> Result<(), AgentError> {
@@ -250,11 +213,8 @@ impl agent::Server for Session<'_> {
         let new = Config {
             enabled: c.enabled,
             name: c.name.trim().to_string(),
-            listen_model: c.listen_model,
             think_provider: c.think_provider,
             think_model: c.think_model,
-            voice: c.voice,
-            speed: c.speed,
             listen_for_name: c.listen_for_name,
             idle_timeout_s: c.idle_timeout_s,
         };
@@ -265,95 +225,6 @@ impl agent::Server for Session<'_> {
         s.config = new;
         s.save_config();
         println!("settings changed");
-        Ok(())
-    }
-
-    fn set_api_key(&mut self, key: String) -> Result<(), AgentError> {
-        let key = key.trim().to_string();
-        let mut s = self.admin.shared.lock();
-        if key.is_empty() {
-            s.key = None;
-            s.save_key();
-            println!("Deepgram key removed");
-            return Ok(());
-        }
-        if !config::valid_key(&key) {
-            return Err(AgentError::BadConfig);
-        }
-        s.key = Some(key);
-        s.save_key();
-        println!("Deepgram key stored");
-        Ok(())
-    }
-
-    fn check_key(&mut self) -> Result<String, AgentError> {
-        let text = self.get(deepgram::PROJECTS_URL)?;
-        let v = serde_json::from_str::<serde_json::Value>(&text).unwrap_or_default();
-        let name = v.pointer("/projects/0/name").and_then(|n| n.as_str()).unwrap_or("your project");
-        Ok(format!("The key works ({name})."))
-    }
-
-    fn catalog(&mut self) -> Result<ModelCatalog, AgentError> {
-        let think = deepgram::parse_think_models(&self.get(deepgram::THINK_MODELS_URL)?);
-        let voices = deepgram::parse_voices(&self.get(deepgram::MODELS_URL)?);
-        Ok(ModelCatalog {
-            think: think
-                .into_iter()
-                .map(|m| ModelChoice { id: m.id, name: m.name, provider: m.provider, detail: m.tier.to_string() })
-                .collect(),
-            voices: voices
-                .into_iter()
-                .map(|v| ModelChoice {
-                    id: v.id,
-                    name: v.name,
-                    provider: String::new(),
-                    detail: if v.accent.is_empty() {
-                        v.description
-                    } else {
-                        format!("{}, {}", v.accent, v.description)
-                    },
-                })
-                .collect(),
-            listen: deepgram::LISTEN_MODELS
-                .iter()
-                .map(|(id, name, detail)| ModelChoice {
-                    id: id.to_string(),
-                    name: name.to_string(),
-                    provider: String::new(),
-                    detail: detail.to_string(),
-                })
-                .collect(),
-        })
-    }
-
-    fn preview_voice(&mut self, voice: String) -> Result<(), AgentError> {
-        if voice.is_empty() || voice.len() > 80 || !voice.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-            return Err(AgentError::BadConfig);
-        }
-        let auth = format!("Token {}", self.key()?);
-        let body = deepgram::speak_body(PREVIEW);
-        let url = deepgram::speak_url(&voice);
-        let start = runtime::time::now_ns();
-        let r = web::http::fetch(
-            "POST",
-            &url,
-            &[("Authorization", &auth), ("Content-Type", "application/json")],
-            body.as_bytes(),
-            NET_TIMEOUT,
-            8 << 20,
-        );
-        log_fetch(&url, start, r.as_ref().map(|r| r.body.len()).ok());
-        let r = r.map_err(|e: WebError| {
-            println!("voice preview failed: {}", e);
-            AgentError::Network
-        })?;
-        match r.status {
-            200..=299 => {}
-            401 | 403 => return Err(AgentError::BadKey),
-            _ => return Err(AgentError::Network),
-        }
-        let pcm: Vec<i16> = r.body.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
-        play(&pcm);
         Ok(())
     }
 
@@ -485,31 +356,4 @@ impl agent::Server for Session<'_> {
         s.save_permissions();
         Ok(())
     }
-}
-
-/// Plays 24 kHz mono PCM and waits until it has been heard.
-fn play(pcm: &[i16]) {
-    let Some(client) = proto::connect(audio::NAME).ok().map(audio::Client::new) else { return };
-    let spec = StreamSpec {
-        rate: deepgram::OUTPUT_RATE,
-        channels: 1,
-        buffer_frames: deepgram::OUTPUT_RATE * 2,
-        notify_frames: 0,
-        name: "Voice preview".into(),
-        paused: false,
-        volume: 1.0,
-    };
-    let Ok(stream) = OutputStream::open(&client, spec) else { return };
-    let mut pos = 0;
-    let end = runtime::time::deadline_after(Duration::from_secs(20));
-    while pos < pcm.len() && runtime::time::now_ns() < end {
-        stream.wait_writable(2400, runtime::time::deadline_after(Duration::from_millis(200)));
-        pos += stream.write(&pcm[pos..]);
-    }
-    // Nothing follows: played out, the stream has ended, not run short.
-    stream.ring().set_producer_flags(ring::flags::END);
-    while stream.played_now() < stream.written() && runtime::time::now_ns() < end {
-        runtime::time::sleep(Duration::from_millis(50));
-    }
-    let _ = client.close(stream.id);
 }

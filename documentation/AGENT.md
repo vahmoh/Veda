@@ -4,25 +4,24 @@
 # The voice agent
 
 Veda's voice agent is a system service, not an application: it sleeps until
-called, talks through [Deepgram](https://deepgram.com), and works in
+called, listens and speaks on the computer itself, and works in
 applications through the same code as the keyboard and mouse, asking before
 anything that is hard to undo. This document covers how it works, consent,
 memory, settings, agent-compatible applications and testing. On the
 desktop it assists from its window; in [Agentic Mode](AGENTIC.md) it has
 the screen, and the user may write to it as well as talk.
 
-The agent can also think with a language model it asks itself, with no
-service of Deepgram's: one that runs on the computer
-([Language models](MODELS.md#the-agent)), or one of Anthropic's or
-OpenAI's, asked with your own key for that service
-([A service's model](#a-services-model)). Where the computer's own voice
-and listener have been fetched ([Speech](MODELS.md#speech)), that
-conversation is by voice, heard and spoken on the computer itself:
-[By voice on this computer](#by-voice-on-this-computer). Without them it
-is in writing only: the agent answers what is written in Agentic Mode,
-with the same tools, approvals and memory, and neither listens nor
-speaks. The rest of this document is the agent by voice through Deepgram,
-except where it says otherwise.
+The agent thinks with a language model it asks itself. As Veda is first
+started that is one that runs on the computer
+([Language models](MODELS.md#the-agent)); it can be one of Anthropic's or
+OpenAI's instead, asked with your own key for that service
+([A service's model](#a-services-model)). It hears and speaks with the
+computer's own listener and voice ([Speech](MODELS.md#speech)), so no
+sound leaves the computer, whichever model it thinks with:
+[By voice on this computer](#by-voice-on-this-computer). Until those two
+have been fetched a conversation is in writing only: the agent answers
+what is written in Agentic Mode, with the same tools, approvals and
+memory, and neither listens nor speaks.
 
 **Contents:** [How a conversation works](#how-a-conversation-works) · [The voice pipeline](#the-voice-pipeline) · [What it can do](#what-it-can-do) · [Applications in the background](#applications-in-the-background) · [Consent and safety](#consent-and-safety) · [Memory](#memory) · [By voice on this computer](#by-voice-on-this-computer) · [A service's model](#a-services-model) · [Settings](#settings) · [Making an application agent-compatible](#making-an-application-agent-compatible) · [Testing](#testing) · [Limitations](#limitations)
 
@@ -37,55 +36,44 @@ speaking at once. It falls asleep after a goodbye, or after a quiet spell
 The service is `implementation/services/agent`; what it decides without
 I/O is its library (`source/lib.rs`), tested on the host.
 
-* **Waking** opens a conversation with Deepgram's Voice Agent API
-  (`wss://agent.deepgram.com/v1/agent/converse`) and sends its `Settings`:
-  16 kHz microphone audio in, 24 kHz voice out, Flux recognition (which
-  decides when you have finished a turn), the language model, the voice,
-  the functions and the instructions (`agent::prompt`). They include
-  what it remembers about you, what is on the screen, every application's
-  actions and how the last conversation ended (for reference: each
-  conversation starts afresh). `mip_opt_out`, here and on the name
-  listener's recognition alike, keeps the audio out of Deepgram's model
-  improvement. Deepgram must confirm within ten seconds,
-  or the conversation ends. The language model answers at its own
-  temperature, but for OpenAI's GPT-4 family, which calls functions more
-  steadily a little below it (the newer models refuse any but their own);
-  one that Deepgram lists but that refuses the conversation ends it, with
-  a message that says to choose another. The function that ends the
-  conversation is offered first: listed last, the default model asked the
-  memory function for it instead.
+* **Waking** begins a conversation: by voice where the computer's voice
+  and listener are here, in writing otherwise. The agent keeps the
+  conversation itself and gives its language model, with every turn, the
+  instructions (`agent::prompt`), the functions and the turns so far.
+  The instructions include what it remembers about you, every
+  application's actions and how the last conversation ended (for
+  reference: each conversation starts afresh). They hold nothing of the
+  moment: the time and what is on the screen come with each turn of
+  yours. The function that ends the conversation is offered first.
 * **Doing.** The language model calls functions, which a worker thread
   runs, answering with JSON. One that needs consent answers "waiting for
   approval", and its outcome comes later as a notice
-  (`agent::notice`). A call you cancel by speaking again is dropped,
-  unless it had started: it then runs to the end, and if it may have
-  changed something, the agent is told what it did.
-* **Turns it is given.** What you type, what you said with its name, and
-  the computer's notices go to Deepgram as the user's turn
-  (`InjectUserMessage`). Deepgram takes such a turn as one it heard: it
-  drops the answer it was giving and the calls it waited for, and reports
-  that "the user started speaking", then the turn's words. The agent
-  remembers what it gave (`agent::given`), so that such a report is not
-  taken for your voice: it shows nobody to be there, and a notice is
-  neither a line of the conversation nor kept for the next one.
+  (`agent::notice`). When you talk over the agent or stop it, the calls
+  that wait are dropped; one that had started runs to its end.
+* **Turns it is given.** What you write, what you say, and the
+  computer's notices (a reminder that is due, an approval's outcome) are
+  all given to the model as the user's turn. The agent remembers which
+  were the computer's (`agent::given`): a notice shows nobody to be
+  there, and is neither a line of the conversation nor kept for the next
+  one.
 * **Thinking.** Once a turn has ended, or the language model has the
   results of all it asked for, its answer is due: the agent shows that it
-  thinks until the answer starts, or for fifteen seconds if none comes.
+  thinks until the answer starts.
 * **On the screen.** The agent tells the shell the conversation as it
-  goes: what was said (Deepgram's `ConversationText`), and each function
-  called, in plain words, from when it starts to how it ends
-  (`agent::activity`, `agent::feed`). [Agentic Mode](AGENTIC.md) shows them
-  as a thread, in which the user may also write: a typed line is their
-  turn as what they say is, and wakes the agent if it sleeps; and may stop
-  the agent, which Deepgram is told with a notice whose answer is held
-  back (`agent::quiet`, [Talking, typing and stopping](AGENTIC.md#talking-typing-and-stopping)).
+  goes: what was said, and each function called, in plain words, from
+  when it starts to how it ends (`agent::activity`, `agent::feed`).
+  [Agentic Mode](AGENTIC.md) shows them as a thread, in which the user may
+  also write: a typed line is their turn as what they say is, and wakes
+  the agent if it sleeps; and may stop the agent
+  ([Talking, typing and stopping](AGENTIC.md#talking-typing-and-stopping)).
   There the conversation is one thread: the instructions of a new
   conversation hold more of the last turns, to carry on from, where on the
   desktop they hold how the last one ended for reference only. The
   instructions say which mode the shell shows, and are given anew when it
   changes.
-* **Errors** (the network, Deepgram, the key) are shown for ten seconds;
-  then the agent sleeps and listens for its name again.
+* **Errors** (the network, a service, a key, a model that cannot be
+  loaded) are shown for ten seconds; then the agent sleeps and listens
+  for its name again.
 
 ## The voice pipeline
 
@@ -93,30 +81,33 @@ I/O is its library (`source/lib.rs`), tested on the host.
 
 With "Answer when someone says its name" on
 (`implementation/services/agent/source/listen.rs`), a voice detector
-(`audio::vad`) runs on the computer, and nothing is sent anywhere while
-nobody speaks. Speech streams to Deepgram's Nova-3 recogniser, with the
-agent's name as a key term, until 3 s of quiet, 8 s without a word, or a
-minute. `agent::wake` wakes the agent when the name starts or ends a
-sentence ("Hey Veda, …", "… Veda?"), not when it is only mentioned; one
-letter off counts ("Vida"), common words aside. What follows the name, to
-the end of the sentence, comes with the call.
+(`audio::vad`) runs on the computer, and nothing is recognised while
+nobody speaks. A fifth of a second of speech begins recognition: what is
+said, with the 0.6 seconds before, goes to the computer's listener
+([Speech](MODELS.md#speech)) a turn at a time, until 3 s of quiet or 8 s
+without a word. Nothing that is said leaves the computer. `agent::wake`
+wakes the agent when the name starts or ends a sentence ("Hey Veda, …",
+"… Veda?"), not when it is only mentioned; one letter off counts
+("Vida"), common words aside. A call wakes the agent when the speaker has
+finished; what follows the name, to the end of the sentence, comes with
+the call.
 
 While the computer plays something, only a sound louder than its echo can
 be starts recognition, as the echo gate decides. Other wordless sound (a
 television, music from elsewhere) is taken for a background: until it
 stops, only a sound clearly louder than its usual peaks starts recognition.
 Recognition is capped at ten minutes an hour for the agent as a whole, so a
-television or music playing all day cannot run up the bill.
+television or music playing all day cannot keep the processors busy.
 
 ### Echo cancellation and the echo gate
 
 The audio service cancels the echo in the microphone (`audio::aec`, with
 the mixed speaker output as the reference), but no canceller removes
-everything, and the recogniser would take what is left of the agent's voice
+everything, and the listener would take what is left of the agent's voice
 for you. So while the agent's voice is audible, and for its echo's length
-after, the echo gate (`agent::gate`) sends silence instead of the
+after, the echo gate (`agent::gate`) passes silence instead of the
 microphone, unless you are clearly louder than the echo could be; it then
-sends the last 300 ms too, so your first words are not lost. Music on its
+passes the last 300 ms too, so your first words are not lost. Music on its
 own is not held back.
 
 The gate opens only when both the cleaned microphone and the microphone as
@@ -124,8 +115,8 @@ recorded are louder than their echo: a canceller that loses track for a
 moment raises the first, but only someone talking raises the second.
 
 How loud the echo gets, the gate learns while the agent talks, and only
-from echo. If you are still talking as the agent starts to answer (the
-recogniser can take a pause in a sentence for its end), what the microphone
+from echo. If you are still talking as the agent starts to answer (a
+pause in a sentence can be taken for its end), what the microphone
 holds is you, as it was before the voice: nothing is learnt until you have
 been quiet for a moment, or for three seconds at most. Otherwise your voice
 would be taken for a loud echo, and you could not talk over the agent for
@@ -147,8 +138,9 @@ a sentence starts, and is taken for one.
 ### Ducking and playback
 
 During a conversation, the audio service ducks every other sound by 20 dB
-so that the agent hears you. The agent's voice is buffered against network
-jitter, and flushed at once when you start talking (`UserStartedSpeaking`).
+so that the agent hears you. The agent's voice is played a sentence at a
+time, as the computer's voice makes it, and stops at once when you start
+talking.
 
 ## What it can do
 
@@ -282,9 +274,9 @@ needs it is held, and runs only after you click Allow.
   agent's private store's.
 * **Reminders.** Until you speak, a conversation that a due reminder (or
   another notice) started cannot set timers, so a reminder cannot keep
-  waking the agent, nor teach its memory anything. Deepgram reports the notice itself as a turn of the
-  user's; that is not you speaking (`agent::given`), only what it heard
-  is.
+  waking the agent, nor teach its memory anything. The model is given
+  the notice itself as a turn of the user's; that is not you speaking
+  (`agent::given`): only what you say or write is.
 * **Not while the screen is locked.** The agent watches the lock
   (`display::watch_lock`, `implementation/services/agent/source/lock.rs`):
   as the screen locks, a conversation ends and the agent stops listening
@@ -299,9 +291,9 @@ needs it is held, and runs only after you click Allow.
   none, so the agent tells the window system that you are there
   (`display::user_active`, which only the agent may call;
   `agent::presence`): in a conversation you asked for (a click,
-  Super+Space, its name), whenever Deepgram hears you start to speak and
-  gives your words (not the turns the agent gave it, which it reports
-  alike), and while its voice answers. Nothing it hears while it
+  Super+Space, its name), whenever the listener hears you start to speak
+  and writes your words, and while its voice answers. Nothing it hears
+  while it
   only listens for its name counts, its name included, nor anything in a
   conversation that a reminder (or another notice) started, whoever speaks
   in it: the microphone hears whatever is said near the computer (a
@@ -309,16 +301,13 @@ needs it is held, and runs only after you click Allow.
   computer would stay unlocked while anyone talked near it. A conversation
   you asked for is yours, as a film you play is: talk in it holds the lock
   off until it ends.
-* **The Deepgram key** stays in the agent's private directory
-  (`/home/.private/agent`, which the file system service lets only the
-  agent open). It is never shown again (Settings shows its last characters)
-  or offered to the language model, and goes only to Deepgram's own
-  services, over TLS; a test endpoint (`agent.endpoint=…`) is sent the word
-  `test` instead. The private store replaces a file in one step, through a
-  temporary name, so a crash never loses one.
-* **The keys for Anthropic and OpenAI** are kept the same way, one file
-  each, and each goes to its own service's address alone, over TLS
-  ([A service's model](#a-services-model)).
+* **The keys for Anthropic and OpenAI** stay in the agent's private
+  directory (`/home/.private/agent`, which the file system service lets
+  only the agent open), one file each. A key is never shown again
+  (Settings shows its last characters) or offered to the language model,
+  and goes to its own service's address alone, over TLS
+  ([A service's model](#a-services-model)). The private store replaces a
+  file in one step, through a temporary name, so a crash never loses one.
 * **The conversation stays out of the system log**, which every program
   can read (`dmesg`), which goes out of the serial port and which a live
   system keeps on its stick: the log says that something was said, that a
@@ -387,10 +376,9 @@ a conversation on.
 
 All of it lives in `/home/.private/agent/memory.json`, on your computer;
 a file it cannot read is kept aside as `memory-broken.json`, and it starts
-afresh. What each conversation's instructions carry goes to Deepgram and
-the language model's provider with what you say; with a model of
-Anthropic's or OpenAI's that the agent asks itself, to that service
-alone; with a model on this computer, nothing leaves it.
+afresh. What each conversation's instructions carry goes, with what you
+say, to the service whose model the agent thinks with, and to that
+service alone; with a model on this computer, nothing leaves it.
 
 **Settings → Memory** shows all of it: every memory by kind, with where it
 came from (what you said, asked for or wrote there), when, until when, and
@@ -406,10 +394,9 @@ list comes in pages (`proto::agent`'s `memories`), each within one message.
 
 ## By voice on this computer
 
-With a language model the agent asks itself (one on this computer, or one
-of Anthropic's or OpenAI's), the conversation is by voice once the
-computer's voice and its listener are here
-([Speech](MODELS.md#speech); `model speech fetch`, or Settings). The
+A conversation is by voice once the computer's voice and its listener
+are here ([Speech](MODELS.md#speech); `model speech fetch` in the
+Terminal), whichever language model the agent thinks with. The
 agent finds them by itself within seconds of their being fetched, and
 goes back to writing when they are removed. What is said near the
 computer and what the agent says go to those two models and nowhere
@@ -460,12 +447,7 @@ at all. Which voice and which listener is not a setting.
   within them, the agent carries on with it, unless the model had ended
   it.
 * **Its name.** With "Answer when someone says its name" on, the agent
-  listens as described under [Waking by name](#waking-by-name), with the
-  listener on this computer in place of Deepgram's recogniser: the voice
-  detector, the echo gate, the background of wordless sound and the cap
-  of ten minutes an hour are the same, and what is said goes to the
-  listener a turn at a time. Here the cap spares the processors, not a
-  bill. A call wakes the agent when the speaker has finished; what
+  listens as described under [Waking by name](#waking-by-name); what
   followed the name is your first turn.
 * **When speech fails.** If the listener cannot be started or stops, the
   agent says so in writing and ends the conversation. If the voice cannot
@@ -474,9 +456,8 @@ at all. Which voice and which listener is not a setting.
 ## A service's model
 
 The agent can think with a model of Anthropic's or of OpenAI's, which it
-asks itself: the provider `anthropic` or `openai` in its settings
-(Deepgram's own `open_ai` is a model Deepgram asks, in a conversation by
-voice). As with a model on this computer, the conversation is by voice
+asks itself: the provider `anthropic` or `openai` in its settings. As
+with a model on this computer, the conversation is by voice
 where the voice and the listener are on this computer
 ([By voice on this computer](#by-voice-on-this-computer)), and in writing
 otherwise: the agent then answers what is written in Agentic Mode, with
@@ -532,15 +513,15 @@ or a service that cannot answer just now.
 
 | Settings → Agent | Sets | Default |
 |------------------|------|---------|
-| Deepgram | The API key, checked with Deepgram when saved | |
-| Voice | Name (which it answers to), voice (Deepgram's Aura-2, with a spoken preview), speaking rate | Veda, Aura-2 Helena |
-| Intelligence | Language model (a model on this computer: [Language models](MODELS.md); a model of Anthropic's or OpenAI's, with your key for it: [A service's model](#a-services-model); both by voice where the computer's voice and listener are here, in writing otherwise; or Deepgram's catalogue with its price tier: Standard costs less per minute than Advanced), speech recognition model | OpenAI's gpt-4.1-mini (Standard), Flux |
+| Voice | Name (which it answers to); says whether the voice and the listener are on this computer | Veda |
+| Intelligence | Language model: a model on this computer ([Language models](MODELS.md)), or a model of Anthropic's or OpenAI's with your key for it ([A service's model](#a-services-model)) | A model on this computer |
 | Listening | Answering to its name; how long a quiet conversation lasts | On, 40 seconds |
 | Memory | Whether it learns, and a way to Settings → Memory ([Memory](#memory)) | Learning |
 | Always allowed | The actions always allowed, to take back | |
 
-The agent can change its own voice and speaking rate, its name and
-language model only with your OK, and the key not at all.
+The agent can change its name and its language model only with your OK,
+and a key not at all. Which voice it speaks with and which listener it
+hears with are not settings.
 
 ## Making an application agent-compatible
 
@@ -706,23 +687,22 @@ cargo automation script verification/real/agent-anthropic.vts
 
 ## Limitations
 
-* English only: Flux and the name detector's key term are English.
+* English only: the listener and the voice are English.
 * Speech recognition can mishear. The agent asks when a word seems out of
   place, but a misheard name can wake it, or not.
 * You must be louder at the microphone than the echo to talk over the
   agent or music, or to call it over music: with loud speakers right next
   to it, speak up or use headphones.
-* By voice on this computer the agent speaks English only, with one
-  voice, and on the processors: the first words after waking wait for the
-  voice and the listener to load, two seconds each in QEMU.
+* The agent speaks with one voice, and hears and speaks on the
+  processors: the first words after waking wait for the voice and the
+  listener to load, two seconds each in QEMU.
 * The listener has no list of words to expect, so it writes the agent's
   name as it hears it. A name it writes one letter off still wakes the
   agent; another name may not be heard as written.
 * A model of OpenAI's is tested with a stand-in alone.
-* Through Deepgram the agent needs the Internet and a Deepgram account
-  (with a model and speech on this computer, it needs neither). Asleep,
-  only the name listener's short recognitions are billed; every
-  conversation minute is.
+* With a service's model the agent needs the Internet and an account
+  with that service, which bills every turn. With a model on this
+  computer it needs neither.
 * Talk that reaches a conversation you left going (a television near the
   computer) keeps it going, and with it the screen unlocked: say goodbye,
   or lock the screen, as you leave.

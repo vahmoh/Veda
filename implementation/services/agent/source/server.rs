@@ -12,11 +12,9 @@
 //! (the first): the agent's settings, its memory and its permissions are
 //! that account's, and no other account's Settings sees or changes them.
 
-use ::agent::deepgram;
 use proto::accounts::FIRST_UID;
 use proto::agent::{
-    AgentConfig, AgentError, AgentEvent, AgentStatus, MemoryEdit, MemoryOverview, ModelCatalog, Permission, UiLink,
-    agent,
+    AgentConfig, AgentError, AgentEvent, AgentStatus, MemoryEdit, MemoryOverview, Permission, UiLink, agent,
 };
 use proto::init::ClientIdentity;
 use runtime::object::Channel;
@@ -139,12 +137,8 @@ impl agent::Server for Client<'_> {
     fn wake(&mut self) -> Result<(), AgentError> {
         self.shell()?;
         // With what it needs to ask its language model: nothing for one
-        // on this computer, a key for a service's or for Deepgram.
-        let ready = {
-            let s = self.agent.shared.lock();
-            s.can_ask().unwrap_or_else(|| s.key.is_some() || !deepgram::is_deepgram(&self.agent.endpoint))
-        };
-        if !ready {
+        // on this computer, a key for a service's.
+        if !self.agent.shared.lock().can_ask() {
             self.agent.rest();
             return Err(AgentError::NoKey);
         }
@@ -176,7 +170,7 @@ impl agent::Server for Client<'_> {
         if let Some(v) = &mut self.agent.voice {
             if muted {
                 v.close_mic();
-            } else if self.agent.session.is_some() || self.agent.talk.is_some() {
+            } else if self.agent.talk.is_some() {
                 v.open_mic();
             }
         }
@@ -216,22 +210,6 @@ impl agent::Server for Client<'_> {
     }
 
     fn set_config(&mut self, _config: AgentConfig) -> Result<(), AgentError> {
-        Err(AgentError::Denied)
-    }
-
-    fn set_api_key(&mut self, _key: String) -> Result<(), AgentError> {
-        Err(AgentError::Denied)
-    }
-
-    fn check_key(&mut self) -> Result<String, AgentError> {
-        Err(AgentError::Denied)
-    }
-
-    fn catalog(&mut self) -> Result<ModelCatalog, AgentError> {
-        Err(AgentError::Denied)
-    }
-
-    fn preview_voice(&mut self, _voice: String) -> Result<(), AgentError> {
         Err(AgentError::Denied)
     }
 

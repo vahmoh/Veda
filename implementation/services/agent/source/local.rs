@@ -5,15 +5,13 @@
 //! given it and as it answers: the part of the agent's chat mode that
 //! decides without I/O ([MODELS](../../../../documentation/MODELS.md)).
 //!
-//! With a model of Deepgram's the agent holds a conversation by voice, and
-//! Deepgram keeps the conversation: what was said, what was called, what
-//! came of it. With a model on this computer there is no Deepgram: the
-//! agent answers what the user writes, in writing, and keeps the
-//! conversation itself ([`History`]), in the form such models are given
-//! one (`messages` with roles, `tools`, the model's `tool_calls` and their
-//! results). The functions are those a conversation by voice has, as the
-//! same definitions (`crate::tools`), run by the same worker behind the
-//! same approvals.
+//! The agent asks its language model itself, and keeps the conversation
+//! itself ([`History`]): what was said, what was called, what came of it,
+//! in the form such models are given one (`messages` with roles, `tools`,
+//! the model's `tool_calls` and their results). A service's model is
+//! given the same conversation in the service's own form
+//! (`crate::think`). The functions are the agent's (`crate::tools`), run
+//! by the worker behind the approvals.
 //!
 //! * A model's answer arrives in pieces, each a `chat.completion.chunk`
 //!   ([`Reply::push`]): more of the text, more of what it thinks before it
@@ -49,9 +47,7 @@ pub const HISTORY_CHARS: usize = 12_000;
 /// answer: one that goes on calling is stopped.
 pub const MAX_ROUNDS: u32 = 12;
 
-/// The functions as a model on this computer is offered them: the
-/// definitions the voice conversation has, without what only Deepgram
-/// reads.
+/// The functions as a model on this computer is offered them.
 pub fn tools(definitions: &[Value]) -> Vec<Value> {
     definitions
         .iter()
@@ -711,9 +707,6 @@ mod tests {
             assert_eq!(tool["type"], "function");
             assert_eq!(tool["function"]["name"], definition["name"]);
             assert_eq!(tool["function"]["parameters"], definition["parameters"]);
-            // What only Deepgram reads is left out.
-            assert!(tool["function"].get("defer_until_eot").is_none());
-            assert!(tool.get("defer_until_eot").is_none());
         }
     }
 

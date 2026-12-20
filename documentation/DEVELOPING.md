@@ -264,10 +264,11 @@ differs from QEMU's PC in two ways:
 `cargo automation test` runs the unit tests on the host, then `systest`
 inside Veda; `--ui` adds the scripts of `verification/ui/` (the desktop,
 the applications and the devices; `architectures/<architecture>/`: that
-machine's only) and `verification/agent/` (with a stand-in for Deepgram, and a
-microphone fed from the host by `testmic`). Those in `verification/real/`,
-run by hand, use the real Internet and Deepgram, with the key in
-`DEEPGRAM_API_KEY` ([The agent](AGENT.md#testing)).
+machine's only) and `verification/agent/` (the script plays the agent's language model,
+with a microphone fed from the host by `testmic`). Those in
+`verification/real/`, run by hand, use the real Internet, real models on
+the computer, or a service's model with its key in `ANTHROPIC_API_KEY`
+([The agent](AGENT.md#testing)).
 
 A script (`.vts`) drives QEMU and checks the log and the screen, as its
 opening comment says. `automation/source/script.rs` documents the

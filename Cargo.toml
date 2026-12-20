@@ -233,10 +233,6 @@ crypto-bigint = { version = "0.7.5", default-features = false, features = ["allo
 # the same every time.
 serde = { version = "1.0.229", default-features = false, features = ["alloc", "derive"] }
 serde_json = { version = "1.0.151", default-features = false, features = ["alloc"] }
-# A WebSocket server for `automation`'s stand-in for Deepgram's Voice
-# Agent API, on the build machine only: RFC 6455's handshake, frames and
-# closing handshake (same sha1 and rand generations as above).
-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 # The Linux ABI that the POSIX layer gives musl (implementation/libraries/
 # posix): constants and system call numbers as Linux's own headers define
 # them, generated for each architecture.

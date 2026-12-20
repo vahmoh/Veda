@@ -23,19 +23,15 @@ boot-cmdline "run=settings:agent agent.think=anthropic agent.log-words"
 wait-serial "desktop ready" 120
 wait-serial "started settings" 60
 wait 4
-# Maximise the window (Super+Up), scroll to the Intelligence card and
-# unfold the models.
+# Maximise the window (Super+Up) and unfold the models of the
+# Intelligence card.
 key meta_l-up
 wait 3
-click 0.6 0.6 wheel-down
-click 0.6 0.6 wheel-down
-click 0.6 0.6 wheel-down
-wait 2
-click 0.917 0.591
+click 0.917 0.531
 wait 2
 # The key goes in Anthropic's key field; Anthropic says whether it takes
 # it by listing its models.
-click 0.43 0.839
+click 0.43 0.779
 type-env ANTHROPIC_API_KEY
 key ret
 wait-serial "agent: Anthropic key stored" 20

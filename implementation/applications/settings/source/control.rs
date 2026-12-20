@@ -3,37 +3,41 @@
 
 //! Settings for the voice agent: which page is shown, what the System and
 //! About pages show (the licences of the system's parts among it), the
-//! agent's own voice, speaking rate, name and language model, and the
-//! screensaver — so the user can say "talk a little slower" or "use the
-//! nebula screensaver" and the change is made where it belongs, in the
-//! system settings. The Deepgram key is never offered. The Graphics cards
+//! agent's own name and language model, and the screensaver — so the user
+//! can say "call yourself Sam" or "use the nebula screensaver" and the
+//! change is made where it belongs, in the system settings. The keys for
+//! the language model services are never offered. The Graphics cards
 //! page is shown like any page, and that is all: no action fetches
 //! NVIDIA's driver or removes it, and none opens or answers the agreement
 //! to NVIDIA's licence, which is the act of the person at the computer.
 //!
 //! The agent's settings change through the agent service like the Agent
 //! page's do (only Settings may change them), one field at a time over
-//! what the agent has; voices and models come from Deepgram's catalogue.
+//! what the agent has; the models are one on this computer and those the
+//! services list for the user's keys.
 //!
 //! The actions are answered on the window's thread (the toolkit asks for an
 //! answer at once), so what can wait is kept short: one connection to the
 //! agent service, kept ([`AgentLink`]: each new one would start a thread in
-//! the service), and the catalogue fetched once (it waits on the network)
-//! and kept. The screensaver service answers at once; each action calls it
+//! the service), and the services' models asked for once (that waits on
+//! the network) and kept. The screensaver service answers at once; each action calls it
 //! on a connection of its own ([`saver_call`]).
 
 use core::cell::RefCell;
 
-use proto::agent::{AgentConfig, AgentError, ModelCatalog, ModelChoice, agent};
+use proto::agent::{AgentConfig, AgentError, ModelChoice, agent};
 use proto::screensaver::{AFTER_CHOICES_S, SHUFFLE, SaverChoice, SaverError, screensaver};
 use ui::agent::{self as api, Action, AppAgentInfo, Risk, Value, arg_f64, arg_opt_str, arg_str, json};
+
+use crate::agent::{LOCAL, LOCAL_NAME, local_choice};
 
 use crate::{SECTIONS, Section, Settings};
 
 /// How long a call about the agent's own settings may take (the service
-/// answers it at once), and fetching Deepgram's catalogue (on the network).
+/// answers it at once), and asking a service for its models (on the
+/// network).
 const CALL_TIMEOUT_NS: u64 = 3_000_000_000;
-const CATALOG_TIMEOUT_NS: u64 = 20_000_000_000;
+const MODELS_TIMEOUT_NS: u64 = 20_000_000_000;
 
 const PAGES: [&str; 13] = [
     "personalization",
@@ -66,7 +70,7 @@ pub fn info() -> AppAgentInfo {
     api::info(
         "System settings: the wallpaper, the screensaver, the accounts and their passwords (which only the user \
          changes), when the screen locks, \
-         the agent's voice, name and language model, what the agent remembers about the user (the Memory page, \
+         the agent's name and language model, what the agent remembers about the user (the Memory page, \
          where only the user changes it), network, Bluetooth, display, the graphics cards and NVIDIA's \
          driver for them (which only the user fetches or removes, agreeing to NVIDIA's licence), system details, \
          and the version and the licences of the system's parts.",
@@ -82,18 +86,15 @@ pub fn info() -> AppAgentInfo {
             .param("part", "string", "A part whose texts to show, by its name in the list of licences", false)
             .foreground()
             .build(),
-            Action::new("set_agent_voice", "Changes how the agent (you) sounds: its voice, its speaking rate, or both")
-                .param("voice", "string", "A voice name from list_voices, such as Helena or Orion", false)
-                .param("speed", "number", "Speaking rate from 0.7 (slow) to 1.5 (fast); 1 is normal", false)
-                .build(),
-            Action::new("list_voices", "Lists the voices the agent can speak with")
-                .param("accent", "string", "Only voices with this accent, such as British or Australian", false)
-                .build(),
-            Action::new("list_models", "Lists the language models the agent can think with, and their price tier")
-                .build(),
+            Action::new(
+                "list_models",
+                "Lists the language models the agent can think with: one on this computer, and those of the \
+                 services the user has given a key for",
+            )
+            .build(),
             Action::new(
                 "set_agent_model",
-                "Changes the language model the agent thinks with (Advanced models cost more per minute)",
+                "Changes the language model the agent thinks with (a service's model is sent the conversation)",
             )
             .param("model", "string", "A model's name or id from list_models", true)
             .risk(Risk::Sensitive)
@@ -152,11 +153,12 @@ fn refused(e: AgentError) -> String {
 }
 
 /// The agent service as Settings' actions reach it: one connection, kept
-/// while it answers, and Deepgram's catalogue once fetched.
+/// while it answers, and the language models to choose from once asked
+/// for.
 #[derive(Default)]
 pub struct AgentLink {
     client: RefCell<Option<agent::Client>>,
-    catalog: RefCell<Option<ModelCatalog>>,
+    models: RefCell<Option<Vec<ModelChoice>>>,
 }
 
 impl AgentLink {
@@ -201,22 +203,30 @@ impl AgentLink {
         Ok(saved)
     }
 
-    /// Deepgram's catalogue: fetched once (that waits on the network), then
-    /// kept.
-    pub fn catalog(&self) -> Result<ModelCatalog, String> {
-        if let Some(c) = self.catalog.borrow().as_ref() {
-            return Ok(c.clone());
+    /// The language models to choose from: one on this computer, and
+    /// those each service lists for the user's key. Asked for once (that
+    /// waits on the network), then kept; a service without a key, or one
+    /// that does not answer, has none.
+    pub fn models(&self) -> Result<Vec<ModelChoice>, String> {
+        if let Some(models) = self.models.borrow().as_ref() {
+            return Ok(models.clone());
         }
-        let fetched = self.call(CATALOG_TIMEOUT_NS, |c| c.catalog())?;
-        *self.catalog.borrow_mut() = Some(fetched.clone());
-        Ok(fetched)
+        let mut models = vec![local_choice()];
+        for service in self.call(CALL_TIMEOUT_NS, |c| c.services())?.into_iter().filter(|s| s.has_key) {
+            if let Ok(listed) = self.call(MODELS_TIMEOUT_NS, |c| c.service_models(service.id.clone())) {
+                models.extend(listed);
+            }
+        }
+        *self.models.borrow_mut() = Some(models.clone());
+        Ok(models)
     }
 
-    /// The catalogue, fetched elsewhere (by the Agent page).
-    pub fn keep_catalog(&self, catalog: &ModelCatalog) {
-        let mut slot = self.catalog.borrow_mut();
-        if slot.is_none() {
-            *slot = Some(catalog.clone());
+    /// The models, as known elsewhere (by the Agent page), if they hold
+    /// more than this computer's.
+    pub fn keep_models(&self, models: Vec<ModelChoice>) {
+        let mut slot = self.models.borrow_mut();
+        if slot.is_none() && models.len() > 1 {
+            *slot = Some(models);
         }
     }
 }
@@ -260,21 +270,19 @@ fn find<'a>(choices: &'a [ModelChoice], query: &str) -> Option<&'a ModelChoice> 
         .or_else(|| choices.iter().find(|c| c.id.to_lowercase().contains(&q)))
 }
 
-fn voice_value(v: &ModelChoice) -> Value {
-    json!({ "name": v.name.as_str(), "about": v.detail.as_str() })
+/// Whose a model is, for the agent: this computer's, or a service's.
+fn whose(m: &ModelChoice) -> &str {
+    if m.provider == LOCAL { "this computer" } else { m.provider.as_str() }
 }
 
 pub fn state(s: &Settings) -> Value {
     let agent = s.link.config().ok().map(|c| {
         json!({
             "name": c.name.as_str(),
-            "voice": c.voice.as_str(),
-            "speaking_rate": api::number(c.speed),
-            "language_model": c.think_model.as_str(),
-            "speech_recognition": c.listen_model.as_str(),
+            "language_model": if c.think_provider == LOCAL { LOCAL_NAME } else { c.think_model.as_str() },
+            "language_model_of": if c.think_provider == LOCAL { "this computer" } else { c.think_provider.as_str() },
             "answers_to_its_name": c.listen_for_name,
             "enabled": c.enabled,
-            "has_deepgram_key": c.has_key,
         })
     });
     let mut v = json!({
@@ -326,67 +334,17 @@ impl Settings {
                 self.section = Section::About;
                 self.about.show_licences(&self.fs, arg_opt_str(args, "part"))
             }
-            "set_agent_voice" => {
-                let voice = arg_opt_str(args, "voice");
-                let speed = match args.get("speed") {
-                    Some(_) => Some(arg_f64(args, "speed")? as f32),
-                    None => None,
-                };
-                if voice.is_none() && speed.is_none() {
-                    return Err("say which voice or speaking rate".into());
-                }
-                let voice = match voice {
-                    Some(v) => {
-                        let voices = self.catalog()?.voices;
-                        let found = find(&voices, v).or_else(|| find(&voices, &format!("aura-2-{v}")));
-                        let found = found.ok_or_else(|| {
-                            let names: Vec<&str> = voices.iter().map(|v| v.name.as_str()).collect();
-                            format!("there is no voice called {v}; voices: {}", names.join(", "))
-                        })?;
-                        Some(found.id.clone())
-                    }
-                    None => None,
-                };
-                let speed = match speed {
-                    Some(sp) if !(0.7..=1.5).contains(&sp) => {
-                        return Err("the speaking rate goes from 0.7 to 1.5".into());
-                    }
-                    Some(sp) => Some((sp * 20.0 + 0.5) as i32 as f32 / 20.0),
-                    None => None,
-                };
-                let cfg = self.link.change(|cfg| {
-                    if let Some(v) = voice {
-                        cfg.voice = v;
-                    }
-                    if let Some(sp) = speed {
-                        cfg.speed = sp;
-                    }
-                })?;
-                self.reload_agent_page();
-                Ok(json!({ "voice": cfg.voice, "speaking_rate": api::number(cfg.speed) }))
-            }
-            "list_voices" => {
-                let voices = self.catalog()?.voices;
-                let accent = arg_opt_str(args, "accent").map(str::to_lowercase);
-                let list: Vec<Value> = voices
-                    .iter()
-                    .filter(|v| accent.as_ref().is_none_or(|a| v.detail.to_lowercase().contains(a.as_str())))
-                    .take(60)
-                    .map(voice_value)
-                    .collect();
-                Ok(json!({ "voices": list, "of": voices.len() }))
-            }
             "list_models" => {
-                let models = self.catalog()?.think;
+                let models = self.models()?;
                 let list: Vec<Value> = models
                     .iter()
-                    .map(|m| json!({ "name": m.name.as_str(), "id": m.id.as_str(), "tier": m.detail.as_str() }))
+                    .map(|m| json!({ "name": m.name.as_str(), "id": m.id.as_str(), "of": whose(m) }))
                     .collect();
                 Ok(json!({ "models": list }))
             }
             "set_agent_model" => {
                 let q = arg_str(args, "model")?;
-                let models = self.catalog()?.think;
+                let models = self.models()?;
                 let m = find(&models, q).ok_or_else(|| format!("there is no language model called {q}"))?;
                 let (provider, id) = (m.provider.clone(), m.id.clone());
                 self.link.change(|cfg| {
@@ -394,7 +352,7 @@ impl Settings {
                     cfg.think_model = id;
                 })?;
                 self.reload_agent_page();
-                Ok(json!({ "model": m.name.as_str(), "tier": m.detail.as_str() }))
+                Ok(json!({ "model": m.name.as_str(), "of": whose(m) }))
             }
             "set_screensaver" => {
                 let mut c = saver_call(|c| c.choice())?;
@@ -456,12 +414,12 @@ impl Settings {
         }
     }
 
-    /// Deepgram's catalogue: the Agent page's if it has it, else fetched
-    /// once.
-    fn catalog(&self) -> Result<ModelCatalog, String> {
-        if let Some(c) = self.agent.as_ref().and_then(|p| p.catalog()) {
-            self.link.keep_catalog(c);
+    /// The language models to choose from: the Agent page's if it has
+    /// listed some, else asked for once.
+    fn models(&self) -> Result<Vec<ModelChoice>, String> {
+        if let Some(page) = &self.agent {
+            self.link.keep_models(page.models());
         }
-        self.link.catalog()
+        self.link.models()
     }
 }

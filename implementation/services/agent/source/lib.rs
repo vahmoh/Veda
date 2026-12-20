@@ -7,9 +7,9 @@
 //! talking to applications — and uses this library for everything that can
 //! be decided without it, so that it can be tested on the host:
 //!
-//! * [`deepgram`]: the Deepgram Voice Agent protocol (the `Settings`
-//!   message, server messages, client messages), streaming speech-to-text
-//!   for hearing the agent's name, and the REST catalogs.
+//! * [`local`]: a conversation with a language model on this computer, as
+//!   the agent keeps it, and [`think`]: the same conversation as a
+//!   service's model is given it.
 //! * [`tools`]: the functions the language model may call, their JSON
 //!   schemas and how much each can affect the user ([`tools::Risk`]), and
 //!   what applications say they offer, made safe to use.
@@ -37,10 +37,8 @@
 //! * [`turn`]: when someone the agent hears with the listener on this
 //!   computer has finished speaking, and [`sentences`]: its answer cut
 //!   into sentences for the voice on this computer, as it is written.
-//! * [`given`]: the turns the agent gives Deepgram as the user's (what was
-//!   typed, the computer's notices), told apart from the user's voice as
-//!   Deepgram reports them, and [`quiet`]: what of the agent is held back
-//!   once the user stopped it or typed over it.
+//! * [`given`]: who said a turn of the conversation, and whether one the
+//!   model is given as the user's is theirs or a notice of the computer's.
 
 #![no_std]
 
@@ -49,7 +47,6 @@ extern crate alloc;
 pub mod activity;
 pub mod background;
 pub mod config;
-pub mod deepgram;
 pub mod feed;
 pub mod files;
 pub mod gate;
@@ -60,7 +57,6 @@ pub mod notice;
 pub mod policy;
 pub mod presence;
 pub mod prompt;
-pub mod quiet;
 pub mod said;
 pub mod sentences;
 pub mod think;

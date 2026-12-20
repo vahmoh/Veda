@@ -10,10 +10,9 @@
 //! computer: the one the models service suggests is marked, and one that
 //! does not fit is not offered. A model is fetched, a fetch stopped and a
 //! model removed with the buttons of its card; removing asks first. "Use"
-//! has the agent think with the model: it then answers what is written to
-//! it in Agentic Mode, in writing, and neither listens nor speaks (speech
-//! is Deepgram's; one of Deepgram's models is chosen again on the Agent
-//! page).
+//! has the agent think with the model: nothing said or written to the
+//! agent leaves the computer then (a service's model is chosen again on
+//! the Agent page).
 //!
 //! On a computer with a graphics card of NVIDIA's the engine computes on
 //! the card with NVIDIA's CUDA libraries. They are NVIDIA's own software
@@ -223,17 +222,15 @@ fn agent_words(provider: Option<&str>, name: Option<&str>) -> String {
     match (provider, name) {
         (None, _) => String::from("The agent is not running: which model it thinks with is not known."),
         (Some(LOCAL), Some(name)) => format!(
-            "The agent thinks with {name}, on this computer. It answers what you write in Agentic Mode (Super+A), in \
-             writing, and neither listens nor speaks. For a conversation by voice, choose one of Deepgram's models on \
-             the Agent page."
+            "The agent thinks with {name}, on this computer: nothing you say or write to it leaves the computer."
         ),
         (Some(LOCAL), None) => String::from(
             "The agent is set to think with a model on this computer, and none is here yet. Fetch one below.",
         ),
         (Some(_), _) => String::from(
-            "The agent thinks with a model of Deepgram's services, and talks. Choose \u{201c}Use\u{201d} on a model \
-             that is here to have it think on this computer instead: it then answers in writing only, and nothing \
-             you write leaves this computer.",
+            "The agent thinks with a model of a service's, which is sent the conversation. Choose \u{201c}Use\u{201d} \
+             on a model that is here to have it think on this computer instead: nothing you say or write to it \
+             leaves the computer then.",
         ),
     }
 }

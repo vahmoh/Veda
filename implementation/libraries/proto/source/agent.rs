@@ -15,8 +15,9 @@
 //!   the shell, as the registry identifies it) attaches the agent's user
 //!   interface — status events, live voice levels for the animation and
 //!   approval requests it decides on — and Settings (only Settings)
-//!   configures the agent: the Deepgram key, models and voice, and the
-//!   memory the agent keeps about the user.
+//!   configures the agent: its name, the language model it thinks with,
+//!   the user's keys for the language model services, and the memory the
+//!   agent keeps about the user.
 //!
 //! Approvals are enforced by the agent service, not by the language model:
 //! an action with a risk above [`Risk::Routine`] does not run until the
@@ -212,18 +213,20 @@ enumeration! {
     /// What the agent is doing.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum AgentState {
-        /// Not set up (no Deepgram key) or switched off.
+        /// Switched off, or not set up: it is to ask a service's model,
+        /// and has no key for that service.
         Off = 0,
         /// Not in a conversation; listening for its name if enabled.
         Asleep = 1,
-        /// Connecting to start a conversation.
+        /// Starting a conversation.
         Waking = 2,
         /// In a conversation; the user's turn.
         Listening = 3,
         /// Working out an answer or running actions.
         Thinking = 4,
         Speaking = 5,
-        /// Something is wrong (network, key); see `detail`.
+        /// Something is wrong (the model, the network, a key); see
+        /// `detail`.
         Error = 6,
     }
 }
@@ -237,7 +240,9 @@ message! {
         pub name: String,
         /// The agent does not hear the microphone.
         pub muted: bool,
-        /// A Deepgram key is set.
+        /// The agent has what it needs to ask its language model:
+        /// nothing for one on this computer, the user's key for a
+        /// service's.
         pub configured: bool,
         /// Why the agent is off or failing, in plain words.
         pub detail: String,
@@ -245,10 +250,10 @@ message! {
         pub pending: u32,
         /// The agent answers aloud ([`agent::Client::set_voice`]).
         pub voice: bool,
-        /// The agent thinks with a language model on this computer
-        /// (documentation/MODELS.md): it answers what is written to it,
-        /// in writing, and neither listens nor speaks. The microphone
-        /// and the voice are not offered then.
+        /// Speech is not on this computer (documentation/MODELS.md):
+        /// the agent answers what is written to it, in writing, and
+        /// neither listens nor speaks. The microphone and the voice are
+        /// not offered then.
         pub written: bool,
         /// That model is being loaded and is reading the agent's
         /// instructions ahead of the conversation, which on the
@@ -416,24 +421,16 @@ message! {
         pub enabled: bool,
         /// What the agent is called (and answers to).
         pub name: String,
-        /// Deepgram speech-to-text model (`"flux-general-en"`, `"nova-3"`).
-        pub listen_model: String,
-        /// Language model provider and model, as Deepgram names them
-        /// (`"open_ai"`, `"gpt-4o-mini"`).
+        /// Who has the language model the agent thinks with, and which
+        /// model of theirs: this computer (`"local"`, with `"auto"` for
+        /// whichever model is ready, or a model's id), or a service
+        /// ([`ThinkService::id`], with one of its models).
         pub think_provider: String,
         pub think_model: String,
-        /// Deepgram voice (`"aura-2-thalia-en"`).
-        pub voice: String,
-        /// Speaking rate (0.7 ..= 1.5).
-        pub speed: f32,
         /// Listen for its name while asleep.
         pub listen_for_name: bool,
         /// End a conversation after this many seconds of silence.
         pub idle_timeout_s: u32,
-        /// A Deepgram key is stored.
-        pub has_key: bool,
-        /// The last characters of the key ("…a652"), never the key itself.
-        pub key_hint: String,
     }
 }
 
@@ -517,22 +514,21 @@ message! {
 }
 
 message! {
-    /// A model or voice to choose from.
+    /// A language model to choose from.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct ModelChoice {
         pub id: String,
         pub name: String,
-        /// Language model provider (`"open_ai"`), empty otherwise.
+        /// The service whose model it is ([`ThinkService::id`]).
         pub provider: String,
-        /// A short description (price tier, accent, ...).
+        /// A short description, if there is one.
         pub detail: String,
     }
 }
 
 message! {
     /// A language model service the agent may think with, beside a model
-    /// on this computer and those Deepgram runs: asked directly, with the
-    /// user's own key for it.
+    /// on this computer: asked directly, with the user's own key for it.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct ThinkService {
         /// What [`AgentConfig::think_provider`] calls it (`"anthropic"`,
@@ -546,16 +542,6 @@ message! {
         pub has_key: bool,
         /// The last characters of that key ("…a652"), never the key itself.
         pub key_hint: String,
-    }
-}
-
-message! {
-    /// The models and voices Deepgram offers.
-    #[derive(Debug, Clone, PartialEq, Eq, Default)]
-    pub struct ModelCatalog {
-        pub think: Vec<ModelChoice>,
-        pub voices: Vec<ModelChoice>,
-        pub listen: Vec<ModelChoice>,
     }
 }
 
@@ -579,8 +565,7 @@ enumeration! {
         NotFound = 2,
         /// An invalid setting.
         BadConfig = 3,
-        /// The service asked (Deepgram, or a language model's) could not
-        /// be reached.
+        /// The language model service asked could not be reached.
         Network = 4,
         /// No key for it is set.
         NoKey = 5,
@@ -602,9 +587,9 @@ impl core::fmt::Display for AgentError {
             AgentError::Denied => "not allowed",
             AgentError::NotFound => "not found",
             AgentError::BadConfig => "invalid setting",
-            AgentError::Network => "Deepgram could not be reached",
-            AgentError::NoKey => "no Deepgram API key is set",
-            AgentError::BadKey => "Deepgram did not accept the API key",
+            AgentError::Network => "the service could not be reached",
+            AgentError::NoKey => "no API key is set for the service",
+            AgentError::BadKey => "the service did not accept the API key",
             AgentError::Busy => "the agent is busy",
             AgentError::Secret => "it holds a secret, which the agent never remembers",
             AgentError::Full => "the memory is full of pinned memories",
@@ -653,14 +638,6 @@ protocol! {
         /// Settings: the configuration.
         20 => fn config() -> Result<AgentConfig, AgentError>;
         21 => fn set_config(config: AgentConfig) -> Result<(), AgentError>;
-        /// Stores the Deepgram API key (an empty key removes it).
-        22 => fn set_api_key(key: String) -> Result<(), AgentError>;
-        /// Checks the key with Deepgram; returns a short summary.
-        23 => fn check_key() -> Result<String, AgentError>;
-        /// The models and voices to choose from (asks Deepgram).
-        24 => fn catalog() -> Result<ModelCatalog, AgentError>;
-        /// Says a sample sentence in a voice.
-        25 => fn preview_voice(voice: String) -> Result<(), AgentError>;
         /// What the agent remembers about the user, and the settings for it:
         /// the memories with ids below `before` (0: from the latest), the
         /// latest first, as many as fit in one message. The next ones are

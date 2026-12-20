@@ -7,26 +7,23 @@
 //! locking for want of input.
 //!
 //! * **What counts**, in a conversation the user asked for (a click on the
-//!   agent, Super+Space, its name): Deepgram hearing the user start to
-//!   speak, the words it heard when they stop, and the agent's voice while
-//!   it plays (an answer read out at length).
+//!   agent, Super+Space, its name): the user starting to speak, the
+//!   words heard of them when they stop, and the agent's voice while it
+//!   plays (an answer read out at length).
 //! * **What does not:** whatever the agent hears while it only listens for
 //!   its name, its name included, and anything in a conversation that a
 //!   notice started (a reminder that came due), whoever then speaks in it.
 //!   Talk near an unattended computer (a television, people in the room)
 //!   reaches the microphone all day: if it counted, the computer would not
-//!   lock while anyone talked near it. Nor do the words the agent gives
-//!   Deepgram as the user's turn (what was said with its name, the
-//!   computer's notices), should they come back as the user's: only what
-//!   Deepgram heard counts.
+//!   lock while anyone talked near it. Nor does what the language model
+//!   is given as the user's turn without their voice (the computer's
+//!   notices): only what was heard of them counts.
 //! * **A conversation the user asked for is theirs**, as a film they play
 //!   is: talk in it holds the lock off until it ends, with a goodbye or
 //!   after a quiet spell.
 //!
 //! The window system is told soon after what showed the user, and at most
 //! every [`REPORT_NS`].
-
-use crate::deepgram::{Role, ServerMessage};
 
 /// How often the window system is told at most (ns): often enough against
 /// the shortest time the screen waits for input (a minute), and seldom
@@ -38,8 +35,7 @@ pub const REPORT_NS: u64 = 5_000_000_000;
 pub struct Presence {
     /// The user asked for the conversation: only then does it count.
     asked: bool,
-    /// Deepgram heard the user start to speak, and has not given the words
-    /// yet.
+    /// The user began to speak, and what they said has not come yet.
     speaking: bool,
     /// Something showed the user since the window system was last told ...
     seen: bool,
@@ -60,18 +56,17 @@ impl Presence {
         self.asked = true;
     }
 
-    /// Deepgram said `m`.
-    pub fn heard(&mut self, m: &ServerMessage) {
-        match m {
-            ServerMessage::UserStartedSpeaking => {
-                self.speaking = true;
-                self.seen |= self.asked;
-            }
-            // What it heard of them: the words come as they stop.
-            ServerMessage::ConversationText { role: Role::User, .. } if core::mem::take(&mut self.speaking) => {
-                self.seen |= self.asked;
-            }
-            _ => {}
+    /// The user began to speak.
+    pub fn started(&mut self) {
+        self.speaking = true;
+        self.seen |= self.asked;
+    }
+
+    /// What the user said has come, as they stop: it counts where they
+    /// were heard to begin.
+    pub fn said(&mut self) {
+        if core::mem::take(&mut self.speaking) {
+            self.seen |= self.asked;
         }
     }
 
@@ -96,26 +91,22 @@ mod tests {
     /// A second (ns).
     const S: u64 = 1_000_000_000;
 
-    fn user(words: &str) -> ServerMessage {
-        ServerMessage::ConversationText { role: Role::User, content: words.into() }
-    }
-
     #[test]
     fn the_users_turns_count_in_a_conversation_they_asked_for() {
         let mut p = Presence::new(true);
         // Nothing yet.
         assert!(!p.tell(S, false));
         // They start to speak: the window system hears of it at once ...
-        p.heard(&ServerMessage::UserStartedSpeaking);
+        p.started();
         assert!(p.tell(2 * S, false));
         assert!(!p.tell(3 * S, false));
         // ... and of their words when they stop, once it may be told again.
-        p.heard(&user("What is on the screen?"));
+        p.said();
         assert!(!p.tell(4 * S, false));
         assert!(p.tell(7 * S, false));
         // Then nothing until they speak again.
         assert!(!p.tell(60 * S, false));
-        p.heard(&ServerMessage::UserStartedSpeaking);
+        p.started();
         assert!(p.tell(61 * S, false));
     }
 
@@ -131,22 +122,17 @@ mod tests {
     }
 
     #[test]
-    fn words_the_agent_was_given_are_not_the_users() {
+    fn words_nobody_was_heard_to_begin_are_not_the_users() {
         let mut p = Presence::new(true);
-        // What was said with its name, and a notice, come back as the
-        // user's words, with nothing heard before them.
-        p.heard(&user("Hey Veda, what time is it?"));
-        p.heard(&user("[System] A reminder came due: call Anna."));
-        // Nor do the agent's words, its thinking or the history count.
-        p.heard(&ServerMessage::ConversationText { role: Role::Assistant, content: "It is noon.".into() });
-        p.heard(&ServerMessage::AgentThinking { content: "".into() });
-        p.heard(&ServerMessage::History { role: Role::User, content: "Hello".into() });
+        // What was said with the agent's name comes as words, with
+        // nothing heard before them in the conversation.
+        p.said();
         assert!(!p.tell(10 * S, false));
-        // Words heard count once: a notice given after them does not.
-        p.heard(&ServerMessage::UserStartedSpeaking);
-        p.heard(&user("Thanks."));
+        // Words heard count once.
+        p.started();
+        p.said();
         assert!(p.tell(11 * S, false));
-        p.heard(&user("[System] The user allowed an action and it was done."));
+        p.said();
         assert!(!p.tell(30 * S, false));
     }
 
@@ -154,14 +140,14 @@ mod tests {
     fn nothing_counts_in_a_conversation_a_notice_started() {
         let mut p = Presence::new(false);
         // A reminder, told at an unattended computer with a television on.
-        p.heard(&ServerMessage::UserStartedSpeaking);
-        p.heard(&user("And now the weather."));
+        p.started();
+        p.said();
         assert!(!p.tell(S, true));
         assert!(!p.tell(30 * S, false));
         // The user clicks the agent: from then on, it is theirs.
         p.ask();
         assert!(!p.tell(31 * S, false));
-        p.heard(&ServerMessage::UserStartedSpeaking);
+        p.started();
         assert!(p.tell(32 * S, false));
     }
 }

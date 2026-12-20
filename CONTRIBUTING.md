@@ -130,9 +130,9 @@ A change is finished when it is tested where it could break:
 - **A fix comes with the test that catches it,** checked to fail without
   the fix.
 - **Deterministic and offline.** Tests talk to stand-ins (a server on the
-  host, one for Deepgram, a video decoder, a microphone) and wait on log
-  lines rather than fixed delays. What needs the real Internet or Deepgram
-  goes in `verification/real/`, run by hand.
+  host, a language model, a video decoder, a microphone) and wait on log
+  lines rather than fixed delays. What needs the real Internet, real
+  models or a service's key goes in `verification/real/`, run by hand.
 - **No flaky tests.** A test that fails now and then has a bug, in it or
   in the code: find it rather than retrying.
 - **Break things on purpose.** Crashes, restarts and pulled cables have

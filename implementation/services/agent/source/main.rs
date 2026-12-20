@@ -5,24 +5,23 @@
 //!
 //! A system service, started at boot and restarted if it fails. It is the
 //! presence the user talks to: it listens (or sleeps until called), holds
-//! conversations through the Deepgram Voice Agent API, speaks, and acts on
-//! the system and its applications on the user's behalf.
+//! conversations with a language model, speaks, and acts on the system
+//! and its applications on the user's behalf.
 //!
-//! * **Conversations** ([`conversation`], over a [`session`]): waking (from
-//!   the tray, a shortcut, its name, a due reminder) opens a Voice Agent
-//!   WebSocket with the agent's character, what it knows and the functions
-//!   it may call; the microphone streams to Deepgram and the voice comes
-//!   back. When the user starts talking, the voice stops at once. A
-//!   conversation ends after a quiet spell (or when the agent says
-//!   goodbye), to save cost; the next one starts afresh, with how the last
-//!   one ended in the instructions only for reference (asked about it, the
-//!   agent knows). After an error the agent shows it for a moment, then
-//!   listens for its name again.
-//! * **With a model it asks itself** ([`chat`]), one on this computer or
-//!   one of Anthropic's or OpenAI's, the agent holds the conversation
-//!   itself and asks nothing of Deepgram. It is by voice where the voice
-//!   and the listener are on this computer ([`spoken`], with [`ears`] and
-//!   [`mouth`]), and in writing otherwise.
+//! * **Conversations** ([`chat`]): the agent asks its language model
+//!   itself, one on this computer or one of Anthropic's or OpenAI's
+//!   ([`remote`]), and keeps the conversation with it: the agent's
+//!   character, what it knows and the functions it may call. Waking (from
+//!   the tray, a shortcut, its name, a due reminder) begins one or goes on
+//!   with it ([`conversation`]). After an error the agent shows it for a
+//!   moment, then listens for its name again.
+//! * **By voice** ([`spoken`], with [`ears`] and [`mouth`]) where the
+//!   voice and the listener are on this computer, and in writing
+//!   otherwise: nothing that is said leaves the computer, and neither is
+//!   set, as the models service has one of each. When the user starts
+//!   talking, the voice stops at once. A conversation by voice ends after
+//!   a quiet spell (or when the agent says goodbye), and the agent
+//!   listens for its name again ([`listen`]).
 //! * **Actions** ([`worker`]): function calls run on the worker thread.
 //!   Anything above routine risk waits for the user's approval
 //!   ([`approvals`]), which the shell asks for — in the agent's window
@@ -37,8 +36,9 @@
 //!   as it goes, what is said and each thing done, which the shell's
 //!   Agentic Mode shows; there the user also writes to the agent, stops
 //!   it, and chooses whether it answers aloud.
-//! * **State** ([`shared`]): settings, the key, memory, permissions and
-//!   timers live in the agent's private directory ([`store`]).
+//! * **State** ([`shared`]): settings, the keys of the language model
+//!   services, memory, permissions and timers live in the agent's private
+//!   directory ([`store`]).
 
 mod admin;
 mod approvals;
@@ -52,7 +52,6 @@ mod registrar;
 mod remote;
 mod scripted;
 mod server;
-mod session;
 mod shared;
 mod spoken;
 mod store;
@@ -65,11 +64,9 @@ mod worker;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
-use ::agent::deepgram;
 use ::agent::feed::Feed;
 use ::agent::gate::EchoGate;
 use ::agent::given::Kind;
-use ::agent::quiet::Quiet;
 use ::agent::think::Service;
 use abi::{WaitItem, signals};
 use proto::agent::{AgentEvent, AgentState, AgentStatus, agent};
@@ -84,7 +81,6 @@ use approvals::Approval;
 use lock::LockWatch;
 use registrar::Registrar;
 use server::Conn;
-use session::{Connector, Session};
 use shared::Shared;
 use ui::Ui;
 use voice::Voice;
@@ -108,9 +104,7 @@ struct Agent {
     worker: Worker,
     registrar: Registrar,
     settings: SettingsServer,
-    connector: Option<Connector>,
-    /// The conversation in writing with a model on this computer
-    /// ([`chat`]).
+    /// The conversation with the language model ([`chat`]).
     chat: chat::Chat,
     /// That conversation by voice, where speech is on this computer
     /// ([`spoken`]), and what the agent knows of that speech.
@@ -118,10 +112,6 @@ struct Agent {
     speech: spoken::Speech,
     /// The turns a test gives ([`scripted`]).
     scripted: Option<scripted::Scripted>,
-    session: Option<Session>,
-    /// The conversation being opened was started by the user (not by a
-    /// notice).
-    attended: bool,
     /// Words from outside the system (a file's, an application's) reached
     /// the language model in this conversation, and stay in what it reads:
     /// what it would remember is asked about first, unless it is in the
@@ -139,10 +129,8 @@ struct Agent {
     /// the steps' numbers of the calls that are not over, by call.
     feed: Feed,
     steps: BTreeMap<String, u64>,
-    /// The agent answers aloud; and what of it is held back once the user
-    /// stopped it or typed over it.
+    /// The agent answers aloud.
     voice_on: bool,
-    quiet: Quiet,
     /// The mode the shell shows, which the instructions follow; they are
     /// to be given anew once it changed.
     mode: Mode,
@@ -173,14 +161,10 @@ struct Agent {
     seen_apps: u64,
     seen_memory: u64,
     last_live_ns: u64,
-    /// The Voice Agent endpoint (a local simulator in tests).
-    endpoint: String,
     /// Start a conversation as soon as the agent runs (tests).
     wake_at_start: bool,
     /// Listening for the agent's name while it is asleep.
     listener: Option<listen::Listener>,
-    /// Where speech is recognised then (a local simulator in tests).
-    listen_endpoint: Option<String>,
     listen_retry_at: u64,
     /// How much recognition listening for the name may still use: the
     /// agent's, as every listener draws on it.
@@ -207,11 +191,11 @@ impl Agent {
             state: self.state,
             name: s.config.name.clone(),
             muted: self.muted,
-            configured: s.can_ask().unwrap_or(s.key.is_some()),
+            configured: s.can_ask(),
             detail: self.detail.clone(),
             pending: self.approvals.len() as u32,
             voice: self.voice_on,
-            written: s.config.direct() && !self.spoken(),
+            written: !self.spoken(),
             preparing: self.chat.warming(),
         }
     }
@@ -254,8 +238,8 @@ impl Agent {
     fn run(&mut self, listener: Channel) -> ! {
         const LISTENER: u64 = 1;
         const WORKER: u64 = 2;
-        const CONNECTOR: u64 = 3;
-        const SESSION: u64 = 4;
+        // What the loop polls on every pass (the voice, the listener,
+        // the model's answer): these only end the wait.
         const VOICE: u64 = 5;
         // Settings or applications changed (housekeeping looks every pass).
         const CHANGED: u64 = 6;
@@ -267,8 +251,6 @@ impl Agent {
         if self.wake_at_start {
             self.wake("start-up option", true);
         }
-        // Deepgram's messages are waiting beyond what one pass handled.
-        let mut backlog = false;
         loop {
             let now = runtime::time::now_ns();
             let mut items: Vec<WaitItem> = Vec::new();
@@ -285,12 +267,6 @@ impl Agent {
             if let Some(h) = self.lock_watch.handle() {
                 add(h, signals::READABLE | signals::PEER_CLOSED, LOCK);
             }
-            if let Some(c) = &self.connector {
-                add(c.handle(), signals::SIGNALED, CONNECTOR);
-            }
-            if let Some(s) = &self.session {
-                add(s.handle(), signals::READABLE | signals::PEER_CLOSED, SESSION);
-            }
             if let Some(v) = &self.voice {
                 for (h, s) in v.wait_handles() {
                     add(h, s, VOICE);
@@ -301,7 +277,7 @@ impl Agent {
                     add(h, s, VOICE);
                 }
             }
-            // An answer of a model on this computer: polled below.
+            // The model's answer: polled below.
             for (h, s) in self.chat.handles() {
                 add(h, s, VOICE);
             }
@@ -317,11 +293,7 @@ impl Agent {
             for (&k, c) in &self.conns {
                 add(c.channel.raw(), signals::READABLE | signals::PEER_CLOSED, CONN + k);
             }
-            let active = self.session.is_some()
-                || self.connector.is_some()
-                || self.talk.is_some()
-                || self.chat.answering()
-                || self.chat.warming();
+            let active = self.talk.is_some() || self.chat.answering() || self.chat.warming();
             let mut deadline = self.next_timer_ns(now).min(self.lock_watch.deadline());
             if active {
                 deadline = deadline.min(now + if self.ui.is_some() { LIVE_PERIOD_NS } else { 250_000_000 });
@@ -345,11 +317,8 @@ impl Agent {
             // The voice and the listener may be fetched or removed while
             // the agent rests, and a listener that could not hear is
             // begun anew: it looks now and then (`Agent::housekeeping`).
-            if self.state == AgentState::Asleep && self.listener.is_none() && self.direct() {
+            if self.state == AgentState::Asleep && self.listener.is_none() {
                 deadline = deadline.min(self.listen_retry_at.max(now + 1));
-            }
-            if backlog {
-                deadline = now;
             }
             let _ = runtime::object::wait_many(&mut items, deadline);
             let mut closed = Vec::new();
@@ -364,27 +333,6 @@ impl Agent {
                             self.finished(d);
                         }
                     }
-                    CONNECTOR => {
-                        if let Some(r) = self.connector.as_ref().and_then(Connector::take) {
-                            self.connector = None;
-                            match r {
-                                Ok(ws) => self.connected(ws),
-                                Err(e) => {
-                                    println!("cannot reach Deepgram: {}", e);
-                                    let msg = match e {
-                                        web::WebError::Status { code: 401 | 403, .. } => {
-                                            "Deepgram did not accept the API key. Check it in Settings."
-                                        }
-                                        _ => "Deepgram cannot be reached. Check the network connection.",
-                                    };
-                                    self.end_conversation(Some(msg));
-                                }
-                            }
-                        }
-                    }
-                    // Polled below on every pass: TLS may hold decrypted
-                    // data the socket no longer signals.
-                    SESSION => {}
                     // Cleared before housekeeping looks at what changed.
                     CHANGED => {
                         if let Some(e) = &self.shared.lock().changed {
@@ -402,7 +350,6 @@ impl Agent {
                     }
                 }
             }
-            backlog = self.session.is_some() && !self.poll_session();
             self.chat_poll();
             // What a test has the user write, or the computer tell.
             let (unlocked, idle) = (!self.locked, !self.chat.answering() && self.calls_in_flight == 0);
@@ -455,27 +402,18 @@ fn main() {
 
 /// Runs the program; its exit code.
 fn run() -> i32 {
-    // Options from the kernel command line (handed down by init):
-    // `agent.endpoint=ws://10.0.2.2:5000/` talks to a local simulator. The
-    // Deepgram key goes only to Deepgram's own services, over TLS
-    // (`deepgram::is_deepgram`); any other endpoint is sent the
-    // word "test" in its place.
-    let mut endpoint = String::from(deepgram::AGENT_URL);
+    // Options from the kernel command line (handed down by init), for
+    // tests.
     let mut wake_at_start = false;
-    let mut listen_endpoint = None;
     let mut keep_background = ::agent::background::KEEP_NS;
-    let mut local = false;
     let mut think: Option<(String, String)> = None;
     let mut stand_ins: Vec<(Service, String)> = Vec::new();
     let mut test: Option<String> = None;
     for a in runtime::env::args().iter().skip(1) {
         wake_at_start |= a == "agent.wake";
-        // A test has the agent think with a model on this computer,
-        // whatever its settings say (`chat`).
-        local |= a == "agent.local";
-        // Or with a model of a service's, by default the one the service
-        // is asked for first: `agent.think=anthropic`,
-        // `agent.think=openai:gpt-5`.
+        // A test has the agent think with a model of a service's, by
+        // default the one the service is asked for first:
+        // `agent.think=anthropic`, `agent.think=openai:gpt-5`.
         if let Some(set) = a.strip_prefix("agent.think=") {
             let (provider, model) = set.split_once(':').unwrap_or((set, ""));
             if let Some(service) = Service::of(provider) {
@@ -518,25 +456,8 @@ fn run() -> i32 {
             println!("keeping applications in the background {s} s once done with them");
             keep_background = s.saturating_mul(1_000_000_000);
         }
-        if let Some(e) = a.strip_prefix("agent.listen=")
-            && (e.starts_with("ws://") || e.starts_with("wss://"))
-        {
-            println!("using the speech recognition endpoint {}", e);
-            listen_endpoint = Some(String::from(e));
-        }
-        if let Some(e) = a.strip_prefix("agent.endpoint=")
-            && (e.starts_with("ws://") || e.starts_with("wss://"))
-        {
-            println!("using the Voice Agent endpoint {}", e);
-            endpoint = e.into();
-        }
     }
     let shared = Arc::new(Mutex::new(Shared::load()));
-    if local {
-        let mut s = shared.lock();
-        s.config.think_provider = ::agent::local::PROVIDER.into();
-        s.config.think_model = ::agent::local::AUTO.into();
-    }
     {
         let mut s = shared.lock();
         if let Some((provider, model)) = think {
@@ -546,16 +467,12 @@ fn run() -> i32 {
         for (service, endpoint) in &stand_ins {
             s.set_endpoint(*service, endpoint);
         }
-        let key = match s.config.service() {
-            Some(service) if s.service_key(service).is_some() => format!("{} key set", service.name()),
-            Some(service) => format!("no {} key yet", service.name()),
-            None if s.key.is_some() => String::from("Deepgram key set"),
-            None => String::from("no Deepgram key yet"),
+        let with = match s.config.service() {
+            Some(service) if s.service_key(service).is_some() => format!("{}'s, key set", service.name()),
+            Some(service) => format!("{}'s, no key yet", service.name()),
+            None => String::from("on this computer"),
         };
-        println!(
-            "{} is here ({key}; thinks with {}, speaks as {})",
-            s.config.name, s.config.think_model, s.config.voice
-        );
+        println!("{} is here (thinks with {}, {with})", s.config.name, s.config.think_model);
     }
     let listener = match proto::register(agent::NAME) {
         Ok(l) => l,
@@ -605,13 +522,10 @@ fn run() -> i32 {
         worker,
         registrar,
         settings,
-        connector: None,
-        session: None,
         chat: chat::Chat::default(),
         talk: None,
         speech: spoken::Speech::default(),
         scripted: test.as_deref().and_then(scripted::Scripted::start),
-        attended: false,
         outside: false,
         approvals: Vec::new(),
         next_approval: 1,
@@ -621,7 +535,6 @@ fn run() -> i32 {
         feed: Feed::new(runtime::time::unix_time_ns() / 1000),
         steps: BTreeMap::new(),
         voice_on: true,
-        quiet: Quiet::default(),
         mode: Mode::Desktop,
         prompt_stale: false,
         installed: Vec::new(),
@@ -639,10 +552,8 @@ fn run() -> i32 {
         seen_apps: 0,
         seen_memory: 0,
         last_live_ns: 0,
-        endpoint,
         wake_at_start,
         listener: None,
-        listen_endpoint,
         listen_retry_at: 0,
         budget: listen::budget(runtime::time::now_ns()),
         rest_at: None,

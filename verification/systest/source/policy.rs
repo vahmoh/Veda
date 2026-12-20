@@ -438,13 +438,13 @@ const UNKEPT_FILE: &str = "/tmp/.private/compute/driver/record";
 /// Files in them: the Wi-Fi service's saved networks (passphrases among
 /// them), the Bluetooth service's paired devices (their link keys among
 /// them), the firewall's settings, the accounts with their passwords'
-/// records and the agent's Deepgram key.
+/// records and the agent's key for a language model service.
 const PRIVATE_FILES: [&str; 5] = [
     "/home/.private/wlan/networks",
     "/home/.private/bluetooth/devices",
     "/home/.private/network/firewall",
     "/home/.private/accounts/accounts",
-    "/home/.private/agent/deepgram-key",
+    "/home/.private/agent/anthropic-key",
 ];
 
 /// A file of systest's own, which it tries to put among them, and where it

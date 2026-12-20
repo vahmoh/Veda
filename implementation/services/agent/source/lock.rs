@@ -21,7 +21,7 @@
 //! for the idle lock, on the connection that watches the lock.
 //!
 //! **The account it serves.** The agent keeps one account's settings,
-//! Deepgram key, memory and permissions: the first account's, the one Veda
+//! keys, memory and permissions: the first account's, the one Veda
 //! had before it had accounts. In another account's session it neither
 //! listens nor talks, as while the screen is locked, so that nothing of the
 //! first account's (what it remembers, its files, the conversation its
@@ -173,7 +173,7 @@ impl Agent {
         if locked {
             println!("the screen is locked: not listening");
             self.withdraw_approvals();
-            if self.session.is_some() || self.connector.is_some() || self.talk.is_some() {
+            if self.talk.is_some() {
                 self.end_conversation(None);
             }
             self.update_listening();

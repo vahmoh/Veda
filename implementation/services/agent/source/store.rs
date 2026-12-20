@@ -3,8 +3,8 @@
 
 //! The agent's private directory, `/home/.private/agent`, on the home disk.
 //! Only the agent service can open it (the file system checks who is
-//! asking), so the Deepgram key and what the agent remembers about the user
-//! stay out of reach of other programs.
+//! asking), so the user's keys for the language model services and what
+//! the agent remembers about them stay out of reach of other programs.
 //!
 //! The store has a connection to the file system of its own, the only one
 //! that needs the agent's access to its private directory: the actions the
@@ -20,11 +20,12 @@ use files::fs::{Error, Fs, FsError};
 /// The agent's private directory.
 pub const DIR: &str = "/home/.private/agent";
 
-/// The stored files: the settings, the Deepgram key, memory, the
-/// permissions and the timers.
+/// The stored files: the settings, the keys, memory, the permissions and
+/// the timers.
 pub const CONFIG: &str = "config.json";
-/// The Deepgram key.
-pub const KEY: &str = "deepgram-key";
+/// Where an earlier version kept the key of the speech service it used:
+/// removed as the agent starts (`Shared::load`).
+pub const RETIRED_KEY: &str = "deepgram-key";
 
 /// The user's key for a language model service.
 pub fn service_key(service: agent::think::Service) -> &'static str {

@@ -289,8 +289,8 @@ A computer that ran Veda before accounts keeps everything:
   several sessions side by side, switched between without closing
   anything, is next: the window system keeping each session's windows, the
   lock screen offering the others, and each session a `/tmp` of its own.
-* **The agent serves the first account alone**, whose settings, Deepgram
-  key, memory and permissions it keeps: in another account's session it
+* **The agent serves the first account alone**, whose settings, keys,
+  memory and permissions it keeps: in another account's session it
   neither listens nor talks, and another account's Settings neither sees
   nor changes them. Should the first account be removed, the agent serves
   no one, and keeps what it kept for it. An agent of every account's, its

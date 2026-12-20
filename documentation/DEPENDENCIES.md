@@ -50,7 +50,7 @@ In Veda's terms:
 | Images | `zune-jpeg` (a port), `zune-png`, `zune-bmp`, `zune-inflate`, `qoi`, `fast_image_resize`, `bytemuck`, `jpeg-encoder`, `miniz_oxide` | Decoding and scaling pictures; encoding them (JPEG, and PNG's deflate); packages' and indexes' deflate |
 | Linux | `linux-raw-sys`; `rustix`, `libc` | The Linux ABI the POSIX layer gives musl; the driver VM's programs' system calls |
 | Under `std` in Veda | `libc`, `getrandom`, `rustix`, `errno`, `tokio`, `mio`, `socket2`, `libloading` (ports that know Veda's target), `tempfile` | The C library, random bytes, system calls, temporary files, tokio (on epoll, eventfd and sockets) and loading libraries at run time, for crates on `std`; `verification/stdcrates` and `verification/plugins` check them |
-| Build machine only | `png`, `rav1e`, `md-5`, `tungstenite`, `fatfs` | Test output, and a second decoder for the PNGs Veda writes; sample videos; the stand-in for Deepgram's Voice Agent API; in the installer's tests, the FAT file systems other systems leave on a disk, and a second reader of what the installer's own FAT code wrote |
+| Build machine only | `png`, `rav1e`, `md-5`, `fatfs` | Test output, and a second decoder for the PNGs Veda writes; sample videos; in the installer's tests, the FAT file systems other systems leave on a disk, and a second reader of what the installer's own FAT code wrote |
 
 C and C++ come as ports too: GCC, binutils and musl (the toolchain),
 FFmpeg and dav1d (video decoding), Mesa (the driver VM's renderer), Linux

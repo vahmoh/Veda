@@ -12,7 +12,7 @@
 //! the user to see, or the call asks to show it (`show`; see
 //! [`crate::background`]).
 //!
-//! [`definitions`] gives the Deepgram function list. [`risk`] classifies a
+//! [`definitions`] gives the list of functions. [`risk`] classifies a
 //! call of a system function (its [`Risk`], the protocol's); actions of
 //! applications carry their own risk, in what an application says it
 //! offers, which [`sanitize`] bounds before anything uses it.
@@ -77,14 +77,9 @@ pub fn schema(params: &[P]) -> Value {
     json!({ "type": "object", "properties": props, "required": required })
 }
 
-/// One function definition. `defer` holds the call until the user has
-/// finished speaking (for actions with effects).
-pub fn function(name: &str, description: &str, params: &[P], defer: bool) -> Value {
-    let mut f = json!({ "name": name, "description": description, "parameters": schema(params) });
-    if defer {
-        f["defer_until_eot"] = json!(true);
-    }
-    f
+/// One function definition.
+pub fn function(name: &str, description: &str, params: &[P]) -> Value {
+    json!({ "name": name, "description": description, "parameters": schema(params) })
 }
 
 /// Names of the system functions.
@@ -120,17 +115,15 @@ pub fn definitions() -> Vec<Value> {
             END_CONVERSATION,
             "Ends the conversation after your reply, when the user says goodbye or clearly has finished. You stay \
              available: the user wakes you by saying your name.",
-            &[],
-            false,
+            &[]
         ),
         function(
             GET_STATUS,
             "The current date and time, the open windows and which one is in front, volume, network/Wi-Fi status, and \
              Bluetooth (the device the sound plays on).",
-            &[],
-            false,
+            &[]
         ),
-        function(LIST_APPS, "The installed applications, whether they are running, and what each can do.", &[], false),
+        function(LIST_APPS, "The installed applications, whether they are running, and what each can do.", &[]),
         function(
             OPEN_APP,
             "Opens an application on the screen, or brings it to the front if it is already open (from the background \
@@ -138,15 +131,13 @@ pub fn definitions() -> Vec<Value> {
             &[
                 req("app", "string", "Application id or name, e.g. \"editor\" or \"Music\""),
                 opt("file", "string", "A file to open, e.g. \"~/Documents/notes.txt\"")
-            ],
-            true,
+            ]
         ),
         function(
             APP_ACTIONS,
             "Lists the actions an application offers, with their parameters (starts the app in the background if \
              needed).",
-            &[req("app", "string", "Application id or name")],
-            false,
+            &[req("app", "string", "Application id or name")]
         ),
         function(
             USE_APP,
@@ -163,15 +154,13 @@ pub fn definitions() -> Vec<Value> {
                      work): it comes to the front. Otherwise it may work in the background, which the user can \
                      watch in your window"
                 ),
-            ],
-            true,
+            ]
         ),
         function(
             READ_APP,
             "Describes what an open application shows right now (document, selection, playing track, page...), \
              also one working in the background.",
-            &[req("app", "string", "Application id or name")],
-            false,
+            &[req("app", "string", "Application id or name")]
         ),
         function(
             WINDOW,
@@ -194,8 +183,7 @@ pub fn definitions() -> Vec<Value> {
                     ]
                 ),
                 opt("window", "string", "The window's application or title (not needed for list and show_desktop)"),
-            ],
-            true,
+            ]
         ),
         function(
             FILES,
@@ -236,8 +224,7 @@ pub fn definitions() -> Vec<Value> {
                      name renames it where it is); nothing that exists is replaced"
                 ),
                 opt("text", "string", "Content for write and append; what to look for with find"),
-            ],
-            true,
+            ]
         ),
         function(
             VOLUME,
@@ -246,8 +233,7 @@ pub fn definitions() -> Vec<Value> {
                 opt("level", "integer", "Volume 0-100"),
                 opt("change", "integer", "Change by this many points, e.g. 10 or -10"),
                 opt("mute", "boolean", "Mute or unmute")
-            ],
-            true,
+            ]
         ),
         function(
             WIFI,
@@ -256,8 +242,7 @@ pub fn definitions() -> Vec<Value> {
                 choice("operation", "What to do", true, &["status", "scan", "connect", "disconnect", "on", "off"]),
                 opt("network", "string", "Network name for connect"),
                 opt("password", "string", "Password for connect, if the user gave one"),
-            ],
-            true,
+            ]
         ),
         function(
             BLUETOOTH,
@@ -273,8 +258,7 @@ pub fn definitions() -> Vec<Value> {
                     &["status", "scan", "connect", "disconnect", "pair", "on", "off"]
                 ),
                 opt("device", "string", "The device's name, for connect, disconnect and pair"),
-            ],
-            true,
+            ]
         ),
         function(
             WALLPAPER,
@@ -282,14 +266,12 @@ pub fn definitions() -> Vec<Value> {
             &[
                 choice("operation", "What to do", true, &["list", "set", "next"]),
                 opt("picture", "string", "Picture name or path for set")
-            ],
-            true,
+            ]
         ),
         function(
             NOTIFY,
             "Shows a notification on the screen (for things the user should see later, not for normal replies).",
-            &[req("title", "string", "Short title"), req("text", "string", "The message")],
-            true,
+            &[req("title", "string", "Short title"), req("text", "string", "The message")]
         ),
         function(
             TIMER,
@@ -300,8 +282,7 @@ pub fn definitions() -> Vec<Value> {
                 opt("at", "string", "For set: due at this local time today or tomorrow, \"HH:MM\" (24-hour)"),
                 opt("label", "string", "What it is for"),
                 opt("id", "integer", "For cancel"),
-            ],
-            false,
+            ]
         ),
         function(
             MEMORY,
@@ -354,8 +335,7 @@ pub fn definitions() -> Vec<Value> {
                     "For remember: true if it is about health, beliefs, sexuality, money or the like"
                 ),
                 opt("id", "integer", "For update and forget: the memory's id"),
-            ],
-            false,
+            ]
         ),
         function(
             SYSTEM,
@@ -367,8 +347,7 @@ pub fn definitions() -> Vec<Value> {
                 "What to do",
                 true,
                 &["info", "lock", "restart", "shutdown", "agentic_mode", "desktop_mode"]
-            )],
-            true,
+            )]
         ),
         function(
             TASKS,
@@ -377,8 +356,7 @@ pub fn definitions() -> Vec<Value> {
                 choice("operation", "What to do", true, &["list", "end"]),
                 opt("name", "string", "For end: the program's name"),
                 opt("id", "integer", "For end: the program's id from list, when several have the name")
-            ],
-            true,
+            ]
         ),
     ]
 }
@@ -819,7 +797,6 @@ mod tests {
             }
         }
         let files = defs.iter().find(|d| d["name"].as_str() == Some("files")).unwrap();
-        assert_eq!(files["defer_until_eot"].as_bool(), Some(true));
         assert!(files.pointer("/parameters/properties/operation/enum").and_then(Value::as_array).unwrap().len() > 5);
         assert!(is_system("files") && !is_system("open_file"));
     }

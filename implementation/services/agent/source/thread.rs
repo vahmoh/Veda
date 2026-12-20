@@ -4,44 +4,37 @@
 //! The conversation on the screen: what the interface is told of it, and
 //! what the user does to it there (`proto::agent`, [`::agent::feed`]).
 //!
-//! * **Told as it goes.** What Deepgram reports as said becomes a line
-//!   ([`Agent::said`]); each function the language model calls becomes a
-//!   step as it is queued ([`Agent::begin_step`]), which comes further as
-//!   the call does ([`crate::approvals`]): done, failed, held for the
-//!   user, declined, dropped. An interface that attaches later is told the
-//!   conversation as it stands ([`Agent::replay`]).
+//! * **Told as it goes.** What the agent answers becomes a line
+//!   ([`Agent::said`]), as what the user says or writes does; each
+//!   function the language model calls becomes a step as it is queued
+//!   ([`Agent::begin_step`]), which comes further as the call does
+//!   ([`crate::approvals`]): done, failed, held for the user, declined,
+//!   dropped. An interface that attaches later is told the conversation as
+//!   it stands ([`Agent::replay`]).
 //! * **Typed turns** ([`Agent::type_line`]). What the user writes is their
 //!   turn as what they say is: it goes to the language model as it is,
 //!   waking the agent for it if it sleeps, and takes the place of what the
-//!   agent was saying as talking over it does (Deepgram drops that answer;
-//!   what of it is still on its way is not played, `agent::quiet`). The
+//!   agent was saying as talking over it does (`crate::chat`). The
 //!   conversation is attended from then on: the user is plainly there. A
 //!   line is the user's, never the computer's: the marker of the
 //!   computer's notices is taken out of it. None is taken behind the lock
 //!   or in another account's session, where the conversation is not told
 //!   either ([`Agent::replay`]).
-//! * **Stopping** ([`Agent::interrupt`]). The voice stops at once and the
-//!   calls that have not started are dropped, here; then Deepgram is told,
-//!   with a notice, which it takes as the user's turn: it drops the answer
-//!   it was giving where it was and the calls it waited for, and the
-//!   language model knows that it was stopped and how far it had come.
-//!   What it answers to that is neither played nor shown (`agent::quiet`):
-//!   the agent waits. A call that had started runs to its end, and what it
-//!   did is told as when the user talks over it (`crate::approvals`).
+//! * **Stopping** ([`Agent::interrupt`]). The voice stops at once, the
+//!   calls that have not started are dropped, and the answer the model
+//!   was giving is dropped where it was: the agent waits for the user. A
+//!   call that had started runs to its end.
 //! * **Without its voice** ([`Agent::set_voice`]) the agent answers in
-//!   writing alone: what Deepgram speaks is not played, and its turn ends
-//!   as soon as all of it has come. Deepgram gives each sentence as it
-//!   comes to speak it, so it is asked to speak as fast as it can then.
+//!   writing alone: nothing of what it answers is said aloud.
 //! * **The mode** the shell shows ([`Agent::set_mode`]) is in the
-//!   instructions, which a conversation going on is given anew.
+//!   instructions, which the model reads anew with its next turn.
 
 use ::agent::activity::{self, Described};
-use ::agent::deepgram::{self, Role};
 use ::agent::feed::Item;
-use ::agent::given::Kind;
-use ::agent::notice::{self, Notice};
+use ::agent::given::{Kind, Role};
+use ::agent::notice;
 use ::agent::said;
-use proto::agent::{AgentError, AgentEvent, AgentState, Line, SAY_MAX, Step, StepState};
+use proto::agent::{AgentError, AgentEvent, Line, SAY_MAX, Step, StepState};
 use proto::shell::Mode;
 use runtime::println;
 use serde_json::Value;
@@ -89,9 +82,9 @@ impl Agent {
         }
     }
 
-    /// Deepgram reported that `role` said `text`.
-    pub(crate) fn said(&mut self, role: Role, text: &str) {
-        let line = self.feed.heard(role, text);
+    /// The agent said `text`: a line of the conversation.
+    pub(crate) fn said(&mut self, text: &str) {
+        let line = self.feed.said(text);
         self.tell_line(line);
     }
 
@@ -158,8 +151,7 @@ impl Agent {
         let text = &notice::untrusted_line(text, SAY_MAX);
         let (configured, enabled) = {
             let s = self.shared.lock();
-            let configured = s.can_ask().unwrap_or_else(|| s.key.is_some() || !deepgram::is_deepgram(&self.endpoint));
-            (configured, s.config.enabled)
+            (s.can_ask(), s.config.enabled)
         };
         if !enabled || !configured {
             self.rest();
@@ -169,44 +161,23 @@ impl Agent {
         let text = line.text.clone();
         println!("user (typed): {}", said::said(&text));
         self.tell_line(Some(line));
-        let now = runtime::time::now_ns();
         let unix = runtime::time::unix_time_ns() / 1_000_000_000;
         self.shared.lock().memory.add_turn(Role::User, &text, unix);
-        let Some(s) = &mut self.session else {
-            // What woke it is the first thing the user said.
-            self.on_wake.push((text, Kind::Users));
-            self.wake("a typed line", true);
-            return Ok(());
-        };
-        // Whether an answer is on its way, which this takes the place of.
-        let answering = s.agent_turn && !s.audio_done;
-        s.attended = true;
-        s.presence.ask();
-        s.last_activity_ns = now;
-        s.cancel_end();
-        if s.inject(&text, Kind::Users).is_err() {
-            self.end_conversation(Some("The connection to Deepgram was lost."));
-            return Err(AgentError::Network);
-        }
-        if self.silence() {
-            println!("typed over: voice stopped");
-        }
-        if answering {
-            self.quiet.replaced(now);
-        }
-        self.expect_answer(now);
+        // The model is given it as the user's turn, in the conversation
+        // there is or in one it begins.
+        self.on_wake.push((text, Kind::Users));
+        self.wake("a typed line", true);
         Ok(())
     }
 
     /// Stops the agent in what it says and does (see the module's
     /// documentation).
     pub(crate) fn interrupt(&mut self) {
-        let now = runtime::time::now_ns();
         let spoke = self.silence() | self.talk_hush();
         if spoke {
             println!("the user stops the agent: voice stopped");
         }
-        // What has not started is not done, whatever Deepgram makes of it.
+        // What has not started is not done.
         let asked = self.calls_in_flight;
         let waiting: Vec<String> = self.steps.keys().cloned().collect();
         let dropped = self.worker.cancel(&waiting);
@@ -215,30 +186,12 @@ impl Agent {
             let step = self.take_step(call);
             self.step(step, StepState::Cancelled, None);
         }
-        if self.direct() {
-            // A model the agent asks itself: its answer is dropped where
-            // it was, and it waits for the user (`crate::chat`).
-            if self.chat.answering() || asked > 0 {
-                println!("stopped by the user ({} call(s) not started)", dropped.len());
-                self.chat_drop("the user stopped it");
-                self.rest();
-            }
-            return;
-        }
-        let Some(s) = &mut self.session else { return };
-        // Deepgram is told if there was something to stop: an answer being
-        // said, on its way or due, calls it waits for.
-        if !spoke && !(s.agent_turn && !s.audio_done) && s.answer_due.is_none() && asked == 0 {
-            return;
-        }
-        s.answer_due = None;
-        s.last_activity_ns = now;
-        println!("stopped by the user ({} call(s) not started)", dropped.len());
-        self.notice(&Notice::Stopped { dropped: dropped.len() });
-        self.quiet.stopped(now);
-        // It waits for the user from now on.
-        if self.session.is_some() {
-            self.set_state(AgentState::Listening, "");
+        // The model's answer is dropped where it was, and the agent waits
+        // for the user (`crate::chat`).
+        if self.chat.answering() || asked > 0 {
+            println!("stopped by the user ({} call(s) not started)", dropped.len());
+            self.chat_drop("the user stopped it");
+            self.rest();
         }
     }
 
@@ -252,11 +205,6 @@ impl Agent {
         if !on {
             self.silence();
             self.talk_hush();
-        }
-        // What it says from now on comes at the rate that suits.
-        if self.session.as_ref().is_some_and(|s| s.ready) {
-            let voice = self.config().voice;
-            self.send(&deepgram::update_speak(&voice, self.speaking_rate()));
         }
         self.publish();
     }

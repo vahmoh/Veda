@@ -188,13 +188,13 @@ mod tests {
 
     #[test]
     fn parses_urls() {
-        let u = Url::parse("wss://agent.deepgram.com/v1/agent/converse").unwrap();
+        let u = Url::parse("wss://agent.example.com/v1/agent/converse").unwrap();
         assert_eq!(
             (u.scheme.as_str(), u.host.as_str(), u.port, u.path.as_str()),
-            ("wss", "agent.deepgram.com", 443, "/v1/agent/converse")
+            ("wss", "agent.example.com", 443, "/v1/agent/converse")
         );
         assert!(u.secure());
-        assert_eq!(u.host_header(), "agent.deepgram.com");
+        assert_eq!(u.host_header(), "agent.example.com");
         let u = Url::parse("http://10.0.2.2:8080").unwrap();
         assert_eq!((u.port, u.path.as_str(), u.host_header().as_str()), (8080, "/", "10.0.2.2:8080"));
         let u = Url::parse("HTTP://[::1]:81?x=1").unwrap();
@@ -266,7 +266,7 @@ mod tests {
 
     #[test]
     fn encodes_query_components() {
-        let u = Url::parse("https://api.deepgram.com/v1/speak")
+        let u = Url::parse("https://api.example.com/v1/speak")
             .unwrap()
             .with_query("model", "aura-2-thalia-en")
             .with_query("q", "a b&c/é~-._");

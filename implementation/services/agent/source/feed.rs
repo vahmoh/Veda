@@ -11,11 +11,11 @@
 //!   greater than the last: an interface that outlives the agent, or the
 //!   other way round, can tell what it has from what is new, and puts the
 //!   whole in order.
-//! * **Told once.** Deepgram reports a turn both as live text and as
-//!   history, and gives back what the user typed as the user's turn: a line
-//!   the last line already says is not said again ([`Feed::heard`]). What
-//!   the computer tells the agent ([`crate::notice`]) is the user's turn to
-//!   the language model alone, and never a line.
+//! * **Whose line.** What the user wrote ([`Feed::typed`]) or said
+//!   ([`Feed::spoken`]) is theirs, and what the agent answers its own
+//!   ([`Feed::said`]). What the computer tells the agent
+//!   ([`crate::notice`]) is the user's turn to the language model alone,
+//!   and never a line.
 //! * **Steps come further.** A step is told as it starts, and again under
 //!   the same number whenever its state changes ([`Feed::advance`]).
 //! * **Kept, a little.** The last [`KEEP`] lines and steps are kept for an
@@ -29,15 +29,11 @@ use alloc::vec::Vec;
 use proto::agent::{Line, Speaker, Step, StepState};
 
 use crate::activity::Described;
-use crate::deepgram::Role;
-use crate::notice;
 
 /// How many lines and steps are kept for an interface that attaches later.
 pub const KEEP: usize = 160;
 /// The longest line kept (characters): more is cut, with an ellipsis.
 const MAX_LINE: usize = 4000;
-/// How many typed lines wait to be given back by Deepgram at once.
-const MAX_TYPED: usize = 8;
 
 /// A line or a step.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,8 +58,6 @@ impl Item {
 pub struct Feed {
     next: u64,
     items: VecDeque<Item>,
-    /// What the user typed that Deepgram has not given back yet.
-    typed: VecDeque<String>,
 }
 
 /// `text` as a line: its spaces single, cut to [`MAX_LINE`] characters.
@@ -86,7 +80,7 @@ impl Feed {
     /// A feed whose first line or step has the number `start`: the time,
     /// so that a later feed's numbers are greater than an earlier one's.
     pub fn new(start: u64) -> Feed {
-        Feed { next: start.max(1), items: VecDeque::new(), typed: VecDeque::new() }
+        Feed { next: start.max(1), items: VecDeque::new() }
     }
 
     fn number(&mut self) -> u64 {
@@ -102,71 +96,32 @@ impl Feed {
         }
     }
 
-    /// The last line said, whatever was done since.
-    fn last_line(&self) -> Option<&Line> {
-        self.items.iter().rev().find_map(|i| match i {
-            Item::Line(l) => Some(l),
-            Item::Step(_) => None,
-        })
+    /// A line of `speaker`'s: the line to tell, or none for an empty one.
+    fn line(&mut self, speaker: Speaker, text: &str, typed: bool) -> Option<Line> {
+        let text = tidy(text);
+        if text.is_empty() {
+            return None;
+        }
+        let line = Line { id: self.number(), speaker, text, typed };
+        self.keep(Item::Line(line.clone()));
+        Some(line)
     }
 
     /// The user typed `text`: the line to tell, or none for an empty one.
-    /// Deepgram gives it back as the user's turn, which [`Feed::heard`]
-    /// then leaves out.
     pub fn typed(&mut self, text: &str) -> Option<Line> {
-        let text = tidy(text);
-        if text.is_empty() {
-            return None;
-        }
-        if self.typed.len() == MAX_TYPED {
-            self.typed.pop_front();
-        }
-        self.typed.push_back(text.clone());
-        let line = Line { id: self.number(), speaker: Speaker::User, text, typed: true };
-        self.keep(Item::Line(line.clone()));
-        Some(line)
+        self.line(Speaker::User, text, true)
     }
 
     /// The user said `text`, heard on this computer: the line to tell,
-    /// or none for an empty one. It is theirs however it reads: nobody
-    /// gives it back, and they may say the same thing twice.
+    /// or none for an empty one. It is theirs however it reads, and they
+    /// may say the same thing twice.
     pub fn spoken(&mut self, text: &str) -> Option<Line> {
-        let text = tidy(text);
-        if text.is_empty() {
-            return None;
-        }
-        let line = Line { id: self.number(), speaker: Speaker::User, text, typed: false };
-        self.keep(Item::Line(line.clone()));
-        Some(line)
+        self.line(Speaker::User, text, false)
     }
 
-    /// Deepgram reported that `role` said `text`: the line to tell, or
-    /// none for what is no line (nothing, a notice of the computer's) or
-    /// was told already (what the user typed, a turn reported twice).
-    pub fn heard(&mut self, role: Role, text: &str) -> Option<Line> {
-        let text = tidy(text);
-        if text.is_empty() {
-            return None;
-        }
-        let speaker = match role {
-            Role::User => Speaker::User,
-            Role::Assistant => Speaker::Agent,
-        };
-        if speaker == Speaker::User {
-            if text.starts_with(notice::MARKER) {
-                return None;
-            }
-            if let Some(i) = self.typed.iter().position(|t| *t == text) {
-                self.typed.remove(i);
-                return None;
-            }
-        }
-        if self.last_line().is_some_and(|l| l.speaker == speaker && l.text == text) {
-            return None;
-        }
-        let line = Line { id: self.number(), speaker, text, typed: false };
-        self.keep(Item::Line(line.clone()));
-        Some(line)
+    /// The agent said `text`: the line to tell, or none for an empty one.
+    pub fn said(&mut self, text: &str) -> Option<Line> {
+        self.line(Speaker::Agent, text, false)
     }
 
     /// The agent starts doing what `what` describes: the step to tell.
@@ -233,9 +188,9 @@ mod tests {
     #[test]
     fn lines_and_steps_are_numbered_in_order() {
         let mut feed = Feed::new(1000);
-        let user = feed.heard(Role::User, "  Open my\nnotes ").unwrap();
+        let user = feed.spoken("  Open my\nnotes ").unwrap();
         let open = feed.begin(step("Open file"));
-        let agent = feed.heard(Role::Assistant, "They're open.").unwrap();
+        let agent = feed.said("They're open.").unwrap();
         assert_eq!((user.id, open.id, agent.id), (1000, 1001, 1002));
         assert_eq!((user.speaker, user.text.as_str(), user.typed), (Speaker::User, "Open my notes", false));
         assert_eq!((agent.speaker, open.state), (Speaker::Agent, StepState::Running));
@@ -245,19 +200,19 @@ mod tests {
     }
 
     #[test]
-    fn a_turn_reported_twice_is_one_line() {
+    fn what_the_agent_says_is_its_line_every_time() {
         let mut feed = Feed::new(1);
-        assert!(feed.heard(Role::User, "Play some music").is_some());
-        // Its history, after the call it led to.
-        feed.begin(step("Play"));
-        assert_eq!(feed.heard(Role::User, "Play some music"), None);
-        assert!(feed.heard(Role::Assistant, "Neon Horizon is playing.").is_some());
-        assert_eq!(feed.heard(Role::Assistant, "Neon Horizon is playing."), None);
-        // Said again later, it is said again.
-        assert!(feed.heard(Role::User, "Play some music").is_some());
-        // The same words from the other side are another line.
-        assert!(feed.heard(Role::Assistant, "Play some music").is_some());
-        assert_eq!(feed.heard(Role::Assistant, "   "), None);
+        let first = feed.said(" Neon Horizon  is playing. ").unwrap();
+        assert_eq!(
+            (first.text.as_str(), first.typed, first.speaker),
+            ("Neon Horizon is playing.", false, Speaker::Agent)
+        );
+        // Said again, it is a line again.
+        assert!(feed.said("Neon Horizon is playing.").is_some_and(|again| again.id > first.id));
+        // What starts as the computer's notices do is a line like any
+        // other, when the agent says it.
+        assert!(feed.said("[System] is how notices start.").is_some());
+        assert_eq!(feed.said("   "), None);
     }
 
     #[test]
@@ -275,32 +230,13 @@ mod tests {
     }
 
     #[test]
-    fn what_the_user_typed_is_not_heard_again() {
+    fn what_the_user_typed_is_their_line_marked_as_typed() {
         let mut feed = Feed::new(1);
         let line = feed.typed("what time  is it?").unwrap();
         assert_eq!((line.text.as_str(), line.typed, line.speaker), ("what time is it?", true, Speaker::User));
         assert_eq!(feed.typed("  \n "), None);
-        // Deepgram gives it back as the user's turn, once.
-        assert_eq!(feed.heard(Role::User, "what time is it?"), None);
-        assert!(feed.heard(Role::Assistant, "Half past six.").is_some());
-        let spoken = feed.heard(Role::User, "what time is it?").unwrap();
-        assert!(!spoken.typed);
-        // Only so many wait to be given back.
-        for i in 0..20 {
-            feed.typed(&i.to_string());
-        }
-        assert!(feed.heard(Role::User, "0").is_some());
-        assert_eq!(feed.heard(Role::User, "19"), None);
-    }
-
-    #[test]
-    fn the_computers_notices_are_not_lines() {
-        let mut feed = Feed::new(1);
-        let notice = crate::notice::Notice::TimerDue { label: "tea" }.text();
-        assert_eq!(feed.heard(Role::User, &notice), None);
-        assert_eq!(feed.items().count(), 0);
-        // The agent quoting the marker says a line like any other.
-        assert!(feed.heard(Role::Assistant, "[System] is how notices start.").is_some());
+        // Typed again, it is a line again.
+        assert!(feed.typed("what time is it?").is_some_and(|again| again.id > line.id));
     }
 
     #[test]
@@ -335,12 +271,16 @@ mod tests {
     fn only_so_much_is_kept() {
         let mut feed = Feed::new(1);
         for i in 0..KEEP + 40 {
-            feed.heard(if i % 2 == 0 { Role::User } else { Role::Assistant }, &i.to_string());
+            if i % 2 == 0 {
+                feed.spoken(&i.to_string())
+            } else {
+                feed.said(&i.to_string())
+            };
         }
         assert_eq!(feed.items().count(), KEEP);
         assert_eq!(feed.items().next().map(Item::id), Some(41));
         let long = "word ".repeat(3000);
-        let line = feed.heard(Role::User, &long).unwrap();
+        let line = feed.spoken(&long).unwrap();
         assert_eq!(line.text.chars().count(), MAX_LINE);
         assert!(line.text.ends_with('\u{2026}'));
     }

@@ -5,7 +5,7 @@
 //! takes for speech but nothing need understand: a buzz rich in harmonics
 //! (like vocal cords) at a wandering pitch, in syllables four times a
 //! second. The test microphone's user (`mic-tone`) and the stand-in for
-//! Deepgram's agent (`agent-speak`) speak it, each in a voice of its own.
+//! the agent's voice (`agent-speak`) speak it, each in a voice of its own.
 
 use std::f64::consts::TAU;
 
