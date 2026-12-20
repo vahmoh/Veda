@@ -61,11 +61,12 @@ COMMANDS:
                 standard library, with the libraries its modules stand on (OpenSSL,
                 SQLite, zlib, XZ Utils, Zstandard...) built in (see
                 documentation/PYTHON.md; --jobs N); later builds put it in /system
-    models      Build the engine that runs language models from implementation/ports/:
-                llama.cpp's server, for Veda and, once the GPU VM's toolchain is
-                built, for the GPU VM (see documentation/MODELS.md; --jobs N;
-                --cuda DIR names NVIDIA's CUDA toolkit, for the backend that
-                computes on NVIDIA's cards); later builds put it in /system
+    models      Build the engines that run models from implementation/ports/:
+                llama.cpp's server (language models and the voice), for Veda and,
+                once the GPU VM's toolchain is built, for the GPU VM, and
+                transcribe.cpp's recogniser, for Veda (see documentation/MODELS.md;
+                --jobs N; --cuda DIR names NVIDIA's CUDA toolkit, for the backend
+                that computes on NVIDIA's cards); later builds put them in /system
     acpi DIR    What the device manager makes of a PC's ACPI tables, worked out on the
                 host: DIR holds them as Linux has them
                 (sudo cp -r /sys/firmware/acpi/tables DIR); the firmware's variables

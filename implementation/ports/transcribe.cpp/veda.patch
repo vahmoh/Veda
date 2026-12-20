@@ -1,0 +1,523 @@
+--- a/examples/CMakeLists.txt
++++ b/examples/CMakeLists.txt
+@@ -9,3 +9,4 @@
+ add_subdirectory(hello)
+ add_subdirectory(hello_stream)
+ add_subdirectory(turn_live)
++add_subdirectory(stdio)
+--- a/examples/stdio/CMakeLists.txt
++++ b/examples/stdio/CMakeLists.txt
+@@ -0,0 +1,11 @@
++# transcribe-stdio: a streaming recogniser for a parent process, over the
++# standard input and output (see main.cpp for the protocol).
++
++add_executable(transcribe-stdio
++    main.cpp
++)
++
++target_link_libraries(transcribe-stdio
++    PRIVATE
++        transcribe
++)
+--- a/examples/stdio/main.cpp
++++ b/examples/stdio/main.cpp
+@@ -0,0 +1,499 @@
++// transcribe-stdio: a streaming recogniser for a parent process, over the standard input and output
++//
++// no socket and no microphone are opened: the parent sends the sound and reads the words
++// one JSON object per line, in both directions; "id" is chosen by the parent and names a stream, one at a time
++//   in:  {"id": 1, "listen": true}        start a stream (one that is open is dropped)
++//        {"id": 1, "sound": "<base64>"}   its next sound: 16 kHz mono, signed 16-bit little-endian
++//        {"id": 1, "pause": true}         the speaker paused: has the turn ended?
++//        {"id": 1, "end": true}           no more sound: write what is left, and close the stream
++//        {"id": 1, "cancel": true}        drop the stream, nothing is answered
++//   out: {"ready": true}                  the models are loaded
++//        {"id": 1, "text": "...", "settled": 12}   the words so far; the first "settled" bytes will not change
++//        {"id": 1, "turn": 0.97}          the probability that the turn has ended (1 without a turn model)
++//        {"id": 1, "final": "..."}        the words of the whole stream, which is closed
++//        {"id": 1, "error": "..."}        the stream failed and is closed
++// a line for a stream that is not open is passed over: it was sent before the parent knew
++// the end of the input ends the program
++
++#include "transcribe.h"
++#include "transcribe/parakeet.h"
++#include "transcribe/turn.h"
++
++#include <cerrno>
++#include <csignal>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <map>
++#include <string>
++#include <vector>
++
++#include <unistd.h>
++
++#ifdef __veda__
++#include <veda/sandbox.h>
++#endif
++
++// a line longer than this is not a request: the input is not the protocol (a minute of sound is under 3 MiB)
++static const size_t MAX_LINE = 4u * 1024u * 1024u;
++// the longest stream: a turn of a conversation is seconds, and nothing is kept of one that never ends
++static const int64_t MAX_STREAM_SAMPLES = 16000LL * 60 * 10;
++// what a turn model is given: the turn's last seconds
++static const size_t TURN_SAMPLES = 16000u * 8u;
++
++static int fd_out = -1;
++
++static bool send_line(std::string line) {
++    line.push_back('\n');
++    size_t done = 0;
++    while (done < line.size()) {
++        const ssize_t n = write(fd_out, line.data() + done, line.size() - done);
++        if (n < 0) {
++            if (errno == EINTR) {
++                continue;
++            }
++            return false; // the parent is gone
++        }
++        done += (size_t) n;
++    }
++    return true;
++}
++
++static std::string quoted(const std::string & text) {
++    std::string out = "\"";
++    for (const unsigned char c : text) {
++        switch (c) {
++            case '"':  out += "\\\""; break;
++            case '\\': out += "\\\\"; break;
++            case '\n': out += "\\n"; break;
++            case '\r': out += "\\r"; break;
++            case '\t': out += "\\t"; break;
++            default:
++                if (c < 0x20) {
++                    char escape[8];
++                    std::snprintf(escape, sizeof(escape), "\\u%04x", c);
++                    out += escape;
++                } else {
++                    out.push_back((char) c);
++                }
++        }
++    }
++    out.push_back('"');
++    return out;
++}
++
++// one line of the protocol: an object of strings, numbers and booleans, nothing nested
++struct request {
++    std::map<std::string, std::string> strings;
++    std::map<std::string, int64_t>     numbers;
++    std::map<std::string, bool>        flags;
++};
++
++static void skip_space(const std::string & s, size_t & i) {
++    while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r')) {
++        i++;
++    }
++}
++
++// the protocol's strings are names and base64: an escape is taken as the character it stands for, \u is refused
++static bool parse_string(const std::string & s, size_t & i, std::string & out) {
++    if (i >= s.size() || s[i] != '"') {
++        return false;
++    }
++    i++;
++    while (i < s.size() && s[i] != '"') {
++        if (s[i] == '\\') {
++            i++;
++            if (i >= s.size() || s[i] == 'u') {
++                return false;
++            }
++        }
++        out.push_back(s[i]);
++        i++;
++    }
++    if (i >= s.size()) {
++        return false;
++    }
++    i++;
++    return true;
++}
++
++static bool parse_request(const std::string & s, request & out) {
++    size_t i = 0;
++    skip_space(s, i);
++    if (i >= s.size() || s[i] != '{') {
++        return false;
++    }
++    i++;
++    skip_space(s, i);
++    if (i < s.size() && s[i] == '}') {
++        return true;
++    }
++    while (true) {
++        std::string key;
++        skip_space(s, i);
++        if (!parse_string(s, i, key)) {
++            return false;
++        }
++        skip_space(s, i);
++        if (i >= s.size() || s[i] != ':') {
++            return false;
++        }
++        i++;
++        skip_space(s, i);
++        if (i >= s.size()) {
++            return false;
++        }
++        if (s[i] == '"') {
++            std::string value;
++            if (!parse_string(s, i, value)) {
++                return false;
++            }
++            out.strings[key] = std::move(value);
++        } else if (s.compare(i, 4, "true") == 0) {
++            out.flags[key] = true;
++            i += 4;
++        } else if (s.compare(i, 5, "false") == 0) {
++            out.flags[key] = false;
++            i += 5;
++        } else {
++            const size_t start = i;
++            while (i < s.size() && s[i] >= '0' && s[i] <= '9') {
++                i++;
++            }
++            if (i == start || i - start > 18) {
++                return false;
++            }
++            out.numbers[key] = std::strtoll(s.substr(start, i - start).c_str(), nullptr, 10);
++        }
++        skip_space(s, i);
++        if (i < s.size() && s[i] == ',') {
++            i++;
++            continue;
++        }
++        if (i < s.size() && s[i] == '}') {
++            return true;
++        }
++        return false;
++    }
++}
++
++// sound as the samples the models take; false for what is not base64 of whole samples
++static bool decode_sound(const std::string & text, std::vector<float> & out) {
++    static int8_t table[256];
++    static bool   made = false;
++    if (!made) {
++        std::memset(table, -1, sizeof(table));
++        const char * digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
++        for (int i = 0; i < 64; i++) {
++            table[(unsigned char) digits[i]] = (int8_t) i;
++        }
++        made = true;
++    }
++    size_t length = text.size();
++    while (length > 0 && text[length - 1] == '=') {
++        length--;
++    }
++    std::vector<uint8_t> bytes;
++    bytes.reserve(length * 3 / 4);
++    uint32_t held = 0;
++    int      bits = 0;
++    for (size_t i = 0; i < length; i++) {
++        const int8_t digit = table[(unsigned char) text[i]];
++        if (digit < 0) {
++            return false;
++        }
++        held = held << 6 | (uint32_t) digit;
++        bits += 6;
++        if (bits >= 8) {
++            bits -= 8;
++            bytes.push_back((uint8_t) (held >> bits));
++        }
++    }
++    if (bytes.size() % 2 != 0) {
++        return false;
++    }
++    out.resize(bytes.size() / 2);
++    for (size_t i = 0; i < out.size(); i++) {
++        const int16_t sample = (int16_t) (bytes[2 * i] | bytes[2 * i + 1] << 8);
++        out[i] = (float) sample / 32768.0f;
++    }
++    return true;
++}
++
++struct listener {
++    transcribe_model *        model        = nullptr;
++    transcribe_session *      session      = nullptr;
++    transcribe_model *        turn_model   = nullptr;
++    transcribe_turn_session * turn_session = nullptr;
++    int                       right        = -1;
++
++    bool               open    = false;
++    int64_t            id      = 0;
++    int64_t            samples = 0;
++    std::vector<float> turn; // the stream's last TURN_SAMPLES samples
++
++    bool fail(const std::string & what) {
++        if (open) {
++            transcribe_stream_reset(session);
++            open = false;
++        }
++        return send_line("{\"id\":" + std::to_string(id) + ",\"error\":" + quoted(what) + "}");
++    }
++
++    bool begin(int64_t stream) {
++        if (open) {
++            transcribe_stream_reset(session);
++        }
++        open    = false;
++        id      = stream;
++        samples = 0;
++        turn.clear();
++
++        transcribe_stream_params params;
++        transcribe_stream_params_init(&params);
++        // a cache-aware model is asked for the latency it was trained with
++        transcribe_parakeet_stream_ext ext;
++        transcribe_parakeet_stream_ext_init(&ext);
++        if (right >= 0 && transcribe_model_accepts_ext_kind(model, TRANSCRIBE_EXT_SLOT_STREAM,
++                                                             TRANSCRIBE_EXT_KIND_PARAKEET_STREAM)) {
++            ext.att_context_right = right;
++            params.family         = &ext.ext;
++        }
++        const transcribe_status st = transcribe_stream_begin(session, nullptr, &params);
++        if (st != TRANSCRIBE_OK) {
++            return fail(std::string("the stream did not begin: ") + transcribe_status_string(st));
++        }
++        open = true;
++        return true;
++    }
++
++    bool words() {
++        transcribe_stream_text text;
++        transcribe_stream_text_init(&text);
++        if (transcribe_stream_get_text(session, &text) != TRANSCRIBE_OK || text.full_text == nullptr) {
++            return true;
++        }
++        return send_line("{\"id\":" + std::to_string(id) + ",\"text\":" +
++                         quoted(std::string(text.full_text, text.full_text_bytes)) +
++                         ",\"settled\":" + std::to_string(text.committed_text_bytes) + "}");
++    }
++
++    bool sound(const std::string & encoded) {
++        std::vector<float> pcm;
++        if (!decode_sound(encoded, pcm)) {
++            return fail("the sound is not base64 of 16-bit samples");
++        }
++        if (pcm.empty()) {
++            return true;
++        }
++        samples += (int64_t) pcm.size();
++        if (samples > MAX_STREAM_SAMPLES) {
++            return fail("the stream is too long");
++        }
++        turn.insert(turn.end(), pcm.begin(), pcm.end());
++        if (turn.size() > TURN_SAMPLES) {
++            turn.erase(turn.begin(), turn.end() - (std::ptrdiff_t) TURN_SAMPLES);
++        }
++        transcribe_stream_update update;
++        transcribe_stream_update_init(&update);
++        const transcribe_status st = transcribe_stream_feed(session, pcm.data(), (int) pcm.size(), &update);
++        if (st != TRANSCRIBE_OK) {
++            return fail(std::string("the sound was not taken: ") + transcribe_status_string(st));
++        }
++        return update.result_changed ? words() : true;
++    }
++
++    bool pause() {
++        double p = 1.0;
++        if (turn_session != nullptr && !turn.empty()) {
++            transcribe_turn_result result;
++            transcribe_turn_result_init(&result);
++            if (transcribe_turn_run(turn_session, turn.data(), (int) turn.size(), nullptr) == TRANSCRIBE_OK &&
++                transcribe_turn_get_result(turn_session, &result) == TRANSCRIBE_OK) {
++                p = result.p;
++            }
++        }
++        char number[32];
++        std::snprintf(number, sizeof(number), "%.4f", p);
++        return send_line("{\"id\":" + std::to_string(id) + ",\"turn\":" + number + "}");
++    }
++
++    bool end() {
++        transcribe_stream_update update;
++        transcribe_stream_update_init(&update);
++        const transcribe_status st = transcribe_stream_finalize(session, &update);
++        if (st != TRANSCRIBE_OK) {
++            return fail(std::string("the stream did not end: ") + transcribe_status_string(st));
++        }
++        const char * text = transcribe_full_text(session);
++        open = false;
++        return send_line("{\"id\":" + std::to_string(id) + ",\"final\":" + quoted(text != nullptr ? text : "") + "}");
++    }
++
++    // false once the parent is gone
++    bool on_line(const std::string & line) {
++        request rq;
++        if (!parse_request(line, rq) || rq.numbers.find("id") == rq.numbers.end()) {
++            std::fprintf(stderr, "stdio: not a request: %.120s\n", line.c_str());
++            return true;
++        }
++        const int64_t stream = rq.numbers["id"];
++        if (rq.flags.count("listen") != 0) {
++            return begin(stream);
++        }
++        if (!open || stream != id) {
++            return true;
++        }
++        if (rq.flags.count("cancel") != 0) {
++            transcribe_stream_reset(session);
++            open = false;
++            return true;
++        }
++        const auto encoded = rq.strings.find("sound");
++        if (encoded != rq.strings.end()) {
++            return sound(encoded->second);
++        }
++        if (rq.flags.count("pause") != 0) {
++            return pause();
++        }
++        if (rq.flags.count("end") != 0) {
++            return end();
++        }
++        return true;
++    }
++};
++
++static int usage(const char * program) {
++    std::fprintf(stderr, "usage: %s --model MODEL.gguf [--turn TURN.gguf] [--threads N] [--right R]\n", program);
++    return 2;
++}
++
++int main(int argc, char ** argv) {
++    const char * model_path = nullptr;
++    const char * turn_path  = nullptr;
++    int          threads    = 0;
++    listener     l;
++    for (int i = 1; i < argc; i++) {
++        const std::string arg  = argv[i];
++        const char *      next = i + 1 < argc ? argv[i + 1] : nullptr;
++        if (next == nullptr) {
++            return usage(argv[0]);
++        }
++        if (arg == "--model") {
++            model_path = next;
++        } else if (arg == "--turn") {
++            turn_path = next;
++        } else if (arg == "--threads") {
++            threads = std::atoi(next);
++        } else if (arg == "--right") {
++            l.right = std::atoi(next);
++        } else {
++            return usage(argv[0]);
++        }
++        i++;
++    }
++    if (model_path == nullptr || threads < 0) {
++        return usage(argv[0]);
++    }
++
++    // the protocol keeps the output this process was started with
++    // everything else that prints to the standard output goes to the standard error from now on
++    std::fflush(stdout);
++    fd_out = dup(STDOUT_FILENO);
++    if (fd_out < 0 || dup2(STDERR_FILENO, STDOUT_FILENO) < 0) {
++        std::fprintf(stderr, "stdio: cannot take the standard output: %s\n", std::strerror(errno));
++        return 1;
++    }
++    std::signal(SIGPIPE, SIG_IGN);
++
++#ifdef __veda__
++    // on Veda the parent hands over all the program needs as descriptors (the models as /dev/fd/N)
++    // before anything is read from a model or a request, give up the file system, every service,
++    // other processes and new executable memory, for good
++    const int confined[] = {
++        veda_confine_files(nullptr, 0),
++        veda_confine_services(nullptr, 0),
++        veda_process_restrict(VEDA_RESTRICT_LOG | VEDA_RESTRICT_PROCESSES | VEDA_RESTRICT_EXECUTE),
++    };
++    for (const int error : confined) {
++        if (error != 0) {
++            std::fprintf(stderr, "stdio: cannot confine the program: %s\n", std::strerror(error));
++            return 1;
++        }
++    }
++#endif
++
++    transcribe_status st = transcribe_model_load_file(model_path, nullptr, &l.model);
++    if (st != TRANSCRIBE_OK) {
++        std::fprintf(stderr, "stdio: the model was not loaded: %s\n", transcribe_status_string(st));
++        return 1;
++    }
++    transcribe_capabilities caps;
++    transcribe_capabilities_init(&caps);
++    if (transcribe_model_get_capabilities(l.model, &caps) != TRANSCRIBE_OK || !caps.supports_streaming) {
++        std::fprintf(stderr, "stdio: the model does not stream\n");
++        return 1;
++    }
++    transcribe_session_params session_params;
++    transcribe_session_params_init(&session_params);
++    session_params.n_threads = threads;
++    st = transcribe_session_init(l.model, &session_params, &l.session);
++    if (st != TRANSCRIBE_OK) {
++        std::fprintf(stderr, "stdio: no session: %s\n", transcribe_status_string(st));
++        return 1;
++    }
++    if (turn_path != nullptr) {
++        st = transcribe_model_load_file(turn_path, nullptr, &l.turn_model);
++        transcribe_turn_session_params turn_params;
++        transcribe_turn_session_params_init(&turn_params);
++        turn_params.n_threads = threads;
++        if (st == TRANSCRIBE_OK) {
++            st = transcribe_turn_session_init(l.turn_model, &turn_params, &l.turn_session);
++        }
++        if (st != TRANSCRIBE_OK) {
++            std::fprintf(stderr, "stdio: the turn model was not loaded: %s\n", transcribe_status_string(st));
++            return 1;
++        }
++    }
++    if (!send_line("{\"ready\":true}")) {
++        return 0;
++    }
++
++    std::string       pending;
++    std::vector<char> buf(64 * 1024);
++    bool              alive = true;
++    while (alive) {
++        const ssize_t n = read(STDIN_FILENO, buf.data(), buf.size());
++        if (n < 0 && (errno == EINTR || errno == EAGAIN)) {
++            continue;
++        }
++        if (n <= 0) {
++            break; // the parent is gone or done with us
++        }
++        pending.append(buf.data(), (size_t) n);
++        size_t start = 0;
++        while (alive) {
++            const size_t end = pending.find('\n', start);
++            if (end == std::string::npos) {
++                break;
++            }
++            if (end > start) {
++                alive = l.on_line(pending.substr(start, end - start));
++            }
++            start = end + 1;
++        }
++        pending.erase(0, start);
++        if (pending.size() > MAX_LINE) {
++            std::fprintf(stderr, "stdio: a line is too long, the input is not the protocol\n");
++            break;
++        }
++    }
++
++    transcribe_turn_session_free(l.turn_session);
++    transcribe_session_free(l.session);
++    transcribe_model_free(l.turn_model);
++    transcribe_model_free(l.model);
++    return 0;
++}

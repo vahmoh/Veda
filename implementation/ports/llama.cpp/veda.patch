@@ -87,9 +87,10 @@
              thread.join();
 --- a/tools/server/server-stdio.cpp
 +++ b/tools/server/server-stdio.cpp
-@@ -0,0 +1,331 @@
+@@ -0,0 +1,346 @@
 +#include "server-stdio.h"
 +#include "server-common.h"
++#include "base64.hpp"
 +
 +#include <cerrno>
 +#include <csignal>
@@ -154,6 +155,20 @@
 +    out["id"]     = id;
 +    out["status"] = status;
 +    out[key]      = text;
++    return safe_json_to_str(out);
++}
++
++// what is not text (a voice's sound) cannot be a JSON string as it is: it goes as base64, under the key
++// with "64" after it, beside the type it is of
++static std::string stdio_response(const json & id, int status, const char * key, const std::string & body, const std::string & content_type) {
++    if (content_type.rfind("application/json", 0) == 0 || content_type.rfind("text/", 0) == 0) {
++        return stdio_response(id, status, key, body);
++    }
++    json out = json::object();
++    out["id"]     = id;
++    out["status"] = status;
++    out["type"]   = content_type;
++    out[std::string(key) + "64"] = base64::encode(body);
 +    return safe_json_to_str(out);
 +}
 +
@@ -373,7 +388,7 @@
 +                std::string chunk;
 +                const bool has_next = res->next(chunk);
 +                if (!chunk.empty()) {
-+                    ok = send(stdio_response(rq->id, res->status, "chunk", chunk));
++                    ok = send(stdio_response(rq->id, res->status, "chunk", chunk, res->content_type));
 +                }
 +                if (!has_next) {
 +                    break;
@@ -384,7 +399,7 @@
 +            done["done"] = true;
 +            send(safe_json_to_str(done));
 +        } else {
-+            send(stdio_response(rq->id, res->status, "data", res->data));
++            send(stdio_response(rq->id, res->status, "data", res->data, res->content_type));
 +        }
 +        res->on_complete();
 +        res.reset();
@@ -421,7 +436,7 @@
 +#endif
 --- a/tools/server/server-stdio.h
 +++ b/tools/server/server-stdio.h
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,59 @@
 +#pragma once
 +
 +#include "server-http.h"
@@ -443,6 +458,8 @@
 +//   out: {"id": 1, "status": 200, "data": "..."}                    a whole response
 +//        {"id": 1, "status": 200, "chunk": "..."}                   one piece of a streamed response
 +//        {"id": 1, "done": true}                                    end of a streamed response
++//        {"id": 1, "status": 200, "type": "audio/...", "data64": "..."}   a whole response that is not text, as base64
++//        {"id": 1, "status": 200, "type": "audio/...", "chunk64": "..."}  one piece of such a streamed response
 +// "id" is chosen by the parent and echoed as is; requests run concurrently
 +// the end of the input shuts the server down
 +struct server_stdio {

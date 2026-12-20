@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# transcribe.cpp: the engine that hears on this computer: it writes what
+# is said while it is said, and judges whether a speaker has finished
+# (documentation/MODELS.md). Veda builds one program of it, which its
+# patch adds: transcribe-stdio, which the models service starts, sends
+# sound and reads words from, over the program's standard input and output
+# (no socket and no microphone are opened). Its release carries what it
+# stands on (ggml, miniz and Silero's voice detector), each under the MIT
+# licence too, whose texts the image has beside transcribe.cpp's.
+name = "transcribe.cpp"
+version = "0.6.0"
+url = "https://github.com/handy-computer/transcribe.cpp/archive/refs/tags/v0.6.0.tar.gz"
+archive = "transcribe.cpp-0.6.0.tar.gz"
+sha256 = "ae169b69f2406878d61401c2779f7ba33e7de9328b6703362add4aabfcb28253"
+license = "MIT"

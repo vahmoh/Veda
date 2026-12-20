@@ -2,17 +2,19 @@
 # SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 # SPDX-License-Identifier: GPL-3.0-only
 
-# Builds the engine that runs language models on this computer: llama.cpp's
-# server, from its port, which the models service starts and talks to over
-# the engine's standard input and output (Veda's patch; no socket is
-# opened). `cargo automation models` runs it, the source downloaded and
-# verified; see automation/source/models.rs and documentation/MODELS.md.
+# Builds the engines that run models on this computer: llama.cpp's server,
+# from its port, which runs language models and the voice, and
+# transcribe.cpp's recogniser, from its, which hears. The models service
+# starts them and talks to each over its standard input and output (Veda's
+# patches; no socket is opened). `cargo automation models` runs it, the
+# sources downloaded and verified; see automation/source/models.rs and
+# documentation/MODELS.md.
 #
-# Two engines come of it:
+# Two kinds of engine come of it:
 #
-# - Veda's own, for the computer's processors: one program, static, built
-#   twice (for processors with AVX2, and for those with SSE4.2 alone; the
-#   models service starts the one the processors can run).
+# - Veda's own, for the computer's processors: each a program, static,
+#   built twice (for processors with AVX2, and for those with SSE4.2
+#   alone; the models service starts the one the processors can run).
 # - The GPU VM's, for NVIDIA's cards: a Linux program on the GPU VM's C
 #   library, its backends libraries it loads (one for each generation of
 #   processors, and CUDA's). It is built when the GPU VM's toolchain is
@@ -38,13 +40,15 @@
 #
 # Results, under $VEDA_MODELS:
 #   engine/veda/     Veda's engines, as the image installs them in
-#                    /system/models: llama-server (AVX2) and
-#                    llama-server-plain (SSE4.2)
+#                    /system/models: llama-server and transcribe-stdio
+#                    (AVX2), llama-server-plain and transcribe-stdio-plain
+#                    (SSE4.2)
 #   engine/gpu/      the GPU VM's, as the models service shows it to the
 #                    GPU VM, in one directory: llama-server, and beside it
 #                    its libraries (libllama, libggml and its backends)
-#   licences/        the licence texts of llama.cpp and of the libraries
-#                    its release carries and the engine holds
+#   licences/        the licence texts of llama.cpp and transcribe.cpp,
+#                    and of the libraries their releases carry and the
+#                    engines hold
 #
 # Every stage keeps a fingerprint of what went into it and is skipped while
 # that is unchanged, as in build.sh.
@@ -147,28 +151,67 @@ stage_veda_plain() { veda_engine veda-plain "${VEDA_PLAIN[@]}"; }
 stage veda_plain src_llama "${CONFIG_FILES[@]}" "${COMPILED_BY[@]}" @ENGINE_OPTIONS @VEDA_ENGINE_OPTIONS @VEDA_PLAIN \
 	@VEDA_CFLAGS @ROOT @TOOLCHAIN @TARGET
 
+# --- Veda's recogniser ----------------------------------------------------------
+
+stage_src_transcribe() { unpack transcribe.cpp; }
+stage src_transcribe +transcribe.cpp
+
+# What the recogniser is configured with: the one program Veda's patch
+# adds, of what the release builds (its examples are where the program
+# is; no tests, nothing installed), on the library's own threads and the
+# processors alone, static as Veda's engine is.
+LISTENER_OPTIONS=(
+	-DCMAKE_BUILD_TYPE=Release
+	-DTRANSCRIBE_BUILD_EXAMPLES=ON -DTRANSCRIBE_BUILD_TESTS=OFF -DTRANSCRIBE_BUILD_TOOLS=OFF
+	-DTRANSCRIBE_INSTALL=OFF -DTRANSCRIBE_BUILD_SHARED=OFF -DTRANSCRIBE_USE_OPENMP=OFF
+	-DGGML_NATIVE=OFF -DGGML_CCACHE=OFF -DGGML_LTO=OFF
+	'-DCMAKE_EXE_LINKER_FLAGS=-static-pie -Wl,--gc-sections'
+)
+
+# Recogniser NAME for Veda, configured with OPTIONS: its program, in
+# $BUILD/NAME/bin.
+veda_listener() {
+	local name=$1 b=$BUILD/$1
+	shift
+	rm -rf "$b"
+	quiet "$b-configure.log" cmake -S "$SRC/transcribe.cpp" -B "$b" -G Ninja --toolchain "$CMAKE_TOOLCHAIN" \
+		"${LISTENER_OPTIONS[@]}" "$@"
+	quiet "$b-build.log" ninja -C "$b" -j"$JOBS" transcribe-stdio
+}
+
+stage_listener_fast() { veda_listener listener-fast "${VEDA_FAST[@]}"; }
+stage listener_fast src_transcribe "${CONFIG_FILES[@]}" "${COMPILED_BY[@]}" @LISTENER_OPTIONS @VEDA_FAST \
+	@VEDA_CFLAGS @ROOT @TOOLCHAIN @TARGET
+
+stage_listener_plain() { veda_listener listener-plain "${VEDA_PLAIN[@]}"; }
+stage listener_plain src_transcribe "${CONFIG_FILES[@]}" "${COMPILED_BY[@]}" @LISTENER_OPTIONS @VEDA_PLAIN \
+	@VEDA_CFLAGS @ROOT @TOOLCHAIN @TARGET
+
 # Veda's engines as the image installs them, checked: static programs
 # (nothing to load, so nothing to find), stripped (the unstripped ones
 # stay in the build, for addr2line).
 stage_veda_image() {
-	local out=$ROOT/engine/veda name
+	local out=$ROOT/engine/veda name program built
 	rm -rf "$out" && mkdir -p "$out"
 	for name in fast plain; do
-		local built=$BUILD/veda-$name/bin/llama-server
-		if "$TARGET-readelf" -d "$built" | grep -q '(NEEDED)'; then
-			echo "$built needs shared libraries: Veda's engine is static" >&2
-			exit 1
-		fi
-		if ! "$TARGET-readelf" -h "$built" | grep -q 'Type: *DYN'; then
-			echo "$built is linked at a fixed address: Veda's engine is position-independent" >&2
-			exit 1
-		fi
-		local as=llama-server
-		if [ "$name" = plain ]; then as=llama-server-plain; fi
-		"$TARGET-strip" --strip-all -o "$out/$as" "$built"
+		for program in llama-server transcribe-stdio; do
+			built=$BUILD/veda-$name/bin/$program
+			if [ "$program" = transcribe-stdio ]; then built=$BUILD/listener-$name/bin/$program; fi
+			if "$TARGET-readelf" -d "$built" | grep -q '(NEEDED)'; then
+				echo "$built needs shared libraries: Veda's engines are static" >&2
+				exit 1
+			fi
+			if ! "$TARGET-readelf" -h "$built" | grep -q 'Type: *DYN'; then
+				echo "$built is linked at a fixed address: Veda's engines are position-independent" >&2
+				exit 1
+			fi
+			local as=$program
+			if [ "$name" = plain ]; then as=$program-plain; fi
+			"$TARGET-strip" --strip-all -o "$out/$as" "$built"
+		done
 	done
 }
-stage veda_image veda_fast veda_plain @TARGET @ROOT
+stage veda_image veda_fast veda_plain listener_fast listener_plain @TARGET @ROOT
 
 # --- the GPU VM's engine --------------------------------------------------------
 
@@ -279,7 +322,9 @@ fi
 
 # The licence texts of llama.cpp and of what its release carries and the
 # engine holds: ggml (llama.cpp's own, under its licence), cpp-httplib,
-# nlohmann's JSON, and the others under vendor/ and licenses/.
+# nlohmann's JSON, and the others under vendor/ and licenses/. And those
+# of transcribe.cpp and of what its release carries and the recogniser
+# holds: ggml, miniz, and Silero's voice detector.
 stage_licences() {
 	local out=$ROOT/licences/llama.cpp file
 	rm -rf "$ROOT/licences" && mkdir -p "$out"
@@ -291,7 +336,19 @@ stage_licences() {
 		echo "llama.cpp's release has no LICENSE" >&2
 		exit 1
 	fi
+	out=$ROOT/licences/transcribe.cpp
+	mkdir -p "$out"
+	cp "$SRC/transcribe.cpp/LICENSE" "$out/LICENSE"
+	cp "$SRC/transcribe.cpp/ggml/LICENSE" "$out/LICENSE-ggml"
+	cp "$SRC/transcribe.cpp/src/third_party/miniz/LICENSE" "$out/LICENSE-miniz"
+	cp "$SRC/transcribe.cpp/src/third_party/silero_vad/LICENSE" "$out/LICENSE-silero-vad"
+	for file in "$out"/*; do
+		if [ ! -s "$file" ]; then
+			echo "transcribe.cpp's release has no $(basename "$file")" >&2
+			exit 1
+		fi
+	done
 }
-stage licences src_llama @ROOT
+stage licences src_llama src_transcribe @ROOT
 
-log Finished "the engine ($ROOT/engine)"
+log Finished "the engines ($ROOT/engine)"

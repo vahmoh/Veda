@@ -180,28 +180,42 @@ What the patches change:
 * **libidn2**: `config.sub` knows `veda`.
 * The others: none.
 
-## Language models
+## Language models and speech
 
 [llama.cpp](../../documentation/MODELS.md#the-engine)'s server is the
-engine that runs language models. `llama.cpp/build.sh`
-(`cargo automation models`) builds it in `target/models`: for Veda, a
-static program built twice (for processors with AVX2, and for those with
-SSE4.2 alone); and for the GPU VM, with that toolchain, a Linux program
-with llama.cpp's CUDA backend where NVIDIA's CUDA toolkit is named
-(`--cuda DIR`; the toolkit is NVIDIA's, and nothing here fetches it).
-Its last stage gathers the licence texts of llama.cpp and of the
-libraries the engine holds, which the image installs in
-`/system/licences/models`.
+engine that runs language models, and the voice.
+[transcribe.cpp](../../documentation/MODELS.md#the-engine)'s recogniser
+is the engine that hears. `llama.cpp/build.sh`
+(`cargo automation models`) builds both in `target/models`: for Veda,
+each a static program built twice (for processors with AVX2, and for
+those with SSE4.2 alone); and for the GPU VM, with that toolchain,
+llama.cpp's server as a Linux program with its CUDA backend where
+NVIDIA's CUDA toolkit is named (`--cuda DIR`; the toolkit is NVIDIA's,
+and nothing here fetches it). Its last stage gathers the licence texts
+of both and of the libraries the engines hold, which the image installs
+in `/system/licences/models`.
 
 | Port | Version | Licence | What Veda uses it for |
 |------|---------|---------|-----------------------|
 | `llama.cpp` | b13104 | MIT | The engine of the models service: its server (`/system/models/llama-server`, and the GPU VM's in `/system/models/gpu`), with its ggml library |
+| `transcribe.cpp` | 0.6.0 | MIT | The recogniser of the models service (`/system/models/transcribe-stdio`): the library, with the ggml, miniz and Silero voice detector its release carries, and the one program Veda's patch adds |
 
-What the patch changes: the server is talked to over its standard input
-and output (`--host stdio`, `tools/server/server-stdio.h`) and opens no
-socket; on Veda its first act is to give up the file system, every
-service and starting programs (`server.cpp`, `server-http.cpp`); and
-one header that is found where Veda has it (`common/download.cpp`).
+What the patches change:
+
+* **llama.cpp**: the server is talked to over its standard input and
+  output (`--host stdio`, `tools/server/server-stdio.h`) and opens no
+  socket; an answer that is not text (a voice's sound) is sent as
+  base64; on Veda its first act is to give up the file system, every
+  service and starting programs (`server.cpp`, `server-http.cpp`); and
+  one header that is found where Veda has it (`common/download.cpp`).
+* **transcribe.cpp**: one program more among its examples
+  (`examples/stdio/`), which is all Veda builds of them. It is given
+  sound and says the words as they are spoken, and whether the speaker
+  has finished, one JSON object a line over its standard input and
+  output; it opens no microphone, no file but the models it is started
+  with, and no socket; on Veda its first act is to give up the file
+  system, every service and starting programs. The library is as
+  released.
 
 ## Driver VM
 

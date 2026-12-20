@@ -1,16 +1,17 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The engine that runs language models: llama.cpp's server, for Veda and
-//! for the GPU VM (see `documentation/MODELS.md`).
+//! The engines that run models: llama.cpp's server, for Veda and for the
+//! GPU VM, which runs language models and the voice, and transcribe.cpp's
+//! recogniser, for Veda, which hears (see `documentation/MODELS.md`).
 //!
-//! `cargo automation models` builds it from `implementation/ports/` with
+//! `cargo automation models` builds them from `implementation/ports/` with
 //! `implementation/ports/llama.cpp/build.sh`, in `target/models`
 //! (`$VEDA_MODELS` overrides it), once the toolchain is built (its cross
-//! compiler builds Veda's engine): one static program for Veda, built
-//! twice (for processors with AVX2 and for those with SSE4.2 alone), and,
-//! where the GPU VM's toolchain is built (`cargo automation linux`), the
-//! GPU VM's engine, a Linux program and its libraries.
+//! compiler builds Veda's engines): two static programs for Veda, each
+//! built twice (for processors with AVX2 and for those with SSE4.2 alone),
+//! and, where the GPU VM's toolchain is built (`cargo automation linux`),
+//! the GPU VM's engine, a Linux program and its libraries.
 //!
 //! **CUDA.** The GPU VM's engine computes on NVIDIA's cards through a
 //! backend that NVIDIA's compiler builds, from NVIDIA's CUDA toolkit. The
@@ -21,7 +22,7 @@
 //! without that backend. What is built with it holds none of NVIDIA's
 //! libraries: it asks for them by name.
 //!
-//! Once the engine is built, every image has it in `/system/models`.
+//! Once the engines are built, every image has them in `/system/models`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -30,9 +31,12 @@ use crate::ports::{self, Port};
 use crate::util::{self, Result};
 use crate::{architecture, linux, toolchain};
 
-/// The ports the engine is built from: pkgconf for this machine (which
-/// the libraries' build files ask for), then llama.cpp.
-pub const PORTS: &[&str] = &["pkgconf", "llama.cpp"];
+/// The ports the engines are built from: pkgconf for this machine (which
+/// the libraries' build files ask for), then llama.cpp and transcribe.cpp.
+pub const PORTS: &[&str] = &["pkgconf", "llama.cpp", "transcribe.cpp"];
+
+/// The ports whose programs and licence texts the image has.
+pub const ENGINES: [&str; 2] = ["llama.cpp", "transcribe.cpp"];
 
 /// What the build runs from this machine beyond a C compiler.
 const BUILD_TOOLS: [&str; 7] = ["gcc", "make", "patch", "tar", "curl", "cmake", "ninja"];
@@ -98,7 +102,8 @@ fn is_current() -> bool {
 /// (`Ok`), and if not, whether it can be (`Err`).
 pub fn status() -> std::result::Result<String, String> {
     if built() {
-        let version = Port::named("llama.cpp").map(|p| p.version).unwrap_or_default();
+        let version = |name| Port::named(name).map(|p| p.version).unwrap_or_default();
+        let (llama, transcribe) = (version("llama.cpp"), version("transcribe.cpp"));
         let gpu = match gpu_built() {
             (true, true) => "; the GPU VM's too, with CUDA",
             (true, false) => "; the GPU VM's too, without CUDA (`--cuda DIR` builds its backend)",
@@ -109,13 +114,13 @@ pub fn status() -> std::result::Result<String, String> {
         } else {
             ", from other ports than implementation/ports/ has now: `cargo automation models` builds it again"
         };
-        return Ok(format!("llama.cpp {version} ({}){gpu}{note}", root().display()));
+        return Ok(format!("llama.cpp {llama}, transcribe.cpp {transcribe} ({}){gpu}{note}", root().display()));
     }
     let how = match tools().and_then(|()| cross_toolchain()) {
         Ok(()) => "`cargo automation models` builds it (a few minutes)".to_string(),
         Err(e) => format!("`cargo automation models` builds it, but {e}"),
     };
-    Err(format!("not built (optional: language models on this computer); {how}"))
+    Err(format!("not built (optional: language models and speech on this computer); {how}"))
 }
 
 /// The files under `dir`, at their paths relative to it, after `prefix`.
@@ -128,12 +133,13 @@ fn tree(dir: &Path, prefix: &str) -> Result<Vec<(String, Vec<u8>)>> {
     Ok(files)
 }
 
-/// What the engine gives the system image, at their paths in it, once it
-/// is built: Veda's engines (`models/llama-server` for processors with
-/// AVX2, `models/llama-server-plain` for the others), the GPU VM's where
-/// it was built (`models/gpu/`), and the licence texts of llama.cpp and
-/// of what its release carries (`licences/models/llama.cpp`), with where
-/// its source is.
+/// What the engines give the system image, at their paths in it, once
+/// they are built: Veda's engines (`models/llama-server` and
+/// `models/transcribe-stdio` for processors with AVX2, the same with
+/// `-plain` after them for the others), the GPU VM's where it was built
+/// (`models/gpu/`), and the licence texts of each port and of what its
+/// release carries (`licences/models/llama.cpp`,
+/// `licences/models/transcribe.cpp`), with where its source is.
 pub fn image_files() -> Result<Vec<(String, Vec<u8>)>> {
     if !built() {
         return Ok(Vec::new());
@@ -147,18 +153,22 @@ pub fn image_files() -> Result<Vec<(String, Vec<u8>)>> {
     }
     let engine = root().join("engine");
     let mut files = tree(&engine.join("veda"), "models/")?;
-    if !files.iter().any(|(path, _)| path == "models/llama-server") {
-        return Err("the engine's build has no llama-server: `cargo automation models` makes it".into());
+    for program in ["llama-server", "transcribe-stdio"] {
+        if !files.iter().any(|(path, _)| path.strip_prefix("models/") == Some(program)) {
+            return Err(format!("the engines' build has no {program}: `cargo automation models` makes it"));
+        }
     }
     if gpu_built().0 {
         files.extend(tree(&engine.join("gpu"), "models/gpu/")?);
     }
-    let texts = tree(&root().join("licences").join("llama.cpp"), "licences/models/llama.cpp/")?;
-    if texts.is_empty() {
-        return Err("the engine has no licence texts: `cargo automation models` gathers them".into());
+    for name in ENGINES {
+        let texts = tree(&root().join("licences").join(name), &format!("licences/models/{name}/"))?;
+        if texts.is_empty() {
+            return Err(format!("{name} has no licence texts: `cargo automation models` gathers them"));
+        }
+        files.extend(texts);
+        files.push((format!("licences/models/{name}/SOURCE"), Port::named(name)?.source_note().into_bytes()));
     }
-    files.extend(texts);
-    files.push(("licences/models/llama.cpp/SOURCE".into(), Port::named("llama.cpp")?.source_note().into_bytes()));
     Ok(files)
 }
 
@@ -222,6 +232,6 @@ pub fn command(args: &[String]) -> Result {
     }
     util::run(&mut build)?;
     util::write(&ports_note(), ports_fingerprint()?)?;
-    util::status("Finished", format!("the engine in {:.0} min", started.elapsed().as_secs_f32() / 60.0));
+    util::status("Finished", format!("the engines in {:.0} min", started.elapsed().as_secs_f32() / 60.0));
     Ok(())
 }

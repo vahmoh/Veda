@@ -123,10 +123,11 @@ const PARTS: &[(&str, &str, &str)] = &[
     ),
     (
         "models",
-        "llama.cpp",
-        "The engine that runs language models on this computer: llama.cpp's server with its ggml library, and the \
-         libraries its release carries and the engine holds (cpp-httplib and nlohmann's JSON for Modern C++ among \
-         them), each under its own licence",
+        "llama.cpp and transcribe.cpp",
+        "The engines that run models on this computer. llama.cpp's server, which runs language models and the \
+         voice, with its ggml library and the libraries its release carries and the engine holds (cpp-httplib and \
+         nlohmann's JSON for Modern C++ among them). transcribe.cpp's recogniser, which hears, with the ggml, \
+         miniz and Silero voice detector its release carries. Each under its own licence",
     ),
 ];
 
@@ -498,8 +499,9 @@ pub fn readme(parts: &BTreeSet<String>, crates: &[Crate], noto: bool) -> Result<
                 part(name, &webkit.version, &format!("{}, and each library's own", webkit.licence), what, &texts);
             }
             "models" => {
-                let port = Port::named("llama.cpp")?;
-                part(name, &port.version, &format!("{}, and each library's own", port.licence), what, &texts);
+                let (llama, transcribe) = (Port::named("llama.cpp")?, Port::named("transcribe.cpp")?);
+                let version = format!("{} and {}", llama.version, transcribe.version);
+                part(name, &version, &format!("{}, and each library's own", llama.licence), what, &texts);
             }
             "python" | "curl" => {
                 let port = Port::named(dir)?;
