@@ -244,7 +244,7 @@ needs it is held, and runs only after you click Allow.
 | Risk | For example |
 |------|-------------|
 | **Routine**: runs at once | Looking, navigating, writing a new file, copying, moving and renaming (which never replace what is there), playing music |
-| **Sensitive**, hard to undo or reaching beyond the computer: asked, unless always allowed | Replacing a file, moving files to the Trash, renaming the agent, changing its language model, turning Wi-Fi or Bluetooth off, pairing with a Bluetooth device, a terminal command that loses nothing; and, never always allowed, remembering something you did not say after reading a file or an application, pausing learning when your words did not ask for it, learning again after a pause ([Memory](#memory)) |
+| **Sensitive**, hard to undo or reaching beyond the computer: asked, unless always allowed | Replacing a file, moving files to the Trash, renaming the agent, changing its language model, turning Wi-Fi or Bluetooth off, pairing with a Bluetooth device, a terminal command that loses nothing; and, never always allowed, a terminal command that sends what is here to another computer (`git push`), remembering something you did not say after reading a file or an application, pausing learning when your words did not ask for it, learning again after a pause ([Memory](#memory)) |
 | **Destructive**: asked every time | Emptying the Trash, discarding unsaved work, ending programs, a terminal command that deletes, replaces or ends something (or a program), shutting down, forgetting more than one memory at once, or everything |
 
 * **What you allow is what runs.** A call is made definite before its risk
@@ -254,6 +254,21 @@ needs it is held, and runs only after you click Allow.
   `run_command` refuses what its `run_risky_command` runs, and the Text
   Editor's `save` replaces only what the agent itself saved, its `save_as`
   anything.
+* **The application says what a call would do.** What a command line does
+  depends on the line. So before you are asked about one, the agent asks
+  the Terminal what it would do, and the request is in the Terminal's
+  words: the line itself, as it is, in fixed-width type; whether it
+  reaches beyond this computer; and, where the Terminal can tell, what
+  that is in plain words ("Publish v0.1.0 to example.org/project" for
+  `git push origin v0.1.0`). The Terminal reads the line as the shell
+  will run it (`implementation/applications/terminal/source/classify.rs`),
+  and the command lines of the system's own `git` by what each
+  subcommand does (`programs.rs`): one it does not know counts as any
+  program does, which can do anything.
+* **What reaches beyond this computer is asked about every time.** No
+  *Always allow* covers it, and none is offered: sending what is here to
+  another computer is yours to allow, each time, seeing exactly what
+  would run.
 * **Only the desktop shell may answer** approvals, and only Settings may
   change the agent's settings, both recognised by the process identity that
   init attaches to every connection (system service names cannot be taken
@@ -264,9 +279,10 @@ needs it is held, and runs only after you click Allow.
   (`implementation/shell/components/desktop/source/agent.rs`), in the
   conversation in [Agentic Mode](AGENTIC.md), or as notifications while
   neither shows. A request says what will happen, which application or
-  part of the system would do it and on what, and how much it matters
-  ("Sensitive", "Destructive"), and expires after three
-  minutes. *Always allow* is offered for sensitive
+  part of the system would do it and on what, exactly what would run
+  where an application says it, whether it reaches beyond this computer,
+  and how much it matters ("Sensitive", "Destructive"), and expires
+  after three minutes. *Always allow* is offered for sensitive
   actions only, and Settings can take it back. Stored permissions are
   checked when read back: only a sensitive action of the agent's own
   functions, or of an application's description, stays allowed. A request
@@ -637,6 +653,16 @@ The built-in applications follow these conventions
   is configured and answers as ever, unseen. The agent shows it anyway
   when the user asks to see it.
 
+An action whose calls differ too much for one risk to fit them all, as
+running a command line does, says so with `.previews()`. Before each
+call the agent then asks the application what this one would do
+(`agent_preview`, which runs nothing): a `Preview` with what will happen
+in plain words, exactly what would run, whether it reaches beyond this
+computer, and its risk, which counts where it is more than the action's
+own. The user's consent is asked in those words, and what reaches
+beyond the computer is asked about every time. An application that does
+not answer is not asked to act.
+
 An action that takes a while need not hold the application's frames up.
 `agent_invoke` starts it, and the application says that it works on it
 (`agent_working`); what `agent_invoke` returned is then put aside, the
@@ -662,6 +688,7 @@ Any program may register, so the agent bounds what one says about itself
 |-------|-------|
 | Actions | 64 at most, of 16 parameters at most; names of letters, digits, `_` and `-`, each used once |
 | Descriptions | One line of at most 600 characters |
+| What a call would do | One line of at most 90 characters for what will happen, and one of at most 200 for what would run |
 | Running an action | On the application's main thread, 30 seconds at most; one at a time in an application, several applications at once |
 | In the background | Kept three minutes after the agent last used it, once no conversation goes on; then closed, or handed to the user on the taskbar |
 | Registrations | One per process (a new one replaces it); more than four a minute are refused for the rest of it |

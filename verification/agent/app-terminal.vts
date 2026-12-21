@@ -20,7 +20,7 @@ agent-result '"folder":"~","running":null,"last_exit_status":0'
 # A command runs once the user allows it, and its output comes back.
 agent-call use_app '{"app":"terminal","action":"run_command","arguments":{"command":"mkdir -p ~/agent && cd ~/agent && echo hello from the agent > note.txt && ls -w"}}' 30
 agent-result waiting_for_approval
-wait-serial "approval 1 requested: Runs a command in the terminal (command: mkdir -p ~/agent && cd ~/agent" 10
+wait-serial "approval 1 requested: Runs a command in the terminal (runs: mkdir -p ~/agent && cd ~/agent" 10
 click 0.825 0.97
 wait 2
 shot target/veda/agent-app-terminal-1-approval.png now

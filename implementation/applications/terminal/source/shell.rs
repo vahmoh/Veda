@@ -24,8 +24,9 @@ use std::sync::Arc;
 use proto::fs::{FsError, MAX_IO, Stat, file, open_flags};
 use proto::init::{AppInfo, launcher};
 use runtime::object::Channel;
-use terminal::classify::{self, Effect, Lookup};
+use terminal::classify::{self, Effect, Lookup, Verdict};
 use terminal::edit;
+use terminal::programs;
 use terminal::screen::{Cell, Style, cells, color};
 use terminal::syntax::{self, Command, Lexer, Routes, Sink, Word};
 use terminal::text::{Capture, Utf8Stream};
@@ -334,7 +335,24 @@ impl Lookup for ShellLookup<'_> {
     fn opens_in_app(&self, path: &str) -> bool {
         default_app(path).is_some()
     }
+
+    fn system_program(&self, name: &str) -> bool {
+        if name.contains('/') {
+            return false;
+        }
+        // The first file of that name where the shell looks for programs.
+        let dirs = self.0.var("PATH").unwrap_or_default();
+        let found = dirs
+            .split(':')
+            .filter(|d| d.starts_with('/'))
+            .map(|d| normalize(&format!("{d}/{name}")))
+            .find(|p| self.0.fs.stat(p).is_ok_and(|s| !s.is_dir));
+        found.is_some_and(|p| p == format!("/system/bin/{name}") && is_read_only(&p))
+    }
 }
+
+/// The most of a repository's configuration read for a question (bytes).
+const MAX_GIT_CONFIG: usize = 64 * 1024;
 
 /// The installed application that the command name `name` starts (by id
 /// or name, ignoring case).
@@ -487,6 +505,11 @@ impl Shell {
 
     /// What `line` may do if it runs now (see `terminal::classify`).
     pub fn classify(&mut self, line: &str) -> Effect {
+        self.judge(line).effect
+    }
+
+    /// What `line` may do if it runs now, and how far it reaches.
+    pub fn judge(&mut self, line: &str) -> Verdict {
         // The applications, for telling them from programs.
         self.apps();
         let env = self.env.clone();
@@ -497,7 +520,42 @@ impl Shell {
             _ => env.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone()),
         };
         let lx = Lexer { vars: Some(&vars), home: home(), lenient: false };
-        classify::classify(line, &lx, &self.cwd, &ShellLookup(self))
+        classify::judge(line, &lx, &self.cwd, &ShellLookup(self))
+    }
+
+    /// What `line` would do if it ran now, in a line for the user, where
+    /// it is one command of a program whose command lines say it: what
+    /// `git push` publishes, and where.
+    pub fn says(&mut self, line: &str) -> Option<String> {
+        self.apps();
+        let vars = |key: &str| self.var(key);
+        let lx = Lexer { vars: Some(&vars), home: home(), lenient: false };
+        let words = classify::single_command(line, &lx)?;
+        let (name, args) = words.split_first()?;
+        if name != "git" || !ShellLookup(self).system_program(name) {
+            return None;
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        programs::git_push(&args, self.git_config().as_deref())
+    }
+
+    /// The configuration of the repository the shell's folder is in, if
+    /// it is in one.
+    fn git_config(&self) -> Option<String> {
+        let mut folder = self.cwd.clone();
+        loop {
+            let file = format!("{}/.git/config", folder.trim_end_matches('/'));
+            if let Ok(st) = self.fs.stat(&file) {
+                if st.is_dir || st.size > MAX_GIT_CONFIG as u64 {
+                    return None;
+                }
+                return String::from_utf8(self.fs.read(&file).ok()?).ok();
+            }
+            if folder == "/" {
+                return None;
+            }
+            folder = resolve(&folder, "..");
+        }
     }
 
     // ---- services ----------------------------------------------------------

@@ -35,6 +35,9 @@ use proto::agent::{Line, Shown, Speaker, Step, StepState};
 
 use crate::activity::Described;
 
+/// The most of what an application calls a step (characters).
+const MAX_TITLE: usize = 90;
+
 /// How many lines and steps are kept for an interface that attaches later.
 pub const KEEP: usize = 160;
 /// The longest line kept (characters): more is cut, with an ellipsis.
@@ -266,6 +269,22 @@ impl Feed {
         Some(step.clone())
     }
 
+    /// Step `id` is called `title` from now on: what its application says
+    /// this call does ("Publish v0.1.0 to example.org/project"), in place
+    /// of what the action does in general. A step that is over, or not
+    /// kept any more, stays as it is.
+    pub fn retitle(&mut self, id: u64, title: &str) {
+        let step = self.items.iter_mut().find_map(|i| match i {
+            Item::Step(s) if s.id == id && !s.state.settled() => Some(s),
+            _ => None,
+        });
+        if let Some(step) = step
+            && !title.trim().is_empty()
+        {
+            step.title = crate::notice::untrusted_line(title, MAX_TITLE);
+        }
+    }
+
     /// Step `id` is done, and shows `shown` of what came of it: the step
     /// to tell again, or none as for [`Feed::advance`].
     pub fn done(&mut self, id: u64, shown: Shown) -> Option<Step> {
@@ -449,7 +468,18 @@ mod tests {
         // Over, it stays as it ended.
         assert_eq!(feed.advance(s.id, StepState::Done, None), None);
         assert_eq!(feed.advance(99, StepState::Done, None), None);
+        feed.retitle(s.id, "Something else");
         assert_eq!(feed.items().last(), Some(&Item::Step(failed)));
+        // A step that is not over is called what its application says the
+        // call does, on one bounded line.
+        let run = feed.begin(step("Run command"));
+        feed.retitle(run.id, "Publish v0.1.0\nto example.org/project");
+        feed.retitle(run.id, " ");
+        let waiting = feed.advance(run.id, StepState::Waiting, None).unwrap();
+        assert_eq!(waiting.title, "Publish v0.1.0 to example.org/project");
+        feed.retitle(run.id, &"x".repeat(500));
+        let titled = feed.advance(run.id, StepState::Running, None).unwrap();
+        assert_eq!(titled.title.chars().count(), MAX_TITLE);
     }
 
     #[test]

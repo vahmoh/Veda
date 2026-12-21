@@ -173,6 +173,7 @@ mod tests {
 
     fn spec(presentation: Presentation) -> ActionSpec {
         ActionSpec {
+            previews: false,
             name: "show_picture".into(),
             description: "Shows a picture".into(),
             params: alloc::vec![],

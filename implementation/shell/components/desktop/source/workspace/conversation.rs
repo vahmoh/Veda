@@ -283,7 +283,9 @@ impl Conversation {
         self.measure(ui, m, width, l.unit);
         let approval = m.agent.approvals.first().cloned();
         let thinking = m.agent.state() == Some(AgentState::Thinking) && !m.agent.thread.working();
-        let card = if approval.is_some() { l.px(CARD_H) + l.px(10.0) } else { 0 };
+        // Higher where it shows what would run.
+        let card_h = approval.as_ref().map_or(0, |a| l.px(CARD_H) + approval::extra(a, Look::Window, width));
+        let card = if approval.is_some() { card_h + l.px(10.0) } else { 0 };
         let dots = if thinking { l.px(STEP_H) } else { 0 };
         let content: i32 = self.heights.iter().sum::<i32>() + card + dots;
         // New at its end: the view follows.
@@ -320,7 +322,7 @@ impl Conversation {
                 y += dots;
             }
             if approval.is_some() {
-                asked = Some(Rect::new(view.x, y, width, l.px(CARD_H)));
+                asked = Some(Rect::new(view.x, y, width, card_h));
             }
         });
         // The card is drawn outside the scrolling view's closure, which

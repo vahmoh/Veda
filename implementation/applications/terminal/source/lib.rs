@@ -10,8 +10,10 @@
 //!   operators, lists of pipelines with their redirections, and where a
 //!   command's streams go; Wi-Fi passwords hidden in what is kept of a
 //!   command line ([`syntax::redact`]).
-//! * [`classify`]: what a command line may do (look, change, destroy),
-//!   which decides how the voice agent may run it.
+//! * [`classify`]: what a command line may do (look, change, destroy)
+//!   and whether it reaches beyond this computer, which decides how the
+//!   voice agent may run it; [`programs`]: what the system's own programs
+//!   do with their arguments (`git`).
 //! * [`edit`]: the line being typed, and the keys that edit it.
 //! * [`text`]: the bytes commands pass on: lines and counts as the bytes
 //!   arrive, binary data, bounded pipes, text for the screen.
@@ -24,6 +26,7 @@ extern crate std;
 
 pub mod classify;
 pub mod edit;
+pub mod programs;
 pub mod screen;
 pub mod syntax;
 pub mod text;

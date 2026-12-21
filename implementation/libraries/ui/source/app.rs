@@ -113,6 +113,12 @@ pub trait App {
     /// The agent service went away while the app worked on an action:
     /// nobody waits for its answer any more.
     fn agent_gone(&mut self) {}
+
+    /// What a call of an action that previews would do
+    /// ([`crate::agent::Action::previews`]). Nothing runs.
+    fn agent_preview(&mut self, _action: &str, _args: &serde_json::Value) -> proto::agent::Preview {
+        crate::agent::no_preview()
+    }
 }
 
 /// Serves the agent through an [`App`]'s methods.
@@ -149,6 +155,10 @@ impl<A: App> AgentServer for AppAgent<'_, A> {
 
     fn agent_gone(&mut self) {
         self.0.agent_gone();
+    }
+
+    fn agent_preview(&mut self, action: &str, args: &serde_json::Value) -> proto::agent::Preview {
+        self.0.agent_preview(action, args)
     }
 }
 

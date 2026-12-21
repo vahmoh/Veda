@@ -533,8 +533,14 @@ impl AgentWindow {
         if ui.input.key(proto::input::keys::ESC) {
             ui.close_window();
         }
+        // A question that shows what would run is higher: the ring makes
+        // room for it, smaller and further up.
+        let extra = approval.as_ref().map_or(0, |a| approval::extra(a, Look::Window, w - 28));
         let (cy, base) = match approval {
-            Some(_) => (118, 50.0),
+            Some(_) => {
+                let base = (50.0 - extra as f32 * 0.3).max(30.0);
+                (168 - extra - base as i32, base)
+            }
             None => (lerp(168.0, 92.0, room) as i32, lerp(64.0, 40.0, room)),
         };
 
@@ -597,7 +603,8 @@ impl AgentWindow {
             );
         }
         if let Some(req) = approval {
-            approval::card(ui, m, &req, Rect::new(14, h - 196, w - 28, 146), &mut self.choice, Look::Window);
+            let at = Rect::new(14, h - 196 - extra, w - 28, 146 + extra);
+            approval::card(ui, m, &req, at, &mut self.choice, Look::Window);
         }
         chrome::popup_frame(&mut ui.canvas);
         // Animate while there is something to animate.

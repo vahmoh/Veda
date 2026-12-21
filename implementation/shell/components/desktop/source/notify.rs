@@ -160,8 +160,10 @@ impl Notifications {
         if self.notes.iter().any(|n| n.approval_id() == Some(req.id)) {
             return;
         }
-        let origin = self.origin_for(m.screen, self.notes.len(), APPROVAL_HEIGHT);
-        let mut spec = WindowSpec::new("Approval", WIDTH as u32, APPROVAL_HEIGHT as u32);
+        // Higher where it shows what would run.
+        let height = APPROVAL_HEIGHT + approval::extra(req, Look::Notification, WIDTH);
+        let origin = self.origin_for(m.screen, self.notes.len(), height);
+        let mut spec = WindowSpec::new("Approval", WIDTH as u32, height as u32);
         spec.kind = WindowKind::Notification;
         spec.x = origin.0;
         spec.y = origin.1;
@@ -181,7 +183,7 @@ impl Notifications {
                     approval: Some((req.clone(), Choice::default())),
                     question: None,
                 };
-                self.notes.push(Note { host, view, expires: u64::MAX, height: APPROVAL_HEIGHT });
+                self.notes.push(Note { host, view, expires: u64::MAX, height });
             }
             Err(e) => println!("cannot show an approval request: {:?}", e),
         }

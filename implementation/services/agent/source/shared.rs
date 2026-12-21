@@ -105,6 +105,9 @@ fn info_to_json(info: &AppAgentInfo) -> Value {
             if a.presentation == Presentation::Foreground {
                 v["foreground"] = json!(true);
             }
+            if a.previews {
+                v["previews"] = json!(true);
+            }
             v
         })
         .collect();
@@ -117,6 +120,7 @@ fn info_from_json(v: &Value) -> Option<AppAgentInfo> {
         .iter()
         .filter_map(|a| {
             Some(ActionSpec {
+                previews: a["previews"].as_bool() == Some(true),
                 name: a["name"].as_str()?.to_string(),
                 description: a["description"].as_str().unwrap_or("").to_string(),
                 risk: risk_from(a["risk"].as_str().unwrap_or("")),

@@ -2,9 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! The card that asks the user to allow what the agent wants to do: what
-//! it is, how much it can affect them ("Sensitive", "Destructive"), who
-//! would do it (an application, a part of the system) and what it acts
-//! on, "Always allow" where that is offered, and Deny and Allow. The
+//! it is, how much it can affect them ("Sensitive", "Destructive"),
+//! exactly what would run where the application says it (a command line,
+//! as it is, in fixed-width type), who would do it (an application, a
+//! part of the system), what it acts on and whether it reaches beyond
+//! this computer, "Always allow" where that is offered, and Deny and
+//! Allow. The
 //! agent's window shows it under its ring, and Agentic Mode at the end of
 //! the conversation; while neither shows, a notification does, beside a
 //! small ring.
@@ -21,7 +24,8 @@
 use gfx::{Align, Color, Rect};
 use proto::agent::{ApprovalRequest, Risk};
 use shell::agentic::consent;
-use ui::{ButtonKind, Font, Ui};
+use ui::fonts::SharedText;
+use ui::{ButtonKind, Font, Icon, Ui};
 
 use crate::firewall::ARM_NS;
 use crate::{Action, Model, agent};
@@ -56,6 +60,60 @@ pub enum Look {
     Window,
     /// In a notification: the agent's ring at the left.
     Notification,
+}
+
+/// The size of what would run, and the height of a line of it.
+const SHOWN_SIZE: f32 = 12.5;
+const SHOWN_LINE: i32 = 18;
+/// The most lines of it shown: a command line of the Terminal's fits.
+const SHOWN_LINES: usize = 3;
+
+/// How far in a card `width` wide what is asked starts, and how wide it
+/// is.
+fn inner(look: Look, width: i32) -> (i32, i32) {
+    match look {
+        Look::Window => (14, width - 28),
+        Look::Notification => (68, width - 82),
+    }
+}
+
+/// The lines what would run takes in a card `width` wide.
+fn shown_lines(req: &ApprovalRequest, look: Look, width: i32) -> usize {
+    if req.shown.is_empty() {
+        return 0;
+    }
+    let (text, fonts) = SharedText::process();
+    let w = (inner(look, width).1 - 20).max(40) as f32;
+    text.wrap(fonts[Font::Mono as usize], SHOWN_SIZE, &req.shown, w).len().clamp(1, SHOWN_LINES)
+}
+
+/// How much higher than the others the card for `req` is, `width` wide:
+/// the room for what would run.
+pub fn extra(req: &ApprovalRequest, look: Look, width: i32) -> i32 {
+    match shown_lines(req, look, width) {
+        0 => 0,
+        lines => lines as i32 * SHOWN_LINE + 10 + 8,
+    }
+}
+
+/// Draws what would run, as it is, in `r`: a line broken where the card
+/// ends, the last one cut if there are too many.
+fn shown(ui: &mut Ui, r: Rect, text: &str) {
+    let th = ui.theme().clone();
+    ui.canvas.fill_rounded_rect(r, 6.0, th.text.fade(0.07));
+    ui.canvas.stroke_rounded_rect(r, 6.0, 1.0, th.text.fade(0.14));
+    let font = ui.ctx.font(Font::Mono);
+    let w = (r.w - 20) as f32;
+    let lines = ui.ctx.text.wrap(font, SHOWN_SIZE, text, w);
+    let mut y = r.y + 5;
+    for (i, range) in lines.iter().take(SHOWN_LINES).enumerate() {
+        // The last line there is room for holds the rest.
+        let last = i + 1 == SHOWN_LINES && lines.len() > SHOWN_LINES;
+        let part = if last { text[range.start..].trim() } else { text[range.clone()].trim_end() };
+        let part = ui.ctx.text.ellipsize(font, SHOWN_SIZE, part, w);
+        ui.label(Rect::new(r.x + 10, y, r.w - 20, SHOWN_LINE), &part, Font::Mono, SHOWN_SIZE, th.text, Align::Left);
+        y += SHOWN_LINE;
+    }
 }
 
 /// What an approval (or another question) asks, in bold over up to two
@@ -107,7 +165,8 @@ pub fn card(ui: &mut Ui, m: &mut Model, req: &ApprovalRequest, r: Rect, choice: 
             ui.canvas.fill_rounded_rect(r, 10.0, Color::rgba(255, 255, 255, 18));
             ui.canvas.stroke_rounded_rect(r, 10.0, 1.0, Color::rgba(255, 255, 255, 30));
             let ask = format!("{} needs your OK", m.agent.name());
-            let line = Rect::new(r.x + 14, r.y + 10, r.w - 28, 16);
+            ui.icon(Rect::new(r.x + 14, r.y + 11, 14, 14), Icon::Lock, 13.0, th.text_faint);
+            let line = Rect::new(r.x + 33, r.y + 10, r.w - 47, 16);
             ui.label(line, &ask, Font::Regular, 12.0, th.text_faint, Align::Left);
             (r.x + 14, r.y + 28)
         }
@@ -122,9 +181,14 @@ pub fn card(ui: &mut Ui, m: &mut Model, req: &ApprovalRequest, r: Rect, choice: 
     let beside = if look == Look::Notification && marked > 0 { marked + 8 } else { 0 };
     let used = title(ui, Rect::new(x, top, w - beside, 20), &req.action);
     let dy = used - 20;
+    // Exactly what would run, as it is.
+    let room = extra(req, look, r.w);
+    if room > 0 {
+        shown(ui, Rect::new(x, top + 24 + dy, w, room - 8), &req.shown);
+    }
     ui.paragraph(
-        Rect::new(x, top + 22 + dy, w, 40 - dy),
-        &consent::who_and_what(&req.app, &req.detail),
+        Rect::new(x, top + 22 + dy + room, w, 40 - dy),
+        &consent::line(&req.app, &req.detail, req.beyond),
         12.5,
         th.text_dim,
     );

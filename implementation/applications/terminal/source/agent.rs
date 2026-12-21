@@ -15,6 +15,12 @@
 //! `terminal::classify` reads it), which only `run_risky_command`
 //! runs, with the user's consent every time.
 //!
+//! Before the user is asked, the Terminal says what the command line
+//! would do (`agent_preview`): the line itself, for the question to show
+//! it as it is; whether it reaches beyond this computer, as `git push`
+//! does, which no standing consent covers; and, where it can tell, what
+//! that is in plain words ("Publish v0.1.0 to example.org/project").
+//!
 //! Command lines read back by the agent have Wi-Fi passwords hidden, as in
 //! the command history.
 //!
@@ -25,9 +31,11 @@
 //! (a build, the tests) is waited for with `wait_for_command`, in the
 //! same way, while the agent works in other applications.
 
-use terminal::classify::Effect;
+use terminal::classify::{Effect, Reach};
 use terminal::syntax::redact;
-use ui::agent::{self, Action, AppAgentInfo, Risk, Value, arg_f64, arg_opt_int, arg_str, clip, json, show_path};
+use ui::agent::{
+    self, Action, AppAgentInfo, Preview, Risk, Value, arg_f64, arg_opt_int, arg_str, clip, json, show_path,
+};
 
 use crate::{DEFAULT_FONT_SIZE, Terminal};
 
@@ -91,10 +99,12 @@ pub fn info() -> AppAgentInfo {
             Action::new("run_command", "Runs a command in the terminal")
                 .param("command", "string", COMMAND_PARAM, true)
                 .risk(Risk::Sensitive)
+                .previews()
                 .build(),
             Action::new("run_risky_command", "Runs a command that may delete, replace or end something")
                 .param("command", "string", RISKY_COMMAND_PARAM, true)
                 .risk(Risk::Destructive)
+                .previews()
                 .build(),
             Action::new("read_output", "Returns the terminal's latest output and whether a command is still running")
                 .param("lines", "integer", "How many lines from the end (40 by default, at most 200)", false)
@@ -259,6 +269,27 @@ impl Terminal {
             );
         }
         Some(Ok(v))
+    }
+
+    /// What running a command line for the agent would do: the line as
+    /// it is, whether it reaches beyond this computer, and what that is
+    /// in plain words, where the Terminal can tell.
+    pub(crate) fn agent_preview(&mut self, action: &str, args: &Value) -> Preview {
+        let mut preview = agent::no_preview();
+        if !matches!(action, "run_command" | "run_risky_command") {
+            return preview;
+        }
+        let Ok(command) = arg_str(args, "command").map(str::trim) else { return preview };
+        // What would not run needs no question: running it says why.
+        if command.is_empty() || command.chars().any(char::is_control) || command.chars().count() > MAX_COMMAND {
+            return preview;
+        }
+        preview.shown = redact(command);
+        if let Some(shell) = self.shell.as_mut() {
+            preview.beyond = shell.judge(command).reach == Reach::Beyond;
+            preview.title = shell.says(command).unwrap_or_default();
+        }
+        preview
     }
 
     pub(crate) fn agent_invoke(&mut self, action: &str, args: &Value) -> Result<Value, String> {

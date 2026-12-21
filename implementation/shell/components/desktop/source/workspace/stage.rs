@@ -28,9 +28,10 @@
 //! in the background draws only while its picture is seen.
 
 use gfx::{Align, Bitmap, Color, FillRule, Path, Rect};
+use proto::agent::StepState;
 use proto::display::{WindowInfo, WindowState};
-use shell::agentic::greeting;
 use shell::agentic::layout::{self, Layout, TILES, Tile};
+use shell::agentic::{consent, greeting};
 use ui::window::Display;
 use ui::{Cursor, Font, Icon, Ui};
 
@@ -203,7 +204,10 @@ impl Stage {
         // What it is doing there, with a spinner; or a tick and what it
         // did last, once its work there is done. The mark has its room
         // beside the name, however narrow the picture.
-        let doing = m.agent.thread.doing_in(&w.app_id).map(|s| s.title.clone());
+        // A step held for the user says so in place of turning.
+        let step = m.agent.thread.doing_in(&w.app_id);
+        let waiting = step.is_some_and(|s| s.state == StepState::Waiting);
+        let doing = step.map(|s| if waiting { consent::waiting(&s.title) } else { s.title.clone() });
         let done = m.agent.thread.done_in(&w.app_id).map(|s| s.title.clone());
         let ticked = doing.is_none() && done.is_some();
         let mark = px(16.0);
@@ -220,6 +224,8 @@ impl Stage {
             let at = Rect::new(x, c.y + (c.h - mark) / 2, mark, mark);
             ui.canvas.fill_rounded_rect(at, mark as f32 / 2.0, th.success);
             ui.icon(at, Icon::Check, (mark - px(6.0)) as f32, Color::WHITE);
+        } else if waiting && rest >= mark {
+            ui.icon(Rect::new(x, c.y + (c.h - mark) / 2, mark, mark), Icon::Lock, 14.0 * l.unit, th.warning);
         } else if marked && rest >= mark {
             ui.spinner(x + px(7.0), c.y + c.h / 2, 5.5 * l.unit);
         }

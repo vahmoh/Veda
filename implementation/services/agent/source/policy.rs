@@ -167,6 +167,7 @@ mod tests {
         assert!(reserved("system") && reserved("system.files") && reserved("system.files.more"));
         assert!(!reserved("systems") && !reserved("files") && !reserved("org.system.files"));
         let action = |name: &str| ActionSpec {
+            previews: false,
             name: name.into(),
             description: String::new(),
             params: alloc::vec![],
@@ -224,6 +225,7 @@ mod tests {
     fn only_known_sensitive_actions_are_read_back() {
         use proto::agent::ActionSpec;
         let action = |name: &str, risk| ActionSpec {
+            previews: false,
             name: name.into(),
             description: String::new(),
             params: alloc::vec![],

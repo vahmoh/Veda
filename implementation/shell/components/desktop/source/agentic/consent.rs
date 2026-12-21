@@ -31,6 +31,31 @@ pub fn who_and_what(app: &str, detail: &str) -> String {
     }
 }
 
+/// A step called `title` that is held until the user allows it, as the
+/// stage says it under its application: "Publish v0.1.0 — Waiting for
+/// you".
+pub fn waiting(title: &str) -> String {
+    match title.trim() {
+        "" => "Waiting for you".into(),
+        title => format!("{title} \u{2014} Waiting for you"),
+    }
+}
+
+/// What the card says of something that reaches beyond this computer.
+pub const BEYOND: &str = "This reaches beyond your computer.";
+
+/// The line under what is asked: who would act, on what, and that it
+/// reaches beyond this computer, where it does.
+pub fn line(app: &str, detail: &str, beyond: bool) -> String {
+    if !beyond {
+        return who_and_what(app, detail);
+    }
+    match detail.trim() {
+        "" => who_and_what(app, BEYOND),
+        detail => who_and_what(app, &format!("{BEYOND} {detail}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -47,5 +72,11 @@ mod tests {
         assert_eq!(who_and_what("Files", "It cannot be restored."), "Files \u{00b7} It cannot be restored.");
         assert_eq!(who_and_what("Terminal", " "), "Terminal");
         assert_eq!(who_and_what("", "It cannot be restored."), "It cannot be restored.");
+        assert_eq!(waiting("Publish v0.1.0"), "Publish v0.1.0 \u{2014} Waiting for you");
+        assert_eq!(waiting(" "), "Waiting for you");
+        // What reaches beyond this computer says so, first.
+        assert_eq!(line("Terminal", "", true), "Terminal \u{00b7} This reaches beyond your computer.");
+        assert_eq!(line("Terminal", "", false), "Terminal");
+        assert_eq!(line("Mail", "To someone.", true), "Mail \u{00b7} This reaches beyond your computer. To someone.");
     }
 }

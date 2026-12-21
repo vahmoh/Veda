@@ -108,9 +108,9 @@ enumeration! {
 /// Something an application can do for the agent.
 ///
 /// It travels as it did before actions said where they run: its
-/// [`Presentation`] follows the actions of the [`AppAgentInfo`] it is part of
-/// (see there), so that applications and agents of either age understand
-/// each other.
+/// [`Presentation`], and whether it [previews](ActionSpec::previews),
+/// follow the actions of the [`AppAgentInfo`] it is part of (see there),
+/// so that applications and agents of either age understand each other.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ActionSpec {
     /// A short identifier (`"open_file"`).
@@ -121,6 +121,11 @@ pub struct ActionSpec {
     pub risk: Risk,
     /// Whether it is for the user to see.
     pub presentation: Presentation,
+    /// What a call of it would do depends on its arguments (a command
+    /// line), and the application can say it beforehand
+    /// ([`agentapp::Client::preview`]): the agent asks before each call,
+    /// and the user's consent is asked in those words.
+    pub previews: bool,
 }
 
 impl Encode for ActionSpec {
@@ -142,6 +147,7 @@ impl Decode for ActionSpec {
             params: Vec::<ParamSpec>::decode(d)?,
             risk: Risk::decode(d)?,
             presentation: Presentation::Background,
+            previews: false,
         })
     }
 }
@@ -150,9 +156,11 @@ impl Decode for ActionSpec {
 ///
 /// It is the whole of `agentapp::describe`'s answer, so it can grow at its
 /// end: after the fields it had first come its actions' presentations, one
-/// each, in order. An application that does not send them (built before
-/// actions said where they run) has its actions run in the background, and
-/// an agent that does not read them reads the rest as before.
+/// each, in order, then whether each previews. An application that does
+/// not send them (built before actions said where they run, or what a
+/// call would do) has its actions run in the background, asked about as
+/// their risk alone says, and an agent that does not read them reads the
+/// rest as before.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppAgentInfo {
     /// What the app is for, in a sentence.
@@ -165,10 +173,12 @@ pub struct AppAgentInfo {
 impl Encode for AppAgentInfo {
     fn encode(self, e: &mut Encoder) {
         let presentations: Vec<Presentation> = self.actions.iter().map(|a| a.presentation).collect();
+        let previews: Vec<bool> = self.actions.iter().map(|a| a.previews).collect();
         self.summary.encode(e);
         self.actions.encode(e);
         self.has_state.encode(e);
         presentations.encode(e);
+        previews.encode(e);
     }
 }
 
@@ -182,6 +192,13 @@ impl Decode for AppAgentInfo {
             let presentations = Vec::<Presentation>::decode(d)?;
             for (a, p) in actions.iter_mut().zip(presentations) {
                 a.presentation = p;
+            }
+        }
+        // And that of one built before actions said what a call would do.
+        if d.remaining() > 0 {
+            let previews = Vec::<bool>::decode(d)?;
+            for (a, p) in actions.iter_mut().zip(previews) {
+                a.previews = p;
             }
         }
         Ok(AppAgentInfo { summary, actions, has_state })
@@ -198,6 +215,26 @@ message! {
     }
 }
 
+message! {
+    /// What a call of an action would do, as its application reads it
+    /// before it runs: the words the user's consent is asked in.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Preview {
+        /// What will happen, in plain words ("Publish v0.1.0 to
+        /// example.org/project"); empty: what the action says it does.
+        pub title: String,
+        /// Exactly what would run or be sent, shown as it is (a command
+        /// line); empty: nothing of the kind.
+        pub shown: String,
+        /// It reaches beyond this computer: it sends something to another
+        /// one, or changes something there. The user is asked every time.
+        pub beyond: bool,
+        /// How much this call can affect the user. It counts where it is
+        /// more than the action's own risk, never where it is less.
+        pub risk: Risk,
+    }
+}
+
 protocol! {
     /// Served by applications on the channel they registered with the agent.
     pub mod agentapp = "agentapp" {
@@ -206,6 +243,9 @@ protocol! {
         2 => fn state() -> String;
         /// Runs an action with a JSON object of arguments.
         3 => fn invoke(action: String, args: String) -> ActionResult;
+        /// What a call of an action that [previews](ActionSpec::previews)
+        /// would do with these arguments. Nothing runs.
+        4 => fn preview(action: String, args: String) -> Preview;
     }
 }
 
@@ -277,6 +317,11 @@ message! {
         pub risk: Risk,
         /// The user may allow this kind of action for good.
         pub allow_always: bool,
+        /// Exactly what would run or be sent (a command line), for the
+        /// card to show as it is; empty: nothing of the kind.
+        pub shown: String,
+        /// It reaches beyond this computer.
+        pub beyond: bool,
     }
 }
 
@@ -807,6 +852,7 @@ mod tests {
             }],
             risk: Risk::Routine,
             presentation,
+            previews: presentation == Presentation::Background,
         };
         let info = AppAgentInfo {
             summary: "Photos.".into(),
@@ -814,6 +860,22 @@ mod tests {
             has_state: true,
         };
         assert_eq!(roundtrip(info.clone()), info);
+        // What an application built before actions said these things
+        // sends ends earlier: its actions run in the background, and none
+        // previews.
+        let mut e = Encoder::new();
+        info.summary.clone().encode(&mut e);
+        info.actions.clone().encode(&mut e);
+        info.has_state.encode(&mut e);
+        let old = AppAgentInfo::decode(&mut Decoder::new(&e.bytes, Vec::new())).unwrap();
+        assert!(old.actions.iter().all(|a| a.presentation == Presentation::Background && !a.previews));
+        let preview = Preview {
+            title: "Publish v0.1.0 to example.org/project".into(),
+            shown: "git push origin v0.1.0".into(),
+            beyond: true,
+            risk: Risk::Sensitive,
+        };
+        assert_eq!(roundtrip(preview.clone()), preview);
         // Values that are neither are refused, as any unknown tag.
         let mut e = Encoder::new();
         3u32.encode(&mut e);

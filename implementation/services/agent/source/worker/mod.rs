@@ -114,6 +114,14 @@ pub struct Pending {
     pub key: String,
     /// Whether the user may allow it for good ("always allow").
     pub always: bool,
+    /// Exactly what would run or be sent, as the application says it (a
+    /// command line); empty: nothing of the kind.
+    pub shown: String,
+    /// It reaches beyond this computer.
+    pub beyond: bool,
+    /// `action` is what the application says this very call does: its
+    /// step of the conversation is called so too.
+    pub titled: bool,
 }
 
 /// What became of a call.
@@ -560,6 +568,9 @@ impl Ctx {
                 risk,
                 key,
                 always: risk == Risk::Sensitive && tools::may_always_allow(name, operation),
+                shown: String::new(),
+                beyond: false,
+                titled: false,
             });
         }
         let result = match name {

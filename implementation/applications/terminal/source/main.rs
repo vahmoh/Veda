@@ -1385,6 +1385,10 @@ impl App for Terminal {
         self.agent_run = None;
     }
 
+    fn agent_preview(&mut self, action: &str, args: &ui::agent::Value) -> ui::agent::Preview {
+        Terminal::agent_preview(self, action, args)
+    }
+
     fn wait_handles(&self) -> Vec<(RawHandle, u32)> {
         vec![(self.output.handle(), signals::SIGNALED)]
     }

@@ -50,7 +50,7 @@ use alloc::vec::Vec;
 
 use abi::{RawHandle, signals};
 use proto::agent::{ActionResult, agent, agentapp};
-pub use proto::agent::{ActionSpec, AppAgentInfo, ParamSpec, Presentation, Risk};
+pub use proto::agent::{ActionSpec, AppAgentInfo, ParamSpec, Presentation, Preview, Risk};
 use runtime::object::{Channel, Event};
 use runtime::sync::{Condvar, Mutex};
 use runtime::time::Duration;
@@ -78,6 +78,7 @@ impl Action {
             params: Vec::new(),
             risk: Risk::Routine,
             presentation: Presentation::Background,
+            previews: false,
         })
     }
 
@@ -126,9 +127,23 @@ impl Action {
         self
     }
 
+    /// What a call of the action would do depends on its arguments, as
+    /// with a command line, and the application says it beforehand
+    /// ([`AgentServer::agent_preview`]): the agent asks before each call,
+    /// and the user's consent is asked in those words.
+    pub fn previews(mut self) -> Action {
+        self.0.previews = true;
+        self
+    }
+
     pub fn build(self) -> ActionSpec {
         self.0
     }
+}
+
+/// A [`Preview`] that says nothing more than the action itself does.
+pub fn no_preview() -> Preview {
+    Preview { title: String::new(), shown: String::new(), beyond: false, risk: Risk::Routine }
 }
 
 /// An [`AppAgentInfo`] with state.
@@ -253,6 +268,11 @@ pub trait AgentServer {
     fn agent_info(&self) -> AppAgentInfo;
     fn agent_state(&self) -> Value;
     fn agent_invoke(&mut self, action: &str, args: &Value) -> Result<Value, String>;
+    /// What a call of `action` with `args` would do, for an action that
+    /// [previews](Action::previews). Nothing runs.
+    fn agent_preview(&mut self, _action: &str, _args: &Value) -> Preview {
+        no_preview()
+    }
     /// Whether the program still works on the action it was asked last.
     fn agent_working(&self) -> bool {
         false
@@ -300,6 +320,13 @@ impl<S: AgentServer + ?Sized> agentapp::Server for Dispatch<'_, S> {
         let result = self.server.agent_invoke(&action, &args);
         self.later = result.is_ok() && self.server.agent_working();
         outcome(result)
+    }
+
+    fn preview(&mut self, action: String, args: String) -> Preview {
+        match serde_json::from_str::<Value>(&args) {
+            Ok(v @ Value::Object(_)) => self.server.agent_preview(&action, &v),
+            _ => self.server.agent_preview(&action, &json!({})),
+        }
     }
 }
 

@@ -60,6 +60,8 @@ impl Approval {
             detail: self.pending.detail.clone(),
             risk: self.pending.risk,
             allow_always: self.pending.always,
+            shown: self.pending.shown.clone(),
+            beyond: self.pending.beyond,
         }
     }
 }
@@ -155,11 +157,19 @@ impl Agent {
             self.step(step, StepState::Failed, Some("The screen is locked"));
             return tools::error("this needs the user's approval on screen, but the screen is locked");
         }
+        // Its step says what the application says this call does.
+        if let Some(step) = step.filter(|_| p.titled) {
+            self.feed.retitle(step, &p.action);
+        }
         self.step(step, StepState::Waiting, None);
         let id = self.next_approval;
         self.next_approval += 1;
         let label = p.action.clone();
-        println!("approval {} requested: {} ({})", id, said::said(&label), said::said(&p.detail));
+        // What would run stands for the detail, where the application
+        // says it.
+        let on = if p.shown.is_empty() { p.detail.clone() } else { format!("runs: {}", p.shown) };
+        let reach = if p.beyond { ", beyond this computer" } else { "" };
+        println!("approval {} requested: {} ({}){reach}", id, said::said(&label), said::said(&on));
         let approval = Approval { id, pending: p, created: runtime::time::now_ns(), step };
         let request = approval.request();
         self.approvals.push(approval);

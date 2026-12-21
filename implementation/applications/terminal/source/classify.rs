@@ -22,6 +22,17 @@
 //! which a `cd` before it in the line may change, or not, if the folder is
 //! not there: every folder the command may run in is followed, and a path
 //! counts as the worst of what it names in any of them.
+//!
+//! A program can do anything, but for the few of the system's own whose
+//! command lines say what they do ([`crate::programs`]): those are read
+//! as the built-in commands are, when the name runs the system's copy
+//! ([`Lookup::system_program`]) and nothing earlier in the line changed
+//! where programs are found.
+//!
+//! Apart from what a command line may lose, it may reach
+//! [beyond](Reach::Beyond) this computer: send what is here to another
+//! one, as `git push` does. No standing consent covers that: the user is
+//! asked every time ([`judge`]).
 
 use alloc::string::{String, ToString};
 use alloc::vec;
@@ -43,6 +54,24 @@ pub enum Effect {
     Destroys,
 }
 
+/// How far a command line reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Reach {
+    /// It stays on this computer, or only asks the network something (a
+    /// name, an address, what another computer has).
+    Here,
+    /// It sends what is here to another computer, or changes something
+    /// there.
+    Beyond,
+}
+
+/// What a command line may do, and how far it reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Verdict {
+    pub effect: Effect,
+    pub reach: Reach,
+}
+
 /// What [`classify`] needs to know of the system.
 pub trait Lookup {
     /// The built-in command `name` stands for (its own name for an alias),
@@ -62,6 +91,10 @@ pub trait Lookup {
     /// Whether a file at the absolute `path` is of a type that an
     /// application opens (its name says so, whatever it holds).
     fn opens_in_app(&self, path: &str) -> bool;
+    /// Whether the command name `name` runs the system's own program of
+    /// that name, as the shell finds programs now: the one the system
+    /// image holds, which nothing can have changed.
+    fn system_program(&self, name: &str) -> bool;
 }
 
 /// The most folders followed; with more, the folder counts as not known.
@@ -146,10 +179,34 @@ impl Reading<'_> {
 /// What `line` may do when the shell runs it in the folder `cwd`. A line
 /// that does not parse runs nothing, so it only [looks](Effect::Looks).
 pub fn classify(line: &str, lx: &Lexer, cwd: &str, lookup: &dyn Lookup) -> Effect {
-    let Ok(toks) = tokenize(line, lx) else { return Effect::Looks };
-    let Ok(list) = parse(toks.toks) else { return Effect::Looks };
+    judge(line, lx, cwd, lookup).effect
+}
+
+/// The words of `line`, if it is one command and nothing else: no list,
+/// pipe or redirection, and no word that stands for something not known
+/// until it runs (a pattern). Its first word is the command's name.
+pub fn single_command(line: &str, lx: &Lexer) -> Option<Vec<String>> {
+    let list = parse(tokenize(line, lx).ok()?.toks).ok()?;
+    let [(_, pipeline)] = list.as_slice() else { return None };
+    let [cmd] = pipeline.as_slice() else { return None };
+    if !cmd.redirects.is_empty() || cmd.words.is_empty() || cmd.words.iter().any(|w| w.glob) {
+        return None;
+    }
+    Some(cmd.words.iter().map(|w| w.text.clone()).collect())
+}
+
+/// What `line` may do when the shell runs it in the folder `cwd`, and how
+/// far it reaches. A line that does not parse runs nothing: it only
+/// [looks](Effect::Looks), [here](Reach::Here).
+pub fn judge(line: &str, lx: &Lexer, cwd: &str, lookup: &dyn Lookup) -> Verdict {
+    let mut verdict = Verdict { effect: Effect::Looks, reach: Reach::Here };
+    let Ok(toks) = tokenize(line, lx) else { return verdict };
+    let Ok(list) = parse(toks.toks) else { return verdict };
     let mut effect = Effect::Looks;
     let mut reading = Reading { lookup, folders: Some(vec![cwd.to_string()]), vars_known: true };
+    // Whether programs are still found where they are now: `export` and
+    // `unset` may change that for the commands after them.
+    let mut path_known = true;
     for (_, pipeline) in &list {
         for cmd in pipeline {
             // Redirections are made first, even if the command then fails.
@@ -159,15 +216,30 @@ pub fn classify(line: &str, lx: &Lexer, cwd: &str, lookup: &dyn Lookup) -> Effec
             let Some(first) = cmd.words.first() else { continue };
             let args: Vec<Option<&str>> =
                 cmd.words[1..].iter().map(|w| reading.known(w).then_some(w.text.as_str())).collect();
-            let name = if first.expanded || first.glob { None } else { lookup.builtin(&first.text) };
+            let written = !first.expanded && !first.glob;
+            let name = if written { lookup.builtin(&first.text) } else { None };
             let e = match name {
                 Some(name) => builtin_effect(name, &args, &cmd.words[1..], &reading),
-                None if !first.expanded && !first.glob && lookup.is_app(&first.text) => Effect::Changes,
+                None if written && lookup.is_app(&first.text) => Effect::Changes,
+                // One of the system's own programs, whose command line
+                // says what it does; any other can do anything.
+                None if written && path_known && lookup.system_program(&first.text) => {
+                    match crate::programs::judge(&first.text, &args) {
+                        Some((e, reach)) => {
+                            verdict.reach = verdict.reach.max(reach);
+                            e
+                        }
+                        None => Effect::Destroys,
+                    }
+                }
                 None => Effect::Destroys,
             };
             effect = effect.max(e);
             if name == Some("cd") {
                 reading.cd(&args, lx.home);
+            }
+            if matches!(name, Some("export" | "unset")) {
+                path_known = false;
             }
         }
         // The next item's variables expand when its turn comes, after this
@@ -175,7 +247,8 @@ pub fn classify(line: &str, lx: &Lexer, cwd: &str, lookup: &dyn Lookup) -> Effec
         // something else than now.
         reading.vars_known = false;
     }
-    effect
+    verdict.effect = effect;
+    verdict
 }
 
 /// What the built-in command `name` may do with `args` (`None` for an
@@ -306,6 +379,10 @@ mod tests {
         fn opens_in_app(&self, path: &str) -> bool {
             [".txt", ".png", ".mkv"].iter().any(|ext| path.ends_with(ext))
         }
+
+        fn system_program(&self, name: &str) -> bool {
+            matches!(name, "git" | "curl")
+        }
     }
 
     fn vars(name: &str) -> Option<String> {
@@ -319,6 +396,47 @@ mod tests {
 
     fn effect(line: &str) -> Effect {
         classify(line, &Lexer { vars: Some(&vars), home: "/home/user", lenient: false }, "/home/user", &Vsh)
+    }
+
+    fn verdict(line: &str) -> (Effect, Reach) {
+        let v = judge(line, &Lexer { vars: Some(&vars), home: "/home/user", lenient: false }, "/home/user", &Vsh);
+        (v.effect, v.reach)
+    }
+
+    #[test]
+    fn the_systems_own_programs_are_read_by_their_command_lines() {
+        assert_eq!(verdict("git status"), (Effect::Looks, Reach::Here));
+        assert_eq!(verdict("git tag v0.1.0"), (Effect::Changes, Reach::Here));
+        assert_eq!(verdict("git push origin v0.1.0"), (Effect::Changes, Reach::Beyond));
+        assert_eq!(verdict("cd Documents && git push origin v0.1.0"), (Effect::Changes, Reach::Beyond));
+        assert_eq!(verdict("git push --force"), (Effect::Destroys, Reach::Beyond));
+        assert_eq!(verdict("git log > /tmp/existing"), (Effect::Destroys, Reach::Here));
+        // What it is given is not known beforehand.
+        assert_eq!(verdict("git push origin *"), (Effect::Destroys, Reach::Beyond));
+        assert_eq!(verdict("date; git $X"), (Effect::Destroys, Reach::Beyond));
+        // A program whose command lines are not read here, and one that is
+        // not the system's: anything.
+        assert_eq!(verdict("curl https://example.org"), (Effect::Destroys, Reach::Here));
+        assert_eq!(verdict("./git status"), (Effect::Destroys, Reach::Here));
+        assert_eq!(verdict("Downloads/tool"), (Effect::Destroys, Reach::Here));
+        // Once the line changed where programs are found, `git` may be
+        // any program.
+        assert_eq!(verdict("export PATH=/tmp; git status"), (Effect::Destroys, Reach::Here));
+        assert_eq!(verdict("unset PATH && git status"), (Effect::Destroys, Reach::Here));
+        // What only looks or asks the network reaches nowhere.
+        assert_eq!(verdict("ping example.org"), (Effect::Looks, Reach::Here));
+        assert_eq!(verdict("ls | wc -l"), (Effect::Looks, Reach::Here));
+    }
+
+    #[test]
+    fn a_line_that_is_one_command() {
+        let lx = Lexer { vars: Some(&vars), home: "/home/user", lenient: false };
+        let words = |line: &str| single_command(line, &lx);
+        assert_eq!(words("git push origin v0.1.0").unwrap(), ["git", "push", "origin", "v0.1.0"]);
+        assert_eq!(words("git commit -m 'First release'").unwrap(), ["git", "commit", "-m", "First release"]);
+        for line in ["git status; git push", "git log | wc -l", "git log > log.txt", "git add *", "", "'"] {
+            assert_eq!(words(line), None, "{line}");
+        }
     }
 
     #[test]

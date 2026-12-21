@@ -31,7 +31,7 @@ use proto::init::AppInfo;
 use runtime::time::{DateTime, Duration};
 use serde_json::{Value, json};
 
-use super::lanes::{Lane, Task, Work};
+use super::lanes::{Asked, Lane, Task, Work};
 use super::windows::app_windows;
 use super::{Ctx, Job, Outcome, Pending, launcher, show, window_system};
 
@@ -322,6 +322,15 @@ impl Ctx {
             };
             let call_args = tools::declared_args(&spec, &call_args);
             let key = policy::key(&app.id, &action);
+            // What a call of it would do depends on its arguments: its
+            // application is asked first, on its lane, which then runs
+            // the action or has the user asked, in the application's
+            // words.
+            if !approved && spec.previews {
+                let asked = Asked { description: spec.description.clone(), risk: spec.risk, key };
+                self.hand(job, app, Work::Previewed { action, arguments: call_args.to_string(), asked })?;
+                return Ok(None);
+            }
             if !approved && self.needs_approval(&key, spec.risk) {
                 return Ok(Some(Outcome::Approval(Pending {
                     name: names::USE_APP.into(),
@@ -332,6 +341,9 @@ impl Ctx {
                     risk: spec.risk,
                     key,
                     always: spec.risk == Risk::Sensitive,
+                    shown: String::new(),
+                    beyond: false,
+                    titled: false,
                 })));
             }
             // For the user to see: in front, as the user would have it.
