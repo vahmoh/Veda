@@ -24,6 +24,7 @@ mod loader;
 mod render;
 mod viewer;
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use abi::RawHandle;
@@ -76,6 +77,9 @@ pub(crate) struct Photos {
     pub current: usize,
     /// The selection was moved with the keyboard (it is then outlined).
     pub keyboard_nav: bool,
+    /// The pictures of the folder that are chosen (their names): ticked in
+    /// the library, for whatever is done with several next.
+    pub chosen: BTreeSet<String>,
     /// Scroll the library so that the selection is visible.
     pub reveal_selection: bool,
     pub loader: Option<Loader>,
@@ -113,6 +117,7 @@ impl Photos {
             mode: Mode::Library,
             current: 0,
             keyboard_nav: false,
+            chosen: BTreeSet::new(),
             reveal_selection: false,
             loader: Loader::start(Budget::for_memory(runtime::object::system_info().map_or(0, |i| i.total_memory))),
             shell: ShellLink::start(),
@@ -159,6 +164,9 @@ impl Photos {
                 }
                 self.entries = fresh;
                 self.current = selected.and_then(|p| self.entries.iter().position(|e| e.path == p)).unwrap_or(0);
+                // A picture that went away is not chosen any more.
+                let entries = &self.entries;
+                self.chosen.retain(|name| entries.iter().any(|e| e.name == *name));
                 self.list_error = None;
             }
             Err(e) => {
@@ -180,6 +188,7 @@ impl Photos {
             }
             self.dir = dir.to_string();
             self.entries.clear();
+            self.chosen.clear();
             self.current = 0;
             self.keyboard_nav = false;
         }

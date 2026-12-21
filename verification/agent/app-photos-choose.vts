@@ -1,0 +1,63 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# Choosing pictures in Photos, with the script as the agent's language
+# model (1280x800 with the taskbar): the agent chooses pictures by name,
+# the library ticks and counts them, and the agent is told them by their
+# paths, as its other functions take them. A name that is no picture
+# chooses none and lets none go. The user chooses with Ctrl and a click,
+# which does not open the picture, and lets all go with the header's
+# button.
+fail-on "PANIC"
+wait-serial "desktop ready" 120
+agent-connected 120
+agent-call open_app '{"app":"photos"}' 60
+wait-serial "photos offers" 20
+agent-call use_app '{"app":"photos","action":"choose","arguments":{"pictures":"lighthouse\nGlass Orb.png"}}' 30
+agent-result '"chosen":["~/Pictures/Glass Orb.png","~/Pictures/Lighthouse.jpg"],"of":8'
+agent-call read_app '{"app":"photos"}' 30
+agent-result '"showing":"library","chosen":["~/Pictures/Glass Orb.png","~/Pictures/Lighthouse.jpg"]'
+wait 4
+shot target/veda/agent-app-photos-choose-1-ticked.png
+agent-call use_app '{"app":"photos","action":"choose","arguments":{"pictures":"City Lights.jpg\nnothing"}}' 30
+agent-result "there is no picture called"
+agent-call read_app '{"app":"photos"}' 30
+agent-result '"chosen":["~/Pictures/Glass Orb.png","~/Pictures/Lighthouse.jpg"]'
+# Ctrl and a click on the first picture: chosen with the others, not
+# opened. Its tick is drawn.
+key-down ctrl
+click 0.181 0.306
+key-up ctrl
+wait 2
+shot target/veda/agent-app-photos-choose-2-clicked.png
+expect-different target/veda/agent-app-photos-choose-1-ticked.png target/veda/agent-app-photos-choose-2-clicked.png 0.25 0.205 0.28 0.245
+agent-call read_app '{"app":"photos"}' 30
+agent-result '"showing":"library","chosen":["~/Pictures/Alpine Lake.jpg","~/Pictures/Glass Orb.png","~/Pictures/Lighthouse.jpg"]'
+# The same on a chosen one lets it go.
+key-down ctrl
+click 0.606 0.306
+key-up ctrl
+wait 1
+agent-call read_app '{"app":"photos"}' 30
+agent-result '"chosen":["~/Pictures/Alpine Lake.jpg","~/Pictures/Lighthouse.jpg"]'
+# All of them; the header's button lets them all go, so that one chosen
+# after it is the only one.
+agent-call use_app '{"app":"photos","action":"choose","arguments":{"all":true}}' 30
+agent-result '"of":8'
+agent-result '"~/Pictures/Still Life.qoi"'
+wait 1
+click 0.854 0.149
+wait 1
+key-down ctrl
+click 0.394 0.306
+key-up ctrl
+wait 1
+agent-call read_app '{"app":"photos"}' 30
+agent-result '"chosen":["~/Pictures/City Lights.jpg"]'
+# None, when the agent names none.
+agent-call use_app '{"app":"photos","action":"choose","arguments":{}}' 30
+agent-result '"chosen":[],"of":8'
+# A click without Ctrl still opens a picture.
+click 0.181 0.306
+wait-serial "opened Alpine Lake" 60
+agent-done

@@ -1,13 +1,16 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Photos for the voice agent: what the window shows (the library of a folder, or the picture
-//! in the viewer with its size, zoom and turn) and what it does (showing pictures and folders,
-//! moving through them, zooming, turning, full screen, slideshows, the details panel and the
-//! wallpaper), through the same operations as the mouse and the keyboard.
+//! Photos for the voice agent: what the window shows (the library of a folder, the pictures
+//! chosen in it, or the picture in the viewer with its size, zoom and turn) and what it does
+//! (showing pictures and folders, choosing pictures, moving through them, zooming, turning,
+//! full screen, slideshows, the details panel and the wallpaper), through the same operations
+//! as the mouse and the keyboard.
 //!
 //! Nothing here needs the user's consent: Photos never changes or deletes files (turning a
 //! picture only turns the view), and the wallpaper is easily changed back.
+
+use std::collections::BTreeSet;
 
 use files::format::human_size;
 use files::kind::is_image;
@@ -47,6 +50,15 @@ pub fn info() -> AppAgentInfo {
             Action::new("show_library", "Goes back to the library of the folder's pictures, listed again")
                 .foreground()
                 .build(),
+            Action::new(
+                "choose",
+                "Chooses pictures of the folder shown, which the library then ticks: those named, or all, or none \
+                 (the pictures chosen before are let go)",
+            )
+            .param("pictures", "string", "Their names, one per line (none if not given)", false)
+            .param("all", "boolean", "Choose every picture of the folder instead", false)
+            .foreground()
+            .build(),
             Action::new("open_folder", "Shows the pictures of a folder in the library")
                 .param("path", "string", "The folder, such as ~/Pictures or ~/Documents", true)
                 .foreground()
@@ -149,6 +161,9 @@ pub fn state(p: &Photos) -> Value {
     if let Some(e) = &p.list_error {
         v["error"] = json!(e.as_str());
     }
+    if !p.chosen.is_empty() {
+        v["chosen"] = p.chosen_paths().into();
+    }
     match (p.mode, p.entries.get(p.current)) {
         (Mode::Viewer, Some(e)) => {
             v["picture"] = json!(picture(p, e));
@@ -180,6 +195,13 @@ pub fn state(p: &Photos) -> Value {
 impl Photos {
     fn stat(&self, path: &str) -> Option<Stat> {
         self.vfs.as_ref().and_then(|v| v.stat(path.into()).ok()?.ok())
+    }
+
+    /// The pictures chosen, in the library's order, by their paths (as other applications
+    /// and the agent's own functions take them).
+    fn chosen_paths(&self) -> Vec<String> {
+        let chosen = self.entries.iter().filter(|e| self.chosen.contains(&e.name));
+        chosen.take(MAX_NAMES).map(|e| show_path(&e.path)).collect()
     }
 
     fn no_pictures(&self) -> String {
@@ -312,6 +334,31 @@ impl Photos {
                     self.reveal_selection = true;
                     Ok(self.position("selected"))
                 }
+            }
+            "choose" => {
+                // The folder as it is now; the library, where the ticks show.
+                self.reload();
+                let mut chosen = BTreeSet::new();
+                if arg_bool(args, "all").unwrap_or(false) {
+                    chosen.extend(self.entries.iter().map(|e| e.name.clone()));
+                } else if let Some(names) = arg_opt_str(args, "pictures") {
+                    for name in names.lines().map(str::trim).filter(|n| !n.is_empty()) {
+                        let Some(i) = self.find_picture(name) else {
+                            return Err(format!(
+                                "there is no picture called \u{201c}{name}\u{201d} in {} (none was chosen)",
+                                show_path(&self.dir)
+                            ));
+                        };
+                        chosen.insert(self.entries[i].name.clone());
+                    }
+                }
+                self.leave_viewer();
+                self.chosen = chosen;
+                if let Some(first) = self.entries.iter().position(|e| self.chosen.contains(&e.name)) {
+                    self.current = first;
+                    self.reveal_selection = true;
+                }
+                Ok(json!({ "chosen": self.chosen_paths(), "of": self.entries.len() }))
             }
             "show_library" => {
                 self.leave_viewer();

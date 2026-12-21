@@ -2,9 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! The library: a grid of thumbnail cards for the pictures in the folder.
+//!
+//! A click opens a picture. Ctrl with a click, or Ctrl+Space on the
+//! selected one, chooses it instead, or lets it go: chosen pictures are
+//! ticked and counted in the header, which also lets them all go.
 
 use files::format::human_size;
 use gfx::{Align, Color, Rect};
+use proto::display::modifiers;
 use proto::input::keys;
 use ui::{Cursor, Font, Icon, Ui};
 
@@ -22,6 +27,8 @@ const THUMB_H: i32 = CARD_H as i32;
 const ITEM_H: i32 = THUMB_H + 52;
 const ROW_GAP: i32 = 22;
 const RADIUS: f32 = 10.0;
+/// The tick on a chosen picture: its circle's size.
+const TICK: i32 = 26;
 
 impl Photos {
     pub(crate) fn library(&mut self, ui: &mut Ui) {
@@ -104,6 +111,8 @@ impl Photos {
         } else {
             format!("{count} pictures")
         };
+        let chosen = self.chosen.len();
+        let what = if chosen > 0 { format!("{what}  ·  {chosen} chosen") } else { what };
         let sub = format!("{what}  ·  {}", self.dir);
         ui.label(
             Rect::new(r.x + MARGIN + 1, r.y + 58, r.w - 2 * MARGIN - 60, 20),
@@ -116,9 +125,23 @@ impl Photos {
         if ui.icon_button(Rect::new(r.right() - MARGIN - 38, r.y + 26, 38, 38), Icon::Refresh, "Refresh (F5)") {
             self.reload();
         }
+        if chosen > 0
+            && ui.icon_button(Rect::new(r.right() - MARGIN - 84, r.y + 26, 38, 38), Icon::Close, "Choose none (Esc)")
+        {
+            self.chosen.clear();
+        }
     }
 
-    /// Draws card `i` with its top-left corner at (x, y); returns `true` if it was clicked.
+    /// Chooses picture `i`, or lets it go if it was chosen.
+    fn toggle_chosen(&mut self, i: usize) {
+        let Some(e) = self.entries.get(i) else { return };
+        if !self.chosen.remove(&e.name) {
+            self.chosen.insert(e.name.clone());
+        }
+    }
+
+    /// Draws card `i` with its top-left corner at (x, y); returns `true` if it was clicked to
+    /// be opened (with Ctrl, a click chooses it instead).
     fn card(&mut self, ui: &mut Ui, i: usize, x: i32, y: i32) -> bool {
         let t = ui.theme().clone();
         let id = ui.id("card") ^ ((i as u64 + 1) << 24);
@@ -157,6 +180,17 @@ impl Photos {
         if self.keyboard_nav && i == self.current {
             ui.canvas.stroke_rounded_rect(thumb.inflate(4), RADIUS + 4.0, 2.0, t.accent);
         }
+        if self.chosen.contains(&self.entries[i].name) {
+            // Ticked: a ring, and a tick in its corner.
+            ui.canvas.stroke_rounded_rect(thumb.inflate(1), RADIUS + 1.0, 3.0, t.success);
+            let badge = Rect::new(thumb.right() - TICK + 8, thumb.y - 8, TICK, TICK);
+            ui.canvas.fill_rounded_rect(badge, TICK as f32 / 2.0, t.success);
+            ui.icon(badge.inflate(-5), Icon::Check, (TICK - 10) as f32, Color::rgb(5, 40, 31));
+        }
+        let choose = resp.clicked && ui.input.ctrl();
+        if choose {
+            self.toggle_chosen(i);
+        }
         let e = &self.entries[i];
         let (name, info) = (e.name.clone(), card_info(e));
         ui.label(
@@ -175,7 +209,7 @@ impl Photos {
             t.text_dim,
             Align::Left,
         );
-        resp.clicked
+        resp.clicked && !choose
     }
 
     fn library_keys(&mut self, ui: &mut Ui, cols: usize, rows_visible: usize) {
@@ -186,9 +220,20 @@ impl Photos {
         let cur = self.current.min(n - 1);
         let mut next = None;
         let mut open = false;
+        let mut toggle = false;
+        let mut none = false;
         for k in &ui.input.keys {
             let page = cols * rows_visible.max(1);
             next = match k.code {
+                // Ctrl+Space chooses the selected picture; Escape lets all go.
+                keys::SPACE if k.modifiers & modifiers::CTRL != 0 => {
+                    toggle = true;
+                    next
+                }
+                keys::ESC => {
+                    none = true;
+                    next
+                }
                 keys::LEFT => Some(cur.saturating_sub(1)),
                 keys::RIGHT => Some((cur + 1).min(n - 1)),
                 keys::UP => Some(if cur >= cols { cur - cols } else { cur }),
@@ -212,6 +257,13 @@ impl Photos {
             self.current = i;
             self.keyboard_nav = true;
             self.reveal_selection = true;
+        }
+        if none {
+            self.chosen.clear();
+        }
+        if toggle {
+            self.keyboard_nav = true;
+            self.toggle_chosen(cur);
         }
         if open {
             self.open(self.current);
