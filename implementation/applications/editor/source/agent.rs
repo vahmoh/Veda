@@ -9,7 +9,7 @@
 //! Writing in a document is routine, and so is saving one, but a routine
 //! `save` never replaces what a file holds unless the agent saved that
 //! itself: replacing the user's work (a file the agent opened, wrote over
-//! and saves) is `save_as`, which asks the user.
+//! and saves) is `replace_file`, which asks the user.
 
 use files::path::file_name;
 use text::highlight::Language;
@@ -74,13 +74,13 @@ pub fn info() -> AppAgentInfo {
             Action::new(
                 "save",
                 "Saves the current document to its file, if that is new or holds only what the agent saved; \
-                 otherwise save_as with the same path does it, asking the user. An untitled document needs a path \
+                 otherwise replace_file with the same path does it, asking the user. An untitled document needs a path \
                  for a new file.",
             )
             .param("path", "string", "Where to save an untitled document (the file must not exist yet)", false)
             .build(),
             Action::new(
-                "save_as",
+                "replace_file",
                 "Saves the current document to a file, replacing what that file holds (its own file, or another)",
             )
             .param("path", "string", "The file", true)
@@ -196,7 +196,7 @@ impl Editor {
     fn writable(&self) -> Result<(), String> {
         let tab = &self.tabs[self.active];
         if tab.read_only {
-            return Err(format!("{} is read-only; save a copy with save_as to change it", tab.title));
+            return Err(format!("{} is read-only; save a copy (with a path) to change it", tab.title));
         }
         Ok(())
     }
@@ -388,7 +388,7 @@ impl Editor {
                         let p = arg_path(args, "path")?;
                         if tab.path.as_deref() != Some(p.as_str()) && self.file_exists(&p) {
                             return Err(format!(
-                                "{} already exists; use save_as to replace it, or choose another name",
+                                "{} already exists; use replace_file to replace it, or choose another name",
                                 show_path(&p)
                             ));
                         }
@@ -404,15 +404,15 @@ impl Editor {
                 // A routine save never replaces the user's work.
                 if !self.tabs[i].agent_file && self.file_exists(&path) {
                     return Err(format!(
-                        "saving would replace what {} holds, which the agent did not save: save_as with this path \
-                         saves it, asking the user",
+                        "saving would replace what {} holds, which the agent did not save: replace_file with this path \
+                         does it, asking the user",
                         show_path(&path)
                     ));
                 }
                 self.save_to(i, &path)?;
                 Ok(json!({ "saved": show_path(&path) }))
             }
-            "save_as" => {
+            "replace_file" => {
                 let path = arg_path(args, "path")?;
                 if files::path::is_read_only(&path) {
                     return Err(format!("{} is in the read-only system folder", show_path(&path)));

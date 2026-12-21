@@ -11,8 +11,8 @@
 //! blue"), `#RRGGBB` or `transparent`.
 //!
 //! Drawing is routine (Undo takes it back), and so is saving where the file is new or holds
-//! only what the agent saved; replacing a file (`save_as`) is sensitive, and throwing away
-//! unsaved changes (`discard_changes`) destructive. Opening or starting a picture over unsaved
+//! only what the agent saved; replacing a file (`replace_file`) is sensitive, and throwing
+//! away unsaved changes (`discard_changes`) destructive. Opening or starting a picture over unsaved
 //! changes is refused: the agent saves them or discards them first.
 
 use gfx::{Color, Rect};
@@ -200,12 +200,12 @@ pub fn info() -> AppAgentInfo {
             Action::new(
                 "save",
                 "Saves the picture to its file, if that is new or holds only what the agent saved; otherwise \
-                 save_as with the same path does it, asking the user. A new picture needs a path for a new file \
+                 replace_file with the same path does it, asking the user. A new picture needs a path for a new file \
                  (.png, .jpg, .bmp or .qoi).",
             )
             .param("path", "string", "Where to save a new picture (the file must not exist yet)", false)
             .build(),
-            Action::new("save_as", "Saves the picture to a file, replacing what that file holds")
+            Action::new("replace_file", "Saves the picture to a file, replacing what that file holds")
                 .param("path", "string", "The file (.png, .jpg, .bmp or .qoi)", true)
                 .risk(Risk::Sensitive)
                 .build(),
@@ -300,7 +300,7 @@ pub fn state(app: &PaintApp) -> Value {
 fn no_unsaved(app: &PaintApp) -> Result<(), String> {
     if app.doc.is_modified() {
         return Err(format!(
-            "{} has unsaved changes: save them (save or save_as) or discard them (discard_changes) first",
+            "{} has unsaved changes: save them (save or replace_file) or discard them (discard_changes) first",
             app.title()
         ));
     }
@@ -627,23 +627,27 @@ pub fn invoke(app: &mut PaintApp, action: &str, args: &Value) -> Result<Value, S
                 let replaceable = app.agent_file || !app.fs.exists(path);
                 if !replaceable {
                     return Err(format!(
-                        "{} holds the user's picture: save_as with that path replaces it (asking the user)",
+                        "{} holds the user's picture: replace_file with that path does it (asking the user)",
                         show_path(path)
                     ));
                 }
-                let format = format_of(path).ok_or("the picture's file has no extension Paint writes: use save_as")?;
+                let format = format_of(path)
+                    .ok_or("Paint does not write this kind of picture: save needs a path for a new file")?;
                 write(app, path, format)
             }
             (None, None) => Err("the picture has no file yet: save needs a path for a new file".into()),
             (_, Some(_)) => {
                 let (path, format) = save_path(args)?;
                 if app.fs.exists(&path) {
-                    return Err(format!("{} already exists: save_as replaces it (asking the user)", show_path(&path)));
+                    return Err(format!(
+                        "{} already exists: replace_file replaces it (asking the user)",
+                        show_path(&path)
+                    ));
                 }
                 write(app, &path, format)
             }
         },
-        "save_as" => {
+        "replace_file" => {
             let (path, format) = save_path(args)?;
             write(app, &path, format)
         }

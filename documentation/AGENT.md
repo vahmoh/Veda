@@ -269,8 +269,8 @@ needs it is held, and runs only after you click Allow.
   lists), a move's destination is worked out as it will be used. Where risk
   depends on arguments, an application offers two actions: the Terminal's
   `run_command` refuses what its `run_risky_command` runs, and the Text
-  Editor's `save` replaces only what the agent itself saved, its `save_as`
-  anything.
+  Editor's `save` replaces only what the agent itself saved, its
+  `replace_file` anything.
 * **The application says what a call would do.** What a command line does
   depends on the line. So before you are asked about one, the agent asks
   the Terminal what it would do, and the request is in the Terminal's
@@ -675,7 +675,10 @@ The built-in applications follow these conventions
 * **Actions**: snake_case verbs, with short imperative descriptions for a
   language model that give units, formats and defaults; `choice` for
   enumerations, `"array"` parameters (`arg_list`) for lists. Offer what
-  people ask for, not every menu item.
+  people ask for, not every menu item. A model chooses by the names of
+  the actions and their parameters, and reads the descriptions only where
+  these do not say enough: so what replaces a file is `replace_file`, not
+  `save_as`.
 * **Targets**: an approved action may run minutes later, so name its
   target in the arguments (a file path, a document's name, never "the
   selected one"), look it up again when it runs, refuse if it is gone, and
