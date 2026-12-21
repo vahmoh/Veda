@@ -16,15 +16,19 @@
 //! * [`fs`]: a convenient client of the VFS service — whole-file reads
 //!   (copied, bounded or mapped) and writes, appends, listings of any size,
 //!   atomic replacement, copies, moves and removals of whole trees with
-//!   their progress, every call with a deadline.
+//!   their progress, packing into an archive and lists of checksums, every
+//!   call with a deadline.
+//! * [`zip`]: writing ZIP archives, a piece at a time.
+//! * [`sums`]: lists of SHA-256 checksums, as `sha256sum` writes and
+//!   checks them.
 //! * [`trash`]: the Trash of each home, where deleted items wait to be
 //!   restored or deleted for good (freedesktop.org's layout, in
 //!   `~/.local/share/Trash`).
 //! * [`thumbs`] (feature `thumbnails`): image thumbnails made on a background
 //!   thread.
 //!
-//! `path`, `kind` and `format`, and the info records of `trash`, are pure and
-//! unit-tested on the host.
+//! `path`, `kind`, `format`, `zip` and `sums`, the info records of `trash`
+//! and the walks of `fs`, are pure and unit-tested on the host.
 
 #![no_std]
 
@@ -36,9 +40,11 @@ pub mod format;
 pub mod fs;
 pub mod kind;
 pub mod path;
+pub mod sums;
 #[cfg(feature = "thumbnails")]
 pub mod thumbs;
 pub mod trash;
+pub mod zip;
 
 pub use fs::{Error, Fs, MappedFile, Progress};
 pub use kind::{App, FileKind, default_app, file_kind};

@@ -4,8 +4,9 @@
 //! Files for the voice agent: what the window shows (the folder and its
 //! items, the selection, how they are listed, open dialogs) and what it does
 //! (showing folders, opening, selecting and filtering items, making folders,
-//! renaming, moving, copying, moving to the Trash, restoring from it and
-//! emptying it), through the same operations as the mouse and the keyboard.
+//! renaming, moving, copying, packing into an archive, writing checksums,
+//! moving to the Trash, restoring from it and emptying it), through the
+//! same operations as the mouse and the keyboard.
 //!
 //! Renaming, moving, copying and deleting wait for the user's consent, so
 //! they may run minutes after the agent asked for them. They name their
@@ -15,6 +16,10 @@
 //! Trash; only emptying the Trash (or deleting items in it) destroys them,
 //! and that is asked every time. They put nothing where the user could not
 //! (the Trash, the system image): the same checks as the mouse's refuse it.
+//!
+//! Packing and checksums make one new file, in the home folder or in
+//! `/tmp`, under a name nothing has, and change nothing else: they run at
+//! once, as making a folder does. They too name their items by full path.
 //!
 //! The operations run on Files' operations thread, as the user's do: an
 //! action waits for its operation a few seconds, and an operation that
@@ -37,14 +42,18 @@ const MAX_ITEMS: usize = 60;
 /// The other place, besides the home folder, where the agent may change
 /// items.
 const TMP: &str = "/tmp";
+/// The most of a list of checksums in a result (bytes): some forty
+/// files' lines.
+const MAX_SUMS: usize = 4000;
 /// How long an action waits for the file operation it started.
 const OPERATION_WAIT_NS: u64 = 8_000_000_000;
 
 pub fn info() -> AppAgentInfo {
     agent::info(
         "The file manager: it shows the folders and files of the computer and opens them, makes folders, and \
-         renames, moves, copies and deletes files and folders. Deleted items go to the Trash, from where they can \
-         be restored until the Trash is emptied.",
+         renames, moves, copies and deletes files and folders, packs them into a .zip archive and writes their \
+         SHA-256 checksums. Deleted items go to the Trash, from where they can be restored until the Trash is \
+         emptied.",
         vec![
             Action::new("open_folder", "Shows a folder (given a file, shows its folder with the file selected)")
                 .param(
@@ -131,6 +140,32 @@ pub fn info() -> AppAgentInfo {
                 )
                 .risk(Risk::Sensitive)
                 .build(),
+            Action::new(
+                "pack",
+                "Packs files and folders into a new .zip archive (a folder with all that is in it); nothing is ever \
+                 replaced",
+            )
+            .param("paths", "string", "The items' full paths, one per line", true)
+            .param(
+                "name",
+                "string",
+                "The archive's name, such as hello-0.1.0.zip (after the one item, or Archive.zip, if not given)",
+                false,
+            )
+            .param("in", "string", "The folder to make it in (the first item's folder by default)", false)
+            .build(),
+            Action::new(
+                "checksums",
+                "Writes the SHA-256 checksums of files to a new list called SHA256SUMS in their folder, as sha256sum \
+                 writes and checks them, and gives the list",
+            )
+            .param(
+                "paths",
+                "string",
+                "The full paths of items of one folder, one per line (of a folder among them: every file in it)",
+                true,
+            )
+            .build(),
             Action::new("delete", "Moves files or folders to the Trash")
                 .param(
                     "paths",
@@ -435,6 +470,34 @@ impl Files {
             }
         }
         Ok(paths)
+    }
+
+    /// The items an action reads to make a new file of (see
+    /// [`Files::target`]): at least one, none of them in the Trash.
+    fn sources(&self, args: &Value) -> Result<Vec<String>, String> {
+        let paths = self.targets(args, "paths", false)?;
+        if let Some(p) = paths.iter().find(|p| trash::contains(p)) {
+            return Err(format!("{} is in the Trash: restore it first", place(p)));
+        }
+        if paths.is_empty() {
+            return Err("which items? give their full paths in 'paths', one per line".into());
+        }
+        Ok(paths)
+    }
+
+    /// Shows the folder `dest`, where `what` is about to be made, if the
+    /// agent may make it there.
+    fn show_made_in(&mut self, dest: &str, what: &str) -> Result<(), String> {
+        if !self.fs.is_dir(dest) {
+            return Err(format!("there is no folder {}", show_path(dest)));
+        }
+        if !destination_allowed(dest) {
+            return Err(format!("{what} can only be made in a folder in the home folder or in /tmp"));
+        }
+        if dest != self.cwd {
+            self.show_folder(dest)?;
+        }
+        Ok(())
     }
 
     /// An error the last operation reported in a dialog becomes the agent's
@@ -798,6 +861,73 @@ impl Files {
                     v["stopped"] = json!("the user stopped it before every item was done");
                 }
                 Ok(v)
+            }
+            "pack" => {
+                let paths = self.sources(args)?;
+                let dest = match arg_opt_str(args, "in") {
+                    Some(_) => arg_path(args, "in")?,
+                    None => parent(&paths[0]).to_string(),
+                };
+                let name = arg_opt_str(args, "name").map(str::trim);
+                if let Some(name) = name {
+                    check_name(name)?;
+                }
+                self.show_made_in(&dest, "an archive")?;
+                let Some((job, archive)) = self.pack_paths(&paths, name) else {
+                    self.failed()?;
+                    return Err(format!("no archive can be made in {}", place(&dest)));
+                };
+                let Some(done) = self.await_job(job) else {
+                    return Ok(self.still_working(&format!(
+                        "packing {} into {}",
+                        items(paths.len()),
+                        show_path(&archive)
+                    )));
+                };
+                let problems = self.failed().err();
+                match done.outcome {
+                    Outcome::Packed { result: Ok(packed), .. } => {
+                        let mut v = json!({ "packed": show_path(&archive), "holds": items(packed.items as usize) });
+                        if let Ok(st) = self.fs.stat(&archive) {
+                            v["size"] = human_size(st.size).into();
+                        }
+                        Ok(v)
+                    }
+                    _ if done.cancelled => Err("the user stopped it: no archive was made".into()),
+                    _ => Err(problems.unwrap_or_else(|| "the archive could not be made".into())),
+                }
+            }
+            "checksums" => {
+                let paths = self.sources(args)?;
+                let dest = parent(&paths[0]).to_string();
+                if let Some(p) = paths.iter().find(|p| parent(p) != dest) {
+                    return Err(format!(
+                        "{} is not in {}: a list holds the checksums of one folder's items",
+                        show_path(p),
+                        show_path(&dest)
+                    ));
+                }
+                self.show_made_in(&dest, "a list of checksums")?;
+                let Some((job, list)) = self.sum_paths(&paths) else {
+                    self.failed()?;
+                    return Err(format!("no list can be written in {}", place(&dest)));
+                };
+                let Some(done) = self.await_job(job) else {
+                    return Ok(self.still_working(&format!("working out the checksums of {}", items(paths.len()))));
+                };
+                let problems = self.failed().err();
+                match done.outcome {
+                    Outcome::Summed { result: Ok((text, read)), .. } => {
+                        let (shown, cut) = clip(&text, MAX_SUMS);
+                        let mut v = json!({ "written": show_path(&list), "files": read.items, "checksums": shown });
+                        if cut {
+                            v["checksums_cut_short"] = json!(true);
+                        }
+                        Ok(v)
+                    }
+                    _ if done.cancelled => Err("the user stopped it: no list was written".into()),
+                    _ => Err(problems.unwrap_or_else(|| "the checksums could not be written".into())),
+                }
             }
             "delete" => {
                 let paths = self.targets(args, "paths", true)?;

@@ -1008,11 +1008,14 @@ name = "files"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "crc32fast",
  "gfx",
  "image",
  "ipc",
+ "miniz_oxide 0.9.1",
  "proto",
  "runtime",
+ "sha2",
 ]
 
 [[package]]

@@ -3,7 +3,7 @@
 
 [package]
 name = "files"
-description = "Files for applications: paths, file types and the apps that open them, size and time formatting, VFS access and image thumbnails"
+description = "Files for applications: paths, file types and the apps that open them, size and time formatting, VFS access, archives, checksums and image thumbnails"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -18,6 +18,10 @@ ipc = { workspace = true }
 proto = { workspace = true }
 gfx = { workspace = true, optional = true }
 image = { workspace = true, optional = true }
+# Archives ([`zip`]) and lists of checksums ([`sums`]).
+miniz_oxide = { workspace = true }
+crc32fast = { workspace = true }
+sha2 = { workspace = true }
 
 [features]
 # `thumbnails`: image thumbnails made on a background thread (needs the codecs).

@@ -64,6 +64,8 @@ enum Action {
     RestoreAll,
     EmptyTrash,
     CopyPath,
+    Pack,
+    Checksums,
     Properties,
     FolderProperties,
     NewFolder,
@@ -1206,6 +1208,13 @@ fn context_menus(f: &mut Files, ui: &mut Ui) {
             Some(Action::DeletePermanently),
         ));
     }
+    if !in_trash {
+        // What is made of the selection, in this folder.
+        let ro = f.read_only();
+        items.push((MenuItem::separator(), None));
+        items.push((MenuItem::new("Pack into an archive").enabled(!ro), Some(Action::Pack)));
+        items.push((MenuItem::new("Write checksums").enabled(!ro), Some(Action::Checksums)));
+    }
     items.push((MenuItem::separator(), None));
     items.push((MenuItem::new("Copy path"), Some(Action::CopyPath)));
     items.push((MenuItem::new("Properties").enabled(single), Some(Action::Properties)));
@@ -1328,6 +1337,14 @@ fn run_action(f: &mut Files, ui: &mut Ui, a: Action) {
         Action::Cut => f.copy_selection(ui, true),
         Action::Copy => f.copy_selection(ui, false),
         Action::Paste => f.paste(),
+        Action::Pack => {
+            let paths = f.selected_paths();
+            f.pack_paths(&paths, None);
+        }
+        Action::Checksums => {
+            let paths = f.selected_paths();
+            f.sum_paths(&paths);
+        }
         Action::Rename => f.start_rename(),
         Action::Delete => f.delete_selection(false),
         Action::DeletePermanently => f.delete_selection(true),

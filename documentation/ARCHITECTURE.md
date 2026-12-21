@@ -687,6 +687,19 @@ gives every other device to Linux in [the driver VM](DRIVERVM.md).
   into the home folder or `/tmp`, whatever their info says, since any
   program can write an info file and the agent restores with a system
   service's access.
+- **Archives and checksums.** `files::zip` writes ZIP archives a piece at
+  a time: files and folders under relative names, deflated, each with
+  its CRC-32, then the directory that lists them. Names are relative
+  paths with no `..` in them, so what is made here unpacks inside the
+  folder it is unpacked in. An archive holds at most 10,000 entries and
+  2 GiB of contents, and the same items and times make the same bytes.
+  `files::sums` writes lists of SHA-256 checksums as `sha256sum` writes
+  and checks them, a file to a line under its path from the list's
+  folder, at most 1,000 files to a list. Files does both on its
+  operations' thread (an item's menu: "Pack into an archive", "Write
+  checksums"), reading each file a piece at a time: it makes one new
+  file under a name nothing has, and an archive that fails or is stopped
+  is removed again. Veda does not unpack archives yet.
 
 ## Networking
 
@@ -1617,7 +1630,7 @@ Libraries are crates named after their directory
 | `implementation/libraries/{ipc,proto}` | message encoding and the service protocols |
 | `implementation/libraries/{raster,font,image}` | vector rasterisation, fonts, images |
 | `implementation/libraries/{gfx,ui,text}` | 2D drawing, the GUI toolkit, the text editing model |
-| `implementation/libraries/files` | files for applications: paths, file types and the apps that open them, formatting, VFS access, thumbnails |
+| `implementation/libraries/files` | files for applications: paths, file types and the apps that open them, formatting, VFS access, archives, checksums, thumbnails |
 | `implementation/libraries/{glsl,gl,egl}` | the GLSL ES compiler (with its TGSI back end), OpenGL ES 3.0 with its software and GPU (virgl) renderers, and EGL and OpenGL ES's C functions over it |
 | `implementation/libraries/audio` | audio formats, resampling, mixing, FFT, the synthesiser, echo cancellation, voice activity detection and level metering |
 | `implementation/libraries/{acpi,gpio}` | the ACPI tables, the AML interpreter and resource templates, and Intel's GPIO pads (for `device-manager`) |

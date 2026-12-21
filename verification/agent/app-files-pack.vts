@@ -1,0 +1,96 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# Files packs items into an archive and writes their checksums, with the
+# script as the agent's language model: a file and a folder go into one
+# .zip, under the name asked for, and the same again makes another (nothing
+# is replaced); one item's archive is called after it, in the folder asked
+# for. The checksums are a list as sha256sum writes it, a file to a line
+# under its path from the list, and come back with the answer. Neither
+# waits for the user's OK: each makes one new file and changes nothing
+# else. What cannot be done is said, and nothing is made. The user does
+# both from an item's menu (1280x800 with the taskbar).
+fail-on "PANIC"
+wait-serial "desktop ready" 120
+agent-connected 120
+agent-call app_actions '{"app":"files"}' 60
+agent-result checksums
+wait-serial "files offers" 10
+# A release's folder: a file, and a folder with a file in it.
+agent-call use_app '{"app":"files","action":"new_folder","arguments":{"name":"Release","in":"~"}}' 30
+agent-result '"created":"~/Release"'
+agent-call use_app '{"app":"files","action":"new_folder","arguments":{"name":"notes","in":"~/Release"}}' 30
+agent-result '"created":"~/Release/notes"'
+agent-call files '{"operation":"write","path":"~/Release/hello.txt","text":"hello\n"}' 30
+agent-result saved
+agent-call files '{"operation":"write","path":"~/Release/notes/NOTES.md","text":"# hello 0.1.0\n\nWork at once.\n"}' 30
+agent-result saved
+# The user's own way: the file's menu packs it, into an archive called
+# after it, and writes its checksum.
+agent-call open_app '{"app":"files"}' 30
+agent-call use_app '{"app":"files","action":"open_folder","arguments":{"path":"~/Release"}}' 30
+agent-result '"showing":"~/Release","items":2'
+wait 3
+click 0.39 0.2925 right
+wait 2
+shot target/veda/agent-app-files-pack-0-menu.png
+click 0.469 0.670
+wait-serial "files: packed 1 item into /home/user/Release/hello.zip" 20
+wait 2
+click 0.39 0.2925 right
+wait 2
+click 0.461 0.710
+wait-serial "files: wrote the checksums of 1 file(s) to /home/user/Release/SHA256SUMS" 20
+agent-call files '{"operation":"read","path":"~/Release/SHA256SUMS"}' 30
+agent-result "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03  hello.txt"
+agent-call read_app '{"app":"files"}' 30
+agent-result '"selected":["SHA256SUMS"]'
+# Both into one archive, named: it is made at once, and selected.
+agent-call use_app '{"app":"files","action":"pack","arguments":{"paths":"~/Release/hello.txt\n~/Release/notes","name":"hello-0.1.0"}}' 30
+agent-result '"packed":"~/Release/hello-0.1.0.zip","holds":"3 items"'
+wait-serial "files: packed 3 items into /home/user/Release/hello-0.1.0.zip" 10
+reject-serial "approval 1 requested"
+agent-call read_app '{"app":"files"}' 30
+agent-result '"folder":"~/Release"'
+agent-result '"selected":["hello-0.1.0.zip"]'
+wait 3
+shot target/veda/agent-app-files-pack-1-archive.png
+# The same again is another archive: the first stays as it is.
+agent-call use_app '{"app":"files","action":"pack","arguments":{"paths":"~/Release/hello.txt\n~/Release/notes","name":"hello-0.1.0.zip"}}' 30
+agent-result '"packed":"~/Release/hello-0.1.0 (2).zip","holds":"3 items"'
+# One item's archive is called after it, in the folder asked for.
+agent-call use_app '{"app":"files","action":"pack","arguments":{"paths":"~/Release/notes","in":"/tmp"}}' 30
+agent-result '"packed":"/tmp/notes.zip","holds":"2 items"'
+agent-call use_app '{"app":"files","action":"pack","arguments":{"paths":"~/Release/hello.txt","in":"/tmp"}}' 30
+agent-result '"packed":"/tmp/hello.zip","holds":"1 item"'
+# The checksums of a file and of the files in a folder, as sha256sum
+# writes them: the list is in their folder, beside the user's, and in the
+# answer.
+agent-call use_app '{"app":"files","action":"checksums","arguments":{"paths":"~/Release/hello.txt\n~/Release/notes"}}' 30
+agent-result '"written":"~/Release/SHA256SUMS (2)","files":2'
+agent-result "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03  hello.txt"
+agent-result "a463c289340f8224583de81543fa98829e7013f1726f8849b9305e6ace7b50ea  notes/NOTES.md"
+wait-serial "files: wrote the checksums of 2 file(s) to /home/user/Release/SHA256SUMS (2)" 10
+agent-call files '{"operation":"read","path":"~/Release/SHA256SUMS (2)"}' 30
+agent-result "a463c289340f8224583de81543fa98829e7013f1726f8849b9305e6ace7b50ea  notes/NOTES.md"
+# A release's archives are listed the same way, in another list: none
+# before it is replaced.
+agent-call use_app '{"app":"files","action":"checksums","arguments":{"paths":"~/Release/hello-0.1.0.zip\n~/Release/hello-0.1.0 (2).zip"}}' 30
+agent-result '"written":"~/Release/SHA256SUMS (3)","files":2'
+agent-result "  hello-0.1.0.zip"
+agent-result "  hello-0.1.0 (2).zip"
+# What cannot be done is said: items of two folders in one list, an item
+# that is not there, a name alone, a folder that is not the user's.
+agent-call use_app '{"app":"files","action":"checksums","arguments":{"paths":"~/Release/hello.txt\n/tmp/notes.zip"}}' 30
+agent-result "a list holds the checksums of one folder's items"
+agent-call use_app '{"app":"files","action":"pack","arguments":{"paths":"~/Release/gone.txt"}}' 30
+agent-result "there is no ~/Release/gone.txt"
+agent-call use_app '{"app":"files","action":"pack","arguments":{"paths":"hello.txt"}}' 30
+agent-result "give the full path"
+agent-call use_app '{"app":"files","action":"pack","arguments":{"paths":"~/Release/hello.txt","in":"/system"}}' 30
+agent-result "an archive can only be made in a folder in the home folder or in /tmp"
+agent-call use_app '{"app":"files","action":"pack","arguments":{"paths":"~/Release/hello.txt","name":"a/b"}}' 30
+agent-result "not a valid name"
+agent-call use_app '{"app":"files","action":"open_folder","arguments":{"path":"~/Release"}}' 30
+agent-result '"showing":"~/Release","items":8'
+agent-done

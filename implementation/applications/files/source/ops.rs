@@ -2,18 +2,22 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! File operations that can take long — copying, moving, moving to the
-//! Trash and back, deleting, emptying the Trash, measuring a folder — run
-//! on a thread of their own, one after another in the order they were
-//! asked for, so that the window stays responsive: it shows what is being
-//! done, how far it is, and can stop it.
+//! Trash and back, deleting, emptying the Trash, measuring a folder,
+//! packing into an archive, working out checksums — run on a thread of
+//! their own, one after another in the order they were asked for, so that
+//! the window stays responsive: it shows what is being done, how far it
+//! is, and can stop it.
 //!
 //! The thread has a connection of its own to the file system. It works an
 //! item at a time (each item of the selection), saying which it is on and
 //! how many are done, and looks at the cancel flag between items. Within an
 //! item, `files`' recursive walks (`Fs::copy`, `Fs::move_to`,
 //! `Fs::remove_all`) run to their end; once they report progress and take a
-//! cancel hook, [`Context::step`] is where that goes.
+//! cancel hook, [`Context::step`] is where that goes. Packing and
+//! checksums do already ([`Context::walked`]): they say each file they
+//! are done with, and stop after it when told.
 
+use core::ops::ControlFlow;
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -45,6 +49,11 @@ pub enum Job {
     EmptyTrash,
     /// Counts the files and folders in a folder and their bytes.
     Measure { path: String },
+    /// Packs items into a new archive at `archive`, where nothing is.
+    Pack { paths: Vec<String>, archive: String },
+    /// Writes the checksums of items to a new list at `list`, where
+    /// nothing is.
+    Sums { paths: Vec<String>, list: String },
 }
 
 impl Job {
@@ -58,6 +67,8 @@ impl Job {
             Job::Delete { .. } => "Deleting",
             Job::EmptyTrash => "Emptying the Trash",
             Job::Measure { .. } => "Measuring",
+            Job::Pack { .. } => "Packing",
+            Job::Sums { .. } => "Reading",
         }
     }
 }
@@ -111,6 +122,17 @@ pub enum Outcome {
         files: u64,
         folders: u64,
         bytes: u64,
+    },
+    /// The archive made, and how much went into it; or why there is none.
+    Packed {
+        archive: String,
+        result: Result<files::Progress, Error>,
+    },
+    /// The list written, with its text and how much was read for it; or
+    /// why there is none.
+    Summed {
+        list: String,
+        result: Result<(String, files::Progress), Error>,
     },
 }
 
@@ -284,6 +306,17 @@ impl Context<'_> {
         true
     }
 
+    /// A walk of `files`' is done with the item at `path`: says so, and
+    /// whether the walk goes on.
+    fn walked(&mut self, path: &str, so_far: files::Progress) -> ControlFlow<()> {
+        // How many there are in all is not known before the end.
+        if self.step(so_far.items as usize, 0, file_name(path)) {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
+        }
+    }
+
     /// Does `job`; returns what it did and whether it was stopped.
     fn run(&mut self, fs: &Fs, job: Job) -> (Outcome, bool) {
         let mut stopped = false;
@@ -375,6 +408,18 @@ impl Context<'_> {
                 let (mut files, mut folders, mut bytes) = (0, 0, 0);
                 stopped = !self.measure(fs, &path, &mut files, &mut folders, &mut bytes, 0);
                 Outcome::Measured { path, files, folders, bytes }
+            }
+            Job::Pack { paths, archive } => {
+                self.step(0, 0, file_name(&archive));
+                let result = fs.pack_with(&paths, &archive, &mut |path, so_far| self.walked(path, so_far));
+                stopped = result == Err(Error::Cancelled);
+                Outcome::Packed { archive, result }
+            }
+            Job::Sums { paths, list } => {
+                self.step(0, 0, file_name(&list));
+                let result = fs.checksums_with(&paths, &list, &mut |path, so_far| self.walked(path, so_far));
+                stopped = matches!(result, Err(Error::Cancelled));
+                Outcome::Summed { list, result }
             }
         };
         (outcome, stopped)

@@ -243,7 +243,7 @@ needs it is held, and runs only after you click Allow.
 
 | Risk | For example |
 |------|-------------|
-| **Routine**: runs at once | Looking, navigating, writing a new file, copying, moving and renaming (which never replace what is there), playing music |
+| **Routine**: runs at once | Looking, navigating, writing a new file, copying, moving and renaming (which never replace what is there), packing files into a new archive, writing their checksums, playing music |
 | **Sensitive**, hard to undo or reaching beyond the computer: asked, unless always allowed | Replacing a file, moving files to the Trash, renaming the agent, changing its language model, turning Wi-Fi or Bluetooth off, pairing with a Bluetooth device, a terminal command that loses nothing; and, never always allowed, a terminal command that sends what is here to another computer (`git push`), remembering something you did not say after reading a file or an application, pausing learning when your words did not ask for it, learning again after a pause ([Memory](#memory)) |
 | **Destructive**: asked every time | Emptying the Trash, discarding unsaved work, ending programs, a terminal command that deletes, replaces or ends something (or a program), shutting down, forgetting more than one memory at once, or everything |
 

@@ -16,6 +16,12 @@
 //! [`Hook`] of every item they do, which can show their progress and stop
 //! them. Files are copied by the VFS, which shares their contents between
 //! the copies until one changes, so a copy never holds a file in memory.
+//!
+//! [`Fs::pack_with`] packs files and folders into a new ZIP archive
+//! ([`crate::zip`]) and [`Fs::checksums_with`] lists files' SHA-256
+//! checksums ([`crate::sums`]): each reads its files a piece at a time,
+//! makes a new file and replaces none, and leaves nothing behind when it
+//! fails or is stopped.
 
 use alloc::string::{String, ToString};
 use alloc::vec;
@@ -30,7 +36,9 @@ use runtime::vm::Mapping;
 
 pub use proto::fs::{DirEntry, DirPage, FsError, Space, Stat};
 
-use crate::path::{is_within, join, same_volume, unique_name};
+use crate::path::{file_name, is_within, join, parent, same_volume, unique_name};
+use crate::sums::{self, Sum};
+use crate::zip;
 
 /// How long a call waits for the VFS's answer before it fails with
 /// [`Error::Ipc`]. The VFS answers its clients one call at a time, so a
@@ -67,6 +75,12 @@ pub enum Error {
     TooLarge,
     /// A [`Hook`] stopped the walk.
     Cancelled,
+    /// An archive cannot hold what it was given.
+    Archive(zip::Error),
+    /// A file is not below the folder its checksum would be listed in.
+    Outside,
+    /// More files than one list of checksums holds.
+    TooMany,
 }
 
 impl Error {
@@ -89,6 +103,9 @@ impl fmt::Display for Error {
             Error::UnknownOrigin => f.write_str("where it was deleted from is not known"),
             Error::TooLarge => f.write_str("the file is too large"),
             Error::Cancelled => f.write_str("it was stopped"),
+            Error::Archive(e) => write!(f, "{e}"),
+            Error::Outside => f.write_str("it is not in the folder the checksums are written in"),
+            Error::TooMany => f.write_str("too many files for one list of checksums"),
         }
     }
 }
@@ -96,6 +113,12 @@ impl fmt::Display for Error {
 impl From<FsError> for Error {
     fn from(e: FsError) -> Self {
         Error::Fs(e)
+    }
+}
+
+impl From<zip::Error> for Error {
+    fn from(e: zip::Error) -> Self {
+        Error::Archive(e)
     }
 }
 
@@ -480,6 +503,32 @@ impl Fs {
 
     /// A name for a new item in `dir` based on `base` that is not in use:
     /// `base`, else `stem (2).ext`, `stem (3).ext`, ...
+    /// Packs `items` (files, and folders with all that is in them) into a
+    /// new ZIP archive at `archive`, each under its own name: `Exists` if
+    /// something is there already, [`Error::Archive`] for two items of one
+    /// name or more than an archive holds. An archive that could not be
+    /// finished, or was stopped, is removed again.
+    pub fn pack_with(&self, items: &[String], archive: &str, hook: Hook) -> Result<Progress> {
+        let mut file = NewFile::create(self.c()?, archive)?;
+        let result = pack_tree(self, items, archive, &mut |bytes| file.write(bytes), hook);
+        file.close();
+        if result.is_err() {
+            let _ = self.remove(archive);
+        }
+        result
+    }
+
+    /// Writes the SHA-256 checksums of `items` (files, and every file in
+    /// the folders among them) to a new list at `list`, as `sha256sum`
+    /// writes them, each file under its path from the list's folder:
+    /// `Exists` if something is there already, [`Error::Outside`] for an
+    /// item that is not below that folder. Returns the list's text too.
+    pub fn checksums_with(&self, items: &[String], list: &str, hook: Hook) -> Result<(String, Progress)> {
+        let (text, progress) = sum_tree(self, items, list, hook)?;
+        self.create_new(list, text.as_bytes())?;
+        Ok((text, progress))
+    }
+
     pub fn unique_name(&self, dir: &str, base: &str) -> String {
         unique_name(base, |name| self.exists(&join(dir, name)))
     }
@@ -503,6 +552,45 @@ trait Calls {
     fn mkdir(&self, path: &str) -> Result<()>;
     fn copy_file(&self, from: &str, to: &str) -> Result<()>;
     fn remove(&self, path: &str) -> Result<()>;
+    /// Gives `take` the contents of the file at `path`, a piece at a
+    /// time, in order.
+    fn feed(&self, path: &str, take: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()>;
+}
+
+/// A new file, written a piece at a time ([`Fs::pack_with`]).
+struct NewFile<'a> {
+    c: &'a vfs::Client,
+    fd: u32,
+    at: u64,
+}
+
+impl<'a> NewFile<'a> {
+    /// Makes the file at `path`: `Exists` if something is there.
+    fn create(c: &'a vfs::Client, path: &str) -> Result<NewFile<'a>> {
+        let fd = flat(c.open(path.into(), open_flags::WRITE | open_flags::CREATE | open_flags::EXCLUSIVE))?;
+        Ok(NewFile { c, fd, at: 0 })
+    }
+
+    /// Adds `bytes` to its end.
+    fn write(&mut self, bytes: &[u8]) -> Result<()> {
+        for chunk in bytes.chunks(MAX_IO as usize) {
+            let mut rest = chunk;
+            while !rest.is_empty() {
+                let wrote = flat(self.c.write(self.fd, self.at, Bytes(rest.to_vec())))? as usize;
+                // A write that takes nothing would never end.
+                if wrote == 0 || wrote > rest.len() {
+                    return Err(Error::Fs(FsError::Io));
+                }
+                self.at += wrote as u64;
+                rest = &rest[wrote..];
+            }
+        }
+        Ok(())
+    }
+
+    fn close(self) {
+        let _ = self.c.close(self.fd);
+    }
 }
 
 impl Calls for Fs {
@@ -524,6 +612,26 @@ impl Calls for Fs {
 
     fn remove(&self, path: &str) -> Result<()> {
         Fs::remove(self, path)
+    }
+
+    fn feed(&self, path: &str, take: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> {
+        let c = self.c()?;
+        let fd = flat(c.open(path.into(), open_flags::READ))?;
+        let mut at = 0u64;
+        let result = loop {
+            match flat(c.read(fd, at, MAX_IO)) {
+                Ok(piece) if piece.0.is_empty() => break Ok(()),
+                Ok(piece) => {
+                    at += piece.0.len() as u64;
+                    if let Err(e) = take(&piece.0) {
+                        break Err(e);
+                    }
+                }
+                Err(e) => break Err(e),
+            }
+        };
+        let _ = c.close(fd);
+        result
     }
 }
 
@@ -659,6 +767,124 @@ fn measure_tree(c: &impl Calls, path: &str, hook: Hook) -> Result<Progress> {
     Ok(progress)
 }
 
+/// How much of an archive is gathered before it is written out.
+const ARCHIVE_PIECE: usize = 256 * 1024;
+
+/// [`Fs::pack_with`]: the archive's bytes go to `out`, in order. Whatever
+/// is at `archive` itself is left out (an archive made in a folder that is
+/// being packed).
+fn pack_tree(
+    c: &impl Calls,
+    items: &[String],
+    archive: &str,
+    out: &mut dyn FnMut(&[u8]) -> Result<()>,
+    hook: Hook,
+) -> Result<Progress> {
+    let mut writer = zip::Writer::new();
+    let mut made = Vec::new();
+    let mut progress = Progress::default();
+    // One file: its contents through the writer, written out as they
+    // gather.
+    let mut file = |writer: &mut zip::Writer, made: &mut Vec<u8>, path: &str, name: &str, modified: u64| {
+        writer.begin(name, modified, made)?;
+        c.feed(path, &mut |piece| {
+            writer.write(piece, made)?;
+            if made.len() >= ARCHIVE_PIECE {
+                out(made)?;
+                made.clear();
+            }
+            Ok(())
+        })?;
+        writer.end(made)?;
+        Ok::<(), Error>(())
+    };
+    for item in items {
+        if item == archive {
+            continue;
+        }
+        let st = c.stat(item)?;
+        let name = file_name(item);
+        if !st.is_dir {
+            file(&mut writer, &mut made, item, name, st.modified)?;
+            done(hook, item, &mut progress, st.size)?;
+            continue;
+        }
+        writer.folder(name, st.modified, &mut made)?;
+        done(hook, item, &mut progress, 0)?;
+        // Folders in the archive whose contents are still to be packed:
+        // where they are, and what they are called in it.
+        let mut todo = vec![(item.clone(), name.to_string())];
+        while let Some((dir, within)) = todo.pop() {
+            for_each_entry(c, &dir, |e| {
+                let (path, name) = (join(&dir, &e.name), alloc::format!("{within}/{}", e.name));
+                if path == archive {
+                    return Ok(());
+                }
+                if e.is_dir {
+                    writer.folder(&name, e.modified, &mut made)?;
+                    done(hook, &path, &mut progress, 0)?;
+                    todo.push((path, name));
+                } else {
+                    file(&mut writer, &mut made, &path, &name, e.modified)?;
+                    done(hook, &path, &mut progress, e.size)?;
+                }
+                Ok(())
+            })?;
+        }
+    }
+    writer.finish(&mut made)?;
+    out(&made)?;
+    Ok(progress)
+}
+
+/// [`Fs::checksums_with`]: the list's text, for the list at `list`.
+fn sum_tree(c: &impl Calls, items: &[String], list: &str, hook: Hook) -> Result<(String, Progress)> {
+    let folder = parent(list);
+    let mut text = String::new();
+    let mut progress = Progress::default();
+    let mut file = |path: &str, size: u64, progress: &mut Progress| {
+        // The file's name as whoever checks the list will have it: below
+        // the list's folder (the list itself is not one of its files).
+        let name = match path.strip_prefix(folder) {
+            Some(rest) if is_within(path, folder) && path != folder => rest.trim_start_matches('/'),
+            _ => return Err(Error::Outside),
+        };
+        if path == list {
+            return Ok(());
+        }
+        if progress.items >= sums::MAX_FILES as u64 {
+            return Err(Error::TooMany);
+        }
+        let mut sum = Sum::new();
+        c.feed(path, &mut |piece| {
+            sum.update(piece);
+            Ok(())
+        })?;
+        text.push_str(&sums::line(&sum.finish(), name));
+        done(hook, path, progress, size)
+    };
+    for item in items {
+        let st = c.stat(item)?;
+        if !st.is_dir {
+            file(item, st.size, &mut progress)?;
+            continue;
+        }
+        let mut todo = vec![item.clone()];
+        while let Some(dir) = todo.pop() {
+            for_each_entry(c, &dir, |e| {
+                let path = join(&dir, &e.name);
+                if e.is_dir {
+                    todo.push(path);
+                    Ok(())
+                } else {
+                    file(&path, e.size, &mut progress)
+                }
+            })?;
+        }
+    }
+    Ok((text, progress))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -776,6 +1002,159 @@ mod tests {
                 }
             }
         }
+
+        fn feed(&self, path: &str, take: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> {
+            match self.get(path) {
+                Some(Some(size)) => contents(path, size).chunks(3).try_for_each(take),
+                Some(None) => Err(Error::Fs(FsError::IsDir)),
+                None => Err(Error::Fs(FsError::NotFound)),
+            }
+        }
+    }
+
+    /// What the fake's file at `path` holds: its path, over and over.
+    fn contents(path: &str, size: u64) -> Vec<u8> {
+        path.bytes().cycle().take(size as usize).collect()
+    }
+
+    /// The names in an archive, in its central directory's order, each
+    /// with what it unpacks to.
+    fn unpacked(archive: &[u8]) -> Vec<(String, Vec<u8>)> {
+        let u16_at = |at: usize| u16::from_le_bytes([archive[at], archive[at + 1]]) as usize;
+        let u32_at = |at: usize| u32::from_le_bytes(archive[at..at + 4].try_into().unwrap()) as usize;
+        let end = archive.len() - 22;
+        let mut at = u32_at(end + 16);
+        let mut entries = Vec::new();
+        for _ in 0..u16_at(end + 10) {
+            let (packed, name_len, local) = (u32_at(at + 20), u16_at(at + 28), u32_at(at + 42));
+            let name = String::from_utf8(archive[at + 46..at + 46 + name_len].to_vec()).unwrap();
+            let data = &archive[local + 30 + name_len..local + 30 + name_len + packed];
+            let contents =
+                if name.ends_with('/') { Vec::new() } else { miniz_oxide::inflate::decompress_to_vec(data).unwrap() };
+            entries.push((name, contents));
+            at += 46 + name_len;
+        }
+        assert_eq!(at, end);
+        entries
+    }
+
+    /// Packs `items` of `fs` into `/out.zip`; the archive's bytes.
+    fn pack(fs: &Fake, items: &[&str], hook: Hook) -> Result<(Vec<u8>, Progress)> {
+        let items: Vec<String> = items.iter().map(|i| i.to_string()).collect();
+        let mut archive = Vec::new();
+        let progress = pack_tree(
+            fs,
+            &items,
+            "/out.zip",
+            &mut |bytes| {
+                archive.extend_from_slice(bytes);
+                Ok(())
+            },
+            hook,
+        )?;
+        Ok((archive, progress))
+    }
+
+    #[test]
+    fn packing_takes_files_and_whole_folders() {
+        let fs = sample();
+        fs.add("/notes.md", Some(40)).unwrap();
+        let mut seen = Vec::new();
+        let (archive, packed) = pack(&fs, &["/src", "/notes.md"], &mut log(&mut seen)).unwrap();
+        // As a count of the tree says, and the file beside it.
+        assert_eq!(packed, Progress { items: 19, bytes: 62 });
+        assert_eq!(seen.last().unwrap().1, packed);
+        let entries = unpacked(&archive);
+        let names: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
+        // Each under its own name, a folder before what is in it, an
+        // empty folder kept.
+        assert_eq!(names.len(), 19);
+        assert_eq!(&names[..3], ["src/", "src/a.txt", "src/b/"]);
+        assert!(names.contains(&"src/b/empty/") && names.contains(&"src/b/d/e") && names.contains(&"src/many/9"));
+        assert_eq!(names[18], "notes.md");
+        assert!(
+            names.iter().position(|n| *n == "src/b/d/").unwrap()
+                < names.iter().position(|n| *n == "src/b/d/e").unwrap()
+        );
+        for (name, held) in &entries {
+            if !name.ends_with('/') {
+                let path = alloc::format!("/{name}");
+                assert_eq!(*held, contents(&path, fs.get(&path).unwrap().unwrap()), "{name}");
+            }
+        }
+        // The same again is the same archive.
+        assert_eq!(pack(&fs, &["/src", "/notes.md"], &mut to_the_end).unwrap().0, archive);
+    }
+
+    #[test]
+    fn packing_refuses_what_an_archive_cannot_hold() {
+        let fs = sample();
+        fs.add("/other", None).unwrap();
+        fs.add("/other/a.txt", Some(1)).unwrap();
+        // Two items of one name would be one entry.
+        assert_eq!(
+            pack(&fs, &["/src/a.txt", "/other/a.txt"], &mut to_the_end).unwrap_err(),
+            Error::Archive(zip::Error::Twice)
+        );
+        assert_eq!(pack(&fs, &["/nothing"], &mut to_the_end).unwrap_err(), Error::Fs(FsError::NotFound));
+        assert_eq!(pack(&fs, &["/"], &mut to_the_end).unwrap_err(), Error::Archive(zip::Error::Name));
+        // The archive is not packed into itself, wherever it is made.
+        fs.add("/out.zip", Some(9)).unwrap();
+        let (archive, packed) = pack(&fs, &["/out.zip", "/other"], &mut to_the_end).unwrap();
+        assert_eq!(packed.items, 2);
+        assert_eq!(unpacked(&archive).len(), 2);
+        // Stopped when told, after the item it was on.
+        let mut stop =
+            |_: &str, p: Progress| if p.items == 4 { ControlFlow::Break(()) } else { ControlFlow::Continue(()) };
+        assert_eq!(pack(&fs, &["/src"], &mut stop).unwrap_err(), Error::Cancelled);
+    }
+
+    #[test]
+    fn checksums_are_listed_by_the_names_below_the_list() {
+        let fs = sample();
+        let items = ["/src/a.txt".to_string(), "/src/b".to_string()];
+        let mut seen = Vec::new();
+        let (text, summed) = sum_tree(&fs, &items, "/src/SHA256SUMS", &mut log(&mut seen)).unwrap();
+        // Files alone: the one named, and those in the folder.
+        assert_eq!(summed, Progress { items: 3, bytes: 12 });
+        let sum = |path: &str| {
+            let mut s = Sum::new();
+            s.update(&contents(path, fs.get(path).unwrap().unwrap()));
+            s.finish()
+        };
+        assert_eq!(
+            text,
+            alloc::format!(
+                "{}{}{}",
+                sums::line(&sum("/src/a.txt"), "a.txt"),
+                sums::line(&sum("/src/b/c.txt"), "b/c.txt"),
+                sums::line(&sum("/src/b/d/e"), "b/d/e")
+            )
+        );
+        // The list itself is no file of its own list.
+        fs.add("/src/SHA256SUMS", Some(5)).unwrap();
+        let (again, _) = sum_tree(&fs, &["/src".to_string()], "/src/SHA256SUMS", &mut to_the_end).unwrap();
+        assert_eq!(again.lines().count(), 13);
+        assert!(!again.contains("SHA256SUMS"));
+        // A file elsewhere has no name in this list.
+        fs.add("/elsewhere", Some(1)).unwrap();
+        assert_eq!(
+            sum_tree(&fs, &["/elsewhere".to_string()], "/src/SHA256SUMS", &mut to_the_end).unwrap_err(),
+            Error::Outside
+        );
+        assert_eq!(
+            sum_tree(&fs, &["/srcs".to_string()], "/src/SHA256SUMS", &mut to_the_end).unwrap_err(),
+            Error::Fs(FsError::NotFound)
+        );
+        // No more files than a list holds.
+        fs.add("/big", None).unwrap();
+        for i in 0..=sums::MAX_FILES {
+            fs.add(&alloc::format!("/big/{i}"), Some(0)).unwrap();
+        }
+        assert_eq!(
+            sum_tree(&fs, &["/big".to_string()], "/big/SHA256SUMS", &mut to_the_end).unwrap_err(),
+            Error::TooMany
+        );
     }
 
     /// A tree with folders in folders, and a folder of many files.

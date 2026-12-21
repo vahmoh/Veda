@@ -37,9 +37,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use files::format::{friendly_time, human_size};
 use files::fs::{Error, Space};
 use files::kind::{FileKind, default_app, file_kind, kind_name};
-use files::path::{display_path, extension, file_name, is_read_only, join, natural_cmp, normalize, parent, resolve};
+use files::path::{
+    display_path, extension, file_name, file_stem, is_read_only, join, natural_cmp, normalize, parent, resolve,
+};
 use files::thumbs::Thumbnailer;
-use files::{Fs, home, trash};
+use files::{Fs, home, sums, trash};
 use proto::display::modifiers;
 use proto::init::launcher;
 use proto::input::keys;
@@ -1105,6 +1107,54 @@ impl Files {
         self.submit(job, After::Paste { cut })
     }
 
+    /// Packs `paths` into a new archive in the current folder: called
+    /// `name`, or after the one item, or "Archive", under a free name
+    /// there. When done, the archive is selected. Returns the job and the
+    /// archive's path. Refused (with a dialog) where nothing can be made.
+    fn pack_paths(&mut self, paths: &[String], name: Option<&str>) -> Option<(u64, String)> {
+        if paths.is_empty() || !self.ensure_changeable("Can't pack") {
+            return None;
+        }
+        let mut base = match (name, paths) {
+            (Some(name), _) => name.to_string(),
+            (None, [one]) if self.fs.is_dir(one) => file_name(one).to_string(),
+            (None, [one]) => Some(file_stem(file_name(one))).filter(|s| !s.is_empty()).unwrap_or(file_name(one)).into(),
+            (None, _) => "Archive".into(),
+        };
+        if !base.to_lowercase().ends_with(".zip") {
+            base.push_str(".zip");
+        }
+        let archive = self.path_of(&self.fs.unique_name(&self.cwd, &base));
+        let job = self.submit(Job::Pack { paths: paths.to_vec(), archive: archive.clone() }, After::Show)?;
+        Some((job, archive))
+    }
+
+    /// Writes the SHA-256 checksums of `paths` (items of the current
+    /// folder; of a folder, every file in it) to a new list there, as
+    /// `sha256sum` writes them. When done, the list is selected. Returns
+    /// the job and the list's path. Refused (with a dialog) where nothing
+    /// can be made.
+    fn sum_paths(&mut self, paths: &[String]) -> Option<(u64, String)> {
+        if paths.is_empty() || !self.ensure_changeable("Can't write checksums") {
+            return None;
+        }
+        let list = self.path_of(&self.fs.unique_name(&self.cwd, sums::NAME));
+        let job = self.submit(Job::Sums { paths: paths.to_vec(), list: list.clone() }, After::Show)?;
+        Some((job, list))
+    }
+
+    /// Shows the file at `path`, which a job made: selected, where its
+    /// folder is the one shown.
+    fn made(&mut self, path: &str) {
+        if parent(path) != self.cwd {
+            self.refresh();
+            return;
+        }
+        self.search.clear();
+        self.reload();
+        self.select_name(file_name(path));
+    }
+
     /// Moves (or copies) dragged items into folder `target`. Dropped on the
     /// Trash, they go to the Trash.
     fn drop_into(&mut self, paths: Vec<String>, target: &str, copy: bool) {
@@ -1273,6 +1323,25 @@ impl Files {
                     p.contents = (!f.cancelled).then(|| format!("{files} files, {folders} folders"));
                 }
             }
+            Outcome::Packed { archive, result } => match result {
+                Ok(packed) => {
+                    println!("packed {} into {archive}", items(packed.items as usize));
+                    self.made(archive);
+                }
+                // Stopped: nothing was made.
+                Err(Error::Cancelled) => self.refresh(),
+                Err(e) => self.report("The archive could not be made", vec![(file_name(archive).to_string(), *e)]),
+            },
+            Outcome::Summed { list, result } => match result {
+                Ok((_, read)) => {
+                    println!("wrote the checksums of {} file(s) to {list}", read.items);
+                    self.made(list);
+                }
+                Err(Error::Cancelled) => self.refresh(),
+                Err(e) => {
+                    self.report("The checksums could not be written", vec![(file_name(list).to_string(), *e)]);
+                }
+            },
         }
     }
 
