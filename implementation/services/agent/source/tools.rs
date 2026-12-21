@@ -237,12 +237,11 @@ pub fn definitions() -> Vec<Value> {
         ),
         function(
             LOOK_AT_PICTURES,
-            "Shows you pictures among the user's files (PNG, JPEG, BMP or QOI), so that you see them yourself: to              describe, compare or choose among them, or to read what is written in one. Up to 8 at once; one alone              is shown larger.",
-            &[req(
-                "pictures",
-                "string",
-                "Their paths, one per line, e.g. \"~/Pictures/Lighthouse.jpg\" (an application that shows                  pictures says their paths)"
-            )]
+            "Shows you pictures among the user's files (PNG, JPEG, BMP or QOI), so that you see them yourself: to \
+             describe, compare or choose among them, or to read what is written in one. Up to 8 at once; one alone \
+             is shown larger. The user's own are in the Photos application, where they see them as you do: \
+             show_library there, and read_app says their names.",
+            &[req("pictures", "string", "Their paths, one per line, e.g. \"~/Pictures/Lighthouse.jpg\"")]
         ),
         function(
             VOLUME,
@@ -280,10 +279,11 @@ pub fn definitions() -> Vec<Value> {
         ),
         function(
             WALLPAPER,
-            "Changes the desktop wallpaper: lists the pictures, sets one, or switches to the next.",
+            "Changes the desktop wallpaper: sets the picture the user names, switches to the next, or lists what \
+             there is, when they ask.",
             &[
                 choice("operation", "What to do", true, &["list", "set", "next"]),
-                opt("picture", "string", "Picture name or path for set")
+                opt("picture", "string", "For set: the picture's name as the user says it, e.g. \"dunes\", or a path")
             ]
         ),
         function(
@@ -306,11 +306,11 @@ pub fn definitions() -> Vec<Value> {
             MEMORY,
             "Your long-term memory of the user. remember: keep one lasting thing the user plainly told you about \
              themselves or their life (who they are, the people in it, likes and dislikes, how they want things \
-             done, plans), or asked you to remember, as a short sentence about them (\"Their sister Anna lives in \
-             Leeds\"); never a guess, never what matters only to this conversation, never a password, code or \
-             card number. When something you remember changes, update it by its id instead. search: look up what \
-             you may know about the user, before you say you do not know something about them. forget: by id, or by \
-             what it is about; forgetting several things at once, or \
+             done, plans), or asked you to remember, as a short note about them (\"Ships on Saturdays\", \"Sister \
+             Anna lives in Leeds\"); never a guess, never what matters only to this conversation, never a \
+             password, code or card number. When something you remember changes, update it by its id instead. \
+             search: look up what you may know about the user, before you say you do not know something about \
+             them. forget: by id, or by what it is about; forgetting several things at once, or \
              everything (forget_all), needs the user's approval. pause and resume: stop and start learning, when \
              the user asks.",
             &[
@@ -323,8 +323,8 @@ pub fn definitions() -> Vec<Value> {
                 opt(
                     "text",
                     "string",
-                    "For remember and update: the memory, a short sentence about the user. For search: what to look \
-                     for. For forget: what it is about, if you have no id"
+                    "For remember and update: the memory, a short note about the user, without \"they\" or \"the \
+                     user\". For search: what to look for. For forget: what it is about, if you have no id"
                 ),
                 choice(
                     "category",
