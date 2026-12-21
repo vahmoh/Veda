@@ -39,6 +39,11 @@ enum Request {
     /// Writes these fields over the agent's settings as they are.
     Edit(Edits),
     Revoke(String),
+    /// Trusts the folder at this path (as the user wrote it): the agent
+    /// builds and runs programs there without asking.
+    Trust(String),
+    /// No longer trusts the folder at this path.
+    Distrust(String),
     /// Stores the key for a language model service (an empty one removes
     /// it).
     SetServiceKey(String, String),
@@ -53,6 +58,8 @@ enum Reply {
     ServiceKeySaved(String, Result<(), AgentError>),
     ServiceModels(String, Result<Vec<ModelChoice>, AgentError>),
     ConfigSaved(Result<(), AgentError>),
+    /// The folder now trusted, as the agent keeps it.
+    Trusted(Result<String, AgentError>),
     Failed(AgentError),
 }
 
@@ -62,6 +69,7 @@ struct Loaded {
     status: AgentStatus,
     memory: Option<MemoryState>,
     permissions: Vec<Permission>,
+    trusted: Vec<String>,
     services: Vec<ThinkService>,
 }
 
@@ -160,6 +168,19 @@ fn serve(c: &agent::Client, req: Request, replies: &Sender<Reply>) -> bool {
             }
             true
         }
+        Request::Trust(folder) => match c.trust(folder) {
+            Ok(r) => {
+                push(Reply::Trusted(r));
+                true
+            }
+            Err(_) => return false,
+        },
+        Request::Distrust(folder) => {
+            if c.distrust(folder).is_err() {
+                return false;
+            }
+            true
+        }
         Request::SetServiceKey(service, key) => match c.set_service_key(service.clone(), key) {
             Ok(r) => {
                 push(Reply::ServiceKeySaved(service, r));
@@ -187,12 +208,14 @@ fn serve(c: &agent::Client, req: Request, replies: &Sender<Reply>) -> bool {
         let Ok(status) = c.status() else { return false };
         let Ok(memory) = c.memories(0) else { return false };
         let Ok(permissions) = c.permissions() else { return false };
+        let Ok(trusted) = c.trusted() else { return false };
         let Ok(services) = c.services() else { return false };
         push(Reply::State(Box::new(Loaded {
             config,
             status,
             memory: memory.ok().map(|m| MemoryState { total: m.total, learn: m.learn, recall: m.recall }),
             permissions: permissions.unwrap_or_default(),
+            trusted: trusted.unwrap_or_default(),
             services: services.unwrap_or_default(),
         })));
     }
@@ -350,6 +373,11 @@ pub struct AgentPage {
     status: Option<AgentStatus>,
     memory: Option<MemoryState>,
     permissions: Vec<Permission>,
+    /// The folders the user trusts, what is being written as the next
+    /// one, and why the last one written was not taken.
+    trusted: Vec<String>,
+    trust_folder: String,
+    trust_message: Option<String>,
     /// The language model services the agent may ask itself.
     services: Vec<Service>,
     name: String,
@@ -400,6 +428,9 @@ impl AgentPage {
             status: None,
             memory: None,
             permissions: Vec::new(),
+            trusted: Vec::new(),
+            trust_folder: String::new(),
+            trust_message: None,
             services: Vec::new(),
             name: String::new(),
             open: false,
@@ -457,7 +488,7 @@ impl AgentPage {
                         self.sent = Edits::default();
                     }
                     Reply::State(loaded) => {
-                        let Loaded { config, status, memory, permissions, services } = *loaded;
+                        let Loaded { config, status, memory, permissions, trusted, services } = *loaded;
                         self.available = true;
                         for info in services {
                             match self.services.iter_mut().find(|s| s.info.id == info.id) {
@@ -478,6 +509,7 @@ impl AgentPage {
                         self.status = Some(status);
                         self.memory = memory;
                         self.permissions = permissions;
+                        self.trusted = trusted;
                         self.loaded = true;
                     }
                     Reply::ServiceKeySaved(id, r) => {
@@ -512,6 +544,21 @@ impl AgentPage {
                                 service.message = Some((false, service.explain(e)));
                             }
                         }
+                    }
+                    Reply::Trusted(Ok(folder)) => {
+                        println!("agent settings: {folder} is trusted");
+                        self.trust_folder.clear();
+                        self.trust_message = None;
+                    }
+                    Reply::Trusted(Err(e)) => {
+                        let why = match e {
+                            AgentError::NotFound => "There is no such folder.".into(),
+                            AgentError::BadConfig => "Only a folder inside your home folder can be trusted.".into(),
+                            AgentError::Full => "No more folders can be trusted: remove one first.".into(),
+                            e => explain(e),
+                        };
+                        println!("agent settings: the folder is not trusted: {why}");
+                        self.trust_message = Some(why);
                     }
                     Reply::ConfigSaved(r) => {
                         self.saving = self.saving.saturating_sub(1);
@@ -649,6 +696,7 @@ impl AgentPage {
         if !self.permissions.is_empty() {
             y = self.permissions_card(ui, r.x, y, r.w);
         }
+        y = self.trusted_card(ui, r.x, y, r.w);
         y - r.y
     }
 
@@ -1073,6 +1121,64 @@ impl AgentPage {
             self.send(Request::Revoke(k));
             ui.repaint();
         }
+        y + h + 16
+    }
+
+    /// The folders the user trusts: there the agent compiles, and runs
+    /// the programs that are there, without asking. Only this card
+    /// changes them: the agent has no way to.
+    fn trusted_card(&mut self, ui: &mut Ui, x: i32, y: i32, w: i32) -> i32 {
+        let t = ui.theme().clone();
+        let message = self.trust_message.clone();
+        let h = 74 + self.trusted.len() as i32 * 40 + 40 + if message.is_some() { 24 } else { 0 } + 44 + 8;
+        let card = Rect::new(x, y, w, h);
+        ui.card(card);
+        Self::card_title(
+            ui,
+            card,
+            Icon::Folder,
+            "Trusted folders",
+            "Project folders where the agent builds and runs programs without asking.",
+        );
+        let ix = card.x + 62;
+        let iw = w - 62 - 22;
+        let mut row = card.y + 74;
+        let mut remove = None;
+        for folder in &self.trusted {
+            let shown = ui::agent::show_path(folder);
+            ui.label(Rect::new(ix + 4, row, iw - 120, 36), &shown, Font::Regular, t.font_size, t.text, Align::Left);
+            if ui.button(Rect::new(card.right() - 22 - 100, row + 1, 100, 34), "Remove") {
+                remove = Some(folder.clone());
+            }
+            row += 40;
+        }
+        if let Some(folder) = remove {
+            println!("agent settings: no longer trusting {folder}");
+            self.trusted.retain(|f| *f != folder);
+            self.send(Request::Distrust(folder));
+            ui.repaint();
+        }
+        let field = Rect::new(ix, row, (iw - 108).min(420), 34);
+        let resp = ui.text_input(field, "trusted-folder", &mut self.trust_folder, "~/Projects/my-project");
+        let add = ui.button_full(Rect::new(field.right() + 8, row, 100, 34), None, "Trust", ButtonKind::Primary);
+        let folder = self.trust_folder.trim().to_string();
+        if (add || resp.submitted) && !folder.is_empty() {
+            println!("agent settings: trusting {folder}");
+            self.trust_message = None;
+            self.send(Request::Trust(folder));
+        }
+        row += 40;
+        if let Some(message) = message {
+            ui.label(Rect::new(ix + 4, row, iw - 8, 20), &message, Font::Regular, t.small_size, t.danger, Align::Left);
+            row += 24;
+        }
+        ui.paragraph(
+            Rect::new(ix + 4, row + 2, iw - 8, 40),
+            "A program built in a trusted folder can do anything a program can. Sending work to another computer \
+             still asks every time.",
+            t.small_size,
+            t.text_dim,
+        );
         y + h + 16
     }
 }

@@ -18,8 +18,11 @@
 //! Before the user is asked, the Terminal says what the command line
 //! would do (`agent_preview`): the line itself, for the question to show
 //! it as it is; whether it reaches beyond this computer, as `git push`
-//! does, which no standing consent covers; and, where it can tell, what
-//! that is in plain words ("Publish v0.1.0 to example.org/project").
+//! does, which no standing consent covers; where it can tell, what that
+//! is in plain words ("Publish v0.1.0 to example.org/project"); and, of a
+//! line that only compiles and runs programs given by their path, where
+//! it builds and what it starts, since the user is not asked about such
+//! work in a folder they trust (Settings → Agent).
 //!
 //! Command lines read back by the agent have Wi-Fi passwords hidden, as in
 //! the command history.
@@ -286,7 +289,9 @@ impl Terminal {
         }
         preview.shown = redact(command);
         if let Some(shell) = self.shell.as_mut() {
-            preview.beyond = shell.judge(command).reach == Reach::Beyond;
+            let verdict = shell.judge(command);
+            preview.beyond = verdict.reach == Reach::Beyond;
+            preview.work = verdict.work;
             preview.title = shell.says(command).unwrap_or_default();
         }
         preview

@@ -143,7 +143,7 @@ impl Action {
 
 /// A [`Preview`] that says nothing more than the action itself does.
 pub fn no_preview() -> Preview {
-    Preview { title: String::new(), shown: String::new(), beyond: false, risk: Risk::Routine }
+    Preview { title: String::new(), shown: String::new(), beyond: false, risk: Risk::Routine, work: Vec::new() }
 }
 
 /// An [`AppAgentInfo`] with state.

@@ -232,6 +232,12 @@ message! {
         /// How much this call can affect the user. It counts where it is
         /// more than the action's own risk, never where it is less.
         pub risk: Risk,
+        /// Where the call builds and which programs it starts, as
+        /// absolute paths, when that is all that makes it risky: the
+        /// Terminal says so of a command line that only compiles and runs
+        /// programs given by their path. The user is not asked about such
+        /// work in a folder they trust. Empty: nothing of the kind.
+        pub work: Vec<String>,
     }
 }
 
@@ -776,6 +782,18 @@ protocol! {
         /// service): `NoKey` without one, `BadKey` if the service does not
         /// accept it.
         37 => fn service_models(service: String) -> Result<Vec<ModelChoice>, AgentError>;
+        /// Settings: the folders the user trusts, as paths. The agent
+        /// compiles there, and runs the programs that are there, without
+        /// asking.
+        38 => fn trusted() -> Result<Vec<String>, AgentError>;
+        /// Trusts a folder in the user's home (`~/…`, absolute, or
+        /// relative to the home folder) and returns its path as kept.
+        /// `NotFound` if there is no such folder, `BadConfig` for the home
+        /// folder itself or a place outside it, `Full` with as many
+        /// trusted as are kept.
+        39 => fn trust(folder: String) -> Result<String, AgentError>;
+        /// No longer trusts the folder at this path.
+        40 => fn distrust(folder: String) -> Result<(), AgentError>;
     }
 }
 
@@ -874,6 +892,7 @@ mod tests {
             shown: "git push origin v0.1.0".into(),
             beyond: true,
             risk: Risk::Sensitive,
+            work: vec!["/home/user/Projects/wc".into(), "/home/user/Projects/wc/wc-test".into()],
         };
         assert_eq!(roundtrip(preview.clone()), preview);
         // Values that are neither are refused, as any unknown tag.

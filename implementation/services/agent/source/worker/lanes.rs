@@ -251,9 +251,15 @@ fn ask(client: &agentapp::Client, task: &Task, shared: &Mutex<Shared>) -> Outcom
                 preview.risk,
                 if preview.beyond { ", beyond this computer" } else { "" }
             );
+            // Building and running a folder's own programs is not asked
+            // about in a folder the user trusts.
+            let trusted = !preview.beyond && shared.lock().permissions.trusts(&asked.key, &preview.work);
+            if trusted {
+                println!("{} works in a trusted folder: not asked", task.app.id);
+            }
             // What reaches beyond this computer is asked about every
             // time: no standing consent covers it.
-            if preview.beyond || shared.lock().permissions.needs_approval(&asked.key, preview.risk) {
+            if preview.beyond || (!trusted && shared.lock().permissions.needs_approval(&asked.key, preview.risk)) {
                 let call: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
                 let shown = !preview.shown.is_empty();
                 return Outcome::Approval(Pending {

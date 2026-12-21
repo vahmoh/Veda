@@ -233,6 +233,18 @@ impl agent::Server for Client<'_> {
         Err(AgentError::Denied)
     }
 
+    fn trusted(&mut self) -> Result<Vec<String>, AgentError> {
+        Err(AgentError::Denied)
+    }
+
+    fn trust(&mut self, _folder: String) -> Result<String, AgentError> {
+        Err(AgentError::Denied)
+    }
+
+    fn distrust(&mut self, _folder: String) -> Result<(), AgentError> {
+        Err(AgentError::Denied)
+    }
+
     fn edit_memory(&mut self, _edit: MemoryEdit) -> Result<u64, AgentError> {
         Err(AgentError::Denied)
     }

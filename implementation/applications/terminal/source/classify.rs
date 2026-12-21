@@ -66,11 +66,23 @@ pub enum Reach {
 }
 
 /// What a command line may do, and how far it reaches.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Verdict {
     pub effect: Effect,
     pub reach: Reach,
+    /// Where it builds and which programs it starts, as absolute paths,
+    /// if that is all that makes it [destroy](Effect::Destroys): the
+    /// system's compiler writing where it runs or where `-o` says
+    /// ([`crate::programs::compiles`]), and programs given by their path
+    /// (`./tests`). Empty for a line that destroys in any other way, or
+    /// not at all, or whose places are not known beforehand. A user who
+    /// trusts the folder these are in is not asked about such a line.
+    pub work: Vec<String>,
 }
+
+/// The most places a line's [work](Verdict::work) is told of; a line with
+/// more has none.
+const MAX_WORK: usize = 16;
 
 /// What [`classify`] needs to know of the system.
 pub trait Lookup {
@@ -122,13 +134,42 @@ impl Reading<'_> {
         if w.expanded && !self.vars_known {
             return None;
         }
-        if w.text.starts_with('/') {
-            return Some(vec![self.lookup.resolve("/", &w.text)]);
+        self.places_of(&w.text)
+    }
+
+    /// Every place the path `text` may name when its command runs
+    /// (`None`: the folder it runs in is not known).
+    fn places_of(&self, text: &str) -> Option<Vec<String>> {
+        if text.starts_with('/') {
+            return Some(vec![self.lookup.resolve("/", text)]);
         }
         let folders = self.folders.as_ref()?;
-        let mut places: Vec<String> = folders.iter().map(|c| self.lookup.resolve(c, &w.text)).collect();
+        let mut places: Vec<String> = folders.iter().map(|c| self.lookup.resolve(c, text)).collect();
         places.sort();
         places.dedup();
+        Some(places)
+    }
+
+    /// Where the system's compiler works when given `words`: the folders
+    /// it may run in and the files it is told to write (`None`: not
+    /// known, or not a command line read here).
+    fn compiles(&self, name: &str, words: &[Word]) -> Option<Vec<String>> {
+        // A pattern stands for names in a folder; one that cannot stand
+        // for an option (it starts with a name, or with `./`) is read as
+        // the files it names, which the compiler only reads.
+        let named = |w: &Word| {
+            let first = w.text.chars().next();
+            w.glob
+                && (self.vars_known || !w.expanded)
+                && first.is_some_and(|c| !matches!(c, '-' | '@' | '*' | '?' | '['))
+        };
+        let args: Vec<Option<&str>> =
+            words.iter().map(|w| (self.known(w) || named(w)).then_some(w.text.as_str())).collect();
+        let outputs = crate::programs::compiles(name, &args)?;
+        let mut places = self.folders.clone()?;
+        for output in outputs {
+            places.extend(self.places_of(output)?);
+        }
         Some(places)
     }
 
@@ -199,10 +240,13 @@ pub fn single_command(line: &str, lx: &Lexer) -> Option<Vec<String>> {
 /// far it reaches. A line that does not parse runs nothing: it only
 /// [looks](Effect::Looks), [here](Reach::Here).
 pub fn judge(line: &str, lx: &Lexer, cwd: &str, lookup: &dyn Lookup) -> Verdict {
-    let mut verdict = Verdict { effect: Effect::Looks, reach: Reach::Here };
+    let mut verdict = Verdict { effect: Effect::Looks, reach: Reach::Here, work: Vec::new() };
     let Ok(toks) = tokenize(line, lx) else { return verdict };
     let Ok(list) = parse(toks.toks) else { return verdict };
     let mut effect = Effect::Looks;
+    // Where the line builds and what it starts; `None` once it destroys
+    // in another way.
+    let mut work = Some(Vec::new());
     let mut reading = Reading { lookup, folders: Some(vec![cwd.to_string()]), vars_known: true };
     // Whether programs are still found where they are now: `export` and
     // `unset` may change that for the commands after them.
@@ -211,13 +255,20 @@ pub fn judge(line: &str, lx: &Lexer, cwd: &str, lookup: &dyn Lookup) -> Verdict 
         for cmd in pipeline {
             // Redirections are made first, even if the command then fails.
             for r in &cmd.redirects {
-                effect = effect.max(reading.redirect(r));
+                let e = reading.redirect(r);
+                if e == Effect::Destroys {
+                    work = None;
+                }
+                effect = effect.max(e);
             }
             let Some(first) = cmd.words.first() else { continue };
             let args: Vec<Option<&str>> =
                 cmd.words[1..].iter().map(|w| reading.known(w).then_some(w.text.as_str())).collect();
             let written = !first.expanded && !first.glob;
             let name = if written { lookup.builtin(&first.text) } else { None };
+            // Where this command builds or what it starts, if that is
+            // what it does.
+            let mut own = None;
             let e = match name {
                 Some(name) => builtin_effect(name, &args, &cmd.words[1..], &reading),
                 None if written && lookup.is_app(&first.text) => Effect::Changes,
@@ -229,11 +280,26 @@ pub fn judge(line: &str, lx: &Lexer, cwd: &str, lookup: &dyn Lookup) -> Verdict 
                             verdict.reach = verdict.reach.max(reach);
                             e
                         }
-                        None => Effect::Destroys,
+                        None => {
+                            own = reading.compiles(&first.text, &cmd.words[1..]);
+                            Effect::Destroys
+                        }
                     }
+                }
+                // A program given by its path: it can do anything, and
+                // it is the one at that path.
+                None if written && first.text.contains('/') => {
+                    own = reading.places(first);
+                    Effect::Destroys
                 }
                 None => Effect::Destroys,
             };
+            if e == Effect::Destroys {
+                match (own, work.as_mut()) {
+                    (Some(places), Some(work)) => work.extend(places),
+                    _ => work = None,
+                }
+            }
             effect = effect.max(e);
             if name == Some("cd") {
                 reading.cd(&args, lx.home);
@@ -248,6 +314,13 @@ pub fn judge(line: &str, lx: &Lexer, cwd: &str, lookup: &dyn Lookup) -> Verdict 
         reading.vars_known = false;
     }
     verdict.effect = effect;
+    if let Some(mut work) = work {
+        work.sort();
+        work.dedup();
+        if work.len() <= MAX_WORK {
+            verdict.work = work;
+        }
+    }
     verdict
 }
 
@@ -317,6 +390,8 @@ mod tests {
         "/home/user/Documents",
         "/home/user/Downloads",
         "/home/user/Pictures",
+        "/home/user/Projects",
+        "/home/user/Projects/wc",
         "/system",
         "/system/bin",
         "/tmp",
@@ -381,7 +456,7 @@ mod tests {
         }
 
         fn system_program(&self, name: &str) -> bool {
-            matches!(name, "git" | "curl")
+            matches!(name, "git" | "curl" | "gcc")
         }
     }
 
@@ -401,6 +476,63 @@ mod tests {
     fn verdict(line: &str) -> (Effect, Reach) {
         let v = judge(line, &Lexer { vars: Some(&vars), home: "/home/user", lenient: false }, "/home/user", &Vsh);
         (v.effect, v.reach)
+    }
+
+    fn work(cwd: &str, line: &str) -> Vec<String> {
+        judge(line, &Lexer { vars: Some(&vars), home: "/home/user", lenient: false }, cwd, &Vsh).work
+    }
+
+    #[test]
+    fn a_line_that_builds_and_runs_a_folders_programs_says_where() {
+        let wc = "/home/user/Projects/wc";
+        let (program, tests) = (format!("{wc}/wc"), format!("{wc}/wc-test"));
+        assert_eq!(work(wc, "gcc -O2 -Wall -o wc wc.c"), [wc, program.as_str()]);
+        assert_eq!(work(wc, "gcc -c wc.c count.c"), [wc]);
+        assert_eq!(work(wc, "./wc-test"), [tests.as_str()]);
+        assert_eq!(work(wc, "gcc -o wc wc.c && ./wc-test && ./wc notes.txt | head"), [wc, &program, &tests]);
+        assert_eq!(work(wc, "ls; gcc -o wc src/*.c >> build.log; echo done"), [wc, program.as_str()]);
+        // The folder a command runs in is followed.
+        assert_eq!(work("/home/user", "cd Projects/wc && gcc -c wc.c"), [wc]);
+        assert_eq!(work("/home/user", "Projects/wc/wc-test --quick"), [tests.as_str()]);
+        // Wherever they are: who trusts which folder is not known here.
+        assert_eq!(work(wc, "gcc -o ../out wc.c"), ["/home/user/Projects/out", wc]);
+        assert_eq!(work(wc, "/home/user/Downloads/tool --all"), ["/home/user/Downloads/tool"]);
+        // A line that destroys in another way, or not at all, has none.
+        for line in [
+            "ls",
+            "git status",
+            "mkdir build",
+            "rm wc",
+            "./wc-test; rm wc",
+            "./wc-test > /tmp/existing",
+            "gcc -o wc wc.c && cp wc /tmp/existing",
+            "tool --all",
+            "curl https://example.org",
+            "git push --force",
+        ] {
+            assert!(work(wc, line).is_empty(), "{line}");
+        }
+        // A compiler's command line that is not read here, a pattern that
+        // may stand for an option, words not known until the line runs,
+        // programs that may no longer be found where they are.
+        for line in [
+            "gcc -wrapper /tmp/existing wc.c",
+            "gcc -Wl,-Map=/home/user/notes.txt wc.c",
+            "gcc @options",
+            "gcc *.c",
+            "gcc -o wc [a-z]*.c",
+            "date; gcc $X.c",
+            "date; ./$X",
+            "./w*",
+            "export PATH=/tmp; gcc wc.c",
+            "cd -; gcc wc.c",
+        ] {
+            assert!(work(wc, line).is_empty(), "{line}");
+            assert_eq!(effect(line), Effect::Destroys, "{line}");
+        }
+        // More places than are told of.
+        let many: Vec<String> = (0..20).map(|i| format!("./t{i}")).collect();
+        assert!(work(wc, &many.join("; ")).is_empty());
     }
 
     #[test]

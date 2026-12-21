@@ -720,16 +720,26 @@ pub fn sanitize(info: AppAgentInfo) -> AppAgentInfo {
 /// (characters): what it runs, and what it says will happen.
 const MAX_SHOWN: usize = 200;
 const MAX_PREVIEW_TITLE: usize = 90;
+/// The most places an application may say a call works in, and the
+/// longest of them (bytes).
+const MAX_WORK: usize = 16;
+const MAX_WORK_PATH: usize = 512;
 
 /// What an application says a call would do, made safe to show: single
 /// lines of bounded length, as its other words ([`sanitize`]), and a risk
-/// that is never less than `declared`, the action's own.
+/// that is never less than `declared`, the action's own. Where it says
+/// the call works is kept only if every place is an absolute path written
+/// out in full ([`crate::policy::whole_path`]): what cannot be compared
+/// with the folders the user trusts stands for no place at all.
 pub fn sanitize_preview(preview: Preview, declared: Risk) -> Preview {
+    let told = |p: &String| p.len() <= MAX_WORK_PATH && crate::policy::whole_path(p);
+    let work = if preview.work.len() <= MAX_WORK && preview.work.iter().all(told) { preview.work } else { Vec::new() };
     Preview {
         title: notice::untrusted_line(&preview.title, MAX_PREVIEW_TITLE),
         shown: notice::untrusted_line(&preview.shown, MAX_SHOWN),
         beyond: preview.beyond,
         risk: preview.risk.max(declared),
+        work,
     }
 }
 
@@ -1132,15 +1142,34 @@ mod tests {
             shown: format!("git push origin v0.1.0\nrm -r ~ {long}"),
             beyond: true,
             risk: Risk::Routine,
+            work: vec!["/home/user/Projects/wc".into(), "/home/user/Projects/wc/tests".into()],
         };
         let p = sanitize_preview(said, Risk::Sensitive);
+        assert_eq!(p.work.len(), 2);
         assert!(!p.title.contains('\n') && !p.title.contains("[System]"), "{}", p.title);
         assert!(p.title.chars().count() <= MAX_PREVIEW_TITLE && p.shown.chars().count() <= MAX_SHOWN);
         // One line: what follows a line break cannot hide below the card.
         assert!(p.shown.starts_with("git push origin v0.1.0 rm -r ~"), "{}", p.shown);
         // It may say a call matters more than its action, never less.
         assert_eq!((p.risk, p.beyond), (Risk::Sensitive, true));
-        let worse = Preview { title: String::new(), shown: String::new(), beyond: false, risk: Risk::Destructive };
-        assert_eq!(sanitize_preview(worse, Risk::Sensitive).risk, Risk::Destructive);
+        let says = |work: Vec<String>| Preview {
+            title: String::new(),
+            shown: String::new(),
+            beyond: false,
+            risk: Risk::Destructive,
+            work,
+        };
+        assert_eq!(sanitize_preview(says(Vec::new()), Risk::Sensitive).risk, Risk::Destructive);
+        // A place that is not written out in full, or too many of them:
+        // none is kept.
+        for place in ["Projects/wc", "/home/user/Projects/../..", "/home/user//wc", "/home/user/wc/", "/a\nb", ""] {
+            let p = sanitize_preview(says(vec!["/home/user/Projects/wc".into(), place.into()]), Risk::Destructive);
+            assert!(p.work.is_empty(), "{place}");
+        }
+        let many = (0..MAX_WORK + 1).map(|i| format!("/home/user/p{i}")).collect();
+        assert!(sanitize_preview(says(many), Risk::Destructive).work.is_empty());
+        assert!(
+            sanitize_preview(says(vec![format!("/{}", "x".repeat(MAX_WORK_PATH))]), Risk::Destructive).work.is_empty()
+        );
     }
 }

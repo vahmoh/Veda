@@ -356,4 +356,35 @@ impl agent::Server for Session<'_> {
         s.save_permissions();
         Ok(())
     }
+
+    fn trusted(&mut self) -> Result<Vec<String>, AgentError> {
+        Ok(self.admin.shared.lock().permissions.trusted().to_vec())
+    }
+
+    fn trust(&mut self, folder: String) -> Result<String, AgentError> {
+        let path = ::agent::files::resolve(&folder).map_err(|_| AgentError::BadConfig)?;
+        if !::agent::policy::trustable(&path) {
+            return Err(AgentError::BadConfig);
+        }
+        if !::files::Fs::connect().stat(&path).is_ok_and(|s| s.is_dir) {
+            return Err(AgentError::NotFound);
+        }
+        let mut s = self.admin.shared.lock();
+        if !s.permissions.trust(&path) {
+            return Err(AgentError::Full);
+        }
+        s.save_permissions();
+        println!("the user trusts {path}");
+        Ok(path)
+    }
+
+    fn distrust(&mut self, folder: String) -> Result<(), AgentError> {
+        let mut s = self.admin.shared.lock();
+        if !s.permissions.distrust(&folder) {
+            return Err(AgentError::NotFound);
+        }
+        s.save_permissions();
+        println!("the user no longer trusts {folder}");
+        Ok(())
+    }
 }

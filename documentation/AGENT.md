@@ -262,7 +262,7 @@ needs it is held, and runs only after you click Allow.
 |------|-------------|
 | **Routine**: runs at once | Looking, navigating, writing a new file, copying, moving and renaming (which never replace what is there), packing files into a new archive, writing their checksums, playing music |
 | **Sensitive**, hard to undo or reaching beyond the computer: asked, unless always allowed | Replacing a file, moving files to the Trash, renaming the agent, changing its language model, turning Wi-Fi or Bluetooth off, pairing with a Bluetooth device, a terminal command that loses nothing; and, never always allowed, a terminal command that sends what is here to another computer (`git push`), remembering something you did not say after reading a file or an application, pausing learning when your words did not ask for it, learning again after a pause ([Memory](#memory)) |
-| **Destructive**: asked every time | Emptying the Trash, discarding unsaved work, ending programs, a terminal command that deletes, replaces or ends something (or a program), shutting down, forgetting more than one memory at once, or everything |
+| **Destructive**: asked every time, but for building and running a project's programs in a folder you trust | Emptying the Trash, discarding unsaved work, ending programs, a terminal command that deletes, replaces or ends something (or a program), shutting down, forgetting more than one memory at once, or everything |
 
 * **What you allow is what runs.** A call is made definite before its risk
   is judged: a request to forget names its memories (which the approval
@@ -286,6 +286,30 @@ needs it is held, and runs only after you click Allow.
   *Always allow* covers it, and none is offered: sending what is here to
   another computer is yours to allow, each time, seeing exactly what
   would run.
+* **A folder you trust is worked in without asking.** Compiling a
+  program and running it are asked about every time, since a program can
+  do anything. That makes building and testing a project a row of
+  questions. So you may name project folders in Settings → Agent →
+  Trusted folders. For a command line that only compiles and runs
+  programs given by their path (`gcc -O2 -o wc wc.c`, `./wc-test`), the
+  Terminal says where the line builds and which programs it starts; if
+  all of that is in folders you trust, the agent runs the line without
+  asking. Everything else about the line must be harmless: one that also
+  deletes or replaces something, writes outside the folder, starts a
+  program that is elsewhere, or gives the compiler an option that could
+  name another program or another file to write (`-Wl,`, a wrapper, a
+  plug-in) is asked about as before, and so is what reaches beyond the
+  computer. Know what the trust means: the agent can write a program
+  into that folder, build it and run it, and a program can do anything
+  you can, so a trusted folder lets the agent act for you there without
+  another question. Only you change the list: Settings takes a folder
+  that is there, inside your home folder (never the home folder itself),
+  sixteen at most, and nothing the language model can call adds one. Of
+  all applications only the system's Terminal is taken at its word for
+  where a call works (`agent::policy`). `verification/agent/trusted.vts`
+  checks what is asked about and what is not; `release.vts` builds, tests
+  and packs a small project in a trusted folder, five applications at
+  work at once, and is asked only about publishing it.
 * **Only the desktop shell may answer** approvals, and only Settings may
   change the agent's settings, both recognised by the process identity that
   init attaches to every connection (system service names cannot be taken
@@ -590,6 +614,7 @@ or a service that cannot answer just now.
 | Listening | Answering to its name; how long a quiet conversation lasts | On, 40 seconds |
 | Memory | Whether it learns, and a way to Settings → Memory ([Memory](#memory)) | Learning |
 | Always allowed | The actions always allowed, to take back | |
+| Trusted folders | The project folders where the agent builds and runs programs without asking ([Consent and safety](#consent-and-safety)) | None |
 
 The agent can change its name and its language model only with your OK,
 and a key not at all. Which voice it speaks with and which listener it
@@ -683,7 +708,9 @@ in plain words, exactly what would run, whether it reaches beyond this
 computer, and its risk, which counts where it is more than the action's
 own. The user's consent is asked in those words, and what reaches
 beyond the computer is asked about every time. An application that does
-not answer is not asked to act.
+not answer is not asked to act. (A `Preview` can also say where a call
+builds and which programs it starts, for folders the user trusts: the
+agent takes only the Terminal's word for that.)
 
 An action that takes a while need not hold the application's frames up.
 `agent_invoke` starts it, and the application says that it works on it

@@ -4,7 +4,8 @@
 //! What the system's own programs do with their arguments, for
 //! [`classify`](crate::classify): a program can do anything, so a command
 //! line that runs one counts as the worst, but for the few the system
-//! ships whose command lines say what they do. Here: `git`.
+//! ships whose command lines say what they do. Here: `git`, and the
+//! compiler ([`compiles`]), whose command lines say what they write.
 //!
 //! Only the system's own copy is read this way (`Lookup::system_program`),
 //! and only the forms known here: a subcommand or an option this does not
@@ -31,6 +32,64 @@ pub fn judge(name: &str, args: &[Option<&str>]) -> Option<(Effect, Reach)> {
         "git" => Some(git(args)),
         _ => None,
     }
+}
+
+/// The files the system's compiler `name` is told to write with `args`
+/// (`None` for an argument not known beforehand), if the command line is
+/// of the forms read here: what `-o` names. With none it writes into the
+/// folder it runs in, where it also leaves what a few options ask for
+/// beside the program (a profile's notes), so that folder counts with
+/// every form.
+///
+/// Only plain compiling is read: source files and objects, `-o`, `-c`,
+/// warnings, optimisation, debugging, the standard, macros, where headers
+/// and libraries are looked for (which only reads), and options that are
+/// one word of letters (`-fPIC`, `-static`, `-march=native`). Anything
+/// that could name another program or another file to write is not known
+/// here: an option given to the assembler or the linker (`-Wl,`), a
+/// wrapper, a plug-in, a specs file, a response file (`@file`), a dump
+/// with a name.
+pub fn compiles<'a>(name: &str, args: &[Option<&'a str>]) -> Option<Vec<&'a str>> {
+    if !matches!(name, "gcc" | "cc") {
+        return None;
+    }
+    let args = args.iter().copied().collect::<Option<Vec<&str>>>()?;
+    let word = |s: &str, also: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || also.contains(c));
+    let mut outputs = Vec::new();
+    let mut rest = args.iter().copied();
+    while let Some(a) = rest.next() {
+        match a {
+            // What is compiled or linked, which is only read.
+            _ if !a.starts_with('-') => {
+                if a.starts_with('@') {
+                    return None;
+                }
+            }
+            "-o" => outputs.push(rest.next().filter(|v| !v.is_empty())?),
+            "-D" | "-U" | "-I" | "-L" | "-l" => {
+                rest.next()?;
+            }
+            "-x" => {
+                if !word(rest.next()?, "+-") {
+                    return None;
+                }
+            }
+            "-c" | "-S" | "-E" | "-w" | "-s" | "-v" | "-pipe" | "-ansi" | "-pedantic" | "-pedantic-errors"
+            | "-pthread" | "-static" | "-static-pie" | "-pie" | "-shared" | "-rdynamic" | "--version" | "--help" => {}
+            _ if a.starts_with("-o") => outputs.push(&a[2..]),
+            _ if ["-D", "-U", "-I", "-L", "-l"].iter().any(|o| a.starts_with(o)) => {}
+            // Not for the assembler, the preprocessor or the linker.
+            _ if a.starts_with("-W") && !a.contains(',') && word(&a[2..], "=_-") => {}
+            _ if a.starts_with("-std=") && word(&a[5..], "+:.-") => {}
+            _ if a.starts_with("-O") && (a.len() == 2 || word(&a[2..], "")) => {}
+            _ if a.starts_with("-g") && (a.len() == 2 || word(&a[2..], "-")) => {}
+            _ if a.starts_with("-x") && word(&a[2..], "+-") => {}
+            _ if a.starts_with("-f") && word(&a[2..], "-") => {}
+            _ if a.starts_with("-m") && word(&a[2..], ".=-") => {}
+            _ => return None,
+        }
+    }
+    Some(outputs)
 }
 
 /// The arguments of a subcommand that are not options, if every option is
@@ -269,10 +328,58 @@ pub fn git_push(args: &[&str], config: Option<&str>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
 
     fn git(line: &str) -> (Effect, Reach) {
         let args: Vec<Option<&str>> = line.split_whitespace().map(Some).collect();
         judge("git", &args).unwrap()
+    }
+
+    fn compile(line: &str) -> Option<Vec<&str>> {
+        let args: Vec<Option<&str>> = line.split_whitespace().map(Some).collect();
+        compiles("gcc", &args)
+    }
+
+    #[test]
+    fn the_compiler_says_what_it_writes() {
+        assert_eq!(compile("-O2 -Wall -o wc wc.c"), Some(vec!["wc"]));
+        assert_eq!(compile("-c wc.c count.c"), Some(vec![]));
+        let plain = "-std=c11 -Wall -Wextra -Werror=format -g -O2 -fPIC -DNDEBUG -DV=2 -Iinclude";
+        assert_eq!(compile(&format!("{plain} -o build/wc.o -c wc.c")).map(|o| o.len()), Some(1));
+        let linked = "-obuild/wc wc.o count.o -L lib -lm -l count -static -march=native";
+        assert_eq!(compile(linked), Some(vec!["build/wc"]));
+        assert_eq!(compile("-x c -E -D DEBUG wc.c"), Some(vec![]));
+        assert_eq!(compile("--version"), Some(vec![]));
+        assert_eq!(compiles("cc", &[Some("wc.c")]), Some(vec![]));
+        // What could name another program, or another file to write.
+        for line in [
+            "-wrapper /tmp/tool wc.c",
+            "-B/tmp wc.c",
+            "-specs=/tmp/specs wc.c",
+            "-fplugin=/tmp/p.so wc.c",
+            "-Wl,-Map=/home/user/notes.txt wc.c",
+            "-Wa,-o,/tmp/x wc.c",
+            "-Wp,-MD,/tmp/x wc.c",
+            "-MF /tmp/deps -MD wc.c",
+            "-fdump-tree-all=/tmp/x wc.c",
+            "-T script.ld wc.c",
+            "-include /tmp/x.h wc.c",
+            "@options wc.c",
+            "-o",
+            "-x",
+            "-Xlinker -Map=x wc.c",
+            "-dumpdir /tmp/ wc.c",
+            "-save-temps wc.c",
+            "-",
+        ] {
+            assert_eq!(compile(line), None, "{line}");
+        }
+        // An argument not known beforehand, and a program that is no
+        // compiler.
+        assert_eq!(compiles("gcc", &[Some("-o"), None]), None);
+        assert_eq!(compiles("gcc", &[None]), None);
+        assert_eq!(compiles("ld", &[Some("wc.o")]), None);
+        assert_eq!(compiles("git", &[Some("status")]), None);
     }
 
     #[test]

@@ -6,7 +6,11 @@
 //! * [`Risk::Routine`] actions run without asking.
 //! * [`Risk::Sensitive`] actions ask, unless the user chose "always allow"
 //!   for that action ([`Permissions`]).
-//! * [`Risk::Destructive`] actions always ask.
+//! * [`Risk::Destructive`] actions always ask, but for one kind: a
+//!   command line in the Terminal that only compiles and runs a folder's
+//!   own programs, in a folder the user trusts ([`Permissions::trusts`]).
+//!   The user names those folders in Settings; nothing the language
+//!   model can call changes them.
 //!
 //! The decision is the agent service's, enforced before anything runs; the
 //! language model cannot skip it.
@@ -22,7 +26,38 @@ use alloc::vec::Vec;
 use proto::agent::AppAgentInfo;
 use serde_json::{Value, json};
 
+use crate::files;
 use crate::tools::{self, Risk};
+
+/// The most folders the user may trust.
+pub const MAX_TRUSTED: usize = 16;
+/// The longest path of one (bytes).
+const MAX_TRUSTED_PATH: usize = 512;
+/// The one call whose work in a trusted folder is not asked about: a
+/// command line in the system's Terminal, which says where the line
+/// builds and which programs it starts. No other application is taken at
+/// its word for that.
+const PROJECT_WORK: (&str, &str) = ("terminal", "run_risky_command");
+
+/// Whether `path` is absolute and written out in full: no empty part, no
+/// `.` or `..`, no control character, and no `/` at its end. Only such
+/// paths are compared with one another here.
+pub fn whole_path(path: &str) -> bool {
+    path.strip_prefix('/').is_some_and(|rest| {
+        !rest.is_empty()
+            && rest.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+            && !rest.chars().any(char::is_control)
+    })
+}
+
+/// Whether the user may trust the folder at `path`: a [whole
+/// path](whole_path) inside the home folder, which is not itself one.
+pub fn trustable(path: &str) -> bool {
+    path.len() <= MAX_TRUSTED_PATH
+        && whole_path(path)
+        && path != files::HOME
+        && ::files::path::is_within(path, files::HOME)
+}
 
 /// The permission key of an action: `"files.write"`, `"editor.save"`.
 pub fn key(app: &str, action: &str) -> String {
@@ -98,6 +133,8 @@ impl RegistrationLimit {
 pub struct Permissions {
     /// Key to label ("Files: replace files").
     always: BTreeMap<String, String>,
+    /// The folders the user trusts ([`trustable`] paths, in order).
+    trusted: Vec<String>,
 }
 
 impl Permissions {
@@ -132,12 +169,53 @@ impl Permissions {
         self.always.iter().map(|(k, l)| (k.clone(), l.clone())).collect()
     }
 
+    /// The folders the user trusts.
+    pub fn trusted(&self) -> &[String] {
+        &self.trusted
+    }
+
+    /// Trusts the folder at `path`; false for one that cannot be trusted
+    /// ([`trustable`]) or with [`MAX_TRUSTED`] trusted already.
+    pub fn trust(&mut self, path: &str) -> bool {
+        if !trustable(path) {
+            return false;
+        }
+        match self.trusted.binary_search_by(|t| t.as_str().cmp(path)) {
+            Ok(_) => true,
+            Err(_) if self.trusted.len() >= MAX_TRUSTED => false,
+            Err(at) => {
+                self.trusted.insert(at, path.to_string());
+                true
+            }
+        }
+    }
+
+    /// No longer trusts the folder at `path`; false if it was not.
+    pub fn distrust(&mut self, path: &str) -> bool {
+        let before = self.trusted.len();
+        self.trusted.retain(|t| t != path);
+        self.trusted.len() != before
+    }
+
+    /// Whether the call with permission key `key` need not be asked
+    /// about, although it is destructive: it is a command line in the
+    /// Terminal whose `work` (where it builds, the programs it starts) is
+    /// all in folders the user trusts. A call that says nothing of where
+    /// it works is never such.
+    pub fn trusts(&self, key: &str, work: &[String]) -> bool {
+        key == self::key(PROJECT_WORK.0, PROJECT_WORK.1)
+            && !work.is_empty()
+            && work
+                .iter()
+                .all(|place| whole_path(place) && self.trusted.iter().any(|t| ::files::path::is_within(place, t)))
+    }
+
     /// The permissions as stored: indented JSON.
     pub fn to_json(&self) -> String {
         let items: Vec<Value> =
             self.always.iter().map(|(k, l)| json!({ "key": k.as_str(), "label": l.as_str() })).collect();
         // Strings always serialize.
-        serde_json::to_string_pretty(&json!({ "always": items })).unwrap_or_default()
+        serde_json::to_string_pretty(&json!({ "always": items, "trusted": self.trusted })).unwrap_or_default()
     }
 
     /// Reads stored permissions, keeping those whose key `known` accepts
@@ -153,6 +231,13 @@ impl Permissions {
                 }
             }
         }
+        if let Ok(v) = serde_json::from_str::<Value>(text)
+            && let Some(folders) = v["trusted"].as_array()
+        {
+            for folder in folders.iter().filter_map(Value::as_str) {
+                p.trust(folder);
+            }
+        }
         p
     }
 }
@@ -160,6 +245,7 @@ impl Permissions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::format;
 
     #[test]
     fn no_application_shares_the_system_functions_permissions() {
@@ -205,6 +291,72 @@ mod tests {
         assert!(p.revoke(&k));
         assert!(p.needs_approval(&k, Risk::Sensitive));
         assert_eq!(Permissions::from_json("nonsense", &|_| true), Permissions::new());
+    }
+
+    #[test]
+    fn work_in_a_trusted_folder_is_not_asked_about() {
+        let run = key("terminal", "run_risky_command");
+        let work = |places: &[&str]| places.iter().map(|p| p.to_string()).collect::<Vec<String>>();
+        let wc = "/home/user/Projects/wc";
+        let mut p = Permissions::new();
+        assert!(!p.trusts(&run, &work(&[wc])));
+        assert!(p.trust(wc) && p.trust(wc));
+        assert_eq!(p.trusted(), [wc]);
+        // The folder itself and what is in it, however deep.
+        assert!(p.trusts(&run, &work(&[wc])));
+        assert!(p.trusts(&run, &work(&[wc, "/home/user/Projects/wc/wc", "/home/user/Projects/wc/build/tests/all"])));
+        // One place outside it, a folder whose name only starts like it,
+        // the folder above it.
+        assert!(!p.trusts(&run, &work(&[wc, "/home/user/Downloads/tool"])));
+        assert!(!p.trusts(&run, &work(&["/home/user/Projects/wc-old/wc"])));
+        assert!(!p.trusts(&run, &work(&["/home/user/Projects"])));
+        // Nothing said of where it works, or not in full.
+        assert!(!p.trusts(&run, &[]));
+        assert!(!p.trusts(&run, &work(&["/home/user/Projects/wc/../../Downloads/tool"])));
+        assert!(!p.trusts(&run, &work(&["Projects/wc/wc"])));
+        // No other call, whatever it says: not the Terminal's standing
+        // consent, not another application's, not a system function.
+        for other in [key("terminal", "run_command"), key("editor", "run_risky_command"), "system.files.delete".into()]
+        {
+            assert!(!p.trusts(&other, &work(&[wc])), "{other}");
+        }
+        // It is kept, and read back.
+        assert_eq!(Permissions::from_json(&p.to_json(), &|_| true), p);
+        assert!(p.distrust(wc) && !p.distrust(wc));
+        assert!(!p.trusts(&run, &work(&[wc])));
+    }
+
+    #[test]
+    fn only_a_folder_in_the_home_folder_can_be_trusted() {
+        let mut p = Permissions::new();
+        let long = format!("/home/user/{}", "x".repeat(MAX_TRUSTED_PATH));
+        for folder in [
+            "/home/user",
+            "/home",
+            "/",
+            "/tmp/build",
+            "/system/bin",
+            "/home/other/wc",
+            "/home/.private/agent",
+            "/home/user/../other",
+            "/home/user/Projects/",
+            "/home/user//Projects",
+            "Projects/wc",
+            "~/Projects/wc",
+            "",
+            long.as_str(),
+        ] {
+            assert!(!p.trust(folder), "{folder}");
+        }
+        // What is read from the file is checked the same way, and no more
+        // are kept than may be trusted.
+        let planted = r#"{"trusted": ["/", "/home/user", "/home/user/a", 7, "/home/user/a", "/tmp"]}"#;
+        assert_eq!(Permissions::from_json(planted, &|_| true).trusted(), ["/home/user/a"]);
+        for i in 0..MAX_TRUSTED {
+            assert!(p.trust(&format!("/home/user/p{i:02}")));
+        }
+        assert!(!p.trust("/home/user/one-more"));
+        assert_eq!(p.trusted().len(), MAX_TRUSTED);
     }
 
     #[test]
