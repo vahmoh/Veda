@@ -25,6 +25,9 @@ audio = { workspace = true }
 # The voice a script speaks into the test microphone with (`mic-say`).
 testvoice = { path = "../verification/testvoice" }
 serde_json = { workspace = true }
+# The pictures the stand-ins for the language model services are sent,
+# which they read as the services would (`thinktest`).
+base64ct = { workspace = true }
 crc32fast = { workspace = true }
 bootinfo = { workspace = true }
 # What says a loader is Veda's: the build checks that the loader has it.

@@ -1,0 +1,51 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# The agent shows its language model pictures, with the script as the
+# model (the stand-in for Anthropic; automation/source/thinktest.rs):
+# what came of the call names each picture with the size of its file's
+# own, and the pictures go with it, scaled, each after its name. The
+# stand-in reads every one as the service would and says its size
+# ("[shown: NAME WIDTHxHEIGHT; …]"): a file that is no JPEG would be
+# refused. A picture alone is shown larger (1024 pixels on its longer
+# side) than one of several (512); one whose file lies on its side is
+# shown as people see it. What cannot be shown is said in words, in its
+# place among those that can.
+fail-on "PANIC"
+wait-serial "desktop ready" 120
+agent-connected 120
+# One alone: 1200 x 1600 as people see it, turned by what its file says.
+agent-call look_at_pictures '{"pictures":"~/Pictures/Lighthouse.jpg"}' 60
+agent-result '"picture":"~/Pictures/Lighthouse.jpg","width":1200,"height":1600'
+agent-result "The pictures follow, each after its name."
+agent-result "[shown: ~/Pictures/Lighthouse.jpg 768x1024]"
+wait-serial "agent: showing the model 1 picture(s), 1024 pixels at most a side" 10
+# Several, of every kind Veda reads, in the order asked.
+agent-call look_at_pictures '{"pictures":"~/Pictures/Glass Orb.png\n~/Pictures/Retro Sunset.bmp\n  ~/Pictures/Still Life.qoi\n\n/home/user/Pictures/Alpine Lake.jpg"}' 60
+agent-result "[shown: ~/Pictures/Glass Orb.png 512x512; ~/Pictures/Retro Sunset.bmp 512x320; ~/Pictures/Still Life.qoi 512x384; ~/Pictures/Alpine Lake.jpg 512x341]"
+agent-result '"picture":"~/Pictures/Alpine Lake.jpg","width":2400,"height":1600'
+# One that is not there, among others: said in its place.
+agent-call look_at_pictures '{"pictures":"~/Pictures/Nothing.jpg\n~/Pictures/Misty Forest.jpg"}' 60
+agent-result '"picture":"~/Pictures/Nothing.jpg","problem":'
+agent-result "[shown: ~/Pictures/Misty Forest.jpg 512x384]"
+# What is no picture, a folder, none, too many, and what the agent may
+# not read.
+agent-call files '{"operation":"write","path":"~/Documents/notes.txt","text":"These are notes."}' 30
+agent-result '"saved":"~/Documents/notes.txt"'
+agent-call look_at_pictures '{"pictures":"~/Documents/notes.txt"}' 30
+agent-result "it is not a picture that can be shown (PNG, JPEG, BMP or QOI)"
+agent-call look_at_pictures '{"pictures":"~/Pictures"}' 30
+agent-result "it is a folder: name the pictures in it"
+agent-call look_at_pictures '{"pictures":"~/Pictures/Nothing.jpg\n~/Pictures/Nobody.png"}' 30
+agent-result "none of them could be shown; the first: "
+agent-call look_at_pictures '{"pictures":" \n"}' 30
+agent-result "which pictures? give their paths, one per line"
+agent-call look_at_pictures '{"pictures":"a\nb\nc\nd\ne\nf\ng\nh\ni"}' 30
+agent-result "8 pictures at most at once"
+agent-call look_at_pictures '{"pictures":"/data/agent/memory.json"}' 30
+agent-result '"ok":false'
+# The conversation still holds what was shown: the pictures go to the
+# service again with every turn, and it takes them.
+agent-call get_status '{}' 30
+agent-result '"ok":true'
+agent-done

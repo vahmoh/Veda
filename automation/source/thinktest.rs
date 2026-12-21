@@ -16,7 +16,9 @@
 //! * **Anthropic** (`POST /v1/messages`): the key and the version of the
 //!   API in the headers; no way of choosing words (`temperature` and its
 //!   like); turns that alternate, beginning and ending with the user's;
-//!   what came of every call in the turn right after it; and what a model
+//!   what came of every call in the turn right after it, as text or as
+//!   blocks of text and pictures, each picture a file that reads as the
+//!   kind it is said to be; and what a model
 //!   thought given back only in the conversation it was thought in. Every
 //!   answer here begins with such a thought, whose signature is made of
 //!   the instructions, the functions and the turns before it ([`bound`]):
@@ -24,7 +26,8 @@
 //!   service's words.
 //! * **OpenAI** (`POST /v1/chat/completions`): the key; `messages` with
 //!   roles and nothing else in them; what came of a call after the turn
-//!   that called.
+//!   that called; a turn of the user's as text, or as parts of text and
+//!   pictures.
 //! * **The models** (`GET /v1/models`), in the form of whichever service
 //!   the key's header is of.
 //!
@@ -34,7 +37,9 @@
 //!   arguments as written (cut off or not); with more such lines after
 //!   it, with all of those calls in the one answer;
 //! * after what came of a call, with `The tool said: …` (`The tool
-//!   failed: …` for one that was not run);
+//!   failed: …` for one that was not run), and after the pictures a call
+//!   showed, with those too: `[shown: NAME WIDTHxHEIGHT; …]`, each by the
+//!   words before it and the size the stand-in read from its file;
 //! * `slowly …` with a word a second, for a script to stop it in;
 //! * `refuse …` with a refusal of the model's, `long …` with an answer cut
 //!   short, `status N …` with that status in place of an answer;
@@ -65,6 +70,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use base64ct::{Base64, Encoding};
 use serde_json::{Value, json};
 
 /// The paths the stand-ins answer for.
@@ -148,14 +154,14 @@ impl Board {
         let outcome = |block: &Value| block["type"] == "tool_result" || block["role"] == "tool";
         for block in news {
             // What came of a call, as the agent tells the model.
-            if let Some(result) = block["content"].as_str().filter(|_| outcome(block)) {
+            if let Some(result) = Some(block).filter(|b| outcome(b)).and_then(|b| told(&b["content"])) {
                 let call =
                     block["tool_use_id"].as_str().or(block["tool_call_id"].as_str()).unwrap_or_default().to_string();
                 if !self.told.contains(&call) {
                     self.told.push(call);
-                    self.results.push(result.to_string());
+                    self.results.push(result.clone());
                 }
-                text.push_str(result);
+                text.push_str(&result);
             } else if let Some(said) = block["text"].as_str().or_else(|| block["content"].as_str()) {
                 text.push_str(said);
             }
@@ -669,6 +675,82 @@ fn bound(request: &Value, before: &[Value]) -> String {
 
 /// What is wrong with a request to Anthropic's stand-in, in the service's
 /// words, if anything.
+/// A picture as a service takes one: base64 of a file that reads as the
+/// `kind` of picture it is said to be. Its size in pixels, or what is
+/// wrong with it. (The stand-ins read JPEG and PNG, of the kinds the
+/// services take: the agent sends the first.)
+fn pictured(kind: &str, data: &str) -> Result<(u32, u32), String> {
+    let format = match kind {
+        "image/jpeg" => image::Format::Jpeg,
+        "image/png" => image::Format::Png,
+        other => return Err(format!("'{other}' is not a kind of picture the stand-in takes")),
+    };
+    let file = Base64::decode_vec(data).map_err(|_| String::from("invalid base64 data"))?;
+    match image::read_info(&file) {
+        Ok(info) if info.format == format => Ok((info.width, info.height)),
+        _ => Err(format!("the data is not a valid {kind} picture")),
+    }
+}
+
+/// The pictures among `parts` (blocks of Anthropic's, or parts of a turn
+/// of OpenAI's), each by the words before it and its size:
+/// `\n[shown: NAME WIDTHxHEIGHT; …]`, or nothing where there is none.
+fn shown(parts: &[Value]) -> String {
+    let (mut name, mut pictures) = ("", Vec::new());
+    for part in parts {
+        let url = part["image_url"]["url"].as_str().and_then(|u| u.strip_prefix("data:")?.split_once(";base64,"));
+        let source = &part["source"];
+        let file = url.or_else(|| Some((source["media_type"].as_str()?, source["data"].as_str()?)));
+        match (part["text"].as_str(), file) {
+            (Some(text), _) => name = text.trim_end_matches(':'),
+            (None, Some((kind, data))) => {
+                let size = pictured(kind, data).map_or_else(|why| why, |(w, h)| format!("{w}x{h}"));
+                pictures.push(format!("{name} {size}"));
+            }
+            (None, None) => {}
+        }
+    }
+    if pictures.is_empty() { String::new() } else { format!("\n[shown: {}]", pictures.join("; ")) }
+}
+
+/// What came of a call, as the agent told a model: its words, and the
+/// pictures it showed ([`shown`]), where it is given as blocks.
+fn told(content: &Value) -> Option<String> {
+    match content {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(blocks) => {
+            let words = blocks.first().and_then(|b| b["text"].as_str()).unwrap_or_default();
+            Some(format!("{words}{}", shown(blocks.get(1..).unwrap_or_default())))
+        }
+        _ => None,
+    }
+}
+
+/// What is wrong with what a `tool_result` holds, if anything: it is
+/// text, or blocks of text and pictures.
+fn result_flaw(content: &Value) -> Option<String> {
+    let blocks = match content {
+        Value::Null | Value::String(_) => return None,
+        Value::Array(blocks) => blocks,
+        _ => return Some(String::from(": Input should be a valid string or a list of blocks")),
+    };
+    for (at, block) in blocks.iter().enumerate() {
+        match block["type"].as_str().unwrap_or_default() {
+            "text" if block["text"].as_str().is_some_and(|t| !t.trim().is_empty()) => {}
+            "text" => return Some(format!(".{at}: text content blocks must be non-empty")),
+            "image" if block["source"]["type"] == "base64" => {
+                let (kind, data) = (&block["source"]["media_type"], &block["source"]["data"]);
+                if let Err(why) = pictured(kind.as_str().unwrap_or_default(), data.as_str().unwrap_or_default()) {
+                    return Some(format!(".{at}.image.source.base64: {why}"));
+                }
+            }
+            "image" => return Some(format!(".{at}.image.source: the stand-in takes a picture as base64")),
+            kind => return Some(format!(".{at}: a block of type `{kind}` does not belong in a `tool_result`")),
+        }
+    }
+    None
+}
+
 fn anthropic_flaw(head: &str, request: &Value) -> Option<String> {
     let wrong = |what: &str| Some(what.to_string());
     if header(head, "anthropic-version") != Some(VERSION) {
@@ -725,7 +807,11 @@ fn anthropic_flaw(head: &str, request: &Value) -> Option<String> {
             match (role, block["type"].as_str().unwrap_or_default()) {
                 (_, "text") if block["text"].as_str().is_some_and(|t| !t.trim().is_empty()) => {}
                 (_, "text") => return Some(format!("{place}: text content blocks must be non-empty")),
-                ("user", "tool_result") if index < results.len() => {}
+                ("user", "tool_result") if index < results.len() => {
+                    if let Some(flaw) = result_flaw(&block["content"]) {
+                        return Some(format!("{place}.content{flaw}"));
+                    }
+                }
                 ("assistant", "tool_use") => match (block["id"].as_str(), block["name"].as_str()) {
                     (Some(id), Some(_)) if block["input"].is_object() => called.push(id),
                     _ => return Some(format!("{place}: a `tool_use` block needs an id, a name and an input")),
@@ -771,7 +857,8 @@ fn anthropic(head: &str, body: &[u8], hold: &mut dyn FnMut(usize) -> Option<Stri
     let result = last
         .last()
         .filter(|b| b["type"] == "tool_result")
-        .map(|b| (b["content"].as_str().unwrap_or_default(), b["is_error"] == true));
+        .map(|b| (told(&b["content"]).unwrap_or_default(), b["is_error"] == true));
+    let result = result.as_ref().map(|(told, failed)| (told.as_str(), *failed));
     let thoughts = messages.iter().flat_map(|m| m["content"].as_array().into_iter().flatten());
     if said.starts_with("mistrust") && thoughts.filter(|b| b["type"] == "thinking").count() > 0 {
         let flaw = "messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a \
@@ -894,6 +981,28 @@ fn openai_flaw(request: &Value) -> Option<String> {
         if let Some(extra) = message.as_object().and_then(|m| m.keys().find(|k| !known.contains(&k.as_str()))) {
             return Some(format!("Unrecognized request argument supplied: messages[{at}].{extra}"));
         }
+        // A turn of the user's may be parts: text and pictures.
+        let parts = message["content"].as_array().filter(|_| role == "user");
+        for (index, part) in parts.into_iter().flatten().enumerate() {
+            let place = format!("messages[{at}].content[{index}]");
+            let url = part["image_url"]["url"].as_str().unwrap_or_default();
+            match part["type"].as_str().unwrap_or_default() {
+                "text" if part["text"].is_string() => {}
+                "image_url" => match url.strip_prefix("data:").and_then(|u| u.split_once(";base64,")) {
+                    Some((kind, data)) => {
+                        if let Err(why) = pictured(kind, data) {
+                            return Some(format!("{place}.image_url: {why}"));
+                        }
+                    }
+                    None => return Some(format!("{place}.image_url: the stand-in takes a picture as a data URL")),
+                },
+                kind => {
+                    return Some(format!(
+                        "{place}: Invalid value: '{kind}'. Supported values are: 'text' and 'image_url'."
+                    ));
+                }
+            }
+        }
         match role {
             "tool" => {
                 let id = message["tool_call_id"].as_str().unwrap_or_default();
@@ -931,8 +1040,17 @@ fn openai(head: &str, body: &[u8]) -> Answer {
         return Answer::refusal(400, "invalid_request_error", &flaw);
     }
     let messages = request["messages"].as_array().map_or(&[][..], Vec::as_slice);
-    let last = messages.last().unwrap_or(&Value::Null);
-    let text = last["content"].as_str().unwrap_or_default();
+    // The pictures the calls of a turn showed follow what came of them,
+    // as a turn of the user's in parts: a conversation that ends so ends
+    // with what came of a call.
+    let (last, pictures) = match messages {
+        [.., result, parts] if result["role"] == "tool" && parts["role"] == "user" && parts["content"].is_array() => {
+            (result, shown(parts["content"].as_array().map_or(&[][..], Vec::as_slice)))
+        }
+        _ => (messages.last().unwrap_or(&Value::Null), String::new()),
+    };
+    let text = format!("{}{pictures}", last["content"].as_str().unwrap_or_default());
+    let text = text.as_str();
     let result = (last["role"] == "tool").then(|| (text, text.contains("INVALID_JSON")));
     let model = request["model"].as_str().unwrap_or_default();
     let tools = request["tools"].as_array().is_some_and(|t| !t.is_empty());
@@ -1281,6 +1399,55 @@ mod tests {
         // Asked to have another model answer, with the header that allows it.
         let head = format!("{ANTHROPIC}\r\nanthropic-beta: server-side-fallback-2026-07-01");
         assert_eq!(refused(&head, &with("fallbacks", json!("default"))).0, 200);
+        // What came of a call may show pictures: files that read as what
+        // they are said to be, which the stand-in tells the size of.
+        let showing = |content: Value| {
+            with(
+                "messages",
+                json!([
+                    user("a"),
+                    { "role": "assistant", "content": [{ "type": "tool_use", "id": "t1", "name": "get_status", "input": {} }] },
+                    { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "t1", "content": content }] },
+                ]),
+            )
+        };
+        let image = |kind: &str, data: &str| json!({ "type": "image", "source": { "type": "base64", "media_type": kind, "data": data } });
+        let text = |text: &str| json!({ "type": "text", "text": text });
+        let seen = showing(json!([
+            text("two"),
+            text("~/a.jpg:"),
+            image("image/jpeg", &jpeg(6, 4)),
+            text("b:"),
+            image("image/jpeg", &jpeg(3, 9))
+        ]));
+        let answer = respond(ANTHROPIC, seen.to_string().as_bytes());
+        let said: String = events(&answer).iter().filter_map(|e| e["delta"]["text"].as_str()).collect();
+        assert_eq!(said, "The tool said: two\n[shown: ~/a.jpg 6x4; b 3x9]");
+        for (content, said) in [
+            (
+                json!([text("one"), image("image/jpeg", "not base64!")]),
+                "content.1.image.source.base64: invalid base64 data",
+            ),
+            (json!([text("one"), image("image/png", &jpeg(6, 4))]), "the data is not a valid image/png picture"),
+            (json!([text("one"), image("image/tiff", &jpeg(6, 4))]), "not a kind of picture"),
+            (
+                json!([text("one"), { "type": "image", "source": { "type": "url", "url": "http://x/a.jpg" } }]),
+                "as base64",
+            ),
+            (json!([text(" ")]), "content.0: text content blocks must be non-empty"),
+            (json!([{ "type": "tool_use" }]), "does not belong in a `tool_result`"),
+            (json!(7), "valid string or a list of blocks"),
+        ] {
+            let (status, text) = refused(ANTHROPIC, &showing(content));
+            assert_eq!(status, 400, "{said}");
+            assert!(text.contains(said), "{said}: {text}");
+        }
+    }
+
+    /// A JPEG file of `width` by `height` pixels, in base64.
+    fn jpeg(width: u32, height: u32) -> String {
+        let picture = image::Image::filled(width, height, 0xFF40_80C0);
+        Base64::encode_string(&image::encode_jpeg(&picture, &image::JpegOptions::default()).unwrap())
     }
 
     #[test]
@@ -1312,6 +1479,27 @@ mod tests {
         let said: String =
             self::events(&answer).iter().filter_map(|e| e["choices"][0]["delta"]["content"].as_str()).collect();
         assert_eq!(said, "The tool said: fine");
+        // The pictures a call showed follow what came of it, in a turn of
+        // the user's: the stand-in tells their sizes after the result.
+        let url = |kind: &str, data: &str| json!({ "type": "image_url", "image_url": { "url": format!("data:{kind};base64,{data}") } });
+        let parts = |parts: Value| json!({ "role": "user", "content": parts });
+        let name = json!({ "type": "text", "text": "~/a.jpg:" });
+        let pictures =
+            parts(json!([{ "type": "text", "text": "[System] The pictures." }, name, url("image/jpeg", &jpeg(8, 5))]));
+        let answer = respond(OPENAI, asked(json!([system, call, turn, result, pictures])).to_string().as_bytes());
+        let said: String =
+            self::events(&answer).iter().filter_map(|e| e["choices"][0]["delta"]["content"].as_str()).collect();
+        assert_eq!(said, "The tool said: fine\n[shown: ~/a.jpg 8x5]");
+        for (part, said) in [
+            (url("image/jpeg", "@@"), "content[0].image_url: invalid base64 data"),
+            (url("image/png", &jpeg(8, 5)), "not a valid image/png picture"),
+            (json!({ "type": "image_url", "image_url": { "url": "http://x/a.jpg" } }), "as a data URL"),
+            (json!({ "type": "input_audio" }), "Supported values are: 'text' and 'image_url'"),
+        ] {
+            let answer = respond(OPENAI, asked(json!([system, parts(json!([part]))])).to_string().as_bytes());
+            assert_eq!(answer.status, 400, "{said}");
+            assert!(answer.text().contains(said), "{said}: {}", answer.text());
+        }
         // What it refuses.
         let mut marked = turn.clone();
         marked["blocks"] = json!([]);

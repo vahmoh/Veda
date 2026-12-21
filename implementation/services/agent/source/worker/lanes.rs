@@ -198,7 +198,8 @@ fn run(line: &Line, client: &agentapp::Client, q: &Queue, signal: &Event, shared
             }
         };
         let outcome = ask(client, &task, shared);
-        q.done.lock().push_back(Done { id: task.id, name: task.name, args: task.args, outcome });
+        let done = Done { id: task.id, name: task.name, args: task.args, outcome, pictures: Vec::new() };
+        q.done.lock().push_back(done);
         q.used.lock().push((line.koid, runtime::time::now_ns()));
         line.held.fetch_sub(1, Ordering::AcqRel);
         q.in_lanes.0.fetch_sub(1, Ordering::AcqRel);

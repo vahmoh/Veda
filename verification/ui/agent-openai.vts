@@ -10,7 +10,9 @@
 # the model calls runs, and the model goes on with what came of it; a call
 # whose arguments are not as the function takes them is not run. What the
 # service refuses is said in plain words. Escape stops an answer on its
-# way.
+# way. A picture a function shows follows what came of the call, in a
+# turn of the computer's (what came of a call is text alone here): the
+# stand-in reads it as the service would, and says its size.
 web-server
 memory 4096
 boot-cmdline "run=terminal agent.think=openai:gpt-5-mini agent.openai=http://{web} agent.log-words"
@@ -89,3 +91,15 @@ checkpoint
 type "Hello again"
 key ret
 wait-serial "agent: agent: You said: Hello again [2 messages" 60
+wait-serial "state: Asleep" 30
+# A function shows the model a picture.
+checkpoint
+type 'call look_at_pictures {"pictures":"~/Pictures/Lighthouse.jpg"}'
+key ret
+wait-serial "agent: result look_at_pictures" 60
+# (The log holds the start of what the model says: the stand-in's line
+# of what it was shown begins there. verification/agent/look.vts checks
+# the sizes.)
+wait-serial "agent: [shown: ~/Pictures/Light" 60
+reject-serial "did not answer"
+wait-serial "state: Asleep" 30

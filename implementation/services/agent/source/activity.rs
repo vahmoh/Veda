@@ -24,6 +24,7 @@
 
 use alloc::format;
 use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 
 use proto::agent::{Shown, part};
 use proto::init::AppInfo;
@@ -117,7 +118,7 @@ fn subject(arguments: &Value) -> String {
 /// names is looked up.
 pub fn describe(name: &str, args: &Value, apps: &[AppInfo]) -> Described {
     let part = match name {
-        names::FILES => part::FILES,
+        names::FILES | names::LOOK_AT_PICTURES => part::FILES,
         names::VOLUME | names::WIFI | names::BLUETOOTH | names::WALLPAPER => part::SETTINGS,
         names::TIMER => part::TIMER,
         names::MEMORY => part::MEMORY,
@@ -246,6 +247,15 @@ fn words(name: &str, args: &Value, apps: &[AppInfo]) -> Described {
             "empty_trash" => plain("Empty the Trash"),
             _ => plain("Work with files"),
         },
+        names::LOOK_AT_PICTURES => {
+            let named: Vec<&str> =
+                args["pictures"].as_str().unwrap_or("").lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+            match named[..] {
+                [] => plain("Look at pictures"),
+                [one] => with(format!("Look at {}", leaf(one)), notice::untrusted_line(one, MAX_DETAIL)),
+                _ => plain(&format!("Look at {} pictures", named.len())),
+            }
+        }
         names::VOLUME => match (args["level"].as_i64(), args["change"].as_i64(), args["mute"].as_bool()) {
             (Some(level), _, _) => plain(&format!("Set the volume to {}%", level.clamp(0, 100))),
             (None, Some(change), _) if change < 0 => plain("Turn the volume down"),

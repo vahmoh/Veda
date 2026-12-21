@@ -40,6 +40,7 @@ mod apps;
 mod bluetooth;
 mod files;
 mod lanes;
+mod look;
 mod memory;
 mod reminders;
 mod status;
@@ -55,6 +56,7 @@ use std::sync::Arc;
 use abi::RawHandle;
 use agent::background::{Background, Conversation, Step};
 use agent::policy;
+use agent::sight::Picture;
 use agent::tools::{self, Risk, names};
 use proto::display::display;
 use proto::init::launcher;
@@ -143,6 +145,8 @@ pub struct Done {
     pub name: String,
     pub args: Value,
     pub outcome: Outcome,
+    /// The pictures it showed, for a model that sees (`look_at_pictures`).
+    pub pictures: Vec<Picture>,
 }
 
 struct Queue {
@@ -197,6 +201,7 @@ impl Worker {
                     signal,
                     apps: BTreeMap::new(),
                     fs: user_files(),
+                    shown: Vec::new(),
                     background: Background::keeping(keep_ns),
                     seen_end: 0,
                 };
@@ -288,6 +293,9 @@ struct Ctx {
     apps: BTreeMap<String, Vec<apps::AppLink>>,
     /// The user's files (see [`user_files`]).
     fs: ::files::Fs,
+    /// The pictures the call that runs showed, which go with what comes
+    /// of it (`look`).
+    shown: Vec<Picture>,
     /// The applications the agent started in the background, which it
     /// tidies up after (see [`Ctx::tidy`]).
     background: Background,
@@ -429,7 +437,8 @@ impl Ctx {
             // Done here, or handed to an application's lane, which tells
             // of what comes of it.
             if let Some(outcome) = self.call(&job) {
-                self.q.done.lock().push_back(Done { id: job.id, name: job.name, args: job.args, outcome });
+                let pictures = std::mem::take(&mut self.shown);
+                self.q.done.lock().push_back(Done { id: job.id, name: job.name, args: job.args, outcome, pictures });
                 let _ = self.signal.signal();
             }
         }
@@ -579,6 +588,7 @@ impl Ctx {
             names::OPEN_APP => self.open_app(args),
             names::WINDOW => self.window(args),
             names::FILES => self.files(args),
+            names::LOOK_AT_PICTURES => self.look(args),
             names::VOLUME => self.volume(args),
             names::WIFI => self.wifi(args),
             names::BLUETOOTH => self.bluetooth(args),

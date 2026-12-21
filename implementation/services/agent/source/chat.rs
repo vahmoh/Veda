@@ -55,6 +55,7 @@ use std::sync::Arc;
 use ::agent::given::{Kind, Role};
 use ::agent::local::{self, End, History, Reply};
 use ::agent::said;
+use ::agent::sight::Picture;
 use ::agent::think::{self, Heard, Service, Why};
 use ::agent::tools;
 use abi::RawHandle;
@@ -344,7 +345,7 @@ impl Agent {
             return;
         }
         self.chat.history.trim(local::HISTORY_CHARS);
-        let acting = self.chat.history.request(&self.chat.instructions, &local::tools(&tools::definitions()));
+        let acting = self.chat.history.request(&self.chat.instructions, &local::tools(&tools::offered(false)));
         let conversing = self.chat.history.request(&self.chat.plain, &[]);
         let Some(asking) = self.chat_send(acting, conversing, false) else {
             self.chat_failed("The agent could not start an answer.");
@@ -366,8 +367,9 @@ impl Agent {
             self.chat_failed(&format!("Add your {} API key in Settings to talk with me.", service.name()));
             return;
         };
+        // A service's models see: they are offered the pictures too.
         let request =
-            service.request(&endpoint, &key, model, &self.chat.history, &self.chat.instructions, &tools::definitions());
+            service.request(&endpoint, &key, model, &self.chat.history, &self.chat.instructions, &tools::offered(true));
         println!("asking {model} of {}'s ({} bytes)", service.name(), request.body.len());
         let Some(asked) = Asked::start(request) else {
             self.chat_failed("The agent could not start an answer.");
@@ -444,7 +446,7 @@ impl Agent {
             return;
         }
         self.chat_instructions(None);
-        let acting = local::warming(&self.chat.instructions, &local::tools(&tools::definitions()));
+        let acting = local::warming(&self.chat.instructions, &local::tools(&tools::offered(false)));
         let conversing = local::warming(&self.chat.plain, &[]);
         let Some(asking) = self.chat_send(acting, conversing, true) else { return };
         self.chat.warm = Some(Warm { asking: Some(asking), answer: None, reply: Reply::default() });
@@ -615,9 +617,17 @@ impl Agent {
         // A service's model wrote its arguments unchecked: a call that
         // is not as the function takes it is not run, and the model is
         // told why.
-        let definitions = if self.config().service().is_some() { tools::definitions() } else { Vec::new() };
+        let sees = self.config().service().is_some();
+        let definitions = if sees { tools::definitions() } else { Vec::new() };
         for call in reply.calls {
             println!("call {} {}", call.name, said::start(&call.arguments, 200));
+            // A model that was offered no pictures is shown none.
+            if call.name == tools::names::LOOK_AT_PICTURES && !sees {
+                println!("refused: this model does not see");
+                let refusal = tools::error("the model you are cannot see pictures; say so, and go by their names");
+                self.chat.history.result(&call.id, &refusal);
+                continue;
+            }
             if let Some(flaw) = Some(&definitions).filter(|d| !d.is_empty()).and_then(|d| think::flaw(&call, d)) {
                 println!("not run: {}", said::start(&flaw, 200));
                 self.chat.history.failed(&call.id, &flaw);
@@ -642,16 +652,17 @@ impl Agent {
         }
     }
 
-    /// What came of call `id`, for the model: it goes on when it has all
-    /// it asked for, unless the user stopped it, when it has this with
-    /// its next turn. `end`: the call asked to end the conversation.
-    pub(crate) fn chat_result(&mut self, id: &str, content: &str, end: bool) {
+    /// What came of call `id`, for the model, with the `pictures` it
+    /// showed: it goes on when it has all it asked for, unless the user
+    /// stopped it, when it has this with its next turn. `end`: the call
+    /// asked to end the conversation.
+    pub(crate) fn chat_result(&mut self, id: &str, content: &str, pictures: &[Picture], end: bool) {
         self.chat.ending |= end;
         if !self.chat.history.unanswered().iter().any(|waiting| waiting == id) {
             // A call of a conversation that is over.
             return;
         }
-        self.chat.history.result(id, content);
+        self.chat.history.result_shown(id, content, pictures);
         if self.chat.history.unanswered().is_empty() && !self.chat.answering() && !self.chat.held {
             self.chat_ask();
         }

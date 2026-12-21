@@ -160,7 +160,10 @@ pub fn silent_gaps(wav: &[u8], limit_ms: f64) -> Result<Vec<(f64, f64)>> {
 /// object of the result and in any order (an object's members have none).
 /// Values are compared as JSON's: numbers by value (`2` is `2.0`), objects
 /// by the members given, arrays element by element; or else, the text
-/// itself is looked for (a word, a key, the start of a value).
+/// itself is looked for (a word, a key, the start of a value). The JSON
+/// is the result's first line: the stand-in for a model's service adds
+/// lines of its own after it (the pictures it was shown), which are
+/// looked for as text.
 pub fn result_has(result: &str, expected: &str) -> bool {
     use serde_json::{Map, Value};
     /// Whether `actual` is `expected`, as described above.
@@ -183,7 +186,8 @@ pub fn result_has(result: &str, expected: &str) -> bool {
             _ => false,
         }
     }
-    match (serde_json::from_str::<Map<String, Value>>(&format!("{{{expected}}}")), serde_json::from_str(result)) {
+    let json = result.split_once('\n').map_or(result, |(first, _)| first);
+    match (serde_json::from_str::<Map<String, Value>>(&format!("{{{expected}}}")), serde_json::from_str(json)) {
         (Ok(members), Ok(value)) => holds(&value, &members),
         _ => result.contains(expected),
     }
@@ -236,6 +240,11 @@ mod tests {
         assert!(result_has(result, r#""showing":"~/Pic"#));
         assert!(result_has(result, "Pictures"));
         assert!(result_has("written", "written"));
+        // The JSON is the first line: what follows it is text.
+        let shown = format!("{result}\n[shown: ~/a.jpg 6x4]");
+        assert!(result_has(&shown, r#""items":8,"showing":"~/Pictures""#));
+        assert!(result_has(&shown, "[shown: ~/a.jpg 6x4]"));
+        assert!(!result_has(&shown, r#""items":7"#));
         assert!(!result_has(result, "nothing"));
     }
 

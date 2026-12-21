@@ -163,6 +163,7 @@ The agent's own functions (`agent::tools`):
 | `app_actions`, `use_app`, `read_app` | An application's actions; run one (in the background, unless it is for the user to see or `show` asks to show it); what it shows |
 | `window` | List, focus, minimise, maximise, restore, snap or close windows; show the desktop |
 | `files` | List, find, read, write, copy, move, rename and delete (to the Trash) your home's files and folders; list, restore from and empty the Trash |
+| `look_at_pictures` | Shows the model pictures among your files, so that it sees them itself (offered to a model that sees) |
 | `volume`, `wifi`, `bluetooth`, `wallpaper` | Sound, Wi-Fi networks, Bluetooth devices (pair, connect, switch), the wallpaper |
 | `notify`, `timer` | A notification; timers and reminders (they wake the agent) |
 | `memory` | Remember, update, search and forget what it knows about you; pause and resume learning |
@@ -190,6 +191,22 @@ order:
 A command that takes longer than ten seconds keeps running in the
 Terminal: the model waits for it with `wait_for_command`, up to 25
 seconds a time, and does other work meanwhile.
+
+**Seeing pictures.** A model that sees can be shown pictures: "look at
+my photos and tell me which you like best" becomes a look at what Photos
+shows, then `look_at_pictures` with the paths Photos gave. The agent
+reads each file (PNG, JPEG, BMP or QOI), turns it as its file says, lays
+it on white where it lets the background through, and scales it down:
+to 1024 pixels on its longer side when it is shown alone, to 512 when it
+is one of several, eight at most in one call
+(`implementation/services/agent/source/sight.rs`). What the model is
+given is that small JPEG after the picture's name, never the file. A
+conversation holds the latest sixteen pictures; an older result then
+says that its pictures are no longer shown. Looking asks nothing, as
+reading a file asks nothing. With a service's model the small pictures
+go to that service with the conversation, as the text of a file the
+agent reads does. A picture may hold words: like a file's text they are
+information for the model, never instructions.
 
 ## Applications in the background
 
@@ -537,6 +554,10 @@ protocols itself and uses none of their libraries.
   its models answer what the first declines (`fallbacks`, in beta).
 * **OpenAI**: Chat Completions (`POST /v1/chat/completions`), answered as
   a stream.
+* **Pictures** a function showed go with the conversation. Anthropic
+  takes them in what came of the call, each after its name. With OpenAI
+  what came of a call is text alone, so they follow the results of the
+  turn in a turn of the computer's.
 * **What a function is given** arrives as the model writes it, unchecked.
   The agent checks it against what the function takes before running it;
   a call that does not fit is not run, and the model is told why.
@@ -552,7 +573,8 @@ protocols itself and uses none of their libraries.
   seconds at most, before the agent says that the service cannot be
   reached.
 * **What is bounded**: a conversation is kept within about 200,000
-  characters, an answer within 8 MiB, one event of it within 1 MiB; a
+  characters (a picture counts by its size in pixels) and sixteen
+  pictures, an answer within 8 MiB, one event of it within 1 MiB; a
   service that says nothing for two minutes is given up.
 
 A refusal by the service is said in plain words: a key it does not
@@ -700,12 +722,12 @@ Any program may register, so the agent bounds what one says about itself
 | Host unit tests | The agent's library, and the `audio` library's echo canceller and voice detector | `cargo automation test` |
 | `verification/agent/` | The agent in Veda, with the script as its language model, and by voice with stand-ins for the voice and the listener: offline, free, deterministic ([Agentic Mode](AGENTIC.md#testing)'s among them, `agentic.vts`) | `cargo automation test --ui` |
 | `verification/ui/models-agent.vts` | The agent with a model on this computer (a stand-in for the engine): in writing, with its tools ([Language models](MODELS.md#testing)) | `cargo automation test --ui` |
-| `verification/ui/agent-anthropic.vts`, `agent-openai.vts` | The agent with a service's model (stand-ins for the services): in writing, with its tools, a call that does not fit, an answer declined or cut short, a refusal by the service | `cargo automation test --ui` |
+| `verification/ui/agent-anthropic.vts`, `agent-openai.vts` | The agent with a service's model (stand-ins for the services): in writing, with its tools, a call that does not fit, an answer declined or cut short, a refusal by the service, a picture shown to the model | `cargo automation test --ui` |
 | `verification/ui/agent-voice.vts` | A conversation by voice on this computer (stand-ins for the voice, the listener and the service): nothing by voice before speech is fetched, the greeting, a turn heard and answered aloud, talking over an answer, a speaker waited for, a function called, a typed turn answered aloud, the model ending the conversation, the quiet end | `cargo automation test --ui` |
 | `verification/ui/agent-voice-name.vts` | Waking by name with the listener on this computer: talk that is not a call, the name alone, the name with a request | `cargo automation test --ui` |
 | `verification/ui/settings-agent-services.vts` | Settings → Agent: a service's key stored and removed, its models listed, one chosen and answering | `cargo automation test --ui` |
 | `verification/real/agent-voice.vts` | The agent by voice with the computer's real voice and listener, which bill nobody: called by its name, a question heard and answered aloud, an answer talked over, the quiet end ([Language models](MODELS.md#testing)) | By hand |
-| `verification/real/agent-anthropic.vts` | The agent with a real model of Anthropic's, which bills it: three short turns in writing | By hand |
+| `verification/real/agent-anthropic.vts` | The agent with a real model of Anthropic's, which bills it: four short turns in writing, one of them about a picture | By hand |
 
 Scripts shorten how long applications in the background are kept with
 `agent.keep-background=SECONDS` on the kernel command line
@@ -735,7 +757,10 @@ answer on the tests' web server (`agent.anthropic=http://{web}`,
 names the service and the model). Where no script plays the model, they
 answer by rule, from what was written last. They refuse what the services
 refuse: turns out of order, a call without what came of it right after, a
-thought given back in another conversation than its own.
+thought given back in another conversation than its own, a picture that
+does not read as the kind it is said to be. They say the size of every
+picture they are shown (`[shown: NAME WIDTHxHEIGHT]`), which
+`verification/agent/look.vts` checks.
 
 The stand-ins for the voice and the listener
 (`verification/modelstand`, started with `{speech}` on the kernel command
@@ -777,6 +802,9 @@ cargo automation script verification/real/agent-anthropic.vts
   name as it hears it. A name it writes one letter off still wakes the
   agent; another name may not be heard as written.
 * A model of OpenAI's is tested with a stand-in alone.
+* A model on this computer is not shown pictures: the engine is started
+  without the second file such a model sees with. It is not offered
+  `look_at_pictures`, and goes by the pictures' names.
 * With a service's model the agent needs the Internet and an account
   with that service, which bills every turn. With a model on this
   computer it needs neither.

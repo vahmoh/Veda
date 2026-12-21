@@ -83,8 +83,10 @@ version = "0.1.0"
 dependencies = [
  "abi",
  "audio",
+ "base64ct",
  "bluetooth",
  "files",
+ "image",
  "ipc",
  "net",
  "proto",
@@ -228,6 +230,7 @@ version = "0.1.0"
 dependencies = [
  "acpi",
  "audio",
+ "base64ct",
  "bootinfo",
  "bootorder",
  "build",

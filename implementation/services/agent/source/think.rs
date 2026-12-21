@@ -197,7 +197,8 @@ impl Service {
                 }
             }
             Service::OpenAi => {
-                let mut body = history.body(instructions, &local::tools(definitions));
+                // Its models see: the pictures go with the conversation.
+                let mut body = history.body(instructions, &local::tools(definitions), true);
                 body["model"] = json!(model);
                 body["stream"] = json!(true);
                 // With the last piece, how many tokens the answer took.
@@ -386,9 +387,20 @@ fn anthropic(model: &str, history: &History, instructions: &str, definitions: &[
         match turn {
             Turn::User(text) if text.trim().is_empty() => {}
             Turn::User(text) => put("user", json!({ "type": "text", "text": text }).to_string()),
-            Turn::Result { id, content, failed } => {
+            Turn::Result { id, content, failed, pictures } => {
                 let content = if content.is_empty() { "(nothing)" } else { content };
                 let mut block = json!({ "type": "tool_result", "tool_use_id": id, "content": content });
+                if !pictures.is_empty() {
+                    // What the call showed comes with what it said: each
+                    // picture after its name.
+                    let mut parts = alloc::vec![json!({ "type": "text", "text": content })];
+                    for picture in pictures {
+                        let source = json!({ "type": "base64", "media_type": "image/jpeg", "data": picture.jpeg });
+                        parts.push(json!({ "type": "text", "text": format!("{}:", picture.name) }));
+                        parts.push(json!({ "type": "image", "source": source }));
+                    }
+                    block["content"] = Value::Array(parts);
+                }
                 if failed {
                     block["is_error"] = json!(true);
                 }
@@ -867,6 +879,41 @@ mod tests {
         for absent in ["temperature", "top_p", "max_tokens"] {
             assert!(body.get(absent).is_none());
         }
+    }
+
+    #[test]
+    fn pictures_a_call_showed_go_with_what_it_said() {
+        let mut history = History::default();
+        history.user("What is in it?");
+        let look = Call { id: "toolu_1".into(), name: "open_app".into(), arguments: "{\"app\":\"x\"}".into() };
+        history.assistant(&Reply { calls: alloc::vec![look], ..Reply::default() });
+        let picture = crate::sight::Picture { name: "~/a.png".into(), width: 4, height: 2, jpeg: "QUJD".into() };
+        history.result_shown("toolu_1", "{\"ok\":true}", &[picture]);
+        // Anthropic: in what came of the call, after its words.
+        let sent =
+            Service::Anthropic.request("http://10.0.2.2:1", "test", "claude-haiku-5-5", &history, "", &definitions());
+        let body: Value = serde_json::from_slice(&sent.body).unwrap();
+        assert_eq!(
+            body["messages"][2]["content"],
+            json!([{ "type": "tool_result", "tool_use_id": "toolu_1", "content": [
+                { "type": "text", "text": "{\"ok\":true}" },
+                { "type": "text", "text": "~/a.png:" },
+                { "type": "image", "source": { "type": "base64", "media_type": "image/jpeg", "data": "QUJD" } },
+            ] }])
+        );
+        // OpenAI: what came of a call is text; the pictures follow it.
+        let sent =
+            Service::OpenAi.request("https://api.openai.com", "sk-key", "gpt-4.1-mini", &history, "", &definitions());
+        let body: Value = serde_json::from_slice(&sent.body).unwrap();
+        assert_eq!(
+            body["messages"][3],
+            json!({ "role": "tool", "tool_call_id": "toolu_1", "content": "{\"ok\":true}" })
+        );
+        assert_eq!(body["messages"][4]["role"], "user");
+        assert_eq!(
+            body["messages"][4]["content"][2],
+            json!({ "type": "image_url", "image_url": { "url": "data:image/jpeg;base64,QUJD" } })
+        );
     }
 
     #[test]

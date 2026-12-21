@@ -92,6 +92,7 @@ pub mod names {
     pub const READ_APP: &str = "read_app";
     pub const WINDOW: &str = "window";
     pub const FILES: &str = "files";
+    pub const LOOK_AT_PICTURES: &str = "look_at_pictures";
     pub const VOLUME: &str = "volume";
     pub const WIFI: &str = "wifi";
     pub const BLUETOOTH: &str = "bluetooth";
@@ -102,6 +103,14 @@ pub mod names {
     pub const SYSTEM: &str = "system";
     pub const TASKS: &str = "tasks";
     pub const END_CONVERSATION: &str = "end_conversation";
+}
+
+/// The functions as a model is offered them: all of them, but for what
+/// only a model that `sees` can use.
+pub fn offered(sees: bool) -> Vec<Value> {
+    let mut all = definitions();
+    all.retain(|d| sees || d["name"] != names::LOOK_AT_PICTURES);
+    all
 }
 
 /// The functions offered to the language model.
@@ -225,6 +234,15 @@ pub fn definitions() -> Vec<Value> {
                 ),
                 opt("text", "string", "Content for write and append; what to look for with find"),
             ]
+        ),
+        function(
+            LOOK_AT_PICTURES,
+            "Shows you pictures among the user's files (PNG, JPEG, BMP or QOI), so that you see them yourself: to              describe, compare or choose among them, or to read what is written in one. Up to 8 at once; one alone              is shown larger.",
+            &[req(
+                "pictures",
+                "string",
+                "Their paths, one per line, e.g. \"~/Pictures/Lighthouse.jpg\" (an application that shows                  pictures says their paths)"
+            )]
         ),
         function(
             VOLUME,
@@ -443,6 +461,8 @@ pub fn reads_outside(name: &str, args: &Value) -> bool {
     let op = args["operation"].as_str().unwrap_or("");
     match name {
         names::FILES => matches!(op, "read" | "list" | "find" | "info" | "list_trash"),
+        // A picture may hold words, as a file does.
+        names::LOOK_AT_PICTURES => true,
         names::WINDOW | names::TASKS | names::WALLPAPER => op == "list",
         names::WIFI | names::BLUETOOTH => matches!(op, "status" | "scan"),
         names::GET_STATUS | names::LIST_APPS | names::APP_ACTIONS | names::READ_APP | names::USE_APP => true,
@@ -464,6 +484,7 @@ pub fn changes_something(name: &str, args: &Value) -> bool {
     let op = args["operation"].as_str().unwrap_or("");
     match name {
         names::GET_STATUS | names::LIST_APPS | names::APP_ACTIONS | names::READ_APP => false,
+        names::LOOK_AT_PICTURES => false,
         names::FILES => !matches!(op, "list" | "find" | "info" | "read" | "list_trash"),
         names::WINDOW => op != "list",
         names::VOLUME => ["level", "change", "mute"].iter().any(|k| !args[k].is_null()),
@@ -800,11 +821,11 @@ mod tests {
     #[test]
     fn definitions_are_valid_function_schemas() {
         let defs = definitions();
-        assert_eq!(defs.len(), 18);
+        assert_eq!(defs.len(), 19);
         let mut names: Vec<&str> = defs.iter().filter_map(|d| d["name"].as_str()).collect();
         names.sort();
         names.dedup();
-        assert_eq!(names.len(), 18, "names must be unique");
+        assert_eq!(names.len(), 19, "names must be unique");
         for d in &defs {
             assert!(d["description"].as_str().is_some_and(|s| s.len() > 20));
             assert_eq!(d.pointer("/parameters/type").and_then(Value::as_str), Some("object"));
@@ -816,6 +837,21 @@ mod tests {
         let files = defs.iter().find(|d| d["name"].as_str() == Some("files")).unwrap();
         assert!(files.pointer("/parameters/properties/operation/enum").and_then(Value::as_array).unwrap().len() > 5);
         assert!(is_system("files") && !is_system("open_file"));
+    }
+
+    #[test]
+    fn pictures_are_offered_to_a_model_that_sees() {
+        let named = |offered: &[Value]| offered.iter().any(|d| d["name"] == names::LOOK_AT_PICTURES);
+        assert!(named(&offered(true)) && !named(&offered(false)));
+        assert_eq!(offered(false).len() + 1, offered(true).len());
+        assert_eq!(offered(true), definitions());
+        // Looking changes nothing, asks nothing, and brings in what a
+        // picture may say.
+        let look = json!({ "pictures": "~/Pictures/Lighthouse.jpg" });
+        assert!(is_system(names::LOOK_AT_PICTURES));
+        assert_eq!(risk(names::LOOK_AT_PICTURES, &look, &|_| true), Risk::Routine);
+        assert!(!changes_something(names::LOOK_AT_PICTURES, &look));
+        assert!(reads_outside(names::LOOK_AT_PICTURES, &look));
     }
 
     #[test]

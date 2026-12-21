@@ -76,7 +76,7 @@ impl Agent {
     /// A call finished: its result goes to the language model, an approval
     /// is asked for, or an allowed action's outcome is told.
     pub(crate) fn finished(&mut self, done: Done) {
-        let Done { id, name, args, outcome } = done;
+        let Done { id, name, args, outcome, pictures } = done;
         // Words from outside the system reach the model with the result (or
         // with the notice that tells it), and stay in what it reads: what it
         // would remember for the rest of the conversation is asked about
@@ -140,7 +140,7 @@ impl Agent {
         };
         println!("result {} {}", name, said::start(&content, 200));
         // The model has it, and goes on (`crate::chat`).
-        self.chat_result(&id, &content, ending);
+        self.chat_result(&id, &content, &pictures, ending);
     }
 
     /// Asks the user (through the shell) to approve an action, whose step

@@ -31,6 +31,10 @@ net = { workspace = true }
 bluetooth = { workspace = true }
 files = { workspace = true }
 audio = { workspace = true }
+# Pictures as a model that sees is shown them: decoded, scaled and encoded
+# again, in base64 (`sight`).
+image = { workspace = true, features = ["encode"] }
+base64ct = { workspace = true }
 
 # `runtime` on Veda's targets alone: its `runtime` feature (the program's
 # entry point, allocator and panic handler) would clash with std's in the

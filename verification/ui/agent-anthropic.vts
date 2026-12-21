@@ -16,6 +16,8 @@
 # conversation than its own. What the model declines ends the
 # conversation; an answer cut short runs no function; a refusal of the
 # service's is said in plain words. Escape stops an answer on its way.
+# A picture a function shows goes to the service with what came of the
+# call: the stand-in reads it as the service would, and says its size.
 web-server
 memory 4096
 boot-cmdline "run=terminal agent.think=anthropic agent.anthropic=http://{web} agent.log-words"
@@ -106,3 +108,15 @@ checkpoint
 type "Hello again"
 key ret
 wait-serial "agent: agent: You said: Hello again [1 messages" 60
+wait-serial "state: Asleep" 30
+# A function shows the model a picture.
+checkpoint
+type 'call look_at_pictures {"pictures":"~/Pictures/Lighthouse.jpg"}'
+key ret
+wait-serial "agent: result look_at_pictures" 60
+# (The log holds the start of what the model says: the stand-in's line
+# of what it was shown begins there. verification/agent/look.vts checks
+# the sizes.)
+wait-serial "agent: [shown: ~/Pictures/Light" 60
+reject-serial "did not answer"
+wait-serial "state: Asleep" 30

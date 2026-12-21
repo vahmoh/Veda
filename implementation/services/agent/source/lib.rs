@@ -10,6 +10,7 @@
 //! * [`local`]: a conversation with a language model on this computer, as
 //!   the agent keeps it, and [`think`]: the same conversation as a
 //!   service's model is given it.
+//! * [`sight`]: a picture as a model that sees is shown it.
 //! * [`tools`]: the functions the language model may call, their JSON
 //!   schemas and how much each can affect the user ([`tools::Risk`]), and
 //!   what applications say they offer, made safe to use.
@@ -59,6 +60,7 @@ pub mod presence;
 pub mod prompt;
 pub mod said;
 pub mod sentences;
+pub mod sight;
 pub mod think;
 pub mod tools;
 pub mod turn;
