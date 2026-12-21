@@ -784,6 +784,7 @@ Any program may register, so the agent bounds what one says about itself
 | `verification/ui/settings-agent-services.vts` | Settings → Agent: a service's key stored and removed, its models listed, one chosen and answering | `cargo automation test --ui` |
 | `verification/real/agent-voice.vts` | The agent by voice with the computer's real voice and listener, which bill nobody: called by its name, a question heard and answered aloud, an answer talked over, the quiet end ([Language models](MODELS.md#testing)) | By hand |
 | `verification/real/agent-anthropic.vts` | The agent with a real model of Anthropic's, which bills it: four short turns in writing, one of them about a picture | By hand |
+| `verification/real/agent-conversation.vts` | A whole conversation by voice in which nothing is a stand-in: the computer's real voice and listener, and a real model of Anthropic's, which bills it. Called by its name, the agent plays a track, takes the screen, changes the wallpaper and changes it back when it is talked over, works out a sum, sets a reminder, remembers something, writes a program while it looks at the pictures, and rests when it is thanked | By hand |
 
 Scripts shorten how long applications in the background are kept with
 `agent.keep-background=SECONDS` on the kernel command line
@@ -834,14 +835,19 @@ that recording (`sound-keep NAME`) and plays it into the microphone when
 its turn comes (`mic-kept NAME`). No recording is kept in the repository
 and no service makes the speech.
 
-The real test with a service types the key from `$ANTHROPIC_API_KEY`
+The real tests with a service type the key from `$ANTHROPIC_API_KEY`
 into Settings with `type-env`, so it appears in neither scripts nor logs,
-and deletes the disk it was stored on:
+and the disk it was stored on is deleted after the run. With the key in a
+file only you can read:
 
 ```bash
-export ANTHROPIC_API_KEY=...
-cargo automation script verification/real/agent-anthropic.vts
+ANTHROPIC_API_KEY="$(cat ~/.config/veda/anthropic-key)" \
+    cargo automation script verification/real/agent-anthropic.vts
 ```
+
+A real model does not say or do the same thing twice. So these tests
+check what came of each request, not the words of the answers or the
+way there.
 
 ## Limitations
 

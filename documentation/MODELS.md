@@ -42,16 +42,17 @@ has run in QEMU with Kokoro and Nemotron themselves and a stand-in for
 the language model (`verification/real/agent-voice.vts`): called by its
 name, the agent woke four seconds after the first sound, two of them
 spent loading the listener; a question was written as it was asked, and
-taken as finished half a second after its last word. With a real
-language model and real speech together it has not been run
+taken as finished half a second after its last word. It has also held a
+whole conversation with a service's real language model beside the real
+voice and listener (`verification/real/agent-conversation.vts`). With a
+language model on this computer beside them it has not been run
 ([Limits](#limits)).
 
 The computer has a voice and a listener of its own ([Speech](#speech)):
 Kokoro speaks and Nemotron hears, both on the processors, fetched and
 kept as models are. From the Terminal a sentence is said, aloud or into
 a file, and a recording is heard word by word as it comes; that runs and
-is tested in QEMU with the real models and with stand-ins. The agent is
-not joined to them yet.
+is tested in QEMU with the real models and with stand-ins.
 
 Two models have been fetched and run with the agent, both on the
 processors in QEMU:
@@ -518,12 +519,13 @@ the person.
   have changed: an application installed or first run, something
   remembered, a conversation ended. The workspace says that the model
   is getting ready, and not how long it will be.
-* **By voice, the agent has not run with everything real at once.** Its
-  conversation by voice is tested with stand-ins for the voice and the
-  listener (`verification/ui/agent-voice.vts`), and by hand with Kokoro
-  and Nemotron themselves beside a stand-in for the language model
-  (`verification/real/agent-voice.vts`). A language model on this
-  computer answering by the real voice has not been run.
+* **By voice, the agent has not run with every model on this computer at
+  once.** Its conversation by voice is tested with stand-ins for the
+  voice and the listener (`verification/ui/agent-voice.vts`), and by hand
+  with Kokoro and Nemotron themselves, beside a stand-in for the language
+  model (`verification/real/agent-voice.vts`) and beside a real one of
+  Anthropic's (`verification/real/agent-conversation.vts`). A language
+  model on this computer answering by the real voice has not been run.
 * **The voice and the listener share the processors.** Words said over
   an answer are written later while the voice still works on the
   sentences ahead: in QEMU on four processors, two seconds later.
@@ -590,6 +592,7 @@ In QEMU (`cargo automation script FILE`):
 | `verification/real/models.vts` | The real engine and Qwen3.5 0.8B on the processors |
 | `verification/real/models-speech.vts` | The real voice and the real listener on the processors: Kokoro says a sentence, Nemotron hears it word by word, Smart Turn judges its end |
 | `verification/real/agent-voice.vts` | The agent by voice with the real voice and the real listener (and a stand-in for the language model): called by its name, a question heard and answered aloud, an answer talked over, the quiet end. What the user says is said by the computer's own voice first, kept by the script and played into the microphone |
+| `verification/real/agent-conversation.vts` | The same with a real model of Anthropic's: a whole conversation by voice in which nothing is a stand-in ([The agent](AGENT.md#testing)) |
 | `verification/real/models-agent.vts` | The agent with Qwen3.5 0.8B: a typed turn answered in writing by the real model, which only converses |
 | `verification/real/models-agent-tools.vts` | The agent with Qwen3.5 4B and its functions: the model reads the instructions ahead when Agentic Mode opens, a line written meanwhile waits and is answered, the Calculator is opened and music is played by the model's calls |
 | `verification/real/models-gpu-vm.vts` | The GPU VM's engine: NVIDIA's CUDA libraries refused without the agreement, then fetched and unpacked; a model answering in the GPU VM beside a person's program |

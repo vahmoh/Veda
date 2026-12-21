@@ -1,0 +1,198 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# A whole conversation by voice in which nothing is a stand-in (1280x800;
+# documentation/AGENT.md): the computer's real voice and its real listener,
+# as in agent-voice.vts, and a real model of Anthropic's, as in
+# agent-anthropic.vts. The user calls the agent by its name, has a track
+# played, gives it the screen, has the wallpaper changed and changes their
+# mind over the answer, asks for a sum, a reminder and something to be
+# remembered, has a program written while their pictures are looked at, and
+# says thanks, which ends the conversation. What they say is said by the
+# computer's own voice first, and played into the microphone later.
+# A model does not say or do the same thing twice, so what is checked is
+# what came of each request, not the words of the answers or the way
+# there. It needs the copies of the speech models (964 MiB, in
+# target/models/downloads/model/), and uses (and is billed to) the key in
+# $ANTHROPIC_API_KEY: some 20 requests that read about 10 000 tokens each,
+# nearly all of them kept by the service from one to the next. So it is
+# not part of `cargo automation test`:
+#
+#   ANTHROPIC_API_KEY="$(cat ~/.config/veda/anthropic-key)" \
+#       cargo automation script verification/real/agent-conversation.vts
+#
+# The key is typed with `type-env`, so it appears in neither this script
+# nor the logs, and the disk it was stored on is deleted after the run.
+requires models
+requires native-speed
+web-server
+model-disk 2048
+memory 6144
+boot-cmdline "run=settings:agent models.source=http://{web}/models/ agent.think=anthropic agent.log-words"
+fail-on "PANIC"
+fail-on "did not answer"
+wait-serial "desktop ready" 90
+wait-serial "started settings" 60
+wait-serial "agent: the screen is unlocked" 60
+wait 3
+# The key, in Settings → Agent → Intelligence → Anthropic.
+key meta_l-up
+wait 2
+click 0.917 0.531
+wait 2
+click 0.43 0.779
+type-env ANTHROPIC_API_KEY
+key ret
+wait-serial "agent settings: Anthropic lists " 30
+# The voice and the listener, and what the user will say.
+key meta_l
+wait 2
+type "terminal"
+key ret
+wait-serial "started terminal" 30
+wait 3
+type "model speech fetch; logger speech-fetched-$?"
+key ret
+wait-serial "terminal: speech-fetched-0" 600
+wait-serial "agent: listening for its name" 30
+wait 2
+sound-keep
+type "model say Hey Vayda.; logger said-name-$?"
+key ret
+wait-serial "terminal: said-name-0" 120
+wait 1
+sound-keep name
+type "model say Play Neon Horizon.; logger said-play-$?"
+key ret
+wait-serial "terminal: said-play-0" 120
+wait 1
+sound-keep play
+type "model say Take the screen.; logger said-take-$?"
+key ret
+wait-serial "terminal: said-take-0" 120
+wait 1
+sound-keep take
+type "model say Switch my wallpaper to the dunes.; logger said-dunes-$?"
+key ret
+wait-serial "terminal: said-dunes-0" 120
+wait 1
+sound-keep dunes
+type "model say Actually, keep the aurora.; logger said-aurora-$?"
+key ret
+wait-serial "terminal: said-aurora-0" 120
+wait 1
+sound-keep aurora
+type "model say What is fifteen percent of eighty?; logger said-sum-$?"
+key ret
+wait-serial "terminal: said-sum-0" 120
+wait 1
+sound-keep sum
+type "model say Remind me to stretch in twenty minutes.; logger said-stretch-$?"
+key ret
+wait-serial "terminal: said-stretch-0" 120
+wait 1
+sound-keep stretch
+type "model say And remember, I ship on Saturdays.; logger said-ship-$?"
+key ret
+wait-serial "terminal: said-ship-0" 120
+wait 1
+sound-keep ship
+type "model say Write a Rust program that counts the words in a text file. And tell me which of my photos you like best.; logger said-program-$?"
+key ret
+wait-serial "terminal: said-program-0" 120
+wait 1
+sound-keep program
+type "model say Thanks, Vayda.; logger said-thanks-$?"
+key ret
+wait-serial "terminal: said-thanks-0" 120
+wait 1
+sound-keep thanks
+reject-serial "agent: woken by its name"
+# Called by its name, the agent wakes and greets.
+checkpoint
+mic-kept name
+wait-serial "agent: woken by its name" 90
+wait-serial "agent: greets the user" 10
+wait-serial "state: Speaking" 30
+checkpoint
+wait-serial "state: Listening" 60
+# A track plays, quieter while the two talk.
+wait 1
+checkpoint
+mic-kept play
+wait-serial "music: playing Neon Horizon" 60
+wait-serial "state: Speaking" 60
+checkpoint
+wait-serial "state: Listening" 90
+# The agent has the screen.
+wait 1
+checkpoint
+mic-kept take
+wait-serial "the shell shows the agentic mode" 60
+wait-serial "state: Speaking" 60
+checkpoint
+wait-serial "state: Listening" 90
+# The wallpaper changes, and the user changes their mind over the answer,
+# which stops.
+wait 1
+checkpoint
+mic-kept dunes
+wait-serial "agent: step shows: the wallpaper Dunes" 60
+wait-serial "state: Speaking" 60
+checkpoint
+mic-kept aurora
+wait-serial "agent: interrupted by the user" 20
+wait-serial "agent: step shows: the wallpaper Aurora" 60
+wait-serial "state: Speaking" 60
+checkpoint
+wait-serial "state: Listening" 60
+wait 1
+shot target/veda/agent-conversation-1-wallpaper.png now
+# A sum, which the Calculator works out,
+checkpoint
+mic-kept sum
+wait-serial '"result":"12"' 60
+wait-serial "state: Speaking" 60
+checkpoint
+wait-serial "state: Listening" 90
+wait 1
+shot target/veda/agent-conversation-2-sum.png now
+# a reminder,
+checkpoint
+mic-kept stretch
+wait-serial '"due_in_seconds":1200' 60
+wait-serial "state: Speaking" 60
+checkpoint
+wait-serial "state: Listening" 90
+# and something to be remembered.
+wait 1
+checkpoint
+mic-kept ship
+wait-serial '"result":{"remembered":' 60
+wait-serial "state: Speaking" 60
+checkpoint
+wait-serial "state: Listening" 90
+wait 1
+shot target/veda/agent-conversation-3-kept.png now
+# Two requests in one breath: the program is written and saved, and the
+# pictures are looked at.
+checkpoint
+mic-kept program
+wait-serial '.rs"}}' 120
+wait-serial "agent: showing the model 8 picture(s)" 120
+wait-serial "state: Speaking" 120
+checkpoint
+wait-serial "state: Listening" 120
+wait 1
+shot target/veda/agent-conversation-4-program.png now
+# Thanks: the agent says its goodbye, ends the conversation and rests.
+checkpoint
+mic-kept thanks
+wait-serial "agent: call end_conversation" 60
+wait-serial "agent: conversation ended after" 60
+wait-serial "state: Asleep" 30
+wait 1
+shot target/veda/agent-conversation-5-asleep.png now
+expect-audio
+reject-serial "agent: the user was not heard"
+reject-serial "agent: the voice could not say"

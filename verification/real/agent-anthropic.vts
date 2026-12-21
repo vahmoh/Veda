@@ -4,13 +4,13 @@
 # The agent with a real model of Anthropic's, on the real Internet
 # (1280x800; documentation/AGENT.md): the API key is typed into Settings →
 # Agent → Intelligence, where Anthropic lists the models the key may use,
-# then a short conversation in writing in Agentic Mode: a question
-# answered, an application opened by a function the model calls, a
-# picture looked at, and a goodbye. `agent.think=anthropic` has the agent
-# think with the model Anthropic is asked for first (Claude Haiku 5.5).
-# Four short turns, of about six thousand tokens read each (the agent's
-# instructions and functions, which Anthropic keeps from one to the
-# next), and about a thousand more for the picture. Uses (and is
+# then a short conversation in writing in Agentic Mode: a sum worked out
+# in the Calculator, an application opened by a function the model calls,
+# a picture looked at, and a goodbye. `agent.think=anthropic` has the
+# agent think with the model Anthropic is asked for first (Claude Haiku
+# 5.5). Four short turns, each asked in two requests or three that read
+# about nine thousand tokens (the agent's instructions and functions,
+# which Anthropic keeps from one to the next). Uses (and is
 # billed to) the key in $ANTHROPIC_API_KEY, so it is not part of
 # `cargo automation test`:
 #
@@ -44,30 +44,41 @@ wait-serial "the shell shows the agentic mode" 20
 wait 3
 type "What is seven times eight? Answer with the number alone."
 key ret
-wait-serial "agent: asking claude-haiku-5-5 of Anthropic's" 30
-wait-serial "agent: agent: " 120
-expect-serial "56"
-wait-serial "state: Asleep" 60
-# A function the model calls.
+wait-serial "user (typed): What is seven times eight?" 10
+wait-serial "agent: asking claude-haiku-5-5 of Anthropic's" 10
+wait-serial "agent: agent: 56" 45
+wait-serial "state: Asleep" 10
+# A function the model calls. The application worked in is in front and
+# has the keyboard: a click on the field gives it back to the
+# conversation.
+wait 1
+click 0.16 0.936
 checkpoint
 type "Please open the text editor."
 key ret
-wait-serial "agent: call " 120
-wait-serial "started editor" 60
-wait-serial "state: Asleep" 120
+wait-serial "user (typed): Please open the text editor." 10
+wait-serial "agent: call " 45
+wait-serial "started editor" 20
+wait-serial "state: Asleep" 45
 # The model looks at a picture: a file of a kind the service does not
 # read, which the agent turns into one it does, and a question the
 # picture's name does not answer.
+wait 1
+click 0.16 0.936
 checkpoint
 type "Look at the picture ~/Pictures/Still Life.qoi. How many balls does it show? Answer with a digit alone."
 key ret
-wait-serial "agent: showing the model 1 picture(s)" 120
-wait-serial "agent: agent: 3" 120
-wait-serial "state: Asleep" 120
+wait-serial "user (typed): Look at the picture" 10
+wait-serial "agent: showing the model 1 picture(s)" 45
+wait-serial "agent: agent: 3" 45
+wait-serial "state: Asleep" 10
 # The model ends the conversation.
+wait 1
+click 0.16 0.936
 checkpoint
 type "Thanks, that is all. Goodbye."
 key ret
-wait-serial "agent: agent: " 120
-wait-serial "state: Asleep" 60
+wait-serial "user (typed): Thanks, that is all. Goodbye." 10
+wait-serial "agent: agent: " 45
+wait-serial "state: Asleep" 10
 reject-serial "did not answer"
