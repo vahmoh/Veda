@@ -25,7 +25,7 @@
 use agent::gate::{self, Verdict};
 use agent::given::{Kind, Role};
 use agent::notice::Notice;
-use agent::prompt::{self, PromptContext};
+use agent::prompt::{self, Instructions, PromptContext};
 use proto::agent::AgentState;
 use proto::shell::Mode;
 use runtime::println;
@@ -149,7 +149,7 @@ impl Agent {
     /// The prompt for a conversation that begins with `line`, which the
     /// user has written and the agent has kept already: as it was before
     /// that line, which the conversation itself brings.
-    pub(crate) fn prompt_before(&self, line: Option<&str>) -> String {
+    pub(crate) fn prompt_before(&self, line: Option<&str>) -> Instructions {
         let installed = &self.installed;
         let agentic = self.mode == Mode::Agentic;
         let unix = runtime::time::unix_time_ns() / 1_000_000_000;

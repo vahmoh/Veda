@@ -54,6 +54,7 @@ use std::sync::Arc;
 
 use ::agent::given::{Kind, Role};
 use ::agent::local::{self, End, History, Reply};
+use ::agent::prompt::Instructions;
 use ::agent::said;
 use ::agent::sight::Picture;
 use ::agent::think::{self, Heard, Service, Why};
@@ -94,7 +95,7 @@ pub(crate) struct Chat {
     /// The instructions this conversation is held with, and the ones a
     /// model that is not given the agent's functions is held to instead
     /// ([`local::plain`]).
-    instructions: String,
+    instructions: Instructions,
     plain: String,
     /// The memories the instructions hold, by id: what bears on a line the
     /// user writes comes with it only if it is not among them.
@@ -345,7 +346,8 @@ impl Agent {
             return;
         }
         self.chat.history.trim(local::HISTORY_CHARS);
-        let acting = self.chat.history.request(&self.chat.instructions, &local::tools(&tools::offered(false)));
+        let instructions = self.chat.instructions.whole();
+        let acting = self.chat.history.request(&instructions, &local::tools(&tools::offered(false)));
         let conversing = self.chat.history.request(&self.chat.plain, &[]);
         let Some(asking) = self.chat_send(acting, conversing, false) else {
             self.chat_failed("The agent could not start an answer.");
@@ -446,7 +448,7 @@ impl Agent {
             return;
         }
         self.chat_instructions(None);
-        let acting = local::warming(&self.chat.instructions, &local::tools(&tools::offered(false)));
+        let acting = local::warming(&self.chat.instructions.whole(), &local::tools(&tools::offered(false)));
         let conversing = local::warming(&self.chat.plain, &[]);
         let Some(asking) = self.chat_send(acting, conversing, true) else { return };
         self.chat.warm = Some(Warm { asking: Some(asking), answer: None, reply: Reply::default() });

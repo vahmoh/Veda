@@ -37,6 +37,7 @@ use alloc::vec::Vec;
 use serde_json::{Value, json};
 
 use crate::local::{self, Call, End, History, Reply, Turn};
+use crate::prompt::Instructions;
 
 /// The language-model providers that are services
 /// ([`crate::config::Config::think_provider`]).
@@ -178,7 +179,7 @@ impl Service {
         key: &str,
         model: &str,
         history: &History,
-        instructions: &str,
+        instructions: &Instructions,
         definitions: &[Value],
     ) -> Request {
         let endpoint = endpoint.trim_end_matches('/');
@@ -198,7 +199,7 @@ impl Service {
             }
             Service::OpenAi => {
                 // Its models see: the pictures go with the conversation.
-                let mut body = history.body(instructions, &local::tools(definitions), true);
+                let mut body = history.body(&instructions.whole(), &local::tools(definitions), true);
                 body["model"] = json!(model);
                 body["stream"] = json!(true);
                 // With the last piece, how many tokens the answer took.
@@ -345,7 +346,7 @@ pub fn flaw(call: &Call, definitions: &[Value]) -> Option<String> {
 /// the model wrote as a function's arguments goes back character for
 /// character: a value read and written again would have its members in
 /// another order.
-fn anthropic(model: &str, history: &History, instructions: &str, definitions: &[Value]) -> String {
+fn anthropic(model: &str, history: &History, instructions: &Instructions, definitions: &[Value]) -> String {
     let tools: Vec<Value> = definitions
         .iter()
         .map(|d| {
@@ -360,15 +361,23 @@ fn anthropic(model: &str, history: &History, instructions: &str, definitions: &[
             })
         })
         .collect();
+    // What was read before is kept by the service for the next turn, which
+    // then costs less. What lasts of the instructions is marked by itself,
+    // with the functions, which it comes after: the next conversation
+    // begins with the same, and is given it from there too.
+    let kept = json!({ "type": "ephemeral" });
+    let mut system = alloc::vec![json!({ "type": "text", "text": instructions.lasting, "cache_control": kept })];
+    // (The service refuses text with nothing in it.)
+    if !instructions.now.trim().is_empty() {
+        system.push(json!({ "type": "text", "text": instructions.now }));
+    }
     let mut head = json!({
         "model": model,
         "max_tokens": ROOM,
         "stream": true,
-        "system": instructions,
+        "system": system,
         "tools": tools,
-        // What was read before is kept by the service for the next turn,
-        // which then costs and waits less.
-        "cache_control": { "type": "ephemeral" },
+        "cache_control": kept,
     });
     if WITH_FALLBACK.contains(&model) {
         head["fallbacks"] = json!("default");
@@ -601,6 +610,10 @@ impl Events {
 mod tests {
     use super::*;
 
+    fn brief() -> Instructions {
+        Instructions { lasting: "Be brief.".into(), now: "\nThe user is Alex.".into() }
+    }
+
     fn definitions() -> Vec<Value> {
         alloc::vec![
             json!({ "name": "get_status", "description": "The time.", "parameters": {
@@ -688,7 +701,7 @@ mod tests {
             "sk-ant-key",
             "claude-haiku-5-5",
             &history,
-            "Be brief.",
+            &brief(),
             &definitions(),
         );
         assert_eq!(sent.url, "https://api.anthropic.com/v1/messages");
@@ -702,8 +715,15 @@ mod tests {
         let body: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(body["model"], "claude-haiku-5-5");
         assert_eq!((&body["stream"], &body["max_tokens"]), (&json!(true), &json!(16_000)));
-        assert_eq!(body["system"], "Be brief.");
-        assert_eq!(body["cache_control"]["type"], "ephemeral");
+        // What lasts of the instructions is kept for other conversations
+        // too, and what is of this one comes after it, if there is any.
+        let kept = json!({ "type": "ephemeral" });
+        let lasting = json!({ "type": "text", "text": "Be brief.", "cache_control": kept });
+        assert_eq!(body["system"], json!([lasting, { "type": "text", "text": "\nThe user is Alex." }]));
+        assert_eq!(body["cache_control"], kept);
+        let nothing = Instructions { now: String::from("\n"), ..brief() };
+        let bare = anthropic("claude-haiku-5-5", &history, &nothing, &definitions());
+        assert_eq!(serde_json::from_str::<Value>(&bare).unwrap()["system"], json!([lasting]));
         // No way of choosing words is asked for, nor a way of thinking:
         // each model has its own.
         for absent in ["temperature", "top_p", "top_k", "thinking", "fallbacks"] {
@@ -748,8 +768,14 @@ mod tests {
         history.assistant(&turn);
         history.result("call-1-0", "done");
         history.failed("call-1-1", "{\"INVALID_JSON\":\"not json\"}");
-        let sent =
-            Service::Anthropic.request("http://10.0.2.2:1", "test", "claude-opus-5-5", &history, "", &definitions());
+        let sent = Service::Anthropic.request(
+            "http://10.0.2.2:1",
+            "test",
+            "claude-opus-5-5",
+            &history,
+            &brief(),
+            &definitions(),
+        );
         // A model whose service may decline is asked to have another
         // answer then.
         assert!(sent.headers.contains(&("anthropic-beta", String::from("server-side-fallback-2026-07-01"))));
@@ -777,7 +803,7 @@ mod tests {
         history.assistant(&answer(&calling()).0.finish(2));
         history.result("toolu_1", "done");
         let thoughts = |history: &History| {
-            let sent = Service::Anthropic.request("", "", "m", history, "", &[]);
+            let sent = Service::Anthropic.request("", "", "m", history, &brief(), &[]);
             String::from_utf8(sent.body).unwrap().matches("\"thinking\"").count()
         };
         // Its type and its text, once.
@@ -787,7 +813,7 @@ mod tests {
         assert_eq!(history.turns().len(), 3);
         assert_eq!(thoughts(&history), 0);
         // The words and the call are still the turn.
-        let sent = Service::Anthropic.request("", "", "m", &history, "", &[]);
+        let sent = Service::Anthropic.request("", "", "m", &history, &brief(), &[]);
         let body: Value = serde_json::from_slice(&sent.body).unwrap();
         assert_eq!(body["messages"][1]["content"][0]["text"], "One moment.");
         assert_eq!(body["messages"][1]["content"][1]["type"], "tool_use");
@@ -815,7 +841,7 @@ mod tests {
         let mut history = History::default();
         history.user("Hello");
         history.assistant(&reply.finish(1));
-        let sent = Service::Anthropic.request("", "", "claude-opus-5-5", &history, "", &[]);
+        let sent = Service::Anthropic.request("", "", "claude-opus-5-5", &history, &brief(), &[]);
         let body: Value = serde_json::from_slice(&sent.body).unwrap();
         let kinds: Vec<&str> = body["messages"][1]["content"]
             .as_array()
@@ -863,13 +889,13 @@ mod tests {
         history.assistant(&reply.finish(1));
         history.failed("toolu_1", "no");
         let sent =
-            Service::OpenAi.request("https://api.openai.com", "sk-key", "gpt-5", &history, "Be brief.", &definitions());
+            Service::OpenAi.request("https://api.openai.com", "sk-key", "gpt-5", &history, &brief(), &definitions());
         assert_eq!(sent.url, "https://api.openai.com/v1/chat/completions");
         assert!(sent.headers.contains(&("Authorization", String::from("Bearer sk-key"))));
         let body: Value = serde_json::from_slice(&sent.body).unwrap();
         assert_eq!((&body["model"], &body["stream"]), (&json!("gpt-5"), &json!(true)));
         assert_eq!(body["stream_options"]["include_usage"], true);
-        assert_eq!(body["messages"][0], json!({ "role": "system", "content": "Be brief." }));
+        assert_eq!(body["messages"][0], json!({ "role": "system", "content": "Be brief.\nThe user is Alex." }));
         assert_eq!(body["tools"][0]["function"]["name"], "get_status");
         // Only what a conversation is made of: nothing of how another
         // service gave the turn.
@@ -890,8 +916,14 @@ mod tests {
         let picture = crate::sight::Picture { name: "~/a.png".into(), width: 4, height: 2, jpeg: "QUJD".into() };
         history.result_shown("toolu_1", "{\"ok\":true}", &[picture]);
         // Anthropic: in what came of the call, after its words.
-        let sent =
-            Service::Anthropic.request("http://10.0.2.2:1", "test", "claude-haiku-5-5", &history, "", &definitions());
+        let sent = Service::Anthropic.request(
+            "http://10.0.2.2:1",
+            "test",
+            "claude-haiku-5-5",
+            &history,
+            &brief(),
+            &definitions(),
+        );
         let body: Value = serde_json::from_slice(&sent.body).unwrap();
         assert_eq!(
             body["messages"][2]["content"],
@@ -902,8 +934,14 @@ mod tests {
             ] }])
         );
         // OpenAI: what came of a call is text; the pictures follow it.
-        let sent =
-            Service::OpenAi.request("https://api.openai.com", "sk-key", "gpt-4.1-mini", &history, "", &definitions());
+        let sent = Service::OpenAi.request(
+            "https://api.openai.com",
+            "sk-key",
+            "gpt-4.1-mini",
+            &history,
+            &brief(),
+            &definitions(),
+        );
         let body: Value = serde_json::from_slice(&sent.body).unwrap();
         assert_eq!(
             body["messages"][3],

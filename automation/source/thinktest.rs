@@ -662,6 +662,15 @@ fn without_thoughts(message: &Value) -> Value {
     message
 }
 
+/// The instructions of a request to Anthropic: text, or blocks of it (one
+/// of which may be marked to be kept), as the service takes either.
+fn instructions(request: &Value) -> String {
+    match &request["system"] {
+        Value::Array(blocks) => blocks.iter().filter_map(|b| b["text"].as_str()).collect(),
+        text => text.as_str().unwrap_or_default().to_string(),
+    }
+}
+
 /// The signature of a thought thought after `before`, with these
 /// instructions and functions: what the conversation was then.
 fn bound(request: &Value, before: &[Value]) -> String {
@@ -669,7 +678,7 @@ fn bound(request: &Value, before: &[Value]) -> String {
         request["tools"].as_array().into_iter().flatten().filter_map(|t| t["name"].as_str()).collect();
     names.sort_unstable();
     let turns: Vec<Value> = before.iter().map(without_thoughts).collect();
-    let conversation = json!({ "system": request["system"], "tools": names, "messages": turns });
+    let conversation = json!({ "system": instructions(request), "tools": names, "messages": turns });
     format!("stand-in-{:016x}", hash(&conversation.to_string()))
 }
 
@@ -770,8 +779,16 @@ fn anthropic_flaw(head: &str, request: &Value) -> Option<String> {
     if request.get("fallbacks").is_some() && header(head, "anthropic-beta").is_none() {
         return wrong("fallbacks: Extra inputs are not permitted");
     }
-    if request.get("system").is_some_and(|s| !s.is_string()) {
-        return wrong("system: the stand-in takes text");
+    // The instructions are text, or blocks of it, any of them marked to be
+    // kept.
+    let text = |b: &Value| {
+        b["type"] == "text"
+            && b["text"].as_str().is_some_and(|t| !t.trim().is_empty())
+            && b.get("cache_control").is_none_or(|kept| kept["type"] == "ephemeral")
+    };
+    let sound = |s: &Value| s.is_string() || s.as_array().is_some_and(|blocks| blocks.iter().all(text));
+    if request.get("system").is_some_and(|s| !sound(s)) {
+        return wrong("system: text content blocks must be non-empty");
     }
     for tool in request["tools"].as_array().into_iter().flatten() {
         if tool["name"].as_str().is_none() || !tool["input_schema"].is_object() {
@@ -869,7 +886,7 @@ fn anthropic(head: &str, body: &[u8], hold: &mut dyn FnMut(usize) -> Option<Stri
     let tools = request["tools"].as_array().is_some_and(|t| !t.is_empty());
     let names: Vec<&str> =
         request["tools"].as_array().into_iter().flatten().filter_map(|t| t["name"].as_str()).collect();
-    let (number, waits) = keep(request["system"].as_str().unwrap_or_default(), &names, last, true);
+    let (number, waits) = keep(&instructions(&request), &names, last, true);
     // A script's model does what the script has it do, when it does.
     let acted = if waits { Some(hold(number)?) } else { None };
     let rule = match &acted {
@@ -1116,7 +1133,8 @@ mod tests {
     }
 
     fn asked(messages: Value) -> Value {
-        json!({ "model": "claude-haiku-5-5", "max_tokens": 16000, "stream": true, "system": "Be brief.",
+        json!({ "model": "claude-haiku-5-5", "max_tokens": 16000, "stream": true,
+            "system": [{ "type": "text", "text": "Be brief.", "cache_control": { "type": "ephemeral" } }],
             "tools": tools(), "messages": messages })
     }
 
@@ -1353,6 +1371,7 @@ mod tests {
             (with("temperature", json!(1)), "temperature: Extra inputs"),
             (with("stream", json!(false)), "stream"),
             (with("fallbacks", json!("default")), "fallbacks"),
+            (with("system", json!([{ "type": "text", "text": "\n" }])), "system: text content blocks"),
             (with("messages", json!([])), "at least one message"),
             (with("messages", json!([user("a"), user("b")])), "roles must alternate"),
             (with("messages", json!([{ "role": "user", "content": "text" }])), "content must be blocks"),

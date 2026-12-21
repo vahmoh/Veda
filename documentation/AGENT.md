@@ -564,9 +564,11 @@ The agent is `no_std` Rust on Veda, so it speaks the services' HTTP
 protocols itself and uses none of their libraries.
 
 * **Anthropic**: the Messages API (`POST /v1/messages`, version
-  `2026-10-21`), answered as a stream. The instructions and the functions
-  are marked to be kept by the service from one turn to the next, so that
-  a turn costs little more than what is new in it. What a model thought
+  `2026-10-21`), answered as a stream. What the model has read is marked
+  to be kept by the service from one turn to the next, so that a turn
+  costs little more than what is new in it; and so are, by themselves,
+  the functions and what lasts of the instructions, with which the next
+  conversation begins. What a model thought
   before answering comes back as a block the agent cannot read; the agent
   gives it back unchanged, since the service takes such a block only in
   the conversation it was thought in. So the agent never leaves out
