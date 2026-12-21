@@ -59,7 +59,7 @@ Its parts:
 | The ring | The agent, as in its window on the desktop: it breathes while it listens, glows with its voice, and a light runs round it while it thinks. A click wakes it or puts it to sleep, as Super+Space does |
 | The thread | What you said (or typed), each thing the agent did about it, and what it answered, in order |
 | The field | Whatever you type anywhere on the workspace is written here; Enter says it. Beside it: the agent's voice, the microphone, and one button that says what is written or stops the agent |
-| The stage | The application in front, a window like any other; or, with none in front, live pictures of the applications the agent works in |
+| The stage | The application in front, a window like any other; or, with none in front, live pictures of the applications the agent works in (the five it used last), each with what it is doing there under it, and a tick once its work there is done |
 | The shelf | Everything open: in front, waiting, or at work for the agent. A click brings one in front, or sends the one in front back to wait |
 | The status | The date and time, the network, the sound and the power menu, which open the same flyouts as the taskbar's tray, and the way back to the desktop |
 
@@ -256,6 +256,7 @@ a library tested on the host.
 | `verification/agent/unattended.vts` | A conversation that a notice starts is not the user's until they write in it | `cargo automation test --ui` |
 | `verification/agent/results.vts` | What came of a step shown under it (the wallpapers, a sum, a memory), the system's parts named, a timer counting down on the shelf and leaving it | `cargo automation test --ui` |
 | `verification/agent/words.vts` | An answer shown as it is written, a word at a time; Escape cutting it off, and its line saying so | `cargo automation test --ui` |
+| `verification/agent/together.vts` | Several applications at work at once: a sum there while a command still runs, the Terminal drawing what the command prints, calls into one application in their order, a function of the system's waiting for the applications; the stage's pictures, and the tick on each when its work is done | `cargo automation test --ui` |
 | `verification/agent/stop-running.vts` | Escape while a function runs: it runs to its end, and the model has what came of it with the next turn | `cargo automation test --ui` |
 
 The script plays the agent's language model, as in the agent's other

@@ -241,22 +241,54 @@ pub fn clip(text: &str, max: usize) -> (&str, bool) {
 }
 
 /// What a program implements to serve the agent.
+///
+/// An action that takes a while (a command that runs) need not hold the
+/// program's frames up: [`AgentServer::agent_invoke`] starts it, and the
+/// program says that it works on it ([`AgentServer::agent_working`]). What
+/// `agent_invoke` returned is then put aside, and the agent has its
+/// answer when the program gives it ([`AgentServer::agent_finished`],
+/// asked between frames). The agent asks the program nothing else
+/// meanwhile.
 pub trait AgentServer {
     fn agent_info(&self) -> AppAgentInfo;
     fn agent_state(&self) -> Value;
     fn agent_invoke(&mut self, action: &str, args: &Value) -> Result<Value, String>;
+    /// Whether the program still works on the action it was asked last.
+    fn agent_working(&self) -> bool {
+        false
+    }
+    /// The answer to the action the program works on, once it has it.
+    fn agent_finished(&mut self) -> Option<Result<Value, String>> {
+        None
+    }
+    /// The agent service went away while the program worked on an action:
+    /// nobody waits for its answer any more.
+    fn agent_gone(&mut self) {}
 }
 
-/// Adapts an [`AgentServer`] to the generated protocol server.
-struct Dispatch<'a, S: AgentServer + ?Sized>(&'a mut S);
+/// An action's outcome as the agent is sent it.
+fn outcome(result: Result<Value, String>) -> ActionResult {
+    match result {
+        Ok(v) => ActionResult { ok: true, result: v.to_string() },
+        Err(e) => ActionResult { ok: false, result: e },
+    }
+}
+
+/// Adapts an [`AgentServer`] to the generated protocol server. `later`:
+/// the action it was asked is not done yet, and what it answered stands
+/// for nothing.
+struct Dispatch<'a, S: AgentServer + ?Sized> {
+    server: &'a mut S,
+    later: bool,
+}
 
 impl<S: AgentServer + ?Sized> agentapp::Server for Dispatch<'_, S> {
     fn describe(&mut self) -> AppAgentInfo {
-        self.0.agent_info()
+        self.server.agent_info()
     }
 
     fn state(&mut self) -> String {
-        self.0.agent_state().to_string()
+        self.server.agent_state().to_string()
     }
 
     fn invoke(&mut self, action: String, args: String) -> ActionResult {
@@ -265,16 +297,17 @@ impl<S: AgentServer + ?Sized> agentapp::Server for Dispatch<'_, S> {
             Ok(Value::Null) => json!({}),
             Ok(_) | Err(_) => return ActionResult { ok: false, result: "the arguments must be a JSON object".into() },
         };
-        match self.0.agent_invoke(&action, &args) {
-            Ok(v) => ActionResult { ok: true, result: v.to_string() },
-            Err(e) => ActionResult { ok: false, result: e },
-        }
+        let result = self.server.agent_invoke(&action, &args);
+        self.later = result.is_ok() && self.server.agent_working();
+        outcome(result)
     }
 }
 
 /// An application's link to the agent service.
 pub struct AgentLink {
     channel: Channel,
+    /// The request whose answer comes later (see [`AgentServer`]).
+    later: Option<ipc::Header>,
 }
 
 impl AgentLink {
@@ -291,9 +324,16 @@ impl AgentLink {
         client.set_timeout(REGISTER_TIMEOUT_NS);
         let (ours, theirs) = Channel::create().ok()?;
         match client.register_app(theirs) {
-            Ok(Ok(())) => Some(AgentLink { channel: ours }),
+            Ok(Ok(())) => Some(AgentLink { channel: ours, later: None }),
             _ => None,
         }
+    }
+
+    /// Whether the program works on an action whose answer the agent
+    /// waits for: [`AgentLink::serve`] is then to be called between
+    /// frames, until the program has it.
+    pub fn working(&self) -> bool {
+        self.later.is_some()
     }
 
     /// Readable when the agent asks something (for wait sets).
@@ -301,13 +341,30 @@ impl AgentLink {
         self.channel.raw()
     }
 
-    /// Answers every waiting request. Returns `false` once the agent
+    /// Answers every waiting request, but for an action the program
+    /// still works on, which is answered once it is done; no other
+    /// request is read before that. Returns `false` once the agent
     /// service has gone away.
-    pub fn serve<S: AgentServer + ?Sized>(&self, server: &mut S) -> bool {
+    pub fn serve<S: AgentServer + ?Sized>(&mut self, server: &mut S) -> bool {
         loop {
+            if let Some(request) = self.later {
+                let Some(result) = server.agent_finished() else {
+                    // Whether the service is still there to wait for it.
+                    return self.channel.wait(signals::PEER_CLOSED, 0).is_err();
+                };
+                self.later = None;
+                let mut reply = ipc::Encoder::with_header(request.ordinal, request.txid, ipc::FLAG_RESPONSE);
+                ipc::Encode::encode(outcome(result), &mut reply);
+                let _ = reply.send(&self.channel);
+            }
             match self.channel.read() {
                 Ok(msg) => {
-                    if let Ok(reply) = agentapp::dispatch(&mut Dispatch(server), msg) {
+                    let request = ipc::Header::parse(&msg.bytes).ok();
+                    let mut dispatch = Dispatch { server: &mut *server, later: false };
+                    let reply = agentapp::dispatch(&mut dispatch, msg);
+                    if dispatch.later {
+                        self.later = request;
+                    } else if let Ok(reply) = reply {
                         let _ = reply.send(&self.channel);
                     }
                 }
@@ -373,6 +430,13 @@ impl Registration {
         }
     }
 
+    /// Whether the program works on an action whose answer the agent
+    /// waits for: [`Registration::serve`] is then to be called between
+    /// frames, until the program has it.
+    pub fn working(&self) -> bool {
+        self.link.as_ref().is_some_and(AgentLink::working)
+    }
+
     /// Takes a new registration and answers the requests waiting on it,
     /// without waiting.
     pub fn serve<S: AgentServer + ?Sized>(&mut self, server: &mut S) {
@@ -382,9 +446,12 @@ impl Registration {
             self.link = p.link.take();
             let _ = self.ready.clear();
         }
-        if let Some(link) = &self.link
+        if let Some(link) = &mut self.link
             && !link.serve(server)
         {
+            if link.working() {
+                server.agent_gone();
+            }
             // The agent service went away: register with the next one.
             self.link = None;
             self.shared.state.lock().wanted = true;

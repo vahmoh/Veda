@@ -711,8 +711,13 @@ fn run_step(s: &mut Session, x: &mut Extras, step: &Step, disk: &Path, script: &
             println!("agent-call {name}: {}", result.chars().take(300).collect::<String>());
             x.agent_result = result;
         }
-        Step::AgentBegin { name, arguments } => {
-            thinktest::act(&format!("call {name} {arguments}"), AGENT_WAIT).map(|_| ())?
+        Step::AgentBegin { name, arguments, more } => {
+            // One call to a line: all in the model's one answer.
+            let mut calls = format!("call {name} {arguments}");
+            for (name, arguments) in more {
+                calls.push_str(&format!("\ncall {name} {arguments}"));
+            }
+            thinktest::act(&calls, AGENT_WAIT).map(|_| ())?
         }
         Step::AgentResult(needle) => {
             if !checks::result_has(&x.agent_result, needle) {

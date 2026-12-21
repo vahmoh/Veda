@@ -39,7 +39,7 @@ use num_traits::Float;
 const BASE: f32 = 800.0;
 /// How many live pictures the stage shows at once: those of the
 /// applications the agent used last.
-pub const TILES: usize = 4;
+pub const TILES: usize = 5;
 /// The narrowest and the widest a picture is for its height (its width
 /// over its height): a window of a shape beyond those shows in it with
 /// bands.

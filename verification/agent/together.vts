@@ -1,0 +1,80 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# Several applications at work at once, with the script as the agent's
+# language model (documentation/AGENT.md). Calls of one answer into
+# different applications run together: a sum in the Calculator is there
+# while a command in the Terminal still runs, and the Terminal shows what
+# the command prints meanwhile. Calls into one application keep their
+# order: the Terminal's output is read after its command. One of the
+# system's own functions waits for the applications to be done with what
+# was asked before it.
+fail-on "PANIC"
+wait-serial "desktop ready" 120
+agent-connected 120
+# The Terminal on the screen; the user allows commands in it once and for
+# all.
+agent-call open_app '{"app":"terminal"}' 60
+agent-result opened
+wait-serial "terminal offers" 20
+wait 2
+agent-call use_app '{"app":"terminal","action":"run_command","arguments":{"command":"echo ready"}}' 30
+agent-result waiting_for_approval
+wait-serial "approval 1 requested" 10
+click 0.825 0.97
+wait 2
+click 0.752 0.829
+wait 1
+agent-mark
+click 0.9375 0.8275
+wait-serial "approval 1 allowed" 10
+agent-expect "it was done" 20
+agent-done
+shot target/veda/agent-together-1-before.png
+# One answer: a command of six seconds, a sum, and the Terminal's output.
+agent-mark
+agent-begin use_app '{"app":"terminal","action":"run_command","arguments":{"command":"sleep 6; echo slept"}}' use_app '{"app":"calculator","action":"calculate","arguments":{"expression":"80*15%"}}' use_app '{"app":"terminal","action":"read_output","arguments":{"lines":2}}'
+# The Calculator works beside the Terminal: its sum is there first.
+wait-serial "agent: calculator works at once with 1 other application(s)" 15
+wait-serial "agent: step shows: 80×15% = 12" 10
+reject-serial 'sleep 6; echo slept","exit_status":0'
+wait 1
+# The Terminal does not stand still for the agent: the command line shows
+# while the command runs.
+shot target/veda/agent-together-2-both.png now
+expect-different target/veda/agent-together-1-before.png target/veda/agent-together-2-both.png 0.27 0.27 0.7 0.33
+reject-serial 'sleep 6; echo slept","exit_status":0'
+# The command ends, and then its output is read: in the order asked.
+wait-serial 'sleep 6; echo slept","exit_status":0' 15
+agent-expect "slept\n" 15
+agent-expect "80×15% = 12" 5
+agent-done
+# A function of the system's waits for the applications: the status is
+# read once the command before it is done.
+agent-begin use_app '{"app":"terminal","action":"run_command","arguments":{"command":"sleep 5; echo again"}}' get_status '{}'
+wait 2
+reject-serial "agent: result get_status"
+wait-serial 'sleep 5; echo again","exit_status":0' 15
+wait-serial "agent: result get_status" 10
+agent-done
+# In Agentic Mode the stage shows each application at work, and a tick
+# where its work is done. The Terminal is closed first, so that it works
+# in the background as the others do.
+agent-call window '{"operation":"close","window":"terminal"}' 30
+agent-result '"ok":true'
+agent-done
+key meta_l-a
+wait-serial "the shell shows the agentic mode" 20
+wait 4
+agent-begin use_app '{"app":"terminal","action":"run_command","arguments":{"command":"echo building; sleep 6; echo built"}}' use_app '{"app":"calculator","action":"calculate","arguments":{"expression":"7*6"}}' use_app '{"app":"editor","action":"write","arguments":{"text":"Release notes\nWork at once."}}'
+wait-serial "agent: step shows: 7×6 = 42" 20
+wait-serial "the stage shows terminal at work in the background" 20
+wait-serial "the stage shows editor at work in the background" 20
+wait 2
+reject-serial 'sleep 6; echo built","exit_status":0'
+shot target/veda/agent-together-3-stage.png now
+wait-serial 'sleep 6; echo built","exit_status":0' 20
+agent-done
+wait 2
+shot target/veda/agent-together-4-done.png now
+expect-different target/veda/agent-together-3-stage.png target/veda/agent-together-4-done.png 0.69 0.875 0.72 0.91

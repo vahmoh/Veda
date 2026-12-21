@@ -3,8 +3,9 @@
 
 //! The Terminal for the voice agent: what it shows (the latest output, the
 //! folder it is in, the command running) and what it does (running a
-//! command line as the user would type it, stopping it, clearing the
-//! screen, the text size), through the same paths as the keyboard.
+//! command line as the user would type it, waiting for one that takes
+//! long, stopping it, clearing the screen, the text size), through the
+//! same paths as the keyboard.
 //!
 //! Running a command line takes the user's consent, which the user may
 //! give once and for all for `run_command` ("always allow"). That consent
@@ -16,6 +17,13 @@
 //!
 //! Command lines read back by the agent have Wi-Fi passwords hidden, as in
 //! the command history.
+//!
+//! The Terminal does not stand still while a command of the agent's runs:
+//! it starts the command, goes on drawing what it prints, and answers the
+//! agent when the command ends, or after ten seconds if it has not
+//! ([`AgentRun`]; `ui::agent::AgentServer`). A command that takes longer
+//! (a build, the tests) is waited for with `wait_for_command`, in the
+//! same way, while the agent works in other applications.
 
 use terminal::classify::Effect;
 use terminal::syntax::redact;
@@ -41,6 +49,10 @@ const RISKY_COMMAND_PARAM: &str = "The command line exactly as the user would ty
 /// How long `run_command` waits for the command (an application has 30
 /// seconds to answer the agent; most commands finish well within this).
 const RUN_WAIT_NS: u64 = 10_000_000_000;
+/// How long `wait_for_command` waits unless asked otherwise, and at most
+/// (seconds): within the time an application has to answer.
+const WAIT_SECS: i64 = 20;
+const MAX_WAIT_SECS: i64 = 25;
 /// How long `interrupt` waits for the command to stop.
 const STOP_WAIT_NS: u64 = 1_000_000_000;
 /// The most output the agent gets at once (bytes).
@@ -51,6 +63,25 @@ const STATE_OUTPUT: usize = 2500;
 /// most it returns.
 const READ_LINES: i64 = 40;
 const MAX_READ_LINES: i64 = 200;
+
+/// A command of the agent's that runs: the agent is answered once it
+/// ends, or at `until`.
+pub(crate) struct AgentRun {
+    /// The command line as the agent may read it.
+    shown: String,
+    /// The line of the screen its output starts on, for a command the
+    /// agent has just started; for one it waits for, the latest output is
+    /// what it is told.
+    from: Option<u64>,
+    until: u64,
+}
+
+impl AgentRun {
+    /// When the agent is answered at the latest.
+    pub(crate) fn until(&self) -> u64 {
+        self.until
+    }
+}
 
 pub fn info() -> AppAgentInfo {
     agent::info(
@@ -68,6 +99,12 @@ pub fn info() -> AppAgentInfo {
             Action::new("read_output", "Returns the terminal's latest output and whether a command is still running")
                 .param("lines", "integer", "How many lines from the end (40 by default, at most 200)", false)
                 .build(),
+            Action::new(
+                "wait_for_command",
+                "Waits for the command that is running to end, and returns its latest output and exit status",
+            )
+            .param("seconds", "integer", "How long to wait at most (20 by default, at most 25)", false)
+            .build(),
             Action::new("interrupt", "Stops the command that is running, like Ctrl+C").build(),
             Action::new("clear_screen", "Clears the terminal's screen, like Ctrl+L (the command history stays)")
                 .build(),
@@ -195,6 +232,35 @@ impl Terminal {
         (self.text(start, end), start - base)
     }
 
+    /// What the agent is told of the command it runs, once the command
+    /// has ended or has run for ten seconds.
+    pub(crate) fn agent_finished(&mut self) -> Option<Result<Value, String>> {
+        self.collect();
+        let finished = self.job.is_none();
+        if !finished && self.agent_run.as_ref().is_some_and(|run| runtime::time::now_ns() < run.until) {
+            return None;
+        }
+        let AgentRun { shown, from, .. } = self.agent_run.take()?;
+        let (output, cut) = match from {
+            Some(from) => clip_middle(&self.text(from, self.screen.end()), MAX_OUTPUT),
+            None => (self.tail(READ_LINES as usize, MAX_OUTPUT).0, false),
+        };
+        let mut v = json!({ "command": shown, "finished": finished, "output": output });
+        if cut {
+            v["output_cut_short"] = json!(true);
+        }
+        if finished {
+            v["exit_status"] = json!(self.last_status);
+            v["folder"] = json!(self.folder());
+        } else {
+            v["note"] = json!(
+                "it is still running: wait_for_command waits for it, read_output shows what it prints, interrupt \
+                 stops it"
+            );
+        }
+        Some(Ok(v))
+    }
+
     pub(crate) fn agent_invoke(&mut self, action: &str, args: &Value) -> Result<Value, String> {
         self.collect();
         match action {
@@ -235,20 +301,22 @@ impl Terminal {
                 // As Enter does: the line is echoed and starts.
                 self.submit();
                 let from = self.echoes.back().map_or(self.screen.end(), |(line, _)| line + 1);
-                let finished = self.wait_for_job(RUN_WAIT_NS);
                 self.line = typed;
-                let (output, cut) = clip_middle(&self.text(from, self.screen.end()), MAX_OUTPUT);
-                let mut v = json!({ "command": shown, "finished": finished, "output": output });
-                if cut {
-                    v["output_cut_short"] = json!(true);
-                }
-                if finished {
-                    v["exit_status"] = json!(self.last_status);
-                    v["folder"] = json!(self.folder());
-                } else {
-                    v["note"] = json!("it is still running: read_output shows what it prints next, interrupt stops it");
-                }
-                Ok(v)
+                // The window goes on while it runs: the agent has its
+                // answer when it ends (`Terminal::agent_finished`).
+                let until = runtime::time::now_ns().saturating_add(RUN_WAIT_NS);
+                self.agent_run = Some(AgentRun { shown, from: Some(from), until });
+                Ok(Value::Null)
+            }
+            "wait_for_command" => {
+                let seconds = arg_opt_int(args, "seconds")?.unwrap_or(WAIT_SECS).clamp(1, MAX_WAIT_SECS) as u64;
+                // None runs: what the last one left.
+                let Some(shown) = self.job.as_ref().map(|j| j.shown.clone()) else {
+                    return self.agent_invoke("read_output", &json!({}));
+                };
+                let until = runtime::time::now_ns().saturating_add(seconds * 1_000_000_000);
+                self.agent_run = Some(AgentRun { shown, from: None, until });
+                Ok(Value::Null)
             }
             "read_output" => {
                 let lines = arg_opt_int(args, "lines")?.unwrap_or(READ_LINES).clamp(1, MAX_READ_LINES) as usize;

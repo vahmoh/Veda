@@ -153,17 +153,26 @@ impl Thread {
         self.entries.iter().any(|e| matches!(e, Entry::Step(s) if s.state == StepState::Running))
     }
 
-    /// The step the agent took last in application `app`, if it is not
-    /// over: what it is doing there now.
+    /// The steps taken in application `app`, in their order.
+    fn steps_in<'a, 'b>(&'a self, app: &'b str) -> impl DoubleEndedIterator<Item = &'a Step> + use<'a, 'b> {
+        self.entries.iter().filter_map(move |e| match e {
+            Entry::Step(s) if s.app == app && !app.is_empty() => Some(s),
+            _ => None,
+        })
+    }
+
+    /// What the agent is doing in application `app` now: the first of its
+    /// steps there that is not over (an application takes them one after
+    /// the other).
     pub fn doing_in(&self, app: &str) -> Option<&Step> {
-        self.entries
-            .iter()
-            .rev()
-            .find_map(|e| match e {
-                Entry::Step(s) if s.app == app && !app.is_empty() => Some(s),
-                _ => None,
-            })
-            .filter(|s| !s.state.settled())
+        self.steps_in(app).find(|s| !s.state.settled())
+    }
+
+    /// The step the agent took last in application `app`, if it is done
+    /// and nothing is left to do there: its work in it is done.
+    pub fn done_in(&self, app: &str) -> Option<&Step> {
+        let last = self.steps_in(app).next_back()?;
+        (last.state == StepState::Done && self.doing_in(app).is_none()).then_some(last)
     }
 
     /// The application the agent took a step in last, if it has taken one
@@ -367,8 +376,22 @@ mod tests {
         assert_eq!(t.doing_in(""), None);
         assert_eq!(t.last_app(), Some("editor"));
         assert_eq!(Thread::default().last_app(), None);
+        assert_eq!(t.done_in("editor"), None);
         t.step(step(2, "Write", "editor", StepState::Done));
         assert_eq!(t.doing_in("editor"), None);
+        // Its work there is done once the last step is, and none waits.
+        assert_eq!(t.done_in("editor").map(|s| s.title.as_str()), Some("Write"));
+        assert_eq!(t.done_in("photos"), None);
+        // Two steps asked together: the first is what it is doing.
+        t.step(step(4, "Save", "editor", StepState::Running));
+        t.step(step(5, "Close", "editor", StepState::Running));
+        assert_eq!(t.doing_in("editor").map(|s| s.title.as_str()), Some("Save"));
+        assert_eq!(t.done_in("editor"), None);
+        t.step(step(4, "Save", "editor", StepState::Done));
+        assert_eq!(t.doing_in("editor").map(|s| s.title.as_str()), Some("Close"));
+        // Work that failed is not done.
+        t.step(step(5, "Close", "editor", StepState::Failed));
+        assert_eq!((t.doing_in("editor"), t.done_in("editor")), (None, None));
     }
 
     #[test]

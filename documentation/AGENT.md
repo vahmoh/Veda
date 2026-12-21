@@ -174,6 +174,23 @@ and add milk" becomes `use_app(editor, open_file …)` then
 `use_app(editor, write …)`, and "show me the nebula screensaver"
 `use_app(settings, start_screensaver …)`.
 
+**Several applications work at once.** A model may ask for several things
+in one answer. Calls into different applications then run together: a
+command runs in the Terminal while the Text Editor writes and the
+Calculator works out a sum. Each running application has a lane of the
+agent's worker, a thread that makes its calls
+(`implementation/services/agent/source/worker/lanes.rs`). What keeps its
+order:
+
+* calls into one application run one after the other, as asked;
+* one of the system's own functions (`files`, `timer`, `system` and the
+  rest) waits until the applications are done with what was asked before
+  it, so that it finds what those calls left.
+
+A command that takes longer than ten seconds keeps running in the
+Terminal: the model waits for it with `wait_for_command`, up to 25
+seconds a time, and does other work meanwhile.
+
 ## Applications in the background
 
 Most of what the agent does in an application needs nobody to watch it:
@@ -620,6 +637,16 @@ The built-in applications follow these conventions
   is configured and answers as ever, unseen. The agent shows it anyway
   when the user asks to see it.
 
+An action that takes a while need not hold the application's frames up.
+`agent_invoke` starts it, and the application says that it works on it
+(`agent_working`); what `agent_invoke` returned is then put aside, the
+window goes on drawing, and the agent has the answer that
+`agent_finished` gives, asked after every frame. The Terminal does this
+for a command that runs: its window shows what the command prints while
+the agent waits for it. The agent asks the application nothing else
+meanwhile, and `agent_gone` says that the agent service went away and
+nobody waits any more.
+
 Programs with their own loop (a game such as Interceptor) keep a
 `ui::agent::Registration`, call `serve` with their `AgentServer` once per
 frame (it never waits), and add `wait_items` to their wait set if they
@@ -635,7 +662,7 @@ Any program may register, so the agent bounds what one says about itself
 |-------|-------|
 | Actions | 64 at most, of 16 parameters at most; names of letters, digits, `_` and `-`, each used once |
 | Descriptions | One line of at most 600 characters |
-| Running an action | On the application's main thread, 30 seconds at most |
+| Running an action | On the application's main thread, 30 seconds at most; one at a time in an application, several applications at once |
 | In the background | Kept three minutes after the agent last used it, once no conversation goes on; then closed, or handed to the user on the taskbar |
 | Registrations | One per process (a new one replaces it); more than four a minute are refused for the rest of it |
 
@@ -663,7 +690,8 @@ it then asks the stand-in for Anthropic on the tests' web server, and
 takes from it the turns a script writes to it (`agent-text user "…"`).
 The stand-in holds everything the agent asks until the script says what
 the model does: call a function (`agent-call`, which waits for what
-comes of it, or `agent-begin`, which does not), say something
+comes of it, or `agent-begin`, which does not, and takes several calls
+for the model to make in one answer), say something
 (`agent-text agent "…"`, `agent-speak`, or `agent-write`, a word a
 second while the script goes on), or end its turn without a word
 (`agent-done`). Where the agent is asking nothing, a call first has it

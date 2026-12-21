@@ -10,7 +10,8 @@
 //! its previous link; another instance of the application keeps its own,
 //! as dropping a link makes that instance register again and take over,
 //! and two instances would take turns for ever. The agent works with the
-//! newest.
+//! newest. What is asked of an application is asked on its lane
+//! ([`super::lanes`]), so that several work at once.
 //!
 //! **In the background.** An application that is not open when the agent
 //! needs it starts in the background (`launcher::launch_headless`, with the
@@ -30,14 +31,12 @@ use proto::init::AppInfo;
 use runtime::time::{DateTime, Duration};
 use serde_json::{Value, json};
 
+use super::lanes::{Lane, Task, Work};
 use super::windows::app_windows;
-use super::{Ctx, Outcome, Pending, launcher, show, window_system};
+use super::{Ctx, Job, Outcome, Pending, launcher, show, window_system};
 
 /// How long an application may take to answer.
 pub const APP_TIMEOUT_NS: u64 = 3_000_000_000;
-/// How long an application's action may take (copying a big folder, say);
-/// it runs on the application's main thread like the user's own commands.
-const INVOKE_TIMEOUT_NS: u64 = 30_000_000_000;
 /// How long a starting application has to register.
 const START_TIMEOUT: Duration = Duration::from_secs(6);
 /// Running instances of one application the agent keeps links to.
@@ -52,9 +51,12 @@ pub struct NewLink {
     pub client: agentapp::Client,
 }
 
-/// A registered application.
+/// A registered application: its lane, which holds the link to it.
 pub(super) struct AppLink {
-    client: agentapp::Client,
+    lane: Lane,
+    /// The link's channel, which the lane's thread owns and keeps open
+    /// while the lane lives: looked at only to see whether the
+    /// application is still there.
     channel: RawHandle,
     koid: u64,
 }
@@ -64,6 +66,17 @@ impl AppLink {
         let mut item = abi::WaitItem { handle: self.channel, signals: abi::signals::PEER_CLOSED, ..Default::default() };
         let _ = runtime::object::wait_many(core::slice::from_mut(&mut item), 0);
         item.observed & abi::signals::PEER_CLOSED == 0
+    }
+
+    /// Whether the application has a call of the agent's to do, or does
+    /// one.
+    pub(super) fn busy(&self) -> bool {
+        self.lane.busy()
+    }
+
+    /// The application's process.
+    pub(super) fn koid(&self) -> u64 {
+        self.koid
     }
 }
 
@@ -80,13 +93,33 @@ impl Ctx {
         let new: Vec<NewLink> = core::mem::take(&mut *self.q.links.lock());
         for l in new {
             let channel = l.client.channel().raw();
+            let Ok(signal) = self.signal.0.duplicate(None).map(runtime::object::Event::from_handle) else { continue };
+            let Some(lane) = Lane::start(l.client, l.koid, self.q.clone(), signal, self.shared.clone()) else {
+                println!("no thread for {}: the agent does not work in it", l.id);
+                continue;
+            };
             let links = self.apps.entry(l.id).or_default();
             links.retain(|x| x.koid != l.koid && x.alive());
             if links.len() == MAX_INSTANCES {
                 links.remove(0);
             }
-            links.push(AppLink { client: l.client, channel, koid: l.koid });
+            links.push(AppLink { lane, channel, koid: l.koid });
         }
+    }
+
+    /// Hands a call to the lane of the newest running instance of `app`,
+    /// which tells of what comes of it.
+    fn hand(&mut self, job: &Job, app: AppInfo, work: Work) -> Result<(), String> {
+        let link = self.link(&app.id).ok_or_else(|| format!("{} went away", app.name))?;
+        let koid = link.koid;
+        let others = self.apps.values().flatten().filter(|l| l.koid != koid && l.busy()).count();
+        if others > 0 {
+            println!("{} works at once with {others} other application(s)", app.id);
+        }
+        let task = Task { id: job.id.clone(), name: job.name.clone(), args: job.args.clone(), app, work };
+        link.lane.push(task, &self.q.in_lanes);
+        self.background.used(koid, runtime::time::now_ns());
+        Ok(())
     }
 
     /// The link to the newest running instance of application `id`.
@@ -252,23 +285,21 @@ impl Ctx {
     }
 
     /// `app_actions`: what an application offers, asked of it again
-    /// (started in the background if it is not open).
-    pub(super) fn app_actions(&mut self, args: &Value) -> Result<Value, String> {
-        let app = self.app_arg(args)?;
+    /// (started in the background if it is not open), on its lane.
+    pub(super) fn app_actions(&mut self, job: &Job) -> Result<Option<Outcome>, String> {
+        let app = self.app_arg(&job.args)?;
         self.ensure_running(&app, Presentation::Background)?;
-        let link = self.link(&app.id).ok_or("the application went away")?;
-        let info = describe(&link.client).map_err(|_| format!("{} is not answering", app.name))?;
-        let described = tools::describe_actions(&info);
-        self.shared.lock().set_app(&app.id, info);
-        Ok(described)
+        self.hand(job, app, Work::Describe)?;
+        Ok(None)
     }
 
-    /// `use_app`: runs an action of an application, or asks the user first
-    /// if its risk says so; in front if it is for the user to see or the
-    /// call asks to show the application, wherever the application is
-    /// otherwise (the background, if it was not open).
-    pub(super) fn use_app(&mut self, args: &Value, approved: bool) -> Outcome {
-        let r = (|| -> Result<Outcome, String> {
+    /// `use_app`: runs an action of an application on its lane, or asks
+    /// the user first if its risk says so; in front if it is for the user
+    /// to see or the call asks to show the application, wherever the
+    /// application is otherwise (the background, if it was not open).
+    pub(super) fn use_app(&mut self, job: &Job) -> Result<Option<Outcome>, String> {
+        let (args, approved) = (&job.args, job.approved);
+        {
             let app = self.app_arg(args)?;
             let action = args["action"].as_str().ok_or("which action?")?.to_string();
             let call_args = match args.get("arguments") {
@@ -292,7 +323,7 @@ impl Ctx {
             let call_args = tools::declared_args(&spec, &call_args);
             let key = policy::key(&app.id, &action);
             if !approved && self.needs_approval(&key, spec.risk) {
-                return Ok(Outcome::Approval(Pending {
+                return Ok(Some(Outcome::Approval(Pending {
                     name: names::USE_APP.into(),
                     args: args.clone(),
                     app: app.name.clone(),
@@ -301,7 +332,7 @@ impl Ctx {
                     risk: spec.risk,
                     key,
                     always: spec.risk == Risk::Sensitive,
-                }));
+                })));
             }
             // For the user to see: in front, as the user would have it.
             if background::presentation(Some(&spec), show) == Presentation::Foreground
@@ -309,30 +340,20 @@ impl Ctx {
             {
                 println!("{} could not be brought to the front: {e}", app.id);
             }
-            let link = self.link(&app.id).ok_or("the application went away")?;
-            let koid = link.koid;
-            link.client.set_timeout(INVOKE_TIMEOUT_NS);
-            let result = link.client.invoke(action.clone(), call_args.to_string());
-            link.client.set_timeout(APP_TIMEOUT_NS);
-            self.background.used(koid, runtime::time::now_ns());
-            let result = result.map_err(|_| format!("{} did not answer", app.name))?;
-            Ok(Outcome::Result(if result.ok {
-                tools::ok(serde_json::from_str::<Value>(&result.result).unwrap_or(Value::String(result.result)))
-            } else {
-                tools::error(&result.result)
-            }))
-        })();
-        r.unwrap_or_else(|e| Outcome::Result(tools::error(&e)))
+            self.hand(job, app, Work::Invoke { action, arguments: call_args.to_string() })?;
+            Ok(None)
+        }
     }
 
-    /// `read_app`: what an open application shows (in the background too).
-    pub(super) fn read_app(&mut self, args: &Value) -> Result<Value, String> {
-        let app = self.app_arg(args)?;
-        let link = self.link(&app.id).ok_or_else(|| format!("{} is not open", app.name))?;
-        let koid = link.koid;
-        let state = link.client.state().map_err(|_| format!("{} did not answer", app.name))?;
-        self.background.used(koid, runtime::time::now_ns());
-        Ok(serde_json::from_str::<Value>(&state).unwrap_or(Value::String(state)))
+    /// `read_app`: what an open application shows (in the background
+    /// too), asked on its lane.
+    pub(super) fn read_app(&mut self, job: &Job) -> Result<Option<Outcome>, String> {
+        let app = self.app_arg(&job.args)?;
+        if self.link(&app.id).is_none() {
+            return Err(format!("{} is not open", app.name));
+        }
+        self.hand(job, app, Work::State)?;
+        Ok(None)
     }
 }
 

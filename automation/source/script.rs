@@ -63,6 +63,7 @@
 //! agent-connected 120              # wait until the agent asks the script for its turns
 //! agent-call open_app '{"app":"editor"}' [60]  # the model calls a function; waits for what comes of it, as the agent tells the model
 //! agent-begin open_app '{"app":"editor"}'  # the model calls a function, and the script goes on while it runs
+//! agent-begin use_app '{…}' use_app '{…}'   # it calls several in one answer: a name and its arguments each
 //! agent-result "opened"            # fail unless what came of the last call contains the text
 //! agent-result '"page":"processes","shown":1'  # ... or these JSON members, in one object, in any order
 //! agent-text agent "Forty-two."    # the model answers with these words, which ends its turn
@@ -190,11 +191,13 @@ impl Script {
         }
         for (_, step) in &mut self.steps {
             match step {
-                Step::Type(text)
-                | Step::AgentResult(text)
-                | Step::AgentCall { arguments: text, .. }
-                | Step::AgentBegin { arguments: text, .. } => {
+                Step::Type(text) | Step::AgentResult(text) | Step::AgentCall { arguments: text, .. } => {
                     *text = text.replace("{web}", address);
+                }
+                Step::AgentBegin { arguments, more, .. } => {
+                    for text in core::iter::once(arguments).chain(more.iter_mut().map(|(_, arguments)| arguments)) {
+                        *text = text.replace("{web}", address);
+                    }
                 }
                 _ => {}
             }
@@ -464,10 +467,13 @@ pub enum Step {
         arguments: String,
         timeout: Duration,
     },
-    /// The model calls a function; what comes of it is not waited for.
+    /// The model calls a function, and `more` of them (each a name and
+    /// its arguments) in the same answer; what comes of them is not
+    /// waited for.
     AgentBegin {
         name: String,
         arguments: String,
+        more: Vec<(String, String)>,
     },
     AgentResult(String),
     AgentMark,
@@ -880,11 +886,22 @@ impl Line {
             "agent-call" | "agent-begin" => {
                 let name = self.text("function name")?;
                 let arguments = self.next().unwrap_or_else(|| "{}".into());
-                if !serde_json::from_str::<Value>(&arguments).is_ok_and(|v| v.is_object()) {
+                let object = |arguments: &str| serde_json::from_str::<Value>(arguments).is_ok_and(|v| v.is_object());
+                if !object(&arguments) {
                     return Err(format!("arguments {arguments}: not a JSON object"));
                 }
                 if command == "agent-begin" {
-                    Step::AgentBegin { name, arguments }
+                    // More calls of the same answer: a name and its
+                    // arguments each.
+                    let mut more = Vec::new();
+                    while let Some(name) = self.next() {
+                        let arguments = self.text(&format!("the arguments of {name}"))?;
+                        if !object(&arguments) {
+                            return Err(format!("arguments {arguments}: not a JSON object"));
+                        }
+                        more.push((name, arguments));
+                    }
+                    Step::AgentBegin { name, arguments, more }
                 } else {
                     Step::AgentCall { name, arguments, timeout: self.seconds(Some(60.0))? }
                 }
@@ -1152,7 +1169,15 @@ mod tests {
         );
         assert_eq!(
             steps(r#"agent-begin open_app '{"app":"editor"}'"#),
-            [Step::AgentBegin { name: "open_app".into(), arguments: r#"{"app":"editor"}"#.into() }]
+            [Step::AgentBegin { name: "open_app".into(), arguments: r#"{"app":"editor"}"#.into(), more: Vec::new() }]
+        );
+        assert_eq!(
+            steps(r#"agent-begin open_app '{"app":"editor"}' get_status '{}'"#),
+            [Step::AgentBegin {
+                name: "open_app".into(),
+                arguments: r#"{"app":"editor"}"#.into(),
+                more: vec![("get_status".into(), "{}".into())]
+            }]
         );
         assert_eq!(steps(r#"agent-write "One two.""#), [Step::AgentWrite("One two.".into())]);
     }

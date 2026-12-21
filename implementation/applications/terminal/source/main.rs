@@ -129,6 +129,8 @@ struct Terminal {
     shell: Option<Shell>,
     /// The command that is running.
     job: Option<Job>,
+    /// The command the agent runs and waits to hear of ([`agent`]).
+    agent_run: Option<agent::AgentRun>,
     /// Output of commands on its way to the screen.
     output: Arc<Output>,
     /// The shell's interrupt flag (Ctrl+C), also while a command has the
@@ -285,6 +287,7 @@ impl Terminal {
             cwd: shell.cwd.clone(),
             shell: Some(shell),
             job: None,
+            agent_run: None,
             output,
             pending: VecDeque::new(),
             last_status: 0,
@@ -1370,6 +1373,18 @@ impl App for Terminal {
         Terminal::agent_invoke(self, action, args)
     }
 
+    fn agent_working(&self) -> bool {
+        self.agent_run.is_some()
+    }
+
+    fn agent_finished(&mut self) -> Option<Result<ui::agent::Value, String>> {
+        Terminal::agent_finished(self)
+    }
+
+    fn agent_gone(&mut self) {
+        self.agent_run = None;
+    }
+
     fn wait_handles(&self) -> Vec<(RawHandle, u32)> {
         vec![(self.output.handle(), signals::SIGNALED)]
     }
@@ -1397,6 +1412,13 @@ impl App for Terminal {
         self.collect();
         if self.job.is_none() {
             self.replay(ui);
+        }
+        // The agent is answered about the command it runs once that ends,
+        // and after a while if it does not.
+        if let Some(run) = &self.agent_run
+            && runtime::time::now_ns() < run.until()
+        {
+            ui.repaint_at(run.until());
         }
         if self.exit_requested() {
             ui.close_window();

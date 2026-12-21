@@ -200,20 +200,34 @@ impl Stage {
             apps::draw_tile(&mut ui.canvas, Rect::new(x, c.y + (c.h - s) / 2, s, s), &app.id, apps::icon_for(app));
             x += s + px(9.0);
         }
+        // What it is doing there, with a spinner; or a tick and what it
+        // did last, once its work there is done. The mark has its room
+        // beside the name, however narrow the picture.
+        let doing = m.agent.thread.doing_in(&w.app_id).map(|s| s.title.clone());
+        let done = m.agent.thread.done_in(&w.app_id).map(|s| s.title.clone());
+        let ticked = doing.is_none() && done.is_some();
+        let mark = px(16.0);
+        let marked = doing.is_some() || ticked;
         let size = 14.0 * l.unit;
         let bold = ui.ctx.font(Font::Bold);
-        let title = ui.ctx.text.ellipsize(bold, size, &name, (c.right() - x) as f32);
+        let room = c.right() - x - if marked { px(12.0) + mark } else { 0 };
+        let title = ui.ctx.text.ellipsize(bold, size, &name, room.max(1) as f32);
         let used = ui.measure(&title, Font::Bold, size) as i32;
         ui.label(Rect::new(x, c.y, used + 2, c.h), &title, Font::Bold, size, white(0.92), Align::Left);
         x += used + px(12.0);
-        let doing = m.agent.thread.doing_in(&w.app_id).map(|s| s.title.clone());
         let rest = c.right() - x;
-        if let Some(doing) = doing.filter(|_| rest > px(60.0)) {
+        if ticked && rest >= mark {
+            let at = Rect::new(x, c.y + (c.h - mark) / 2, mark, mark);
+            ui.canvas.fill_rounded_rect(at, mark as f32 / 2.0, th.success);
+            ui.icon(at, Icon::Check, (mark - px(6.0)) as f32, Color::WHITE);
+        } else if marked && rest >= mark {
             ui.spinner(x + px(7.0), c.y + c.h / 2, 5.5 * l.unit);
+        }
+        if let Some(text) = doing.or(done).filter(|_| rest > px(60.0)) {
             let regular = ui.ctx.font(Font::Regular);
-            let text = ui.ctx.text.ellipsize(regular, size, &doing, (rest - px(22.0)) as f32);
+            let text = ui.ctx.text.ellipsize(regular, size, &text, (rest - px(22.0)) as f32);
             ui.label(
-                Rect::new(x + px(20.0), c.y, rest - px(20.0), c.h),
+                Rect::new(x + px(22.0), c.y, rest - px(22.0), c.h),
                 &text,
                 Font::Regular,
                 size,

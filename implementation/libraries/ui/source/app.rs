@@ -96,6 +96,23 @@ pub trait App {
     ) -> Result<serde_json::Value, alloc::string::String> {
         Err("this app does not offer that".into())
     }
+
+    /// Whether the app still works on the action it was asked last (a
+    /// command that runs): what [`App::agent_invoke`] returned is then
+    /// put aside, the app's frames go on, and the agent has the answer
+    /// [`App::agent_finished`] gives, asked after every frame.
+    fn agent_working(&self) -> bool {
+        false
+    }
+
+    /// The answer to the action the app works on, once it has it.
+    fn agent_finished(&mut self) -> Option<Result<serde_json::Value, alloc::string::String>> {
+        None
+    }
+
+    /// The agent service went away while the app worked on an action:
+    /// nobody waits for its answer any more.
+    fn agent_gone(&mut self) {}
 }
 
 /// Serves the agent through an [`App`]'s methods.
@@ -120,6 +137,18 @@ impl<A: App> AgentServer for AppAgent<'_, A> {
         args: &serde_json::Value,
     ) -> Result<serde_json::Value, alloc::string::String> {
         self.0.agent_invoke(action, args)
+    }
+
+    fn agent_working(&self) -> bool {
+        self.0.agent_working()
+    }
+
+    fn agent_finished(&mut self) -> Option<Result<serde_json::Value, alloc::string::String>> {
+        self.0.agent_finished()
+    }
+
+    fn agent_gone(&mut self) {
+        self.0.agent_gone();
     }
 }
 
@@ -391,12 +420,16 @@ pub fn run<A: App>(spec: WindowSpec, mut app: A) -> i32 {
             }
         }
         if let Some(reg) = &mut agent
-            && items.last().is_some_and(woke)
+            && (items.last().is_some_and(woke) || reg.working())
         {
             // Registered, the agent asked something (the answer may change
-            // what the window shows), or the agent service went away.
+            // what the window shows), the app may have the answer to what
+            // it works on, or the agent service went away.
+            let woken = items.last().is_some_and(woke);
             reg.serve(&mut AppAgent(&mut app));
-            host.invalidate();
+            if woken {
+                host.invalidate();
+            }
         }
     }
 }

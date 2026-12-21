@@ -21,6 +21,12 @@
 //! [`wallpaper`], [`reminders`] (`notify`, `timer`), [`memory`] and
 //! [`system`] (`system`, `tasks`).
 //!
+//! Calls run in the order they were asked, but for one thing: a call into
+//! an application is handed to that application's lane ([`lanes`]) once
+//! it is ready to run, and the worker goes on, so that several
+//! applications work at once. One of the system's own functions waits
+//! until the applications are done with what was asked before it.
+//!
 //! The user's files are reached through a connection to the file system of
 //! the worker's own ([`user_files`]), never through the one of the agent's
 //! private store.
@@ -33,6 +39,7 @@
 mod apps;
 mod bluetooth;
 mod files;
+mod lanes;
 mod memory;
 mod reminders;
 mod status;
@@ -60,6 +67,7 @@ use serde_json::Value;
 use crate::shared::Shared;
 
 pub use apps::{APP_TIMEOUT_NS, NewLink, describe};
+use lanes::{Count, Line};
 pub use windows::screen_summary;
 
 /// How long the window system and the audio service may take to answer
@@ -139,6 +147,14 @@ struct Queue {
     /// Whether a conversation goes on, as the main loop says: the
     /// applications in the background are kept while one does.
     conversation: Mutex<Conversation>,
+    /// The applications' lanes ([`lanes`]): for calls to be taken out of
+    /// them before they start.
+    lanes: Mutex<Vec<Arc<Line>>>,
+    /// How many calls the lanes hold.
+    in_lanes: Count,
+    /// The applications the lanes called into, and when each call was
+    /// over: for the worker to take.
+    used: Mutex<Vec<(u64, u64)>>,
 }
 
 /// The main loop's handle on the worker.
@@ -159,6 +175,9 @@ impl Worker {
             done: Mutex::new(VecDeque::new()),
             links: Mutex::new(Vec::new()),
             conversation: Mutex::new(Conversation::default()),
+            lanes: Mutex::new(Vec::new()),
+            in_lanes: Count::default(),
+            used: Mutex::new(Vec::new()),
         });
         let wq = q.clone();
         runtime::thread::Builder::new()
@@ -185,8 +204,9 @@ impl Worker {
         self.q.wake.notify_one();
     }
 
-    /// Takes the calls with these ids out of the queue before they start;
-    /// returns the ids taken (the others had started, or are not known).
+    /// Takes the calls with these ids out of the queue, and out of the
+    /// applications' lanes, before they start; returns the ids taken (the
+    /// others had started, or are not known).
     pub fn cancel(&self, ids: &[String]) -> Vec<String> {
         let mut taken = Vec::new();
         self.q.jobs.lock().retain(|j| {
@@ -196,6 +216,12 @@ impl Worker {
             }
             !cancelled
         });
+        for line in self.q.lanes.lock().iter() {
+            line.cancel(ids, &mut taken, &self.q.in_lanes);
+        }
+        // A function that waited for the applications may go on.
+        drop(self.q.jobs.lock());
+        self.q.wake.notify_one();
         taken
     }
 
@@ -323,6 +349,12 @@ fn show(path: &str) -> String {
     ::files::path::display_path(path)
 }
 
+/// Whether calls of function `name` go to an application's lane
+/// ([`lanes`]).
+fn lanes_take(name: &str) -> bool {
+    matches!(name, names::USE_APP | names::READ_APP | names::APP_ACTIONS)
+}
+
 /// Today's local date as the memory keeps dates ("2026-12-12").
 pub fn today() -> String {
     let t = DateTime::now();
@@ -352,12 +384,17 @@ impl Ctx {
             // A call; or, once a conversation ends, a look at what works in
             // the background; or its tidying up once it is due. Nothing
             // slow happens while the queue is held.
+            let q = self.q.clone();
             let wake = {
-                let mut jobs = self.q.jobs.lock();
+                let mut jobs = q.jobs.lock();
                 loop {
-                    if let Some(j) = jobs.pop_front() {
+                    // A call into an application goes to its lane; one of
+                    // the system's own functions waits for the lanes.
+                    let ready = jobs.front().is_some_and(|j| lanes_take(&j.name) || q.in_lanes.idle());
+                    if ready && let Some(j) = jobs.pop_front() {
                         break Wake::Call(j);
                     }
+                    self.note_used();
                     let conversation = *self.q.conversation.lock();
                     if !conversation.active && conversation.ended != self.seen_end {
                         self.seen_end = conversation.ended;
@@ -381,10 +418,27 @@ impl Ctx {
                     continue;
                 }
             };
-            let outcome = self.call(&job.name, &job.args, job.approved, job.outside);
-            self.q.done.lock().push_back(Done { id: job.id, name: job.name, args: job.args, outcome });
-            let _ = self.signal.signal();
+            // Done here, or handed to an application's lane, which tells
+            // of what comes of it.
+            if let Some(outcome) = self.call(&job) {
+                self.q.done.lock().push_back(Done { id: job.id, name: job.name, args: job.args, outcome });
+                let _ = self.signal.signal();
+            }
         }
+    }
+
+    /// Counts the applications the lanes called into as used: those whose
+    /// calls are over, when they were, and those at work, now. None of
+    /// them is tidied up meanwhile.
+    fn note_used(&mut self) {
+        for (koid, at) in core::mem::take(&mut *self.q.used.lock()) {
+            self.background.used(koid, at);
+        }
+        let now = runtime::time::now_ns();
+        for link in self.apps.values().flatten().filter(|l| l.busy()) {
+            self.background.used(link.koid(), now);
+        }
+        self.q.lanes.lock().retain(|line| !line.closed());
     }
 
     /// Takes the applications working in the background as the agent's: as
@@ -453,12 +507,28 @@ impl Ctx {
         }
     }
 
-    /// Runs (or classifies) one call.
-    fn call(&mut self, name: &str, args: &Value, approved: bool, outside: bool) -> Outcome {
+    /// Runs (or classifies) one call. `None`: it was handed to an
+    /// application's lane, which tells of what comes of it.
+    fn call(&mut self, job: &Job) -> Option<Outcome> {
+        let (name, args, approved, outside) = (job.name.as_str(), &job.args, job.approved, job.outside);
         self.take_links();
-        if name == names::USE_APP {
-            return self.use_app(args, approved);
+        let handed = match name {
+            names::USE_APP => Some(self.use_app(job)),
+            names::READ_APP => Some(self.read_app(job)),
+            names::APP_ACTIONS => Some(self.app_actions(job)),
+            _ => None,
+        };
+        if let Some(handed) = handed {
+            return match handed {
+                Ok(outcome) => outcome,
+                Err(e) => Some(Outcome::Result(tools::error(&e))),
+            };
         }
+        Some(self.system_call(name, args, approved, outside))
+    }
+
+    /// Runs (or classifies) one of the system's own functions.
+    fn system_call(&mut self, name: &str, args: &Value, approved: bool, outside: bool) -> Outcome {
         if !tools::is_system(name) {
             return Outcome::Result(tools::error(&format!("there is no function called {name}")));
         }
@@ -496,8 +566,6 @@ impl Ctx {
             names::GET_STATUS => Ok(self.status()),
             names::LIST_APPS => Ok(self.list_apps()),
             names::OPEN_APP => self.open_app(args),
-            names::APP_ACTIONS => self.app_actions(args),
-            names::READ_APP => self.read_app(args),
             names::WINDOW => self.window(args),
             names::FILES => self.files(args),
             names::VOLUME => self.volume(args),

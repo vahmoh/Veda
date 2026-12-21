@@ -31,7 +31,8 @@
 //! What they answer goes by what the user wrote last:
 //!
 //! * `call NAME ARGUMENTS` is answered with a call of that function, the
-//!   arguments as written (cut off or not);
+//!   arguments as written (cut off or not); with more such lines after
+//!   it, with all of those calls in the one answer;
 //! * after what came of a call, with `The tool said: …` (`The tool
 //!   failed: …` for one that was not run);
 //! * `slowly …` with a word a second, for a script to stop it in;
@@ -537,7 +538,9 @@ fn models(head: &str) -> Answer {
 #[derive(Debug, PartialEq)]
 enum Rule {
     /// A call of this function, with these arguments as written.
-    Call(String, String),
+    /// Calls of functions in one answer, each with its arguments as
+    /// written.
+    Call(Vec<(String, String)>),
     /// These words; a word a second if `slowly`.
     Say {
         words: String,
@@ -558,9 +561,13 @@ fn rule(text: &str, result: Option<(&str, bool)>, tools: bool, messages: usize, 
         let how = if failed { "The tool failed" } else { "The tool said" };
         return Rule::Say { words: format!("{how}: {content}"), slowly: false };
     }
-    if let (true, Some(call)) = (tools, said.strip_prefix("call ")) {
-        let (name, arguments) = call.split_once(' ').unwrap_or((call, "{}"));
-        return Rule::Call(name.to_string(), arguments.to_string());
+    if let (true, Some(calls)) = (tools, said.strip_prefix("call ")) {
+        // One call to a line: all of them in one answer.
+        let call = |call: &str| {
+            let (name, arguments) = call.split_once(' ').unwrap_or((call, "{}"));
+            (name.to_string(), arguments.to_string())
+        };
+        return Rule::Call(calls.split("\ncall ").map(call).collect());
     }
     if said.starts_with("refuse") {
         return Rule::Refuse;
@@ -829,22 +836,24 @@ fn anthropic_answer(request: &Value, size: usize, rule: &Rule, played: bool) -> 
             "max_tokens"
         }
         Rule::Refuse => "refusal",
-        Rule::Call(name, arguments) => {
+        Rule::Call(calls) => {
             // A script's model calls without a word.
-            let index = if played { 1 } else { 2 };
-            if index == 2 {
+            let first = if played { 1 } else { 2 };
+            if first == 2 {
                 text(&mut parts, "One moment.", false);
             }
-            let id = format!("toolu_stand_in_{}", CALLS.fetch_add(1, Ordering::Relaxed));
-            parts.push(now(json!({ "type": "content_block_start", "index": index,
-                "content_block": { "type": "tool_use", "id": id, "name": name, "input": {} } })));
-            // The arguments as they were written, in two pieces.
-            let half = (0..=arguments.len() / 2).rev().find(|at| arguments.is_char_boundary(*at)).unwrap_or(0);
-            for piece in [&arguments[..half], &arguments[half..]] {
-                parts.push(now(json!({ "type": "content_block_delta", "index": index,
-                    "delta": { "type": "input_json_delta", "partial_json": piece } })));
+            for (index, (name, arguments)) in (first..).zip(calls) {
+                let id = format!("toolu_stand_in_{}", CALLS.fetch_add(1, Ordering::Relaxed));
+                parts.push(now(json!({ "type": "content_block_start", "index": index,
+                    "content_block": { "type": "tool_use", "id": id, "name": name, "input": {} } })));
+                // The arguments as they were written, in two pieces.
+                let half = (0..=arguments.len() / 2).rev().find(|at| arguments.is_char_boundary(*at)).unwrap_or(0);
+                for piece in [&arguments[..half], &arguments[half..]] {
+                    parts.push(now(json!({ "type": "content_block_delta", "index": index,
+                        "delta": { "type": "input_json_delta", "partial_json": piece } })));
+                }
+                parts.push(now(json!({ "type": "content_block_stop", "index": index })));
             }
-            parts.push(now(json!({ "type": "content_block_stop", "index": index })));
             "tool_use"
         }
         Rule::Status(_) => "end_turn",
@@ -953,15 +962,17 @@ fn openai(head: &str, body: &[u8]) -> Answer {
             "length"
         }
         Rule::Refuse => "content_filter",
-        Rule::Call(name, arguments) => {
-            let id = format!("call_stand_in_{}", CALLS.fetch_add(1, Ordering::Relaxed));
-            let first = json!({ "tool_calls": [{ "index": 0, "id": id, "type": "function",
-                "function": { "name": name, "arguments": "" } }] });
-            parts.push((Duration::ZERO, piece(first, Value::Null)));
-            let half = (0..=arguments.len() / 2).rev().find(|at| arguments.is_char_boundary(*at)).unwrap_or(0);
-            for written in [&arguments[..half], &arguments[half..]] {
-                let more = json!({ "tool_calls": [{ "index": 0, "function": { "arguments": written } }] });
-                parts.push((Duration::ZERO, piece(more, Value::Null)));
+        Rule::Call(calls) => {
+            for (index, (name, arguments)) in calls.iter().enumerate() {
+                let id = format!("call_stand_in_{}", CALLS.fetch_add(1, Ordering::Relaxed));
+                let first = json!({ "tool_calls": [{ "index": index, "id": id, "type": "function",
+                    "function": { "name": name, "arguments": "" } }] });
+                parts.push((Duration::ZERO, piece(first, Value::Null)));
+                let half = (0..=arguments.len() / 2).rev().find(|at| arguments.is_char_boundary(*at)).unwrap_or(0);
+                for written in [&arguments[..half], &arguments[half..]] {
+                    let more = json!({ "tool_calls": [{ "index": index, "function": { "arguments": written } }] });
+                    parts.push((Duration::ZERO, piece(more, Value::Null)));
+                }
             }
             "tool_calls"
         }
@@ -1093,6 +1104,24 @@ mod tests {
         // By its own rule the stand-in says a word first.
         let own = anthropic_answer(&request, 400, &rule, false);
         assert_eq!(kinds(&own), ["thinking", "text", "tool_use"]);
+        // Calls on lines of their own come in one answer, in their order.
+        let both = played("call open_app {\"app\":\"editor\"}\ncall get_status {}", model);
+        let answer = anthropic_answer(&request, 400, &both, true);
+        assert_eq!(kinds(&answer), ["thinking", "tool_use", "tool_use"]);
+        let called: Vec<(u64, String)> = events(&answer)
+            .iter()
+            .filter(|e| e["content_block"]["type"] == "tool_use")
+            .map(|e| (e["index"].as_u64().unwrap(), e["content_block"]["name"].as_str().unwrap().to_string()))
+            .collect();
+        assert_eq!(called, [(1, String::from("open_app")), (2, String::from("get_status"))]);
+        let written: Vec<String> = [1, 2]
+            .iter()
+            .map(|index| {
+                let of = events(&answer).into_iter().filter(|e| e["index"] == *index);
+                of.filter_map(|e| e["delta"]["partial_json"].as_str().map(String::from)).collect()
+            })
+            .collect();
+        assert_eq!(written, [r#"{"app":"editor"}"#, "{}"]);
         // Two calls have two names.
         let again = anthropic_answer(&request, 400, &rule, true);
         let id = |answer: &Answer| {

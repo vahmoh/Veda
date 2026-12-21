@@ -40,6 +40,12 @@ agent-mark
 click 0.9375 0.8275
 wait-serial "approval 2 allowed" 10
 agent-expect "still running" 20
+# It waits for the command, as long as it is asked to, and is told that it
+# still runs.
+agent-call use_app '{"app":"terminal","action":"wait_for_command","arguments":{"seconds":2}}' 30
+agent-result '"finished":false'
+agent-result "wait_for_command waits for it"
+agent-result "waiting\n"
 agent-call use_app '{"app":"terminal","action":"read_output","arguments":{"lines":3}}' 30
 agent-result '"running":{"command":"echo waiting; sleep 60; echo not reached"'
 agent-result "waiting\n"
@@ -52,6 +58,9 @@ agent-result "waiting\n^C\n"
 agent-result '"running":null,"last_exit_status":130'
 agent-call use_app '{"app":"terminal","action":"interrupt"}' 30
 agent-result "no command is running"
+# With none running, waiting for one tells what the last one left.
+agent-call use_app '{"app":"terminal","action":"wait_for_command"}' 30
+agent-result '"running":null,"last_exit_status":130'
 # A Wi-Fi password in a command line does not reach the agent.
 agent-call use_app '{"app":"terminal","action":"run_command","arguments":{"command":"wifi connect Home secret-password-1"}}' 30
 wait-serial "approval 3 requested" 10
