@@ -23,7 +23,7 @@ pub fn info() -> AppAgentInfo {
             Action::new(
                 "calculate",
                 "Works out a calculation on the calculator's display, as if typed, and returns the result. Write it \
-                 with + - * / ^ and parentheses, % for percent (80*15% is 15% of 80; 50+10% adds 10%), ! for \
+                 with + - * / ^ and parentheses, % for percent (15% of 80, or 80*15%; 50+10% adds 10%), ! for \
                  factorial, functions such as sqrt, cbrt, root(x, n), sin, cos, tan, asin, ln, log, log2, exp, abs, \
                  round, floor, ceil, gcd, lcm, nCr, nPr, and the constants pi and e. Angles follow the angle unit.",
             )
@@ -151,9 +151,9 @@ pub fn state(c: &Calculator) -> Value {
 }
 
 /// An expression as a language model may write it, in the calculator's terms: `**` is a power,
-/// and an `x` between numbers a multiplication.
+/// and the word `of` and an `x` between numbers a multiplication.
 fn normalize(expression: &str) -> String {
-    let text = expression.trim().replace("**", "^");
+    let text = expression.trim().replace("**", "^").replace(" of ", " × ");
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     for (i, &ch) in chars.iter().enumerate() {

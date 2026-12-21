@@ -23,6 +23,8 @@ agent-call use_app '{"app":"calculator","action":"calculate","arguments":{"expre
 agent-result '"result":"4.5"'
 agent-call use_app '{"app":"calculator","action":"calculate","arguments":{"expression":"2 x 21"}}' 30
 agent-result '"result":"42"'
+agent-call use_app '{"app":"calculator","action":"calculate","arguments":{"expression":"10 + 15% of 80"}}' 30
+agent-result '"expression":"10 + 15% × 80","result":"22"'
 agent-call use_app '{"app":"calculator","action":"calculate","arguments":{"expression":"1/0"}}' 30
 agent-result "Can't divide by zero"
 # Whole numbers in hexadecimal.
