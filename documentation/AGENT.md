@@ -582,8 +582,9 @@ protocols itself and uses none of their libraries.
   turns of a long conversation, or its instructions change, it forgets
   those blocks, which is always allowed; and if the service still refuses
   them, it asks once more without them. For the larger models (Claude
-  Fable, Opus and Sonnet 5.5) the request lets Anthropic have another of
-  its models answer what the first declines (`fallbacks`, in beta).
+  Fable 5 to 5.2, Opus 5 to 5.6, Sonnet 5.5 and 5.6) the request lets
+  Anthropic have another of its models answer what the first declines
+  (`fallbacks`, in beta).
 * **OpenAI**: Chat Completions (`POST /v1/chat/completions`), answered as
   a stream.
 * **Pictures** a function showed go with the conversation. Anthropic

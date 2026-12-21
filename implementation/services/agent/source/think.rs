@@ -51,9 +51,20 @@ const ANTHROPIC_VERSION: &str = "2026-10-21";
 const ROOM: u32 = 16_000;
 /// The Anthropic models whose service may decline a request the model
 /// would have answered, and which are asked to have another model answer
-/// then instead ([`FALLBACK`]).
-const WITH_FALLBACK: [&str; 5] =
-    ["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"];
+/// then instead ([`FALLBACK`]): those that have one, as its documentation
+/// lists them (Claude Haiku has none).
+const WITH_FALLBACK: [&str; 10] = [
+    "claude-fable-5-2",
+    "claude-mythos-5-2",
+    "claude-fable-5-1",
+    "claude-mythos-5-1",
+    "claude-fable-5",
+    "claude-opus-5-6",
+    "claude-opus-5-5",
+    "claude-opus-5",
+    "claude-sonnet-5-6",
+    "claude-sonnet-5-5",
+];
 const FALLBACK: &str = "server-side-fallback-2026-07-01";
 
 /// The most characters of conversation a service's model is given, beside
@@ -792,6 +803,20 @@ mod tests {
         let results = &body["messages"][2]["content"];
         assert!(results[0].get("is_error").is_none());
         assert_eq!(results[1]["is_error"], true);
+    }
+
+    #[test]
+    fn another_model_is_asked_for_where_one_may_answer_instead() {
+        let asked = |model: &str| {
+            let sent = Service::Anthropic.request("", "", model, &History::default(), &brief(), &[]);
+            let body: Value = serde_json::from_slice(&sent.body).unwrap();
+            (sent.headers.iter().any(|(name, _)| *name == "anthropic-beta"), body.get("fallbacks").is_some())
+        };
+        // The newest of each name that has one, and the one that has none.
+        for model in ["claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6"] {
+            assert_eq!(asked(model), (true, true), "{model}");
+        }
+        assert_eq!(asked("claude-haiku-5-5"), (false, false));
     }
 
     #[test]
