@@ -10,6 +10,9 @@
 fail-on "PANIC"
 wait-serial "desktop ready" 120
 agent-connected 120
+# The session first: until someone is signed in, a key is the lock
+# screen's, and that may take two seconds more than the agent does.
+wait-serial "agent: the screen is unlocked" 60
 key meta_l-a
 wait-serial "agent: the shell shows the agentic mode" 20
 wait 3
