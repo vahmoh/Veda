@@ -78,6 +78,10 @@ pub struct Verdict {
     /// not at all, or whose places are not known beforehand. A user who
     /// trusts the folder these are in is not asked about such a line.
     pub work: Vec<String>,
+    /// The first command the line names that is not there: no built-in
+    /// command, application or program of that name. Nobody need be asked
+    /// about such a line.
+    pub missing: Option<String>,
 }
 
 /// The most places a line's [work](Verdict::work) is told of; a line with
@@ -107,6 +111,9 @@ pub trait Lookup {
     /// that name, as the shell finds programs now: the one the system
     /// image holds, which nothing can have changed.
     fn system_program(&self, name: &str) -> bool;
+    /// Whether the command name `name` runs a program, whoever put it
+    /// there, as the shell finds programs now.
+    fn is_program(&self, name: &str) -> bool;
 }
 
 /// The most folders followed; with more, the folder counts as not known.
@@ -240,7 +247,7 @@ pub fn single_command(line: &str, lx: &Lexer) -> Option<Vec<String>> {
 /// far it reaches. A line that does not parse runs nothing: it only
 /// [looks](Effect::Looks), [here](Reach::Here).
 pub fn judge(line: &str, lx: &Lexer, cwd: &str, lookup: &dyn Lookup) -> Verdict {
-    let mut verdict = Verdict { effect: Effect::Looks, reach: Reach::Here, work: Vec::new() };
+    let mut verdict = Verdict { effect: Effect::Looks, reach: Reach::Here, work: Vec::new(), missing: None };
     let Ok(toks) = tokenize(line, lx) else { return verdict };
     let Ok(list) = parse(toks.toks) else { return verdict };
     let mut effect = Effect::Looks;
@@ -292,7 +299,12 @@ pub fn judge(line: &str, lx: &Lexer, cwd: &str, lookup: &dyn Lookup) -> Verdict 
                     own = reading.places(first);
                     Effect::Destroys
                 }
-                None => Effect::Destroys,
+                None => {
+                    if written && path_known && verdict.missing.is_none() && !lookup.is_program(&first.text) {
+                        verdict.missing = Some(first.text.clone());
+                    }
+                    Effect::Destroys
+                }
             };
             if e == Effect::Destroys {
                 match (own, work.as_mut()) {
@@ -458,6 +470,10 @@ mod tests {
         fn system_program(&self, name: &str) -> bool {
             matches!(name, "git" | "curl" | "gcc")
         }
+
+        fn is_program(&self, name: &str) -> bool {
+            self.system_program(name) || name == "greet"
+        }
     }
 
     fn vars(name: &str) -> Option<String> {
@@ -480,6 +496,28 @@ mod tests {
 
     fn work(cwd: &str, line: &str) -> Vec<String> {
         judge(line, &Lexer { vars: Some(&vars), home: "/home/user", lenient: false }, cwd, &Vsh).work
+    }
+
+    #[test]
+    fn a_line_names_the_command_that_is_not_there() {
+        let missing = |line: &str| {
+            let lx = Lexer { vars: Some(&vars), home: "/home/user", lenient: false };
+            judge(line, &lx, "/home/user", &Vsh).missing
+        };
+        assert_eq!(missing("zip -q wc.zip wc").as_deref(), Some("zip"));
+        assert_eq!(missing("cd Projects/wc && make; zip a b").as_deref(), Some("make"));
+        // Built-in commands, applications, the system's programs and a
+        // package's are there.
+        for line in ["ls | grep a", "del a.txt", "editor a.txt", "gcc -o wc wc.c", "greet", ""] {
+            assert_eq!(missing(line), None, "{line}");
+        }
+        // Not known before the line runs: a program given by its path,
+        // which the line itself may build, a name that stands for
+        // something else, and names after programs are looked for in
+        // other places.
+        for line in ["gcc -o new new.c && ./new", "$X a.txt", "wc* a.txt", "export PATH=~/bin; tool"] {
+            assert_eq!(missing(line), None, "{line}");
+        }
     }
 
     #[test]

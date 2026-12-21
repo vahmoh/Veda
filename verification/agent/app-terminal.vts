@@ -6,8 +6,13 @@
 # exact command line) and returns what the command printed. A long command
 # keeps running while the agent reads its output, and stops when the agent
 # interrupts it. A Wi-Fi password typed in a command never reaches the
-# agent, a command line too long to show in full is refused, and the agent
-# clears the screen and changes the text size.
+# agent, and the agent clears the screen and changes the text size. What
+# the Terminal would not run (a command line too long to show in full, a
+# command that is not there, another command while one runs) is refused at
+# once, and nobody is asked.
+# Command lines allowed for good run at once if they lose nothing; one that
+# replaces or deletes something is asked about all the same, and runs only
+# in the folder it was asked about in.
 fail-on "PANIC"
 wait-serial "desktop ready" 120
 agent-connected 120
@@ -40,6 +45,11 @@ agent-mark
 click 0.9375 0.8275
 wait-serial "approval 2 allowed" 10
 agent-expect "still running" 20
+# Another command meanwhile is refused, and the user is not asked.
+checkpoint
+agent-call use_app '{"app":"terminal","action":"run_command","arguments":{"command":"ls"}}' 30
+agent-result "is still running: wait_for_command"
+reject-serial "approval 3 requested"
 # It waits for the command, as long as it is asked to, and is told that it
 # still runs.
 agent-call use_app '{"app":"terminal","action":"wait_for_command","arguments":{"seconds":2}}' 30
@@ -72,14 +82,14 @@ agent-expect "it was done" 20
 agent-call use_app '{"app":"terminal","action":"interrupt"}' 30
 agent-call use_app '{"app":"terminal","action":"read_output"}' 30
 agent-result "wifi connect Home ********"
-# A command line longer than the approval shows is refused.
+# A command line longer than the approval shows is refused, unasked.
+checkpoint
 agent-call use_app '{"app":"terminal","action":"run_command","arguments":{"command":"echo 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789"}}' 30
-wait-serial "approval 4 requested" 10
-wait 2
-agent-mark
-click 0.9375 0.8275
-wait-serial "approval 4 allowed" 10
-agent-expect "longer than 80 characters" 20
+agent-result "longer than 80 characters"
+# So is one that names a program the system does not have.
+agent-call use_app '{"app":"terminal","action":"run_command","arguments":{"command":"cd ~/agent && zip notes.zip note.txt"}}' 30
+agent-result "there is no command or program called zip here"
+reject-serial "approval 4 requested"
 # The screen is cleared and the text made bigger; the next command shows.
 agent-call use_app '{"app":"terminal","action":"clear_screen"}' 30
 agent-result '"cleared":true'
@@ -88,13 +98,47 @@ agent-result '"output":"","earlier_lines":0'
 agent-call use_app '{"app":"terminal","action":"set_text_size","arguments":{"points":20}}' 30
 agent-result '"text_size":20'
 agent-call use_app '{"app":"terminal","action":"run_command","arguments":{"command":"cat note.txt"}}' 30
+wait-serial "approval 4 requested" 10
+wait 2
+agent-mark
+# "Always allow", then Allow.
+click 0.752 0.8285
+wait 1
+click 0.9375 0.8275
+wait-serial "approval 4 allowed" 10
+agent-expect "hello from the agent" 20
+# Command lines that lose nothing now run at once: a new file is written.
+checkpoint
+agent-call use_app '{"app":"terminal","action":"run_command","arguments":{"command":"echo again > new.txt && cat new.txt"}}' 30
+agent-result '"exit_status":0'
+# The same line would now replace the file: it is asked about, and runs
+# once the user allows it.
+agent-call use_app '{"app":"terminal","action":"run_command","arguments":{"command":"echo again > new.txt && cat new.txt"}}' 30
+agent-result waiting_for_approval
+expect-serial "terminal says of run_command:  | echo again > new.txt && cat new.txt | Destructive"
 wait-serial "approval 5 requested" 10
 wait 2
+shot target/veda/agent-app-terminal-3-destructive.png now
 agent-mark
 click 0.9375 0.8275
 wait-serial "approval 5 allowed" 10
-agent-expect "hello from the agent" 20
+agent-expect "it was done" 20
+# One that is allowed after the folder has changed does not run in the
+# other folder.
+agent-call use_app '{"app":"terminal","action":"run_command","arguments":{"command":"rm -r *"}}' 30
+agent-result waiting_for_approval
+wait-serial "approval 6 requested" 10
+agent-call use_app '{"app":"terminal","action":"run_command","arguments":{"command":"cd ~"}}' 30
+agent-result '"folder":"~"'
+wait 2
+agent-mark
+click 0.9375 0.8275
+wait-serial "approval 6 allowed" 10
+agent-expect "has changed since it was asked about" 20
+agent-call use_app '{"app":"terminal","action":"run_command","arguments":{"command":"ls ~ ~/agent"}}' 30
+agent-result "Documents"
+agent-result "note.txt"
 # The agent's window closed, the Terminal shows what the agent did.
 click 0.825 0.97
 wait 2
-shot target/veda/agent-app-terminal-3-done.png
+shot target/veda/agent-app-terminal-4-done.png

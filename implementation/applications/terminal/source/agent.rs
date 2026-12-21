@@ -7,22 +7,24 @@
 //! long, stopping it, clearing the screen, the text size), through the
 //! same paths as the keyboard.
 //!
-//! Running a command line takes the user's consent, which the user may
-//! give once and for all for `run_command` ("always allow"). That consent
-//! covers only command lines that look or change something without losing
-//! anything: `run_command` refuses one that deletes, replaces, moves or
-//! ends something, forgets the history or runs a program (as
-//! `terminal::classify` reads it), which only `run_risky_command`
-//! runs, with the user's consent every time.
+//! Running a command line takes the user's consent. Before they are asked,
+//! the Terminal says what the line would do (`agent_preview`), as
+//! `terminal::classify` reads it: the line itself, for the question to
+//! show it as it is; how much it matters; whether it reaches beyond this
+//! computer, as `git push` does; where it can tell, what that is in plain
+//! words ("Publish v0.1.0 to example.org/project"); and, of a line that
+//! only compiles and runs programs given by their path, where it builds
+//! and what it starts, since the user is not asked about such work in a
+//! folder they trust (Settings → Agent).
 //!
-//! Before the user is asked, the Terminal says what the command line
-//! would do (`agent_preview`): the line itself, for the question to show
-//! it as it is; whether it reaches beyond this computer, as `git push`
-//! does, which no standing consent covers; where it can tell, what that
-//! is in plain words ("Publish v0.1.0 to example.org/project"); and, of a
-//! line that only compiles and runs programs given by their path, where
-//! it builds and what it starts, since the user is not asked about such
-//! work in a folder they trust (Settings → Agent).
+//! The user may allow command lines once and for all ("always allow").
+//! That covers only those that look or change something without losing
+//! anything. One that deletes, replaces, moves or ends something, forgets
+//! the history or runs a program is said to be destructive, and is asked
+//! about every time. What a line does can change after it was said (a
+//! file is there now that it would replace, or the folder is another), so
+//! such a line runs only if this was said of it, in the folder it is in
+//! ([`Terminal::warned`]).
 //!
 //! Command lines read back by the agent have Wi-Fi passwords hidden, as in
 //! the command history.
@@ -47,16 +49,12 @@ use crate::{DEFAULT_FONT_SIZE, Terminal};
 const MAX_COMMAND: usize = 80;
 /// What the command of `run_command` is.
 const COMMAND_PARAM: &str = "The command line exactly as the user would type it: one line of at most 80 characters, \
-                             such as ls ~/Documents. It runs in the terminal's current folder (cd changes it). One \
-                             that deletes, replaces, moves or ends something, forgets the history or runs a program \
-                             (rm, mv, cp, kill, history -c, > onto a file that exists, programs) is refused: \
-                             run_risky_command runs those. Returns what it printed, waiting up to 10 seconds; a \
-                             longer command keeps running.";
-/// What the command of `run_risky_command` is.
-const RISKY_COMMAND_PARAM: &str = "The command line exactly as the user would type it: one line of at most 80 \
-                                   characters. It runs in the terminal's current folder (cd changes it). To copy or \
-                                   move files, Files' actions, which never replace anything, are better. Returns what \
-                                   it printed, waiting up to 10 seconds; a longer command keeps running.";
+                             such as ls ~/Documents. It runs in the terminal's current folder (cd changes it). To \
+                             copy, move or pack files, Files' actions, which never replace anything, are better. \
+                             Returns what it printed, waiting up to 10 seconds; a longer command keeps running.";
+/// How many command lines the Terminal remembers having called
+/// destructive: more than the agent asks about at once.
+const MAX_WARNED: usize = 16;
 /// How long `run_command` waits for the command (an application has 30
 /// seconds to answer the agent; most commands finish well within this).
 const RUN_WAIT_NS: u64 = 10_000_000_000;
@@ -102,11 +100,6 @@ pub fn info() -> AppAgentInfo {
             Action::new("run_command", "Runs a command in the terminal")
                 .param("command", "string", COMMAND_PARAM, true)
                 .risk(Risk::Sensitive)
-                .previews()
-                .build(),
-            Action::new("run_risky_command", "Runs a command that may delete, replace or end something")
-                .param("command", "string", RISKY_COMMAND_PARAM, true)
-                .risk(Risk::Destructive)
                 .previews()
                 .build(),
             Action::new("read_output", "Returns the terminal's latest output and whether a command is still running")
@@ -275,57 +268,89 @@ impl Terminal {
     }
 
     /// What running a command line for the agent would do: the line as
-    /// it is, whether it reaches beyond this computer, and what that is
-    /// in plain words, where the Terminal can tell.
+    /// it is, how much it matters, whether it reaches beyond this
+    /// computer, and what that is in plain words, where the Terminal can
+    /// tell.
     pub(crate) fn agent_preview(&mut self, action: &str, args: &Value) -> Preview {
         let mut preview = agent::no_preview();
-        if !matches!(action, "run_command" | "run_risky_command") {
+        if action != "run_command" {
             return preview;
         }
-        let Ok(command) = arg_str(args, "command").map(str::trim) else { return preview };
-        // What would not run needs no question: running it says why.
-        if command.is_empty() || command.chars().any(char::is_control) || command.chars().count() > MAX_COMMAND {
-            return preview;
-        }
+        self.collect();
+        let command = match self.runnable(args) {
+            Ok(command) => command,
+            Err(why) => return Preview { refused: why, ..preview },
+        };
         preview.shown = redact(command);
+        // While a command runs, nobody can tell what the line would find.
+        let mut effect = Effect::Destroys;
         if let Some(shell) = self.shell.as_mut() {
             let verdict = shell.judge(command);
+            if let Some(name) = verdict.missing {
+                let why = format!(
+                    "there is no command or program called {name} here: help lists the commands, and an \
+                     application's action may do it instead"
+                );
+                return Preview { refused: why, ..agent::no_preview() };
+            }
+            effect = verdict.effect;
             preview.beyond = verdict.reach == Reach::Beyond;
             preview.work = verdict.work;
             preview.title = shell.says(command).unwrap_or_default();
         }
+        // What was last said of a line is what counts.
+        let line = self.here(command);
+        self.warned.retain(|warned| *warned != line);
+        if effect == Effect::Destroys {
+            preview.risk = Risk::Destructive;
+            if self.warned.len() == MAX_WARNED {
+                self.warned.pop_front();
+            }
+            self.warned.push_back(line);
+        }
         preview
+    }
+
+    /// The command line of a call, or why it cannot run now.
+    fn runnable<'a>(&self, args: &'a Value) -> Result<&'a str, String> {
+        let command = arg_str(args, "command")?.trim();
+        if command.is_empty() {
+            return Err("which command? Give the command line to run".into());
+        }
+        if command.chars().any(char::is_control) {
+            return Err("the command must be a single line".into());
+        }
+        if command.chars().count() > MAX_COMMAND {
+            return Err(format!("the command is longer than {MAX_COMMAND} characters; run it in shorter steps"));
+        }
+        if let Some(job) = &self.job {
+            return Err(format!(
+                "\u{201c}{}\u{201d} is still running: wait_for_command waits for it, read_output shows what it prints, \
+                 interrupt stops it",
+                job.shown
+            ));
+        }
+        Ok(command)
+    }
+
+    /// `command` with the folder it would run in.
+    fn here(&self, command: &str) -> (String, String) {
+        (self.shell.as_ref().map_or(&self.cwd, |s| &s.cwd).clone(), command.to_string())
     }
 
     pub(crate) fn agent_invoke(&mut self, action: &str, args: &Value) -> Result<Value, String> {
         self.collect();
         match action {
-            "run_command" | "run_risky_command" => {
-                let command = arg_str(args, "command")?.trim();
-                if command.is_empty() {
-                    return Err("which command? Give the command line to run".into());
-                }
-                if command.chars().any(char::is_control) {
-                    return Err("the command must be a single line".into());
-                }
-                if command.chars().count() > MAX_COMMAND {
-                    return Err(format!(
-                        "the command is longer than {MAX_COMMAND} characters; run it in shorter steps"
-                    ));
-                }
-                if let Some(job) = &self.job {
-                    return Err(format!(
-                        "\u{201c}{}\u{201d} is still running: read_output shows what it prints, interrupt stops it",
-                        job.shown
-                    ));
-                }
-                // The standing consent of run_command covers only what loses
-                // nothing (read as the shell will run it, now).
-                if action == "run_command"
-                    && self.shell.as_mut().is_none_or(|shell| shell.classify(command) == Effect::Destroys)
+            "run_command" => {
+                let command = self.runnable(args)?;
+                // What may lose something runs only if that was said of it
+                // (read as the shell will run it, now): the user may have
+                // allowed for good what loses nothing.
+                if self.shell.as_mut().is_none_or(|shell| shell.classify(command) == Effect::Destroys)
+                    && !self.warned.contains(&self.here(command))
                 {
-                    return Err("this command line deletes, replaces, moves or ends something, or runs a program: \
-                                run it with run_risky_command, which asks the user"
+                    return Err("what this command line would do has changed since it was asked about (the \
+                                folder, or a file that is there now): run it again"
                         .into());
                 }
                 let shown = redact(command);

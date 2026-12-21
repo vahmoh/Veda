@@ -131,6 +131,9 @@ struct Terminal {
     job: Option<Job>,
     /// The command the agent runs and waits to hear of ([`agent`]).
     agent_run: Option<agent::AgentRun>,
+    /// The command lines the agent was told may lose something, each with
+    /// the folder it would run in: the latest ones ([`agent`]).
+    warned: VecDeque<(String, String)>,
     /// Output of commands on its way to the screen.
     output: Arc<Output>,
     /// The shell's interrupt flag (Ctrl+C), also while a command has the
@@ -288,6 +291,7 @@ impl Terminal {
             shell: Some(shell),
             job: None,
             agent_run: None,
+            warned: VecDeque::new(),
             output,
             pending: VecDeque::new(),
             last_status: 0,

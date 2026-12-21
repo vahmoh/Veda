@@ -37,7 +37,7 @@ const MAX_TRUSTED_PATH: usize = 512;
 /// command line in the system's Terminal, which says where the line
 /// builds and which programs it starts. No other application is taken at
 /// its word for that.
-const PROJECT_WORK: (&str, &str) = ("terminal", "run_risky_command");
+const PROJECT_WORK: (&str, &str) = ("terminal", "run_command");
 
 /// Whether `path` is absolute and written out in full: no empty part, no
 /// `.` or `..`, no control character, and no `/` at its end. Only such
@@ -295,7 +295,7 @@ mod tests {
 
     #[test]
     fn work_in_a_trusted_folder_is_not_asked_about() {
-        let run = key("terminal", "run_risky_command");
+        let run = key("terminal", "run_command");
         let work = |places: &[&str]| places.iter().map(|p| p.to_string()).collect::<Vec<String>>();
         let wc = "/home/user/Projects/wc";
         let mut p = Permissions::new();
@@ -314,10 +314,9 @@ mod tests {
         assert!(!p.trusts(&run, &[]));
         assert!(!p.trusts(&run, &work(&["/home/user/Projects/wc/../../Downloads/tool"])));
         assert!(!p.trusts(&run, &work(&["Projects/wc/wc"])));
-        // No other call, whatever it says: not the Terminal's standing
-        // consent, not another application's, not a system function.
-        for other in [key("terminal", "run_command"), key("editor", "run_risky_command"), "system.files.delete".into()]
-        {
+        // No other call, whatever it says: not another of the Terminal's,
+        // not another application's, not a system function.
+        for other in [key("terminal", "interrupt"), key("editor", "run_command"), "system.files.delete".into()] {
             assert!(!p.trusts(&other, &work(&[wc])), "{other}");
         }
         // It is kept, and read back.

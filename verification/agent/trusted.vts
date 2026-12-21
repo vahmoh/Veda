@@ -29,7 +29,7 @@ agent-call files '{"operation":"create_folder","path":"~/Projects/wc"}' 30
 agent-call files '{"operation":"write","path":"~/Projects/wc/check.c","text":"#include <stdio.h>\nint main(void) { puts(\"3 tests pass\"); return 0; }\n"}' 30
 agent-result '"saved":"~/Projects/wc/check.c"'
 # Compiling it asks, as running any program does.
-agent-call use_app '{"app":"terminal","action":"run_risky_command","arguments":{"command":"cd ~/Projects/wc && gcc -O2 -Wall -o check check.c"}}' 60
+agent-call use_app '{"app":"terminal","action":"run_command","arguments":{"command":"cd ~/Projects/wc && gcc -O2 -Wall -o check check.c"}}' 60
 agent-result waiting_for_approval
 wait-serial "approval 1 requested" 10
 click 0.825 0.97
@@ -62,22 +62,22 @@ wait 2
 shot target/veda/agent-trusted-2-trusted.png
 # There the agent compiles and runs what is there without being asked.
 checkpoint
-agent-call use_app '{"app":"terminal","action":"run_risky_command","arguments":{"command":"cd ~/Projects/wc && gcc -O2 -Wall -o check check.c"}}' 120
+agent-call use_app '{"app":"terminal","action":"run_command","arguments":{"command":"cd ~/Projects/wc && gcc -O2 -Wall -o check check.c"}}' 120
 expect-serial "agent: terminal works in a trusted folder: not asked"
 agent-result '"exit_status":0,"finished":true,"folder":"~/Projects/wc"'
 checkpoint
-agent-call use_app '{"app":"terminal","action":"run_risky_command","arguments":{"command":"./check"}}' 60
+agent-call use_app '{"app":"terminal","action":"run_command","arguments":{"command":"./check"}}' 60
 expect-serial "agent: terminal works in a trusted folder: not asked"
 agent-result "3 tests pass"
 reject-serial "approval 2 requested"
 # A program of the folder is its own wherever it is started from.
 checkpoint
-agent-call use_app '{"app":"terminal","action":"run_risky_command","arguments":{"command":"cd ~ && Projects/wc/check"}}' 60
+agent-call use_app '{"app":"terminal","action":"run_command","arguments":{"command":"cd ~ && Projects/wc/check"}}' 60
 expect-serial "agent: terminal works in a trusted folder: not asked"
 agent-result "3 tests pass"
 reject-serial "approval 2 requested"
 # Everything else asks as before: deleting what was built,
-agent-call use_app '{"app":"terminal","action":"run_risky_command","arguments":{"command":"cd ~/Projects/wc && rm check"}}' 60
+agent-call use_app '{"app":"terminal","action":"run_command","arguments":{"command":"cd ~/Projects/wc && rm check"}}' 60
 agent-result waiting_for_approval
 wait-serial "approval 2 requested" 10
 click 0.825 0.97
@@ -88,7 +88,7 @@ click 0.867 0.8275
 wait-serial "approval 2 declined" 10
 agent-expect declined 20
 # writing outside the folder,
-agent-call use_app '{"app":"terminal","action":"run_risky_command","arguments":{"command":"cd ~/Projects/wc && gcc -o ~/Documents/check check.c"}}' 60
+agent-call use_app '{"app":"terminal","action":"run_command","arguments":{"command":"cd ~/Projects/wc && gcc -o ~/Documents/check check.c"}}' 60
 agent-result waiting_for_approval
 wait-serial "approval 3 requested" 10
 wait 2
@@ -97,7 +97,7 @@ click 0.867 0.8275
 wait-serial "approval 3 declined" 10
 agent-expect declined 20
 # replacing a file with what a program prints,
-agent-call use_app '{"app":"terminal","action":"run_risky_command","arguments":{"command":"cd ~/Projects/wc && ./check > check.c"}}' 60
+agent-call use_app '{"app":"terminal","action":"run_command","arguments":{"command":"cd ~/Projects/wc && ./check > check.c"}}' 60
 agent-result waiting_for_approval
 wait-serial "approval 4 requested" 10
 wait 2
@@ -106,7 +106,7 @@ click 0.867 0.8275
 wait-serial "approval 4 declined" 10
 agent-expect declined 20
 # and a program that is elsewhere.
-agent-call use_app '{"app":"terminal","action":"run_risky_command","arguments":{"command":"~/Documents/tool --all"}}' 60
+agent-call use_app '{"app":"terminal","action":"run_command","arguments":{"command":"~/Documents/tool --all"}}' 60
 agent-result waiting_for_approval
 wait-serial "approval 5 requested" 10
 wait 2
@@ -121,7 +121,7 @@ click 0.915 0.79
 wait-serial "agent: the user no longer trusts /home/user/Projects/wc" 20
 wait 2
 shot target/veda/agent-trusted-4-removed.png
-agent-call use_app '{"app":"terminal","action":"run_risky_command","arguments":{"command":"cd ~/Projects/wc && ./check"}}' 60
+agent-call use_app '{"app":"terminal","action":"run_command","arguments":{"command":"cd ~/Projects/wc && ./check"}}' 60
 agent-result waiting_for_approval
 wait-serial "approval 6 requested" 10
 click 0.825 0.97

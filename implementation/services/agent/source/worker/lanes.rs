@@ -19,8 +19,9 @@
 //! ([`Work::Previewed`]), and either runs it or has the user asked, in
 //! the application's words: what will happen, exactly what would run,
 //! and whether it reaches beyond this computer, which is asked about
-//! every time, whatever the user allowed for good. An application that
-//! does not say is not asked to act.
+//! every time, whatever the user allowed for good. What the application
+//! would not do anyway is not asked about: the language model is told
+//! why. An application that does not say is not asked to act.
 //!
 //! Calls to one application keep their order. The system's own functions
 //! keep theirs as well: one waits until the applications are done with
@@ -243,6 +244,9 @@ fn ask(client: &agentapp::Client, task: &Task, shared: &Mutex<Shared>) -> Outcom
                 return Outcome::Result(tools::error(&format!("{name} did not answer")));
             };
             let preview = tools::sanitize_preview(preview, asked.risk);
+            if !preview.refused.is_empty() {
+                return Outcome::Result(tools::error(&preview.refused));
+            }
             println!(
                 "{} says of {action}: {} | {} | {:?}{}",
                 task.app.id,

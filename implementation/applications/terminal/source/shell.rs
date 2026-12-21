@@ -337,17 +337,13 @@ impl Lookup for ShellLookup<'_> {
     }
 
     fn system_program(&self, name: &str) -> bool {
-        if name.contains('/') {
-            return false;
-        }
-        // The first file of that name where the shell looks for programs.
-        let dirs = self.0.var("PATH").unwrap_or_default();
-        let found = dirs
-            .split(':')
-            .filter(|d| d.starts_with('/'))
-            .map(|d| normalize(&format!("{d}/{name}")))
-            .find(|p| self.0.fs.stat(p).is_ok_and(|s| !s.is_dir));
-        found.is_some_and(|p| p == format!("/system/bin/{name}") && is_read_only(&p))
+        self.0.found(name).is_some_and(|p| p == format!("/system/bin/{name}") && is_read_only(&p))
+    }
+
+    fn is_program(&self, name: &str) -> bool {
+        // The system's are started whatever `PATH` says (`Shell::launch`).
+        let systems = format!("/system/bin/{name}");
+        self.0.found(name).is_some() || self.0.fs.stat(&systems).is_ok_and(|s| !s.is_dir)
     }
 }
 
@@ -623,22 +619,25 @@ impl Shell {
         if commands::find(name).is_some() {
             return None;
         }
-        let is_file = |fs: &Fs, p: &str| fs.stat(p).is_ok_and(|s| !s.is_dir);
         if name.contains('/') {
             let path = self.resolve(name);
-            return is_file(&self.fs, &path).then_some(path);
+            return self.fs.stat(&path).is_ok_and(|s| !s.is_dir).then_some(path);
         }
         if find_app(&self.apps(), name).is_some() {
             return None;
         }
-        let dirs = self.var("PATH").unwrap_or_default();
-        for dir in dirs.split(':').filter(|d| d.starts_with('/')) {
-            let candidate = format!("{dir}/{name}");
-            if is_file(&self.fs, &candidate) {
-                return Some(normalize(&candidate));
-            }
+        self.found(name)
+    }
+
+    /// The first file called `name` in the directories of `PATH`, where
+    /// the shell looks for programs.
+    fn found(&self, name: &str) -> Option<String> {
+        if name.contains('/') {
+            return None;
         }
-        None
+        let dirs = self.var("PATH").unwrap_or_default();
+        let mut files = dirs.split(':').filter(|d| d.starts_with('/')).map(|d| normalize(&format!("{d}/{name}")));
+        files.find(|p| self.fs.stat(p).is_ok_and(|s| !s.is_dir))
     }
 
     // ---- execution ---------------------------------------------------------

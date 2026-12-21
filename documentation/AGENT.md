@@ -267,21 +267,27 @@ needs it is held, and runs only after you click Allow.
 * **What you allow is what runs.** A call is made definite before its risk
   is judged: a request to forget names its memories (which the approval
   lists), a move's destination is worked out as it will be used. Where risk
-  depends on arguments, an application offers two actions: the Terminal's
-  `run_command` refuses what its `run_risky_command` runs, and the Text
+  depends on arguments, an application says the risk of the very call, as
+  the Terminal does of a command line, or offers two actions: the Text
   Editor's `save` replaces only what the agent itself saved, its
   `replace_file` anything.
 * **The application says what a call would do.** What a command line does
   depends on the line. So before you are asked about one, the agent asks
   the Terminal what it would do, and the request is in the Terminal's
-  words: the line itself, as it is, in fixed-width type; whether it
-  reaches beyond this computer; and, where the Terminal can tell, what
-  that is in plain words ("Publish v0.1.0 to example.org/project" for
-  `git push origin v0.1.0`). The Terminal reads the line as the shell
-  will run it (`implementation/applications/terminal/source/classify.rs`),
-  and the command lines of the system's own `git` by what each
-  subcommand does (`programs.rs`): one it does not know counts as any
-  program does, which can do anything.
+  words: the line itself, as it is, in fixed-width type; how much it
+  matters; whether it reaches beyond this computer; and, where the
+  Terminal can tell, what that is in plain words ("Publish v0.1.0 to
+  example.org/project" for `git push origin v0.1.0`). The Terminal reads
+  the line as the shell will run it
+  (`implementation/applications/terminal/source/classify.rs`), and the
+  command lines of the system's own `git` by what each subcommand does
+  (`programs.rs`): one it does not know counts as any program does, which
+  can do anything. So *Always allow* for command lines covers those that
+  lose nothing, and `rm` is asked about all the same. A line that may lose
+  something runs only in the folder it was asked about in. One the
+  Terminal would not run (it is longer than a request shows, it names a
+  command that is not on the computer, or another command still runs) is
+  not asked about: the model is told why.
 * **What reaches beyond this computer is asked about every time.** No
   *Always allow* covers it, and none is offered: sending what is here to
   another computer is yours to allow, each time, seeing exactly what
@@ -309,7 +315,7 @@ needs it is held, and runs only after you click Allow.
   where a call works (`agent::policy`). `verification/agent/trusted.vts`
   checks what is asked about and what is not; `release.vts` builds, tests
   and packs a small project in a trusted folder, five applications at
-  work at once, and is asked only about publishing it.
+  work at once, and nothing is asked.
 * **Only the desktop shell may answer** approvals, and only Settings may
   change the agent's settings, both recognised by the process identity that
   init attaches to every connection (system service names cannot be taken
@@ -726,10 +732,14 @@ call the agent then asks the application what this one would do
 in plain words, exactly what would run, whether it reaches beyond this
 computer, and its risk, which counts where it is more than the action's
 own. The user's consent is asked in those words, and what reaches
-beyond the computer is asked about every time. An application that does
-not answer is not asked to act. (A `Preview` can also say where a call
-builds and which programs it starts, for folders the user trusts: the
-agent takes only the Terminal's word for that.)
+beyond the computer is asked about every time. A call the application
+would refuse says why (`refused`), and nobody is asked about it. An
+application that does not answer is not asked to act. What a call would
+do may have changed by the time it is allowed, so `agent_invoke` looks
+again, and refuses what is worse than what was said of it. (A `Preview`
+can also say where a call builds and which programs it starts, for
+folders the user trusts: the agent takes only the Terminal's word for
+that.)
 
 An action that takes a while need not hold the application's frames up.
 `agent_invoke` starts it, and the application says that it works on it

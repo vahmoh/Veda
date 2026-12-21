@@ -238,6 +238,10 @@ message! {
         /// programs given by their path. The user is not asked about such
         /// work in a folder they trust. Empty: nothing of the kind.
         pub work: Vec<String>,
+        /// Why the application would not do it (a command line that is
+        /// too long, another one that still runs): the user is not asked,
+        /// and this is what came of the call. Empty: it would.
+        pub refused: String,
     }
 }
 
@@ -893,6 +897,7 @@ mod tests {
             beyond: true,
             risk: Risk::Sensitive,
             work: vec!["/home/user/Projects/wc".into(), "/home/user/Projects/wc/wc-test".into()],
+            refused: "another command still runs".into(),
         };
         assert_eq!(roundtrip(preview.clone()), preview);
         // Values that are neither are refused, as any unknown tag.

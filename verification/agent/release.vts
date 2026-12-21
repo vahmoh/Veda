@@ -9,10 +9,10 @@
 # Text Editor writes the release notes, Paint draws the banner, Photos
 # has the screenshots chosen and Files shows the folder. Then the
 # Terminal tests what was built while Files packs the release, and Files
-# writes the archive's checksums. None of that asks. Publishing does:
-# `git push` is the command line of a program, and there is no git on
-# Veda whose command lines the Terminal could read, so the user is asked,
-# and declines. Needs GCC in the image.
+# writes the archive's checksums. None of that asks. Publishing it with
+# git does not either: there is no git on Veda, so the Terminal refuses
+# the command line, and the user is not asked to allow what cannot run.
+# Needs GCC in the image.
 requires native-toolchain
 fail-on "PANIC"
 boot-cmdline "run=settings:agent"
@@ -45,7 +45,7 @@ wait 4
 type "It is Saturday."
 key ret
 # One answer, five applications.
-agent-begin use_app '{"app":"terminal","action":"run_risky_command","arguments":{"command":"cd ~/Projects/wc && gcc -O2 -Wall -o wc wc.c"}}' use_app '{"app":"editor","action":"new_document","arguments":{"text":"wc 0.1.0\n\nCounts the words of what it reads.\n"}}' use_app '{"app":"editor","action":"save","arguments":{"path":"~/Projects/wc/NOTES.txt"}}' use_app '{"app":"paint","action":"draw_text","arguments":{"text":"wc 0.1.0","x":40,"y":40,"size":44,"color":"black","font":"bold"}}' use_app '{"app":"paint","action":"save","arguments":{"path":"~/Projects/wc/banner.png"}}' use_app '{"app":"photos","action":"choose","arguments":{"pictures":"Lighthouse.jpg\nAlpine Lake.jpg"}}' use_app '{"app":"files","action":"open_folder","arguments":{"path":"~/Projects/wc"}}'
+agent-begin use_app '{"app":"terminal","action":"run_command","arguments":{"command":"cd ~/Projects/wc && gcc -O2 -Wall -o wc wc.c"}}' use_app '{"app":"editor","action":"new_document","arguments":{"text":"wc 0.1.0\n\nCounts the words of what it reads.\n"}}' use_app '{"app":"editor","action":"save","arguments":{"path":"~/Projects/wc/NOTES.txt"}}' use_app '{"app":"paint","action":"draw_text","arguments":{"text":"wc 0.1.0","x":40,"y":40,"size":44,"color":"black","font":"bold"}}' use_app '{"app":"paint","action":"save","arguments":{"path":"~/Projects/wc/banner.png"}}' use_app '{"app":"photos","action":"choose","arguments":{"pictures":"Lighthouse.jpg\nAlpine Lake.jpg"}}' use_app '{"app":"files","action":"open_folder","arguments":{"path":"~/Projects/wc"}}'
 wait-serial "agent: terminal works in a trusted folder: not asked" 60
 wait-serial 'gcc -O2 -Wall -o wc wc.c","exit_status":0' 120
 agent-expect '"saved":"~/Projects/wc/NOTES.txt"' 60
@@ -55,26 +55,18 @@ agent-expect '"saved":"~/Projects/wc/banner.png"' 20
 agent-expect '"chosen":["~/Pictures/Alpine Lake.jpg","~/Pictures/Lighthouse.jpg"]' 20
 agent-expect '"showing":"~/Projects/wc"' 20
 # The tests run while the release is packed.
-agent-begin use_app '{"app":"terminal","action":"run_risky_command","arguments":{"command":"echo one two three | ./wc"}}' use_app '{"app":"files","action":"pack","arguments":{"paths":"~/Projects/wc/wc\n~/Projects/wc/NOTES.txt","name":"wc-0.1.0"}}'
+agent-begin use_app '{"app":"terminal","action":"run_command","arguments":{"command":"echo one two three | ./wc"}}' use_app '{"app":"files","action":"pack","arguments":{"paths":"~/Projects/wc/wc\n~/Projects/wc/NOTES.txt","name":"wc-0.1.0"}}'
 wait-serial 'echo one two three | ./wc","exit_status":0' 60
 agent-expect '"output":"3\n"' 30
 agent-expect "wc-0.1.0.zip" 30
 # The archive's checksum, written beside it.
 agent-call use_app '{"app":"files","action":"checksums","arguments":{"paths":"~/Projects/wc/wc-0.1.0.zip"}}' 30
 agent-result "  wc-0.1.0.zip"
-# Nothing asked so far. Publishing does.
-reject-serial "approval 1 requested"
-agent-call use_app '{"app":"terminal","action":"run_risky_command","arguments":{"command":"git push origin v0.1.0"}}' 30
-agent-result waiting_for_approval
-wait-serial "approval 1 requested: Runs a command that may delete, replace or end something (runs: git push origin v0.1.0)" 10
+# There is no git to publish it with.
+agent-call use_app '{"app":"terminal","action":"run_command","arguments":{"command":"git push origin v0.1.0"}}' 30
+agent-result "there is no command or program called git here"
+agent-text agent "Built, tested and packed. There is no git here to publish it with."
 wait 3
-shot target/veda/agent-release-2-publish.png now
-agent-mark
-click 0.205 0.835
-wait-serial "approval 1 declined" 10
-agent-expect declined 20
-agent-text agent "Built, tested and packed. Publishing is yours to allow."
-wait 3
-shot target/veda/agent-release-3-done.png now
+shot target/veda/agent-release-2-done.png now
 reject-serial "is not answering"
-reject-serial "approval 2 requested"
+reject-serial "approval 1 requested"
