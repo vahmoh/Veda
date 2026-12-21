@@ -1,0 +1,47 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# What the system's applications offer the agent, with the script as the
+# agent's language model (documentation/AGENT.md). A model is told what
+# every application can do from the first conversation on, although none
+# has run yet: from its manifest (`actions=` in
+# implementation/applications/<name>/<name>.app), and from the application
+# itself once it has run. So it uses one at once. Each is then asked what
+# it offers, for which it starts in the background, and the agent says
+# where that is not what the manifest lists, with what it should list.
+# (The Browser, which an image may not have, is asked in app-browser.vts,
+# and Interceptor, which takes long to start, in app-interceptor.vts.)
+fail-on "PANIC"
+fail-on "offers other actions than its manifest lists"
+wait-serial "desktop ready" 120
+wait 3
+key meta_l-a
+wait-serial "the shell shows the agentic mode" 20
+wait 3
+type "What is 15% of 80?"
+key ret
+wait-serial "user (typed): What is 15% of 80?" 20
+agent-connected 60
+agent-expect "What is 15% of 80?" 30
+agent-expect "programmer's bases and unit conversions. Actions: calculate(expression, [base])" 10
+agent-expect "- music (Music): Play your music library. Actions: play([query], [kind]), pause()," 10
+reject-serial "calculator offers"
+# Asked as people ask it.
+agent-call use_app '{"app":"calculator","action":"calculate","arguments":{"expression":"15% of 80"}}' 60
+agent-result '"expression":"15% × 80","result":"12"'
+wait-serial "calculator offers" 10
+agent-begin app_actions '{"app":"files"}' app_actions '{"app":"music"}' app_actions '{"app":"paint"}' app_actions '{"app":"photos"}'
+wait-serial "files offers" 30
+wait-serial "music offers" 30
+wait-serial "paint offers" 30
+wait-serial "photos offers" 30
+agent-done
+agent-begin app_actions '{"app":"settings"}' app_actions '{"app":"task-manager"}' app_actions '{"app":"terminal"}' app_actions '{"app":"editor"}' app_actions '{"app":"videos"}'
+wait-serial "settings offers" 30
+wait-serial "task-manager offers" 30
+wait-serial "terminal offers" 30
+wait-serial "editor offers" 30
+wait-serial "videos offers" 30
+agent-done
+agent-text agent "Twelve."
+wait-serial "agent: Twelve." 10

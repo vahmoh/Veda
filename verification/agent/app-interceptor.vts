@@ -12,6 +12,7 @@ requires native-speed
 fail-on "PANIC"
 fail-on "shader:"
 fail-on "link: "
+fail-on "offers other actions than its manifest lists"
 wait-serial "desktop ready" 120
 agent-connected 120
 # It starts for the agent and describes itself.

@@ -6,4 +6,5 @@ exe=/system/bin/task-manager
 icon=monitor
 category=System
 description=Processes, CPU and memory usage
+actions=list_processes([sort_by], [kind], [name], [limit]), show_processes([sort_by], [search]), show_performance([graph]), read_performance(), end_process([name], [pid])
 pinned=false

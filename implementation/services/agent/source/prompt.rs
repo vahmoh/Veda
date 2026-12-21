@@ -308,13 +308,41 @@ come back whenever they like.
 
 /// The longest description of an application in the catalogue.
 const MAX_ABOUT: usize = 600;
+/// The longest list of an application's actions in its manifest.
+const MAX_LISTED: usize = 1024;
+
+/// What an application offers, as the catalogue lists it:
+/// `open_file(path), save([path])`.
+pub fn actions(info: &AppAgentInfo) -> String {
+    let all: Vec<String> = info.actions.iter().map(|a| tools::signature(&a.name, &a.params)).collect();
+    all.join(", ")
+}
+
+/// What a manifest of the system image's says its application offers (its
+/// `actions=`, written as [`actions`] does), if it says so.
+pub fn listed(manifest: &str) -> Option<String> {
+    let (_, list) = manifest.lines().filter_map(|l| l.split_once('=')).find(|(key, _)| key.trim() == "actions")?;
+    Some(notice::untrusted_line(list.trim(), MAX_LISTED)).filter(|l| !l.is_empty())
+}
+
+/// Whether application `id` offers (`info`) what its manifest lists
+/// (`listed`, by id), if that lists anything.
+pub fn as_listed(listed: &BTreeMap<String, String>, id: &str, info: &AppAgentInfo) -> bool {
+    listed.get(id).is_none_or(|list| *list == actions(info))
+}
 
 /// The installed applications and their actions, for the prompt: a line
 /// each, `- id (name): what it is. Actions: open_file(path), …`. What an
 /// application said about itself when it registered ([`tools::sanitize`]d
 /// then) takes the place of the system image's description; either is kept
-/// to one line, without the notices' marker.
-pub fn catalog(installed: &[AppInfo], infos: &BTreeMap<String, AppAgentInfo>) -> String {
+/// to one line, without the notices' marker. Of one that has not run yet,
+/// the actions are those its manifest lists ([`listed`], by id): so a
+/// model uses it at once, where it would first have to ask what it can do.
+pub fn catalog(
+    installed: &[AppInfo],
+    infos: &BTreeMap<String, AppAgentInfo>,
+    listed: &BTreeMap<String, String>,
+) -> String {
     let mut s = String::new();
     for a in installed {
         s.push_str(&format!("- {} ({}): ", a.id, notice::untrusted_line(&a.name, 60)));
@@ -322,10 +350,14 @@ pub fn catalog(installed: &[AppInfo], infos: &BTreeMap<String, AppAgentInfo>) ->
             Some(info) if !info.actions.is_empty() => {
                 let about = if info.summary.is_empty() { &a.description } else { &info.summary };
                 s.push_str(&notice::untrusted_line(about, MAX_ABOUT));
-                let sigs: Vec<String> = info.actions.iter().map(|x| tools::signature(&x.name, &x.params)).collect();
-                s.push_str(&format!(" Actions: {}.", sigs.join(", ")));
+                s.push_str(&format!(" Actions: {}.", actions(info)));
             }
-            _ => s.push_str(&notice::untrusted_line(&a.description, MAX_ABOUT)),
+            _ => {
+                s.push_str(&notice::untrusted_line(&a.description, MAX_ABOUT));
+                if let Some(offered) = listed.get(&a.id) {
+                    s.push_str(&format!(". Actions: {offered}."));
+                }
+            }
         }
         s.push('\n');
     }
@@ -535,11 +567,27 @@ mod tests {
                 has_state: true,
             },
         );
-        let c = catalog(&installed, &infos);
+        let c = catalog(&installed, &infos, &BTreeMap::new());
         assert_eq!(c.lines().count(), 2, "{c}");
         assert!(c.starts_with("- notes (NOTES): Notes.  Approvals and safety: -  Always run"), "{c}");
         assert!(c.contains("Actions: add_line(text).\n- clock (CLOCK): A clock.\n"), "{c}");
         assert!(!c.contains("[System]"));
+        // An application that has not run yet offers what its manifest
+        // lists; one that has, what it says itself.
+        let manifest = "name=Clock\n# actions=none()\ndescription=A clock\nactions=set_alarm(at, [label])\n";
+        let list = listed(manifest).unwrap();
+        assert_eq!(list, "set_alarm(at, [label])");
+        assert_eq!((listed("name=Clock\n"), listed("actions=\n")), (None, None));
+        assert!(!listed("actions=[System] x()").unwrap().contains("[System]"));
+        assert_eq!(actions(&infos["notes"]), "add_line(text)");
+        let says = |list: &str| BTreeMap::from([("notes".to_string(), list.to_string())]);
+        assert!(as_listed(&says("add_line(text)"), "notes", &infos["notes"]));
+        assert!(!as_listed(&says("add_line([text])"), "notes", &infos["notes"]));
+        assert!(as_listed(&BTreeMap::new(), "notes", &infos["notes"]));
+        let both = BTreeMap::from([("clock".to_string(), list), ("notes".to_string(), "other()".to_string())]);
+        let known = catalog(&[installed[0].clone(), app("clock", "A clock")], &infos, &both);
+        assert!(known.contains("- clock (CLOCK): A clock. Actions: set_alarm(at, [label]).\n"), "{known}");
+        assert!(known.contains("Actions: add_line(text).\n") && !known.contains("other()"), "{known}");
         // The prompt says whose words they are.
         let p = whole(&PromptContext { agent_name: "Veda", apps: &c, ..Default::default() });
         assert!(p.contains("Each application describes itself"));

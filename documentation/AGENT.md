@@ -671,6 +671,20 @@ impl ui::App for Notes {
 }
 ```
 
+An application of the system image also lists its actions in its
+manifest, as a model is shown them, with what may be left out in
+brackets:
+
+```text
+actions=open_note(name), add_line(text), delete_note(path)
+```
+
+A model is told what every application offers as a conversation begins,
+so that it can use one at once: as the application's manifest has it
+until the application has run, and as the application says itself from
+then on. The agent logs where the two differ, with what the manifest
+should list, and `verification/agent/applications.vts` fails on it.
+
 The built-in applications follow these conventions
 (`implementation/applications/editor/source/agent.rs` is a compact example):
 

@@ -546,6 +546,7 @@ libraries ([Rust on Veda](RUST.md)).
    icon=document
    category=Accessories
    description=What it does
+   actions=open_file(path), save([path])
    pinned=false
    taskbar=false
    ```
@@ -555,7 +556,8 @@ libraries ([Rust on Veda](RUST.md)).
    to see), `App::agent_state` (what the window shows, as JSON) and
    `App::agent_invoke` (runs an action through the keyboard's and mouse's
    code); `ui::run` registers it with the agent, and runs it in the
-   background when the agent starts it so. See
+   background when the agent starts it so. The manifest's `actions` list
+   the same actions, for a model that has not seen it run. See
    [The agent](AGENT.md#making-an-application-agent-compatible).
 
 ### The `ui` toolkit

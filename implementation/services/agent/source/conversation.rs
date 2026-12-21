@@ -155,7 +155,7 @@ impl Agent {
         let unix = runtime::time::unix_time_ns() / 1_000_000_000;
         let since = unix.saturating_sub(RECAP_AGE_S);
         let spoken = self.spoken();
-        let (memory, recap, infos, name, first, paused, unused) = {
+        let (memory, recap, apps, name, first, paused, unused) = {
             let mut s = self.shared.lock();
             let mut turns = s.memory.recent_turns(if agentic { THREAD_CHARS } else { RECAP_CHARS }, since);
             let begun =
@@ -176,14 +176,13 @@ impl Agent {
             (
                 s.memory.prompt_section(&recall),
                 recap,
-                s.apps.clone(),
+                prompt::catalog(installed, &s.apps, &s.listed),
                 s.config.name.clone(),
                 s.memory.items.is_empty() && s.memory.turns.len() <= usize::from(begun),
                 !s.memory.settings.learn,
                 !s.memory.settings.recall,
             )
         };
-        let apps = prompt::catalog(installed, &infos);
         prompt::system_prompt(&PromptContext {
             agent_name: &name,
             memory: &memory,

@@ -7,7 +7,8 @@
 //! the private directory. What is read back is checked like any file: the
 //! catalogue is bounded as applications' own descriptions are when they
 //! register, and only permissions for sensitive actions the agent knows of
-//! are kept.
+//! are kept. What an application of the system image offers before it has
+//! ever run is in its manifest ([`listed`]).
 
 use std::collections::BTreeMap;
 
@@ -15,7 +16,7 @@ use agent::config::Config;
 use agent::memory::Memory;
 use agent::policy::{self, Permissions};
 use agent::think::Service;
-use agent::{notice, tools};
+use agent::{notice, prompt, tools};
 use proto::agent::{ActionSpec, AppAgentInfo, ParamSpec, Presentation, Risk};
 use serde_json::{Value, json};
 
@@ -48,6 +49,9 @@ pub struct Shared {
     pub permissions: Permissions,
     /// What each application offered when it last ran (by application id).
     pub apps: BTreeMap<String, AppAgentInfo>,
+    /// What each of the system image's applications offers, as its
+    /// manifest lists it (`agent::prompt::listed`), run or not.
+    pub listed: BTreeMap<String, String>,
     pub timers: Vec<Timer>,
     next_timer: u64,
     /// Incremented whenever the settings change.
@@ -188,6 +192,23 @@ fn load_memory(store: &Store) -> Memory {
     memory
 }
 
+/// Where the system image's applications' manifests are.
+const MANIFESTS: &str = "/system/apps";
+/// The largest manifest read, in bytes.
+const MAX_MANIFEST: usize = 4096;
+
+/// What the system image's applications offer, as their manifests list it
+/// (`agent::prompt::listed`), by id.
+fn listed() -> BTreeMap<String, String> {
+    let fs = ::files::Fs::connect();
+    let of = |name: &str| {
+        let id = name.strip_suffix(".app").filter(|id| !policy::reserved(id))?;
+        let manifest = fs.read_limited(&format!("{MANIFESTS}/{name}"), MAX_MANIFEST).ok()?;
+        Some((id.to_string(), prompt::listed(core::str::from_utf8(&manifest).ok()?)?))
+    };
+    fs.read_dir(MANIFESTS).unwrap_or_default().iter().filter_map(|entry| of(&entry.name)).collect()
+}
+
 impl Shared {
     /// Loads everything from the private directory.
     pub fn load() -> Shared {
@@ -233,6 +254,16 @@ impl Shared {
             }
         }
         timers.sort_by_key(|t| t.due);
+        // What an application offered before the system was updated may be
+        // so no longer: its manifest, which came with the system, says.
+        let listed = listed();
+        apps.retain(|id, info| {
+            let still = prompt::as_listed(&listed, id, info);
+            if !still {
+                println!("{id} was updated: what it offered before is forgotten");
+            }
+            still
+        });
         Shared {
             store,
             config,
@@ -241,6 +272,7 @@ impl Shared {
             memory,
             permissions,
             apps,
+            listed,
             timers,
             next_timer,
             config_generation: 0,
@@ -345,6 +377,11 @@ impl Shared {
         }
         if self.apps.get(id) == Some(&info) {
             return;
+        }
+        // A model is told what the manifest lists until the application has
+        // run, and this from then on: they are to be the same.
+        if !prompt::as_listed(&self.listed, id, &info) {
+            println!("{id} offers other actions than its manifest lists: {}", prompt::actions(&info));
         }
         self.apps.insert(id.to_string(), info);
         let mut m = serde_json::Map::new();

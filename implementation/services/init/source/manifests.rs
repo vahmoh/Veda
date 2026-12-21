@@ -10,13 +10,15 @@
 //! icon=document
 //! category=Productivity
 //! description=Write and edit text documents
+//! actions=open_file(path), save([path])
 //! pinned=true
 //! taskbar=false
 //! ```
 //!
 //! `pinned` puts the app in the start menu's pinned grid, `taskbar` on the
 //! taskbar (both off unless given); a line that begins with `#` is a
-//! comment.
+//! comment. `actions` is for the agent, which reads it from the system
+//! image's manifests itself (documentation/AGENT.md).
 //!
 //! The system image's applications are in its `apps/` ([`system`]). Those
 //! of the installed packages are in `/home/packages/apps` ([`packaged`]):

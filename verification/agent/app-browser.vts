@@ -17,6 +17,7 @@ web-server
 memory 2048
 requires web
 fail-on "PANIC"
+fail-on "offers other actions than its manifest lists"
 wait-serial "desktop ready" 120
 agent-connected 120
 # The browser starts for the agent and describes itself.
