@@ -101,6 +101,12 @@ impl Jump {
         }
     }
 
+    /// The energy of the main filter's and of the shadow's error over the last
+    /// [`WINDOW`] blocks.
+    pub(super) fn errors(&self) -> (f32, f32) {
+        self.energy.iter().fold((0.0, 0.0), |(main, shadow), e| (main + e[1], shadow + e[2]))
+    }
+
     pub(super) fn reset(&mut self) {
         self.cap.fill(0.0);
         self.energy = [[0.0; 3]; WINDOW];
@@ -252,6 +258,7 @@ impl EchoCanceller {
         self.sh.copy_moved(&j.known, rest, &mut self.fft, &mut self.time, &mut j.est);
         self.sh_delay = delay as usize;
         self.sh_jumped = true;
+        self.trial = 0;
         // The two filters are compared from here on.
         self.cmp_d = 0.0;
         self.cmp_s = 0.0;

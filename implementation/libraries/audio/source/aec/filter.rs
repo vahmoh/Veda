@@ -441,8 +441,11 @@ impl EchoCanceller {
             && (beyond(d, sff * dbf, 1.0)
                 || beyond(self.davg1, self.dvar1, 0.5)
                 || beyond(self.davg2, self.dvar2, 0.25));
-        let back =
-            beyond(-d, sff * dbf, 4.0) || beyond(-self.davg1, self.dvar1, 4.0) || beyond(-self.davg2, self.dvar2, 4.0);
+        // (While it tries another delay, it is given the time to learn.)
+        let back = self.trial == 0
+            && (beyond(-d, sff * dbf, 4.0)
+                || beyond(-self.davg1, self.dvar1, 4.0)
+                || beyond(-self.davg2, self.dvar2, 4.0));
         if take {
             self.w.copy_from(&self.sh);
             self.err.copy_from_slice(&self.sh_err);
@@ -452,6 +455,7 @@ impl EchoCanceller {
                 // A probe found the echo: the main filter moves there too, and
                 // what the old filter achieved is no longer known.
                 self.delay = self.sh_delay;
+                self.trial = 0;
                 self.slots[..self.parts].copy_from_slice(&self.sh_slots);
                 self.slots[self.parts] = self.slot(self.parts);
                 self.norm_stale = true;

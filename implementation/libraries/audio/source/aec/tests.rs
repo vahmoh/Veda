@@ -604,6 +604,36 @@ fn music_that_repeats_is_seldom_a_person() {
     assert!(alarms * 4 <= cases.len(), "taken for a person {alarms} times of {}", cases.len());
 }
 
+#[test]
+fn a_beat_is_seldom_taken_for_the_echo_of_the_last() {
+    // The music plays already, so no first sound shows how late the echo is:
+    // that of one beat comes along with the next, which a filter takes it for.
+    // But a drummer is never quite the same, and the right delay proves better.
+    let delays = [270.0f32, 280.0, 290.0, 300.0, 310.0, 320.0];
+    let cases: Vec<(f32, u64)> = delays.into_iter().flat_map(|d| seeds(161).map(move |s| (d, s))).collect();
+    let wrong = AtomicUsize::new(0);
+    for_cases("nearly the same beat every 0.29 s (delay ms, seed)", &cases, |&(ms, seed)| {
+        let rate = 16_000;
+        let tones = |seed| notes(rate, 0.29, (150.0, 3_000.0), seed);
+        let beat = tones(seed);
+        let mut far = Vec::new();
+        for i in 1..=28 {
+            far.extend(beat.iter().zip(&tones(seed + i)).map(|(b, change)| b + 0.1 * change));
+        }
+        let n = far.len();
+        let echo = delay(&convolve(&far, &room(rate, 0.25, 0.28, seed + 100)), (ms / 1000.0 * rate as f32) as usize);
+        let scene = Scene { rate, far, echo, near: vec![0.0; n], noise: white(n, 0.0005, seed + 200) };
+        let mut aec = EchoCanceller::new(rate, 250);
+        heard(&mut aec, &scene.part(2.0, 8.0));
+        let found = aec.echo_delay_ms();
+        wrong.fetch_add(usize::from(found.is_none_or(|f| (f - ms).abs() > 10.0)), Ordering::Relaxed);
+        (format!("found {found:?} ms"), Vec::new())
+    });
+    let wrong = wrong.into_inner();
+    println!("found elsewhere {wrong} times of {}", cases.len());
+    assert!(wrong * 2 <= cases.len(), "found elsewhere {wrong} times of {}", cases.len());
+}
+
 /// How loud the echo can be, measured in a room where a loudspeaker's sound
 /// comes back `delay` blocks later, `gain` times as strong.
 struct Measured {

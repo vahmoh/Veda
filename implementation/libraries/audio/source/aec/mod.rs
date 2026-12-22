@@ -56,9 +56,12 @@
 //! coefficients. While the main filter neither works nor is trusted (below),
 //! the shadow *probes* the delay that the fast correlation points to before
 //! that is certain, or else searches all delays span by span: where the echo
-//! is, it converges, and the main filter takes it with its delay. The time
-//! that this takes is counted in audible sound: in the pauses between words
-//! nothing is learnt.
+//! is, it converges, and the main filter takes it with its delay. The shadow
+//! also tries a delay that the onsets fit as well as that of a main filter
+//! that works: music that repeats itself sounds the same a bar later, and the
+//! filter may be a bar off. But it seldom repeats itself exactly, so the
+//! right delay soon proves better. The time that all this takes is counted in
+//! audible sound: in the pauses between words nothing is learnt.
 //!
 //! **Step control.** Near-end sound is noise to the main filter (double
 //! talk). Its step is the optimal one, residual echo power over error power
@@ -386,6 +389,10 @@ pub struct EchoCanceller {
     /// searched blind.
     probe_wait: u32,
     probe_next: usize,
+    /// Blocks that the shadow still has to learn the echo at another delay
+    /// that the onsets fit as well, and until it tries another again.
+    trial: u32,
+    trial_rest: u32,
     /// Blocks of far-end sound since a filter last removed echo.
     unexplained: u32,
     sh_prop: Vec<f32>,
@@ -630,6 +637,8 @@ impl EchoCanceller {
             sh_jumped: false,
             sh_slots: vec![0; parts],
             probe_wait: 0,
+            trial: 0,
+            trial_rest: 0,
             probe_next: 0,
             unexplained: 0,
             sh_prop: vec![0.0; parts],
@@ -791,6 +800,8 @@ impl EchoCanceller {
         self.jump.reset();
         self.left.reset();
         self.probe_wait = 0;
+        self.trial = 0;
+        self.trial_rest = 0;
         self.probe_next = 0;
         self.unexplained = 0;
         self.expected = None;
@@ -1283,7 +1294,7 @@ impl EchoCanceller {
         // How loud the echo may be that the filter leaves.
         let echoed = filtering.then_some(&self.normw[..]);
         let zeros = self.zeros as f32 / b as f32;
-        self.left.doubt(self.delay_est.elsewhere(self.delay, self.parts));
+        self.left.doubt(self.delay_est.elsewhere(self.delay, self.parts).is_some());
         self.left.update([&self.pd, &self.pe, &self.py], &self.x_pow[slot..slot + nk], echoed, zeros);
         let left: f32 = self.err.iter().map(|v| v * v).sum();
         self.level = Float::sqrt(self.left.share() * left / b as f32).min(1.0);

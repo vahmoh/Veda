@@ -31,6 +31,12 @@ const BLIND_S: f32 = 0.6;
 /// as where the filter is, leave open which of them is the echo's.
 const OTHER: f32 = 0.25;
 const OTHER_SHARE: f32 = 0.9;
+/// Seconds of audible sound that the shadow has to learn the echo at the other
+/// delay; how many times as much as the main filter it must then leave to be
+/// wrong; and seconds until it tries another again.
+const TRIAL_S: f32 = 0.5;
+const WORSE: f32 = 2.0;
+const REST_S: f32 = 5.0;
 /// Blocks between the start of the modelled span and an estimated delay
 /// (which can be late by up to two and a half).
 const ALIGN_MARGIN: usize = 3;
@@ -388,17 +394,20 @@ impl DelayEstimator {
         (self.updates >= 20 && self.fast.stable >= 8 && self.fast.z >= Z_PROBE).then_some(self.fast.best)
     }
 
-    /// Whether the last second's onsets point as well to a delay before or
-    /// after the `parts` blocks from `start` on. (Music that repeats itself
+    /// The delay before or after the `parts` blocks from `start` on that the
+    /// last second's onsets point to as well. (Music that repeats itself
     /// sounds the same a bar later: a filter that is a bar off removes its
     /// echo, until the tune changes.)
-    pub(super) fn elsewhere(&self, start: usize, parts: usize) -> bool {
-        let (mut inside, mut outside) = (0.0f32, 0.0f32);
-        for (q, &v) in self.slow.norm.iter().enumerate() {
-            let best = if (start..start + parts).contains(&q) { &mut inside } else { &mut outside };
-            *best = best.max(v);
-        }
-        outside > OTHER && outside > OTHER_SHARE * inside
+    pub(super) fn elsewhere(&self, start: usize, parts: usize) -> Option<usize> {
+        let norm = &self.slow.norm;
+        let best = |among: &dyn Fn(usize) -> bool| {
+            (0..norm.len()).filter(|&q| among(q)).max_by(|&a, &b| norm[a].total_cmp(&norm[b]))
+        };
+        let span = start..start + parts;
+        let here = best(&|q| span.contains(&q))?;
+        // (A peak on the edge of the span is one, not two.)
+        let there = best(&|q| !span.contains(&q) && q.abs_diff(here) > self.peak_width)?;
+        (norm[there] > OTHER && norm[there] > OTHER_SHARE * norm[here]).then_some(there)
     }
 
     /// How well the onsets fit at every delay, over a second and over less.
@@ -476,6 +485,9 @@ impl EchoCanceller {
     /// filter takes it with its delay (see `compare_filters`). Once the main
     /// filter works, the shadow follows it again.
     fn probe(&mut self) {
+        if self.compare_delays() {
+            return;
+        }
         if self.working && self.sh_delay != self.delay {
             self.sh.copy_from(&self.w);
             self.sh_delay = self.delay;
@@ -530,6 +542,41 @@ impl EchoCanceller {
             // Time for the shadow to converge before it moves again.
             self.probe_wait = blocks(CONVERGE_S);
         }
+    }
+
+    /// While the main filter works, but the onsets fit another delay as well,
+    /// the shadow tries that one: the main filter takes it if it proves
+    /// better, as music seldom repeats itself exactly. Returns whether the
+    /// shadow is busy with that.
+    fn compare_delays(&mut self) -> bool {
+        let blocks = |seconds: f32| (seconds * self.rate as f32 / self.block as f32) as u32;
+        let (trial, rest) = (blocks(TRIAL_S), blocks(REST_S));
+        self.trial_rest = if self.left.lost() { 0 } else { self.trial_rest.saturating_sub(1) };
+        let other = self.delay_est.elsewhere(self.delay, self.parts);
+        if self.trial > 0 {
+            if self.far_active && self.left.heard() {
+                self.trial = (self.trial - 1).max(1);
+            }
+            let (main, shadow) = self.jump.errors();
+            let wrong = self.trial == 1 && shadow > WORSE * main;
+            if self.working && other.is_some() && !wrong {
+                return true;
+            }
+            self.trial = 0;
+            if wrong {
+                self.trial_rest = rest;
+            }
+        } else if let Some(other) = other
+            && self.working
+            && self.trial_rest == 0
+            && !self.sh_jumped
+        {
+            self.sh.clear();
+            self.sh_delay = other.saturating_sub(ALIGN_MARGIN).min(self.max_delay);
+            self.trial = trial;
+            return true;
+        }
+        false
     }
 
     /// Changes the bulk delay to `delay` blocks, shifting the filters'
