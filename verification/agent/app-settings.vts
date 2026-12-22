@@ -49,7 +49,7 @@ agent-expect "there is no language model called gpt-9" 20
 agent-call use_app '{"app":"settings","action":"show_page","arguments":{"page":"system"}}' 30
 agent-result '"showing":"system"'
 agent-call read_app '{"app":"settings"}' 30
-agent-result '"version":"Veda 0.1.0"'
+agent-result '"version":"Veda 0.2.0"'
 agent-result '"processor":'
 # The licences, and a part's texts.
 agent-call use_app '{"app":"settings","action":"show_licences"}' 30
@@ -61,7 +61,7 @@ agent-call use_app '{"app":"settings","action":"show_licences","arguments":{"par
 agent-result '"files":["COPYRIGHT","SOURCE"]'
 agent-call read_app '{"app":"settings"}' 30
 agent-result '"page":"about"'
-agent-result '"version":"Veda 0.1.0"'
+agent-result '"version":"Veda 0.2.0"'
 agent-result '"part":"musl'
 wait 2
 shot target/veda/agent-app-settings-licences.png now

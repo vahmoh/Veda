@@ -4,11 +4,11 @@ version = 4
 
 [[package]]
 name = "abi"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "accounts"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "argon2",
@@ -23,7 +23,7 @@ dependencies = [
 
 [[package]]
 name = "acpi"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "adler2"
@@ -79,7 +79,7 @@ dependencies = [
 
 [[package]]
 name = "agent"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "audio",
@@ -122,7 +122,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "apps-common"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "files",
@@ -180,7 +180,7 @@ dependencies = [
 
 [[package]]
 name = "assetgen"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gencommon",
  "image",
@@ -188,7 +188,7 @@ dependencies = [
 
 [[package]]
 name = "audio"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libm",
  "num-traits",
@@ -198,7 +198,7 @@ dependencies = [
 
 [[package]]
 name = "audiod"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "audio",
@@ -210,7 +210,7 @@ dependencies = [
 
 [[package]]
 name = "audiotest"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "build",
  "libm",
@@ -226,7 +226,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "automation"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "acpi",
  "audio",
@@ -341,7 +341,7 @@ dependencies = [
 
 [[package]]
 name = "bluetooth"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "ipc",
@@ -353,7 +353,7 @@ dependencies = [
 
 [[package]]
 name = "bluetoothd"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "bluetooth",
@@ -367,11 +367,11 @@ dependencies = [
 
 [[package]]
 name = "bootinfo"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "bootloader"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bootinfo",
  "bootorder",
@@ -380,11 +380,11 @@ dependencies = [
 
 [[package]]
 name = "bootorder"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "browser"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "apps-common",
@@ -401,7 +401,7 @@ dependencies = [
 
 [[package]]
 name = "build"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "built"
@@ -435,7 +435,7 @@ checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 
 [[package]]
 name = "calculator"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "apps-common",
  "gfx",
@@ -534,7 +534,7 @@ checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
 name = "compositor"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "build",
@@ -549,7 +549,7 @@ dependencies = [
 
 [[package]]
 name = "compute"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "ipc",
@@ -748,7 +748,7 @@ dependencies = [
 
 [[package]]
 name = "device-manager"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "acpi",
@@ -778,14 +778,14 @@ dependencies = [
 
 [[package]]
 name = "disks"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "crc32fast",
 ]
 
 [[package]]
 name = "driver-virtual-machine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "bootinfo",
@@ -835,7 +835,7 @@ dependencies = [
 
 [[package]]
 name = "editor"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "apps-common",
  "files",
@@ -848,7 +848,7 @@ dependencies = [
 
 [[package]]
 name = "egl"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gl",
 ]
@@ -861,7 +861,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "elf"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "elliptic-curve"
@@ -885,7 +885,7 @@ dependencies = [
 
 [[package]]
 name = "entropy"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blake2",
  "chacha20",
@@ -921,7 +921,7 @@ dependencies = [
 
 [[package]]
 name = "fakedec"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "build",
@@ -995,7 +995,7 @@ checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 
 [[package]]
 name = "filemgr"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "apps-common",
@@ -1008,7 +1008,7 @@ dependencies = [
 
 [[package]]
 name = "files"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "crc32fast",
@@ -1023,7 +1023,7 @@ dependencies = [
 
 [[package]]
 name = "filesystem"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "build",
@@ -1053,7 +1053,7 @@ dependencies = [
 
 [[package]]
 name = "font"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libm",
  "png",
@@ -1064,11 +1064,11 @@ dependencies = [
 
 [[package]]
 name = "frames"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "gencommon"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "getrandom"
@@ -1103,7 +1103,7 @@ dependencies = [
 
 [[package]]
 name = "gfx"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "font",
  "libm",
@@ -1123,7 +1123,7 @@ dependencies = [
 
 [[package]]
 name = "gl"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "glsl",
@@ -1144,18 +1144,18 @@ dependencies = [
 
 [[package]]
 name = "glsl"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libm",
 ]
 
 [[package]]
 name = "gpio"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "gpu"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "ipc",
@@ -1178,7 +1178,7 @@ dependencies = [
 
 [[package]]
 name = "guest-alsa"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "guest-sys",
@@ -1189,7 +1189,7 @@ dependencies = [
 
 [[package]]
 name = "guest-bluetooth"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "guest-sys",
@@ -1202,7 +1202,7 @@ dependencies = [
 
 [[package]]
 name = "guest-bridgetest"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "guest-sys",
@@ -1212,7 +1212,7 @@ dependencies = [
 
 [[package]]
 name = "guest-compute"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "guest-files",
@@ -1227,7 +1227,7 @@ dependencies = [
 
 [[package]]
 name = "guest-efivartest"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "guest-sys",
  "rustix",
@@ -1235,7 +1235,7 @@ dependencies = [
 
 [[package]]
 name = "guest-files"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ipc",
  "proto",
@@ -1245,7 +1245,7 @@ dependencies = [
 
 [[package]]
 name = "guest-filestest"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "guest-sys",
  "rustix",
@@ -1254,7 +1254,7 @@ dependencies = [
 
 [[package]]
 name = "guest-gpiotest"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "guest-sys",
  "rustix",
@@ -1262,7 +1262,7 @@ dependencies = [
 
 [[package]]
 name = "guest-init"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "guest-sys",
  "rustix",
@@ -1270,7 +1270,7 @@ dependencies = [
 
 [[package]]
 name = "guest-input"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "guest-sys",
  "proto",
@@ -1279,7 +1279,7 @@ dependencies = [
 
 [[package]]
 name = "guest-kms"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "guest-sys",
@@ -1290,7 +1290,7 @@ dependencies = [
 
 [[package]]
 name = "guest-kmspause"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "guest-sys",
  "rustix",
@@ -1298,7 +1298,7 @@ dependencies = [
 
 [[package]]
 name = "guest-logkeeper"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "guest-sys",
  "runtime",
@@ -1307,7 +1307,7 @@ dependencies = [
 
 [[package]]
 name = "guest-net"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "guest-sys",
@@ -1318,7 +1318,7 @@ dependencies = [
 
 [[package]]
 name = "guest-netlink"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "guest-sys",
  "rustix",
@@ -1326,14 +1326,14 @@ dependencies = [
 
 [[package]]
 name = "guest-pcitest"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "guest-sys",
 ]
 
 [[package]]
 name = "guest-renderer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "guest-sys",
@@ -1345,7 +1345,7 @@ dependencies = [
 
 [[package]]
 name = "guest-sys"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
  "proto",
@@ -1354,7 +1354,7 @@ dependencies = [
 
 [[package]]
 name = "guest-timertest"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "guest-sys",
  "rustix",
@@ -1362,7 +1362,7 @@ dependencies = [
 
 [[package]]
 name = "guest-wifi"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "guest-netlink",
@@ -1394,7 +1394,7 @@ dependencies = [
 
 [[package]]
 name = "heap"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "heapless"
@@ -1432,7 +1432,7 @@ checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
 name = "hv"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "acpi",
@@ -1451,7 +1451,7 @@ dependencies = [
 
 [[package]]
 name = "image"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "crc32fast",
@@ -1469,7 +1469,7 @@ dependencies = [
 
 [[package]]
 name = "init"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "build",
@@ -1481,7 +1481,7 @@ dependencies = [
 
 [[package]]
 name = "initrd"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "inout"
@@ -1494,7 +1494,7 @@ dependencies = [
 
 [[package]]
 name = "install"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gfx",
  "ipc",
@@ -1505,7 +1505,7 @@ dependencies = [
 
 [[package]]
 name = "installer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "bootorder",
@@ -1519,7 +1519,7 @@ dependencies = [
 
 [[package]]
 name = "interceptor"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "audio",
@@ -1551,11 +1551,11 @@ dependencies = [
 
 [[package]]
 name = "iommu"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "ipc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "runtime",
@@ -1594,7 +1594,7 @@ checksum = "a0370574b86f7eca156b9f298392b5e69a23f8c86f3f865add60bbc2e79467a6"
 
 [[package]]
 name = "kernel"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "acpi",
@@ -1638,7 +1638,7 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "linux-compatibility"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "build",
@@ -1657,7 +1657,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "lock"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "gfx",
@@ -1710,7 +1710,7 @@ dependencies = [
 
 [[package]]
 name = "media-decoder"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "proto",
@@ -1754,7 +1754,7 @@ dependencies = [
 
 [[package]]
 name = "model"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "audio",
@@ -1767,7 +1767,7 @@ dependencies = [
 
 [[package]]
 name = "models"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "base64ct",
@@ -1785,7 +1785,7 @@ dependencies = [
 
 [[package]]
 name = "modelstand"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "audio",
  "base64ct",
@@ -1795,7 +1795,7 @@ dependencies = [
 
 [[package]]
 name = "music"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "audio",
@@ -1812,7 +1812,7 @@ dependencies = [
 
 [[package]]
 name = "musicgen"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "audio",
  "gencommon",
@@ -1821,7 +1821,7 @@ dependencies = [
 
 [[package]]
 name = "net"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "ipc",
@@ -1831,7 +1831,7 @@ dependencies = [
 
 [[package]]
 name = "netstack"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "entropy",
  "heapless",
@@ -1841,7 +1841,7 @@ dependencies = [
 
 [[package]]
 name = "nettest"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "build",
  "net",
@@ -1852,7 +1852,7 @@ dependencies = [
 
 [[package]]
 name = "network"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "build",
@@ -1946,14 +1946,14 @@ dependencies = [
 
 [[package]]
 name = "nvidia"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ruzstd",
 ]
 
 [[package]]
 name = "nvme"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "build",
@@ -1997,7 +1997,7 @@ dependencies = [
 
 [[package]]
 name = "package-manager"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "ipc",
@@ -2009,7 +2009,7 @@ dependencies = [
 
 [[package]]
 name = "packages"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base16ct",
  "base64ct",
@@ -2023,7 +2023,7 @@ dependencies = [
 
 [[package]]
 name = "paint"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "apps-common",
@@ -2086,7 +2086,7 @@ dependencies = [
 
 [[package]]
 name = "photos"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "files",
@@ -2105,7 +2105,7 @@ checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
 
 [[package]]
 name = "pkg"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "getrandom 0.4.3",
@@ -2118,7 +2118,7 @@ dependencies = [
 
 [[package]]
 name = "plugins"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libloading",
 ]
@@ -2160,7 +2160,7 @@ dependencies = [
 
 [[package]]
 name = "posix"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "elf",
@@ -2234,7 +2234,7 @@ dependencies = [
 
 [[package]]
 name = "proto"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "disks",
@@ -2340,7 +2340,7 @@ dependencies = [
 
 [[package]]
 name = "raster"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libm",
  "png",
@@ -2426,7 +2426,7 @@ dependencies = [
 
 [[package]]
 name = "runtime"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "elf",
@@ -2502,7 +2502,7 @@ checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
 
 [[package]]
 name = "screensaver"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "gfx",
@@ -2590,7 +2590,7 @@ dependencies = [
 
 [[package]]
 name = "settings"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "accounts",
@@ -2631,7 +2631,7 @@ dependencies = [
 
 [[package]]
 name = "shell"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "apps-common",
@@ -2650,7 +2650,7 @@ dependencies = [
 
 [[package]]
 name = "shell-common"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "files",
@@ -2705,7 +2705,7 @@ dependencies = [
 
 [[package]]
 name = "slabs"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "smoltcp"
@@ -2729,7 +2729,7 @@ dependencies = [
 
 [[package]]
 name = "splash"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gfx",
 ]
@@ -2742,7 +2742,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "stdcrates"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "getrandom 0.3.4",
  "getrandom 0.4.3",
@@ -2783,7 +2783,7 @@ dependencies = [
 
 [[package]]
 name = "systest"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "build",
@@ -2794,7 +2794,7 @@ dependencies = [
 
 [[package]]
 name = "task-manager"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "apps-common",
@@ -2820,7 +2820,7 @@ dependencies = [
 
 [[package]]
 name = "terminal"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "apps-common",
@@ -2836,7 +2836,7 @@ dependencies = [
 
 [[package]]
 name = "testmic"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "build",
  "net",
@@ -2846,14 +2846,14 @@ dependencies = [
 
 [[package]]
 name = "testvoice"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "audio",
 ]
 
 [[package]]
 name = "text"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "unicode-segmentation",
  "unicode-width",
@@ -2881,7 +2881,7 @@ dependencies = [
 
 [[package]]
 name = "tls"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aes-gcm",
  "chacha20poly1305",
@@ -2942,7 +2942,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "files",
@@ -3004,7 +3004,7 @@ dependencies = [
 
 [[package]]
 name = "videogen"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "audio",
  "fastnoise-lite",
@@ -3021,7 +3021,7 @@ dependencies = [
 
 [[package]]
 name = "videos"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "audio",
@@ -3106,7 +3106,7 @@ dependencies = [
 
 [[package]]
 name = "web"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "base64ct",
@@ -3223,7 +3223,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "wlan"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aes",
  "aes-kw",
@@ -3243,7 +3243,7 @@ dependencies = [
 
 [[package]]
 name = "wland"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abi",
  "build",

@@ -156,7 +156,7 @@ fn system_repositories() -> Vec<Repository> {
     found
 }
 
-/// What the system image provides, one provision a line (`veda (= 0.1.0)`).
+/// What the system image provides, one provision a line (`veda (= 0.2.0)`).
 fn system_provides() -> Vec<Provision> {
     let text = std::fs::read_to_string(SYSTEM_PROVIDES).unwrap_or_default();
     let mut provides = Vec::new();

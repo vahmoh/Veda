@@ -401,7 +401,7 @@ fails with a message rather than keeps the service busy. When nothing
 satisfies a request, the message says why the most preferred attempt
 failed, as people say it: `hello 1.0 needs libgreet (>= 2), but there is
 libgreet 1.4 alone`; `clash is asked for, but clash 1.0 conflicts with
-veda (= 0.1.0), which the system has`.
+veda (= 0.2.0), which the system has`.
 
 A plan says what a request installs, upgrades, downgrades and removes,
 what is downloaded and how the installed size changes. It has a digest,
