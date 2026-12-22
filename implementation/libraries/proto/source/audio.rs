@@ -782,7 +782,8 @@ impl Ring {
         self.u32_at(ring::OFF_LATENCY).store(frames, Ordering::Release);
     }
 
-    /// Producer of captured audio: frames dropped because the ring was full.
+    /// Producer of captured audio: frames lost, because the ring was full or
+    /// the device ran over (as many as are known of).
     pub fn overruns(&self) -> u32 {
         self.u32_at(ring::OFF_OVERRUNS).load(Ordering::Acquire)
     }

@@ -58,6 +58,9 @@ const ECHO_FRAME: usize = (ECHO_RATE / 100) as usize;
 const ECHO_REPORT_NS: u64 = 60_000_000_000;
 /// Echo path length the canceller models.
 const ECHO_TAIL_MS: u32 = 250;
+/// What the microphone recorded waits for its reference for 100 ms at most,
+/// whatever the output's driver says.
+const ECHO_WAIT: usize = (ECHO_RATE / 10) as usize;
 /// Largest block taken from the device at once.
 const MAX_BLOCK: usize = 4096;
 /// Capture streams open at most, and per client.
@@ -73,6 +76,8 @@ struct Device {
     name: String,
     rate: u32,
     channels: usize,
+    /// The frames that its driver had lost by the last delivery.
+    overruns: u32,
 }
 
 struct InStream {
@@ -186,6 +191,7 @@ impl Capture {
             name: f.name.clone(),
             rate: f.rate,
             channels: f.channels as usize,
+            overruns: 0,
         });
         for s in self.streams.values_mut() {
             if !s.echo_cancel {
@@ -349,6 +355,13 @@ impl Capture {
             if at != 0 {
                 dev.clock.stamp(frame, at);
             }
+            let overruns = dev.ring.overruns();
+            if core::mem::replace(&mut dev.overruns, overruns) != overruns
+                && let Some(echo) = &mut self.echo
+            {
+                // What followed was recorded sooner than it seems.
+                echo.canceller.moved();
+            }
             let end_ns = dev.clock.when(dev.ring.read_pos()).unwrap_or(now);
             self.deliver(got, dch, end_ns, mixer);
         }
@@ -395,15 +408,19 @@ impl Capture {
                 }
                 echo.pending.extend_from_slice(&self.resampled[..got]);
             }
-            let whole = echo.pending.len() / ECHO_FRAME * ECHO_FRAME;
+            let mut whole = echo.pending.len();
+            if whole <= ECHO_WAIT {
+                whole = mixer.reference_ready(end_ns, whole);
+            }
+            let whole = whole / ECHO_FRAME * ECHO_FRAME;
             if whole == 0 {
                 return;
             }
             // What was playing meanwhile (the last of the pending samples was
             // recorded at `end_ns`).
+            let before_end = |samples: usize| end_ns.saturating_sub(samples as u64 * 1_000_000_000 / ECHO_RATE as u64);
             echo.reference.resize(whole, 0);
-            let pending_ns = echo.pending.len() as u64 * 1_000_000_000 / ECHO_RATE as u64;
-            if mixer.read_reference(end_ns.saturating_sub(pending_ns), &mut echo.reference) {
+            if mixer.read_reference(before_end(echo.pending.len()), &mut echo.reference) {
                 echo.canceller.moved();
             }
             for out in [&mut echo.cleaned, &mut echo.heard, &mut echo.left] {
@@ -419,6 +436,7 @@ impl Capture {
             echo.pending.drain(..whole);
             echo.two.clear();
             echo.two.extend(echo.heard.iter().zip(&echo.left).flat_map(|(&heard, &left)| [heard, left]));
+            let end_ns = before_end(echo.pending.len());
             for s in self.streams.values_mut().filter(|s| s.echo_cancel) {
                 write_stream(s, if s.ring.channels() == 1 { &echo.cleaned } else { &echo.two }, end_ns);
             }

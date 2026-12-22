@@ -145,6 +145,8 @@ pub struct Device {
     space_event: Event,
     pub name: String,
     period: u32,
+    /// The driver's underruns that the echo reference knows of.
+    underruns: u32,
 }
 
 /// Where mixed audio goes.
@@ -243,7 +245,8 @@ impl Mixer {
         let space_event = Event::create().map_err(|_| AudioError::NoMemory)?;
         let dup = |e: &Event| e.0.duplicate(None).map(Event::from_handle).map_err(|_| AudioError::NoMemory);
         let link = DeviceLink { ring: vmo, data_event: dup(&data_event)?, space_event: dup(&space_event)? };
-        let device = Device { ring, data_event, space_event, name: f.name.clone(), period: f.period_frames };
+        let name = f.name.clone();
+        let device = Device { ring, data_event, space_event, name, period: f.period_frames, underruns: 0 };
         Ok((link, device))
     }
 
@@ -303,6 +306,12 @@ impl Mixer {
         } else if !wanted {
             self.reference = None;
         }
+    }
+
+    /// How many of the microphone's next `wanted` samples can have their echo
+    /// reference now: see [`Reference::ready`].
+    pub fn reference_ready(&self, ns: u64, wanted: usize) -> usize {
+        self.reference.as_ref().map_or(wanted, |r| r.ready(ns, wanted))
     }
 
     /// Fills `out` with the echo reference for the microphone's next samples
@@ -643,10 +652,16 @@ impl Mixer {
         }
         let recently = self.active_ns.is_some_and(|at| now.saturating_sub(at) < LINGER_NS);
         self.lingers = self.reference.is_some() && recently && matches!(self.output, Output::Device(_));
-        if let Output::Device(Device { ring, .. }) = &self.output {
+        if let Output::Device(Device { ring, underruns, .. }) = &mut self.output {
             ring.set_producer_flags(if active || self.lingers { ring::flags::ACTIVE } else { 0 });
-            if let (Some(r), (frame, at @ 1..)) = (&mut self.reference, ring.played()) {
-                r.played(frame, at);
+            let known = core::mem::replace(underruns, ring.underruns());
+            if let Some(r) = &mut self.reference {
+                if known != *underruns {
+                    r.interrupted();
+                }
+                if let (frame, at @ 1..) = ring.played() {
+                    r.played(frame, at);
+                }
             }
         }
         let mut emitted = false;

@@ -20,6 +20,11 @@
 //! when it is not there any more. That takes a card that lost or repeated
 //! sound more than once: the canceller follows a small jump by itself, and
 //! moving the reference is one more, which it is told of.
+//!
+//! A computer that was held up may have less left to play than the reference
+//! is to be ahead. What the microphone recorded then waits for a moment
+//! ([`Reference::ready`]): silence instead of the sound that is still to be
+//! written would put all that follows out of step.
 
 use alloc::collections::VecDeque;
 use alloc::vec;
@@ -41,7 +46,7 @@ const BLOCK: usize = 4096;
 const LEAD: i64 = 400;
 const LEAST_LEAD: i64 = 160;
 const MOST_LEAD: i64 = 960;
-/// The clocks are sure this long after the output started.
+/// The device's clock is sure this long after it started.
 const SURE_NS: u64 = 500_000_000;
 /// It is moved once it has been out of these for this long: a clock can be
 /// wrong for a moment, when the whole computer was held up.
@@ -128,8 +133,10 @@ pub struct Reference {
     rate: u32,
     origin: u64,
     written: u64,
-    /// The device's clock, and the frame at which it ran out of sound.
+    /// The device's clock, and since when it goes; and the frame at which the
+    /// device ran out of sound.
     clock: Clock,
+    clocked: Option<u64>,
     ran_out: Option<u64>,
     /// The reference was put in step since the output started; and since when
     /// it has not been in step.
@@ -154,6 +161,7 @@ impl Reference {
             origin,
             written: origin,
             clock: Clock::new(rate),
+            clocked: None,
             ran_out: None,
             placed: false,
             astray: None,
@@ -191,10 +199,8 @@ impl Reference {
     /// starts anew when it goes on.)
     pub fn played(&mut self, frame: u64, ns: u64) {
         if self.ran_out.is_some_and(|out| out != frame) {
-            self.clock = Clock::new(self.rate);
+            self.interrupted();
             self.placed = false;
-            self.astray = None;
-            self.moved = true;
         }
         self.clock.stamp(frame, ns);
         self.ran_out = (frame >= self.written).then_some(frame);
@@ -204,6 +210,25 @@ impl Reference {
     /// before it has played any.
     pub fn playing(&self, ns: u64) -> Option<u64> {
         self.clock.frame_at(ns)
+    }
+
+    /// The device was not given more in time, and played silence of its own:
+    /// what it plays from now on is heard later than its clock says.
+    pub fn interrupted(&mut self) {
+        self.clock = Clock::new(self.rate);
+        self.clocked = None;
+        self.astray = None;
+        self.moved = true;
+    }
+
+    /// How many of the microphone's next `wanted` samples, the last of which
+    /// was recorded at `ns`, can have their reference: all, unless it is still
+    /// to be written. That is waited for while the device had something to
+    /// play at `ns`; when it had not, there was silence.
+    pub fn ready(&self, ns: u64, wanted: usize) -> usize {
+        let plays = self.ran_out.is_none() && self.playing(ns).is_some_and(|frame| frame < self.written);
+        let written = (self.start + self.kept.len() as u64 - self.next) as usize;
+        if plays { wanted.min(written) } else { wanted }
     }
 
     /// Fills `out` with the reference for the microphone's next samples, the
@@ -234,12 +259,13 @@ impl Reference {
         };
         let playing = frame.saturating_sub(self.origin) as u128 * RATE as u128 / self.rate as u128;
         let playing = playing.min(end as u128) as i64;
+        let clocked = ns.saturating_sub(*self.clocked.get_or_insert(ns));
         if self.placed && (LEAST_LEAD..=MOST_LEAD).contains(&(self.next as i64 - playing)) {
             self.astray = None;
             return;
         }
-        let wait = if self.placed { ASTRAY_NS } else { SURE_NS };
-        if ns.saturating_sub(*self.astray.get_or_insert(ns)) < wait {
+        let astray = ns.saturating_sub(*self.astray.get_or_insert(ns));
+        if clocked < SURE_NS || astray < ASTRAY_NS {
             return;
         }
         self.next = ((playing + LEAD) as u64).clamp(self.start, end);
@@ -303,6 +329,9 @@ mod tests {
         waiting: VecDeque<u64>,
         ends: u64,
         taken: u64,
+        /// The periods taken that wait for their reference, by when they
+        /// ended.
+        pending: VecDeque<u64>,
         /// The cards' bursts (ms), and until when the computer is held up.
         burst: u64,
         held_up: u64,
@@ -329,6 +358,7 @@ mod tests {
                 waiting: VecDeque::new(),
                 ends: (START + 10) * MS,
                 taken: 0,
+                pending: VecDeque::new(),
                 burst,
                 held_up: 0,
                 got: Vec::new(),
@@ -348,6 +378,15 @@ mod tests {
         /// The microphone loses `ns` of sound.
         fn lose(&mut self, ns: u64) {
             self.ends += ns;
+        }
+
+        /// The card's driver is held up: the card plays the 60 ms that it
+        /// has, and then nothing for `ms`, though there is more.
+        fn run_dry(&mut self, ms: u64) {
+            self.run(60, false);
+            self.started = Some((self.now + ms, self.played));
+            self.run(ms, false);
+            self.reference.interrupted();
         }
 
         fn play(&mut self, plays: bool) {
@@ -384,12 +423,26 @@ mod tests {
             }
             let late = self.rng.up_to(2 * MS);
             while let Some(end) = self.waiting.pop_front() {
-                self.clock.stamp(self.taken + PERIOD, self.now * MS + late);
+                self.taken += PERIOD;
+                self.clock.stamp(self.taken, self.now * MS + late);
+                self.pending.push_back(end);
+                self.cancel();
+            }
+        }
+
+        /// Hands the canceller what it can have of the microphone's sound.
+        fn cancel(&mut self) {
+            let period = PERIOD as usize;
+            while let Some(&end) = self.pending.front() {
+                if self.reference.ready(self.clock.when(self.taken).unwrap(), period) < period {
+                    return;
+                }
+                let first = self.taken - self.pending.len() as u64 * PERIOD;
+                self.pending.pop_front();
                 let mut out = [0i16; PERIOD as usize];
-                if self.reference.read(self.clock.when(self.taken).unwrap(), &mut out) {
+                if self.reference.read(self.clock.when(first).unwrap(), &mut out) {
                     self.told.push(self.got.len());
                 }
-                self.taken += PERIOD;
                 for (i, &v) in out.iter().enumerate() {
                     let heard = self.heard_at(end - (PERIOD - i as u64) * 62_500) as i64;
                     // (Of the samples that sound like this, the nearest.)
@@ -537,6 +590,46 @@ mod tests {
             let (jumps, least, most) = bench.result(from);
             assert_eq!(jumps, 0, "{name}");
             assert!(least >= 15 && most <= 40, "{name}: ahead by {least} to {most} ms");
+        });
+    }
+
+    #[test]
+    fn the_microphone_waits_for_sound_that_is_not_written_yet() {
+        benches(10, |mut bench, name| {
+            bench.run(3_000, true);
+            let (_, least, most) = bench.result(bench.got.len() - 16_000);
+            // Nothing is written for so long that the card has less left to
+            // play than the reference is ahead.
+            for late in [50, 55, 60, 65] {
+                let from = bench.got.len();
+                bench.run(late, false);
+                bench.run(1_000, true);
+                assert_eq!(bench.result(from), (0, least, most), "{name}, {late} ms late");
+            }
+            assert_eq!(bench.told.len(), 2, "{name}");
+            // Nothing more is written: the microphone does not wait for it.
+            bench.run(200, false);
+            assert!(bench.pending.is_empty(), "{name}");
+        });
+    }
+
+    #[test]
+    fn a_card_that_ran_dry_is_told_of() {
+        benches(20, |mut bench, name| {
+            bench.run(3_000, true);
+            for silence in [10, 30, 100, 300, 700] {
+                let told = bench.told.len();
+                bench.run_dry(silence);
+                let from = bench.got.len();
+                // At once; and nothing is moved before its clock is sure.
+                bench.run(450, true);
+                assert_eq!(bench.told.len(), told + 1, "{name}: {silence} ms of silence");
+                assert!(bench.told[told] <= from + 20 * 16, "{name}: {silence} ms of silence");
+                bench.run(2_000, true);
+                assert!(bench.told.len() <= told + 2, "{name}: {silence} ms of silence");
+                let (_, least, most) = bench.result(bench.got.len() - 16_000);
+                assert!(least >= 10 && most <= 60, "{name}: ahead by {least} to {most} ms after {silence} ms");
+            }
         });
     }
 

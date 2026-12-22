@@ -75,8 +75,9 @@ impl Recorder {
                 Ok(0) => break,
                 Ok(n) => n,
                 // EPIPE: it ran over (this program was too slow), and
-                // stopped: start again.
+                // stopped: start again. (How much was lost is not known.)
                 Err(e) if e.raw_os_error() == Some(32) => {
+                    ring.set_overruns(ring.overruns().saturating_add(self.pcm.period));
                     self.overruns += 1;
                     if self.overruns <= 5 {
                         println!("alsa: recording overrun; restarting the input");
