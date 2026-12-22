@@ -24,7 +24,9 @@
 //! - [`speech`]: the models of speech (a voice, a listener and a judge
 //!   of a turn's end), what they take, and what their programs are told
 //!   and say.
+//! - [`aloud`]: a text as the voice is to read it.
 
+pub mod aloud;
 pub mod archive;
 pub mod catalogue;
 pub mod cuda;

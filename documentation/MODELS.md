@@ -439,10 +439,12 @@ The voice makes a third of a second of silence before every sentence and
 half a second after it. The service leaves that out, and ends each sentence
 with the pause the voice makes between two sentences of one text: 0.3
 seconds, or half of that where the text goes on after a comma
-(`models::speech::Pace`). A few sentences may wait;
-whoever stops reading a sentence's sound has stopped it. In QEMU on four
-processors it loads in 1.8 seconds and then says "Switch my wallpaper to
-the dunes." (2.5 seconds of sound) in about 1.5.
+(`models::speech::Pace`). What the voice would misread is written out for
+it first, as people say it (`models::aloud`): "7:00 AM" is "7 o'clock AM",
+"21°C" is "21 degrees Celsius", "main.rs" is "main dot rs". A few sentences
+may wait; whoever stops reading a sentence's sound has stopped it. In QEMU
+on four processors it loads in 1.8 seconds and then says "Switch my
+wallpaper to the dunes." (2.5 seconds of sound) in about 1.5.
 
 **The listener** is
 [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), as a

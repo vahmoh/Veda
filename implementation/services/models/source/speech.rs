@@ -29,6 +29,7 @@ use base64ct::{Base64, Encoding};
 use proto::models::{NAME_BYTES, NAMES, Role, SPEAK_BYTES, VOICE_RATE};
 use serde_json::{Value, json};
 
+use crate::aloud::aloud;
 use crate::catalogue::sha256;
 use crate::fit::MIB;
 
@@ -198,21 +199,20 @@ pub fn ears_threads(processors: u32) -> u32 {
     processors.clamp(1, 2)
 }
 
-/// The body the voice's engine is sent to say `text`: the sentence, the
-/// voice and its pace, and that the sound comes as samples. What is no
-/// speech in a text (a line's end, a tab, any other control character)
-/// is a space to the voice. `Err` in words for a text that says nothing
-/// or is longer than the voice is given at once.
+/// The body the voice's engine is sent to say `text`: the sentence as it is
+/// read aloud ([`aloud`]), the voice and its pace, and that the sound comes
+/// as samples. What is no speech in a text (a line's end, a tab, any other
+/// control character) is a space to the voice. `Err` in words for a text
+/// that says nothing or is longer than the voice is given at once.
 pub fn speech_body(text: &str) -> Result<String, String> {
     if text.len() > SPEAK_BYTES {
         return Err(format!("more than the {SPEAK_BYTES} bytes the voice is given at once"));
     }
     let spoken: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-    let spoken = spoken.trim();
     if !spoken.chars().any(char::is_alphanumeric) {
         return Err("nothing to say".into());
     }
-    Ok(json!({"input": spoken, "voice": VOICE, "speed": SPEED, "response_format": "pcm"}).to_string())
+    Ok(json!({"input": aloud(&spoken), "voice": VOICE, "speed": SPEED, "response_format": "pcm"}).to_string())
 }
 
 /// What is silence in the voice's sound: less than a thousandth of the
@@ -435,6 +435,7 @@ mod tests {
         assert!(speech_body(&"a".repeat(SPEAK_BYTES)).is_ok());
         assert!(speech_body(&"a".repeat(SPEAK_BYTES + 1)).is_err());
         assert!(speech_body("Twelve.").is_ok() && speech_body("12").is_ok());
+        assert!(speech_body("No.").is_ok_and(|body| body.contains("No\u{200b}.")));
     }
 
     #[test]
