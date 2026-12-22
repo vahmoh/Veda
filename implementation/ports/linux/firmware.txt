@@ -13,11 +13,17 @@
 # (architectures/<architecture>/firmware.txt), which may name the sources
 # and licences here.
 #
+# A source is an address, with {} for a file's path in it, or an archive:
+# its address, a file's name in it with {} for the path, and its SHA-256.
+# None is at git.kernel.org, whose web view of the repositories refuses
+# programs (403): linux-firmware is at its home on GitLab, wireless-regdb
+# the release kernel.org offers for download.
+#
 # A device of Linux's whose firmware is not here does not work in the
 # driver VM: its driver (veda.config) and its firmware go in together.
 
-source linux-firmware https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/{}?h=20260916
-source wireless-regdb https://git.kernel.org/pub/scm/linux/kernel/git/wens/wireless-regdb.git/plain/{}?h=master-2026-09-03
+source linux-firmware https://gitlab.com/kernel-firmware/linux-firmware/-/raw/20260916/{}
+source wireless-regdb https://cdn.kernel.org/pub/software/network/wireless-regdb/wireless-regdb-2026.09.03.tar.xz wireless-regdb-2026.09.03/{} b22e0901227b820cd1c280abe681a15b773a5103a5e10dc442e94ebb34cbf58d
 
 # The sources' terms, by their path in the source and their SHA-256, which
 # the image installs in /system/licences/firmware/<source>/: each licence

@@ -616,13 +616,32 @@ impl Firmware {
     }
 }
 
-/// The lines of the firmware lists ([`firmware`]), as read: the sources
-/// (each one's address, `{}` standing for a file's path in it), the
-/// sources' licences (source, path, SHA-256) and the files (name, source,
-/// path, SHA-256, licence), each with the list it is in.
+/// Where a source's files of firmware are: each at an address of its own,
+/// or all in one archive.
+enum Source {
+    /// The address, `{}` standing for a file's path in the source.
+    Files(String),
+    /// A tar archive: its address, its SHA-256, and a file's name in it,
+    /// `{}` standing for the file's path in the source.
+    Archive { url: String, sha256: String, name: String },
+}
+
+impl Source {
+    /// Where the source's file at `path` comes from, for people to read.
+    fn address(&self, path: &str) -> String {
+        match self {
+            Source::Files(url) => url.replace("{}", path),
+            Source::Archive { url, name, .. } => format!("{url}, {}", name.replace("{}", path)),
+        }
+    }
+}
+
+/// The lines of the firmware lists ([`firmware`]), as read: the sources,
+/// the sources' licences (source, path, SHA-256) and the files (name,
+/// source, path, SHA-256, licence), each with the list it is in.
 #[derive(Default)]
 struct FirmwareLists {
-    sources: std::collections::BTreeMap<String, String>,
+    sources: std::collections::BTreeMap<String, Source>,
     licences: Vec<([String; 3], PathBuf)>,
     files: Vec<([String; 5], PathBuf)>,
 }
@@ -641,9 +660,16 @@ impl FirmwareLists {
                 [] => {}
                 [first, ..] if first.starts_with('#') => {}
                 ["source", name, url] if url.contains("{}") => {
-                    self.sources.insert(name.to_string(), url.to_string());
+                    self.sources.insert(name.to_string(), Source::Files(url.to_string()));
                 }
-                ["source", ..] => return Err(bad("not a source: its name, and its address with {} for a path")),
+                ["source", name, url, file, hash] if file.contains("{}") && relative(file) && sha256(hash) => {
+                    let [url, sha256, file] = [url, hash, file].map(|w| w.to_string());
+                    self.sources.insert(name.to_string(), Source::Archive { url, sha256, name: file });
+                }
+                ["source", ..] => {
+                    return Err(bad("not a source: its name and its address with {} for a path, or its name, an \
+                                    archive's address, a file's name in it with {} for the path, and its SHA-256"));
+                }
                 ["licence", source, path, hash] if sha256(hash) && relative(path) => {
                     if !self.sources.contains_key(*source) {
                         return Err(bad("a licence of a source not named above"));
@@ -681,39 +707,60 @@ fn firmware() -> Result<Firmware> {
     for list in std::iter::once(port.join("firmware.txt")).chain(arch_list.is_file().then_some(arch_list)) {
         lists.read(&util::read_to_string(&list)?, &list)?;
     }
-    let url = |source: &str, path: &str| lists.sources[source].replace("{}", path);
+    let downloads = root().join("downloads");
     let mut licences = Vec::new();
     for ([source, path, sha256], list) in &lists.licences {
         if lists.files.iter().any(|([_, s, ..], _)| s == source) {
             let at = root().join("firmware-licences").join(source).join(path);
-            fetch_firmware(&at, &url(source, path), sha256, list)?;
+            fetch_firmware(&at, &lists.sources[source], path, sha256, list, &downloads)?;
             licences.push((source.clone(), path.clone(), at));
         }
     }
     let mut files = Vec::new();
     for ([name, source, path, sha256, licence], list) in &lists.files {
         let at = root().join("firmware").join(name);
-        let url = url(source, path);
-        fetch_firmware(&at, &url, sha256, list)?;
+        let from = &lists.sources[source];
+        fetch_firmware(&at, from, path, sha256, list, &downloads)?;
+        let url = from.address(path);
         files.push(FirmwareFile { name: name.clone(), at, url, source: source.clone(), licence: licence.clone() });
     }
     Ok(Firmware { files, licences })
 }
 
-/// Makes `file` the one of `url` whose SHA-256 is `sha256` (as `list`
-/// pins it).
-fn fetch_firmware(file: &Path, url: &str, sha256: &str, list: &Path) -> Result {
+/// Makes `file` the one of `source` at `path` whose SHA-256 is `sha256`
+/// (as `list` pins it). The archive a file comes out of is kept in
+/// `downloads`.
+fn fetch_firmware(file: &Path, source: &Source, path: &str, sha256: &str, list: &Path, downloads: &Path) -> Result {
     if file.is_file() && ports::sha256_of(file)? == sha256 {
         return Ok(());
     }
-    util::status("Downloading", url);
+    let from = source.address(path);
     util::create_dir_all(file.parent().unwrap_or(file))?;
     let partial = file.with_extension("part");
-    util::run(&mut ports::curl(url, &partial))?;
+    match source {
+        Source::Files(_) => {
+            util::status("Downloading", &from);
+            util::run(&mut ports::curl(&from, &partial))?;
+        }
+        Source::Archive { url, sha256, name } => {
+            let archive = ports::download(url, sha256, &list.display().to_string(), downloads)?;
+            let name = name.replace("{}", path);
+            let out = Command::new("tar")
+                .arg("-xOf")
+                .arg(&archive)
+                .arg(&name)
+                .output()
+                .map_err(|e| format!("running tar: {e}"))?;
+            if !out.status.success() {
+                return Err(format!("{}: no {name}", archive.display()));
+            }
+            util::write(&partial, &out.stdout)?;
+        }
+    }
     let got = util::sha256_file(&partial)?;
     if got != sha256 {
         util::remove_file(&partial)?;
-        return Err(format!("{url}: SHA-256 {got}, expected {sha256} ({})", list.display()));
+        return Err(format!("{from}: SHA-256 {got}, expected {sha256} ({})", list.display()));
     }
     util::rename(&partial, file)
 }
@@ -888,15 +935,50 @@ mod tests {
             (format!("../c.bin  fw  c.bin  {hash}  WHENCE"), "not a source, a licence or a file"),
             (format!("licence  other  LICENSE  {hash}"), "source not named above"),
             (format!("licence  fw  ../LICENSE  {hash}"), "not a licence"),
+            ("source  other  https://example.org/other.tar.xz".to_string(), "not a source"),
+            ("source  other  https://example.org/other.tar.xz  other/{}".to_string(), "not a source"),
+            (format!("source  other  https://example.org/other.tar.xz  ../{{}}  {hash}"), "not a source"),
         ] {
             let error = FirmwareLists::default().read(&format!("{text}{line}\n"), list).unwrap_err();
             assert!(error.contains(why) && error.contains("firmware.txt:9:"), "{line}: {error}");
         }
     }
 
-    /// Veda's lists: every file under a licence of its source's.
     #[test]
-    fn the_firmware_lists_name_each_files_licence() {
+    fn firmware_comes_out_of_an_archive() {
+        let dir = std::env::temp_dir().join(format!("automation-firmware-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // A release of one file, where its download would be.
+        let (release, downloads) = (dir.join("db-1"), dir.join("downloads"));
+        util::create_dir_all(&release.join("a")).unwrap();
+        util::create_dir_all(&downloads).unwrap();
+        util::write(&release.join("a/rules.db"), "rules").unwrap();
+        let archive = downloads.join("db-1.tar.xz");
+        util::run(Command::new("tar").arg("-cJf").arg(&archive).arg("-C").arg(&dir).arg("db-1")).unwrap();
+        let pinned = util::sha256_file(&release.join("a/rules.db")).unwrap();
+
+        let list = Path::new("firmware.txt");
+        let line = |hash: &str| format!("source  db  https://example.org/db-1.tar.xz  db-1/{{}}  {hash}\n");
+        let mut lists = FirmwareLists::default();
+        lists.read(&line(&util::sha256_file(&archive).unwrap()), list).unwrap();
+        let db = &lists.sources["db"];
+        assert_eq!(db.address("a/rules.db"), "https://example.org/db-1.tar.xz, db-1/a/rules.db");
+        let file = dir.join("firmware/rules.db");
+        fetch_firmware(&file, db, "a/rules.db", &pinned, list, &downloads).unwrap();
+        assert_eq!(util::read(&file).unwrap(), b"rules");
+
+        // A file the archive has not, and one that is not the file pinned.
+        let other = dir.join("firmware/other.db");
+        let error = fetch_firmware(&other, db, "a/other.db", &pinned, list, &downloads).unwrap_err();
+        assert!(error.contains("no db-1/a/other.db"), "{error}");
+        let error = fetch_firmware(&other, db, "a/rules.db", &"ab".repeat(32), list, &downloads).unwrap_err();
+        assert!(error.contains(&format!("SHA-256 {pinned}, expected abab")), "{error}");
+        assert!(!other.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Veda's lists, of this architecture's machines.
+    fn lists() -> FirmwareLists {
         let port = ports::dir().join("linux");
         let mut lists = FirmwareLists::default();
         for list in [
@@ -905,6 +987,23 @@ mod tests {
         ] {
             lists.read(&util::read_to_string(&list).unwrap(), &list).unwrap();
         }
+        lists
+    }
+
+    /// The web view of kernel.org's repositories refuses programs (403), so
+    /// that nobody could build Linux who had not its files already.
+    #[test]
+    fn no_firmware_comes_from_a_server_that_refuses_programs() {
+        for source in lists().sources.values() {
+            let address = source.address("WHENCE");
+            assert!(!address.contains("//git.kernel.org/"), "{address}");
+        }
+    }
+
+    /// Every file under a licence of its source's.
+    #[test]
+    fn the_firmware_lists_name_each_files_licence() {
+        let lists = lists();
         assert!(!lists.files.is_empty());
         // linux-firmware's WHENCE comes with its files.
         assert!(lists.licences.iter().any(|([source, path, _], _)| source == "linux-firmware" && path == "WHENCE"));
