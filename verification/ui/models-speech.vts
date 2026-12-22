@@ -50,8 +50,9 @@ type "model speech > speech.txt; grep 'Kept       here' speech.txt && logger spe
 key ret
 wait-serial "terminal: speech-here" 30
 wait-serial "terminal: speech-listed-1" 30
-# The voice is started with its model, and says a sentence into a file.
-type "model say -o hello.wav good morning to you all. 2> said.txt; logger said-$?; grep '(2.2 s of sound' said.txt && logger said-all"
+# The voice is started with its model, and says a sentence into a file: 2.24
+# seconds of words, and the pause that comes after a sentence.
+type "model say -o hello.wav good morning to you all. 2> said.txt; logger said-$?; grep '(2.5 s of sound' said.txt && logger said-all"
 key ret
 wait-serial "models: the voice is loaded" 60
 wait-serial "terminal: said-0" 30

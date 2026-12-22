@@ -14,7 +14,9 @@
 //! Sentences are said in the order they were given, one at a time. The
 //! voice makes all of a sentence before any of it sounds: the sound comes
 //! whole from the engine and goes to the caller in pieces
-//! ([`proto::models::voice`]). A sentence whose caller has closed its
+//! ([`proto::models::voice`]), without the silence the voice makes around
+//! it and with a person's pause after it ([`speech::Pace`]). A sentence
+//! whose caller has closed its
 //! channel by the time its turn comes is passed over, and one whose
 //! caller closes it meanwhile is stopped: that is how whoever speaks is
 //! interrupted. A voice nothing has been asked of for a while is stopped,
@@ -27,7 +29,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use models::speech::{self, File};
+use models::speech::{self, File, Pace};
 use models::wire::{self, Said};
 use proto::models::{Engine as EngineState, Failure, ModelsError, SOUND_BYTES, VOICE_RATE, voice};
 use runtime::object::Channel;
@@ -43,9 +45,9 @@ const SENTENCE_TIME: Duration = Duration::from_secs(90);
 
 /// Something for the voice to do.
 pub enum Job {
-    /// Say what `body` asks for (`speech::speech_body`): the sound goes
-    /// to `sound`.
-    Speak { body: String, sound: Channel },
+    /// Say what `body` asks for (`speech::speech_body`), at its `pace`:
+    /// the sound goes to `sound`.
+    Speak { body: String, pace: Pace, sound: Channel },
     /// Start the voice, if it does not run.
     Load { done: Arc<Both> },
     /// Stop it.
@@ -151,14 +153,14 @@ impl Worker {
             match job {
                 Job::Stop => self.stop(""),
                 Job::Load { done } => done.finish(self.ensure()),
-                Job::Speak { body, sound } => {
+                Job::Speak { body, pace, sound } => {
                     self.waiting.fetch_sub(1, Ordering::AcqRel);
                     // Whoever asked no longer listens: nothing is said.
                     if engine::closed(&sound) {
                         continue;
                     }
                     match self.ensure() {
-                        Ok(()) => self.speak(&body, &sound),
+                        Ok(()) => self.speak(&body, pace, &sound),
                         Err(e) => {
                             engine::deliver(&sound, voice::FAILED, e);
                         }
@@ -239,9 +241,9 @@ impl Worker {
         }
     }
 
-    /// Has the voice say what `body` asks for, for the caller who reads
-    /// `sound`.
-    fn speak(&mut self, body: &str, sound: &Channel) {
+    /// Has the voice say what `body` asks for, at its `pace`, for the
+    /// caller who reads `sound`.
+    fn speak(&mut self, body: &str, mut pace: Pace, sound: &Channel) {
         let Some(running) = &mut self.running else { return };
         let id = running.next;
         running.next += 1;
@@ -250,8 +252,6 @@ impl Worker {
             // The caller is told once that it is over; `stopped` once
             // nothing more is to be told them.
             let mut stopped = false;
-            // A sample that came in two halves, in two pieces.
-            let mut half: Option<u8> = None;
             let (mut waited, mut stopping) = (Duration::ZERO, Duration::ZERO);
             loop {
                 match running.link.hear(LOOK) {
@@ -290,21 +290,21 @@ impl Worker {
                                     running.link.say(&wire::cancel(id));
                                 }
                             }
-                            if !stopped && !hand_on(sound, &mut half, &bytes) {
+                            if !stopped && !hand_on(sound, &pace.sound(&bytes)) {
                                 stopped = true;
                                 if !whole {
                                     running.link.say(&wire::cancel(id));
                                 }
                             }
                             if whole {
-                                if !stopped {
+                                if !stopped && hand_on(sound, &pace.end()) {
                                     engine::deliver(sound, voice::DONE, ());
                                 }
                                 return;
                             }
                         }
                         Said::Done { id: of } if of == id => {
-                            if !stopped {
+                            if !stopped && hand_on(sound, &pace.end()) {
                                 engine::deliver(sound, voice::DONE, ());
                             }
                             return;
@@ -324,15 +324,8 @@ impl Worker {
     }
 }
 
-/// Sends `bytes` of the voice's sound on, whole samples in pieces no
-/// longer than an event carries; `half` holds a sample's first byte
-/// between two calls. `false` once nobody reads it.
-fn hand_on(sound: &Channel, half: &mut Option<u8>, bytes: &[u8]) -> bool {
-    let mut samples = Vec::with_capacity(bytes.len() + 1);
-    samples.extend(half.take());
-    samples.extend_from_slice(bytes);
-    if samples.len() % 2 == 1 {
-        *half = samples.pop();
-    }
-    samples.chunks(SOUND_BYTES).all(|piece| engine::deliver(sound, voice::SOUND, ipc::Bytes(piece.to_vec())))
+/// Sends `bytes` of the voice's sound on, in pieces no longer than an
+/// event carries. `false` once nobody reads it.
+fn hand_on(sound: &Channel, bytes: &[u8]) -> bool {
+    bytes.chunks(SOUND_BYTES).all(|piece| engine::deliver(sound, voice::SOUND, ipc::Bytes(piece.to_vec())))
 }

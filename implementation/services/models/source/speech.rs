@@ -15,7 +15,8 @@
 //! **The voice** runs in the engine that runs language models (llama.cpp's
 //! server), started with the voice in place of one: it is asked for a
 //! sentence at OpenAI's speech path ([`speech_body`]) and answers with
-//! the sentence's sound, whole. **The listener** runs in a program of its
+//! the sentence's sound, whole, whose silence is made a person's pause
+//! ([`Pace`]). **The listener** runs in a program of its
 //! own (transcribe.cpp, `/system/models/transcribe-stdio`), which is sent
 //! sound a line at a time and says the words as they are spoken
 //! ([`listen`], [`sound`], [`pause`], [`end`], [`heard`]); the judge of a
@@ -25,7 +26,7 @@
 //! model had a hand in.
 
 use base64ct::{Base64, Encoding};
-use proto::models::{NAME_BYTES, NAMES, Role, SPEAK_BYTES};
+use proto::models::{NAME_BYTES, NAMES, Role, SPEAK_BYTES, VOICE_RATE};
 use serde_json::{Value, json};
 
 use crate::catalogue::sha256;
@@ -214,6 +215,68 @@ pub fn speech_body(text: &str) -> Result<String, String> {
     Ok(json!({"input": spoken, "voice": VOICE, "speed": SPEED, "response_format": "pcm"}).to_string())
 }
 
+/// What is silence in the voice's sound: less than a thousandth of the
+/// loudest there is. Where the voice says nothing it makes a few steps of
+/// noise; the softest beginning of a word is ten times that.
+const SILENCE: u16 = 32;
+/// The silence left before a sentence's first sound (samples; 20 ms).
+const BEFORE: usize = VOICE_RATE as usize / 50;
+/// The pause after a sentence, and after what goes on: what the voice
+/// itself makes between two sentences of one text, and at a comma (about;
+/// samples, 280 and 130 ms, to which the next sentence's [`BEFORE`] comes).
+const PAUSE: usize = VOICE_RATE as usize * 28 / 100;
+const BREATH: usize = VOICE_RATE as usize * 13 / 100;
+
+/// A sentence's sound on its way to whoever plays it, one sentence after
+/// the other. The voice makes a third of a second of silence before each
+/// and half a second after it, whatever it says: nearly a second between
+/// two sentences, and a third of one before the first word of an answer.
+/// So the silence before the first sound is left out, and after the last
+/// comes the pause that belongs there.
+#[derive(Debug)]
+pub struct Pace {
+    /// Something has sounded.
+    begun: bool,
+    /// What came since the last sound: silence, until more sounds.
+    held: Vec<i16>,
+    /// The first byte of a sample whose second has not come.
+    half: Option<u8>,
+    pause: usize,
+}
+
+impl Pace {
+    /// The pace of the sentence `text`.
+    pub fn of(text: &str) -> Pace {
+        let goes_on = text.trim_end().ends_with([',', ';', ':']);
+        Pace { begun: false, held: Vec::new(), half: None, pause: if goes_on { BREATH } else { PAUSE } }
+    }
+
+    /// The next of the sentence's sound, as the voice makes it (16-bit
+    /// samples, little-endian): what of it is to be played now.
+    pub fn sound(&mut self, bytes: &[u8]) -> Vec<u8> {
+        let mut whole = Vec::with_capacity(bytes.len() + 1);
+        whole.extend(self.half.take());
+        whole.extend_from_slice(bytes);
+        let (samples, rest) = whole.as_chunks::<2>();
+        self.held.extend(samples.iter().map(|sample| i16::from_le_bytes(*sample)));
+        self.half = rest.first().copied();
+        let sounds = |sample: &i16| sample.unsigned_abs() >= SILENCE;
+        let first = if self.begun { Some(0) } else { self.held.iter().position(sounds) };
+        let from = first.unwrap_or(self.held.len()).saturating_sub(if self.begun { 0 } else { BEFORE });
+        self.held.drain(..from);
+        let Some(last) = self.held.iter().rposition(sounds) else { return Vec::new() };
+        self.begun = true;
+        self.held.drain(..=last).flat_map(i16::to_le_bytes).collect()
+    }
+
+    /// The sentence is complete: what is played after its last sound.
+    /// Nothing where nothing sounded.
+    pub fn end(mut self) -> Vec<u8> {
+        self.held.resize(if self.begun { self.pause } else { 0 }, 0);
+        self.held.into_iter().flat_map(i16::to_le_bytes).collect()
+    }
+}
+
 /// The line that has the listener begin on a speaker, as stream `id`, who
 /// may say one of `names` (proto's `listen`). Of a name only what belongs to
 /// words is given on: a comma is between two names, and the line is JSON.
@@ -372,6 +435,54 @@ mod tests {
         assert!(speech_body(&"a".repeat(SPEAK_BYTES)).is_ok());
         assert!(speech_body(&"a".repeat(SPEAK_BYTES + 1)).is_err());
         assert!(speech_body("Twelve.").is_ok() && speech_body("12").is_ok());
+    }
+
+    #[test]
+    fn a_sentence_is_followed_by_the_pause_that_belongs_there() {
+        let ms = |ms: usize| VOICE_RATE as usize * ms / 1000;
+        // The voice's sound: noise of a few steps where it says nothing,
+        // a word that begins softly, a gap, a word.
+        let quiet = |ms_: usize| (0..ms(ms_)).map(|n| (n % 11) as i16 - 5).collect::<Vec<_>>();
+        let word = |ms_: usize| (0..ms(ms_)).map(|n| if n % 2 == 0 { 4000 } else { -4000 }).collect::<Vec<_>>();
+        let made = [quiet(374), vec![40, -40, 90], word(500), quiet(200), word(300), quiet(480)].concat();
+        let bytes: Vec<u8> = made.iter().flat_map(|sample| sample.to_le_bytes()).collect();
+        let played = |text: &str, piece: usize| {
+            let mut pace = Pace::of(text);
+            let mut out: Vec<u8> = bytes.chunks(piece).flat_map(|piece| pace.sound(piece)).collect();
+            out.extend(pace.end());
+            out.as_chunks::<2>().0.iter().map(|sample| i16::from_le_bytes(*sample)).collect::<Vec<i16>>()
+        };
+        let whole = played("Done.", bytes.len());
+        // From just before the soft beginning, with the gap between the
+        // words, to the pause after the last.
+        let words = ms(500) + 3 + ms(200) + ms(300);
+        assert_eq!(whole.len(), BEFORE + words + PAUSE);
+        assert_eq!(whole[BEFORE..BEFORE + words], made[ms(374)..ms(374) + words]);
+        assert!(whole[..BEFORE].iter().chain(&whole[BEFORE + words..]).all(|sample| sample.unsigned_abs() < SILENCE));
+        // The same however the sound comes, half samples too.
+        for piece in [1, 3, 777, 65_536] {
+            assert_eq!(played("Done.", piece), whole, "{piece}");
+        }
+        // Two sentences are about as far apart as in one text; what goes
+        // on is nearer.
+        assert_eq!(PAUSE + BEFORE, ms(300));
+        for (text, pause) in [
+            ("Twelve.", PAUSE),
+            ("Are you sure? ", PAUSE),
+            ("Rain", PAUSE),
+            ("I found three flights,", BREATH),
+            ("Here:", BREATH),
+        ] {
+            assert_eq!(played(text, bytes.len()).len(), BEFORE + words + pause, "{text}");
+        }
+        // A sound shorter than the pause's silence before and after.
+        let mut pace = Pace::of("Oh.");
+        assert_eq!(pace.sound(&[0, 16]), [0, 16]);
+        assert_eq!(pace.end().len(), 2 * PAUSE);
+        // No sound, no pause.
+        let mut pace = Pace::of("Hm.");
+        assert_eq!(pace.sound(&[1, 0, 2, 0, 3]), [0; 0]);
+        assert_eq!(pace.end(), [0; 0]);
     }
 
     #[test]

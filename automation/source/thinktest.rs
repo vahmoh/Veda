@@ -585,9 +585,9 @@ fn rule(text: &str, result: Option<(&str, bool)>, tools: bool, messages: usize, 
         return Rule::Status(status);
     }
     // Sentences of a little over two seconds, as the stand-in for the voice
-    // says them.
+    // says them, with the pause after each.
     if let Some(secs) = said.strip_prefix("speak ").and_then(|s| s.split(' ').next()?.parse::<usize>().ok()) {
-        let sentence = format!("{}.", ["abcd"; 5].join(" "));
+        let sentence = format!("{}.", ["abcd"; 4].join(" "));
         let sentences: Vec<&str> = std::iter::repeat_n(sentence.as_str(), secs.clamp(2, 60) / 2).collect();
         return Rule::Say { words: sentences.join(" "), slowly: false };
     }
@@ -1275,7 +1275,7 @@ mod tests {
         // Sentences of two seconds each for the stand-in's voice.
         let answer = anthropic_answer(&request, 400, &played("speak 6", model), true);
         let text: String = events(&answer).iter().filter_map(|e| e["delta"]["text"].as_str()).collect();
-        assert_eq!(text, ["abcd abcd abcd abcd abcd."; 3].join(" "));
+        assert_eq!(text, ["abcd abcd abcd abcd."; 3].join(" "));
     }
 
     #[test]

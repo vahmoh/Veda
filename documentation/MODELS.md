@@ -432,13 +432,17 @@ under [that licence](https://www.nvidia.com/en-us/agreements/enterprise-software
 when an administrator fetches it.
 
 **The voice** is a second engine: the same program that runs language
-models, started with the voice's two files as memory and nothing else,
-on at most four threads. It is asked for one sentence at a time, of 480
-bytes at most, and answers with the sound: 16-bit samples at 24 kHz, one
-channel. A few sentences may wait; whoever stops reading a sentence's
-sound has stopped it. In QEMU on four processors it loads in 1.8 seconds
-and then says "Switch my wallpaper to the dunes." (2.5 seconds of sound)
-in about 1.5.
+models, started with the voice's two files as memory and nothing else, on
+at most four threads. It is asked for one sentence at a time, of 480 bytes
+at most, and answers with the sound: 16-bit samples at 24 kHz, one channel.
+The voice makes a third of a second of silence before every sentence and
+half a second after it. The service leaves that out, and ends each sentence
+with the pause the voice makes between two sentences of one text: 0.3
+seconds, or half of that where the text goes on after a comma
+(`models::speech::Pace`). A few sentences may wait;
+whoever stops reading a sentence's sound has stopped it. In QEMU on four
+processors it loads in 1.8 seconds and then says "Switch my wallpaper to
+the dunes." (2.5 seconds of sound) in about 1.5.
 
 **The listener** is
 [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), as a

@@ -551,7 +551,7 @@ impl Service {
         if voice.waiting.load(Ordering::Acquire) >= MAX_SPEAKING {
             return Err(failure(ModelsError::Busy, "the voice has sentences waiting"));
         }
-        if !voice.give(voice::Job::Speak { body, sound }) {
+        if !voice.give(voice::Job::Speak { body, pace: speech::Pace::of(text), sound }) {
             return Err(failure(ModelsError::Engine, "the service's voice thread ended"));
         }
         Ok(())
