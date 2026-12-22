@@ -134,6 +134,16 @@ million pixels the rate drops (56 Hz at 3840x2160).
     `lspci -k` then shows `Kernel driver in use: vfio-pci` for each.
     While it is so, this computer does not use the device: its outputs
     are dark and its own programs find no GPU there.
+  * **udev does not ask for NVIDIA's driver again and again.** NVIDIA's
+    package has a rule that loads the driver's other modules whenever the
+    driver appears. With the card given away the driver finds none and
+    goes, and loading them makes it appear again: five times a second,
+    without end. Each time a processor stands still for some 30 ms, and
+    every program's sound has holes, Veda's too. A link has udev pass over
+    that rule, on Ubuntu
+    `sudo ln -s /dev/null /etc/udev/rules.d/71-nvidia.rules`, then
+    `sudo udevadm control --reload`. `sudo journalctl -kf` then shows no
+    more lines of `NVRM: No NVIDIA devices probed`.
   * **This user may open its IOMMU group**, `/dev/vfio/GROUP`, which is
     root's: a file `/etc/udev/rules.d/70-veda-vfio.rules` of
     `SUBSYSTEM=="vfio", TAG+="uaccess"`, then
@@ -154,10 +164,10 @@ million pixels the rate drops (56 Hz at 3840x2160).
     firmware then fails to start, for one), and QEMU says so a line a
     page. A PC has no such limit: there Veda's tables are the IOMMU's.
 
-  To undo it, remove the three files and the line in
+  To undo it, remove the three files, the link and the line in
   `/etc/initramfs-tools/modules` (or dracut's file), run
   `sudo update-initramfs -u` and restart. `--pci-host` says which of
-  these is missing.
+  these is missing, except the link.
 * **Home directory.** It is kept across builds and runs on its own disk,
   `target/veda/home.img`, until `--fresh-home`; `shot`, `script` and
   `test` use a fresh one (`test-home.img` in `$VEDA_OUT`). A new disk is
