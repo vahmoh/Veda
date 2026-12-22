@@ -8,6 +8,7 @@
 use super::*;
 use crate::testsig::*;
 use alloc::format;
+use core::sync::atomic::{AtomicUsize, Ordering};
 use rand::Rng;
 use std::println;
 
@@ -309,16 +310,19 @@ fn removes_an_echo_that_clips() {
 #[test]
 fn follows_an_echo_that_jumps() {
     let cases: Vec<u64> = seeds(41).collect();
+    // How long what is heard is taken for someone, over all the jumps.
+    let taken = AtomicUsize::new(0);
     for_cases("pieces of sound are lost (seed)", &cases, |&seed| {
         let lost = [5.0, 7.0, 9.0, 11.0];
         let scene = laptop_scene(13.0, &lost, seed);
         let mut aec = EchoCanceller::new(scene.rate, 250);
         let (out, above) = heard(&mut aec, &scene);
         let after: Vec<f64> = lost.iter().map(|&t| erle(&scene, &out, t + 0.5, t + 2.0)).collect();
+        let ms = above[100..].iter().filter(|&&a| a > 3.0).count() * 10;
+        taken.fetch_add(ms, Ordering::Relaxed);
         let line = format!(
-            "ERLE before {:.1} dB, 0.5-2 s after {after:.1?} dB; heard at most {:.1} dB above the echo",
+            "ERLE before {:.1} dB, 0.5-2 s after {after:.1?} dB; {ms} ms more than 3 dB above the echo",
             erle(&scene, &out, 3.0, 5.0),
-            most(&above[100..])
         );
         // (A filter that learns the moved echo anew knows only the last
         // sounds by then: about 10 dB.)
@@ -327,6 +331,8 @@ fn follows_an_echo_that_jumps() {
         t.check(mean >= 14.0 && after.iter().all(|&e| e >= 7.0), || format!("ERLE {after:.1?} dB"));
         (line, t.0)
     });
+    let each = taken.into_inner() / (4 * cases.len());
+    assert!(each <= 110, "an echo that jumps is taken for someone for {each} ms");
 }
 
 #[test]
@@ -345,6 +351,26 @@ fn a_person_stands_out_from_the_echo() {
         let mut t = Targets::new();
         t.check(first.is_some_and(|ms| ms <= 500), || format!("{first:?} ms"));
         (line, t.0)
+    });
+}
+
+#[test]
+fn who_talks_with_headphones_on_stands_out() {
+    // The far end plays, and none of it reaches the microphone: after a few
+    // seconds nothing that is heard is taken for echo.
+    let cases: Vec<u64> = seeds(91).collect();
+    for_cases("someone talks with headphones on (seed)", &cases, |&seed| {
+        let mut scene = laptop_scene(12.0, &[], seed);
+        scene.echo.fill(0.0);
+        let talk = speech(scene.rate, 5.0, MALE, Pacing { lead_in: 0.0, ..CONVERSATION }, seed + 7);
+        let start = scene.secs(7.0);
+        scene.near[start..].copy_from_slice(&talk.samples);
+        let mut aec = EchoCanceller::new(scene.rate, 250);
+        let (_, above) = heard(&mut aec, &scene);
+        let first = above[700..].iter().position(|&a| a > 3.0).map(|i| i * 10);
+        let mut t = Targets::new();
+        t.check(first.is_some_and(|ms| ms <= 500), || format!("{first:?} ms"));
+        (format!("more than 3 dB {first:?} ms after they begin"), t.0)
     });
 }
 
@@ -402,6 +428,43 @@ fn what_was_learnt_outlasts_a_break() {
         t.check(most < 4.0, || format!("{most:.1} dB above the echo"));
         (format!("ERLE {soon:.1} dB at once, then {later:.1} dB; heard {most:.1} dB above the echo at first"), t.0)
     });
+}
+
+#[test]
+fn an_echo_that_comes_back_elsewhere_is_no_person() {
+    // Between two conversations the sound card was started again, and the
+    // echo comes sooner or later than before: until the filter has it again,
+    // the voice's first word is as loud as it is without a canceller. (One
+    // that moved further than `jump` looks takes longer to find.)
+    let moves = [-40.0f32, -10.0, 10.0, 40.0, 75.0];
+    let far = AtomicUsize::new(0);
+    let cases: Vec<(f32, u64)> = moves.into_iter().flat_map(|ms| seeds(81).map(move |s| (ms, s))).collect();
+    for_cases("the echo comes back displaced (ms, seed)", &cases, |&(ms, seed)| {
+        let mut scene = laptop_scene(12.0, &[], seed);
+        let (off, on) = (scene.span(6.5, 8.0), scene.secs(8.0));
+        let by = scene.secs(ms.abs() / 1000.0);
+        let before = scene.echo.clone();
+        for (i, v) in scene.echo.iter_mut().enumerate().skip(on) {
+            let from = if ms < 0.0 { i + by } else { i - by };
+            *v = before.get(from).copied().unwrap_or(0.0);
+        }
+        for source in [&mut scene.far, &mut scene.echo] {
+            source[off.clone()].fill(0.0);
+        }
+        let mut aec = EchoCanceller::new(scene.rate, 250);
+        let (_, above) = heard(&mut aec, &scene);
+        let (first, later) = (most(&above[800..900]), most(&above[900..]));
+        let mut t = Targets::new();
+        if ms > 48.0 {
+            far.fetch_add(usize::from(first >= 3.0), Ordering::Relaxed);
+        } else {
+            t.check(first < 3.0, || format!("{first:.1} dB above the echo at first"));
+            t.check(later < 4.0, || format!("{later:.1} dB above the echo later"));
+        }
+        (format!("heard {first:.1} dB above the echo in the first second, {later:.1} dB later"), t.0)
+    });
+    let far = far.into_inner();
+    assert!(far <= 4, "{far} of 12 that moved far are taken for someone at first");
 }
 
 #[test]

@@ -94,7 +94,10 @@
 //! the room's noise; and where the filter removes less sound than it expects
 //! of echo, the echo is not where the filter has it, and may be there whole.
 //! Someone who talks makes the error louder than that, and does not change
-//! how much the filter removes ([`EchoCanceller::process_split`]).
+//! how much the filter removes. After a pause the sound card may have been
+//! started again, with another delay: until the filter has shown that it is
+//! still in its place, all that is heard may be echo
+//! ([`EchoCanceller::process_split`]).
 //!
 //! **Residual echo suppression.** The filter leaves some echo: its
 //! misadjustment (largest at the onsets of new sounds), loudspeaker
@@ -1044,6 +1047,9 @@ impl EchoCanceller {
         core::mem::swap(&mut self.e_im, &mut self.ep_im);
         core::mem::swap(&mut self.err, &mut self.err_prev);
         self.level_prev = core::mem::take(&mut self.level);
+        if idle {
+            self.left.pause();
+        }
         if idle && !self.blocks.is_multiple_of(4) {
             self.err.copy_from_slice(&self.cap_in);
             self.spectra_valid = false;
