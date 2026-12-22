@@ -130,9 +130,11 @@ VEDA_ENGINE_OPTIONS=(
 # AMD's Excavator); SSE4.2 what the low-power ones still sold without it
 # have, and every one since 2008. These options are ggml's, for its own
 # files: what the voice computes beside them (its recurrent layers, in
-# llama.cpp's own) is told by the compiler's.
+# llama.cpp's own) is told by the compiler's. ggml takes its options for
+# x86's processors alone; another architecture's compiler refuses these.
 VEDA_FAST=(-DGGML_SSE42=ON -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON)
-VEDA_FAST_CXXFLAGS="$VEDA_CFLAGS -mavx2 -mfma -mf16c -mbmi2"
+VEDA_FAST_CXXFLAGS=$VEDA_CFLAGS
+if [ "$VEDA_ARCH" = amd64 ]; then VEDA_FAST_CXXFLAGS+=" -mavx2 -mfma -mf16c -mbmi2"; fi
 VEDA_PLAIN=(-DGGML_SSE42=ON -DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF -DGGML_BMI2=OFF)
 
 # Engine NAME for Veda, configured with OPTIONS: its server, in

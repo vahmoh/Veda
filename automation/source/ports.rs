@@ -431,6 +431,30 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Another architecture's compiler refuses x86's options: a port's
+    /// script gives them for AMD64 alone, where it asks for which it
+    /// builds.
+    #[test]
+    fn x86s_options_are_for_amd64_alone() {
+        const X86: [&str; 7] = ["-mavx", "-msse", "-mssse", "-mfma", "-mf16c", "-mbmi", "-mpopcnt"];
+        let scripts = util::files_under(&dir()).unwrap();
+        let mut given = 0;
+        for script in scripts.iter().filter(|p| p.extension().is_some_and(|e| e == "sh")) {
+            if script.components().any(|c| c.as_os_str() == "amd64") {
+                continue;
+            }
+            let text = util::read_to_string(script).unwrap();
+            for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim_start().starts_with('#')) {
+                if X86.iter().any(|option| line.contains(option)) {
+                    given += 1;
+                    assert!(line.contains(r#""$VEDA_ARCH" = amd64"#), "{}:{}: {line}", script.display(), n + 1);
+                }
+            }
+        }
+        // The voice's engine has them: the scripts were read.
+        assert!(given > 0);
+    }
+
     #[test]
     fn fingerprints_change_with_the_ports() {
         let print = fingerprint(&["zlib"], &[dir().join("common.sh")]).unwrap();
