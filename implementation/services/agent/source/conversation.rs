@@ -22,7 +22,7 @@
 //!   while it only listens for its name counts, nor does a conversation a
 //!   notice started (`agent::presence` says why).
 
-use agent::gate::{self, Verdict};
+use agent::gate::EchoGate;
 use agent::given::{Kind, Role};
 use agent::notice::Notice;
 use agent::prompt::{self, Instructions, PromptContext};
@@ -30,7 +30,6 @@ use proto::agent::AgentState;
 use proto::shell::Mode;
 use runtime::println;
 
-use crate::voice::{MIC_PACKET, Voice};
 use crate::worker;
 use crate::{Agent, listen};
 
@@ -78,9 +77,20 @@ impl Agent {
         self.update_listening();
     }
 
+    /// Opens the microphone for whoever listens, unless it is open. What
+    /// the gate knew of the room is not so any more once it was closed.
+    pub(crate) fn open_mic(&mut self) -> bool {
+        let Some(v) = &mut self.voice else { return false };
+        if !v.mic_open() {
+            self.gate = EchoGate::default();
+        }
+        v.open_mic()
+    }
+
     /// Listens for the agent's name while it is asleep (when the user
     /// wants that, the microphone is on, and the listener is on this
-    /// computer: `crate::spoken`), and stops otherwise.
+    /// computer: `crate::spoken`), and stops otherwise: the microphone is
+    /// closed when nobody listens.
     pub(crate) fn update_listening(&mut self) {
         let (name, wanted) = {
             let s = self.shared.lock();
@@ -96,22 +106,17 @@ impl Agent {
             // and the listener are still here (`Agent::housekeeping`).
             && !self.listener.as_ref().is_some_and(listen::Listener::failed);
         if !listen {
-            if self.listener.take().is_some()
-                && self.talk.is_none()
+            self.listener = None;
+            if self.talk.is_none()
                 && let Some(v) = &mut self.voice
             {
                 v.close_mic();
             }
             return;
         }
-        if self.listener.is_some() {
-            return;
+        if self.listener.is_none() && self.open_mic() {
+            self.listener = Some(listen::Listener::new(&name, self.budget.clone()));
         }
-        let Some(v) = &mut self.voice else { return };
-        if !v.open_mic() {
-            return;
-        }
-        self.listener = Some(listen::Listener::new(&name, runtime::time::now_ns(), self.budget.clone()));
     }
 
     /// Starts a conversation, or goes on with the one there is;
@@ -207,26 +212,8 @@ impl Agent {
             }
             let lasted = runtime::time::now_ns().saturating_sub(talk.started_ns());
             println!("conversation ended after {} s", lasted / 1_000_000_000);
-            let g = &mut self.gate;
-            if g.held > 0 {
-                let (cancelled, recorded) = g.coupling_db();
-                println!(
-                    "kept {:.1} s of the agent's own voice from the recogniser (its echo up to {:.0} dB after cancellation, {:.0} dB before), the user talked over it {} time(s)",
-                    g.held as f32 * 0.02,
-                    cancelled,
-                    recorded,
-                    g.openings
-                );
-                g.held = 0;
-                g.openings = 0;
-            }
         }
-        self.mic_pending.clear();
-        self.playing_pending.clear();
-        self.recorded_pending.clear();
-        self.preroll.clear();
         if let Some(v) = &mut self.voice {
-            v.close_mic();
             v.close_speaker();
             v.duck_others(false);
         }
@@ -235,6 +222,7 @@ impl Agent {
             Some(e) => {
                 self.set_state(AgentState::Error, e);
                 self.rest_at = Some(runtime::time::now_ns() + ERROR_SHOWN_NS);
+                self.update_listening();
             }
             None => self.rest(),
         }
@@ -248,89 +236,26 @@ impl Agent {
         self.wake("a notice", false);
     }
 
-    /// Takes what the microphone recorded: to the listener while asleep,
-    /// to the conversation by voice while one is on.
+    /// Takes what the microphone recorded through the echo gate
+    /// (`agent::gate`): to the conversation by voice while one is on, to the
+    /// listener while the agent is asleep.
     pub(crate) fn mic(&mut self) {
-        let Some(v) = &mut self.voice else { return };
-        self.mic_buf.clear();
-        self.playing_buf.clear();
-        self.recorded_buf.clear();
-        if v.read_mic(&mut self.mic_buf, &mut self.playing_buf, &mut self.recorded_buf) == 0 {
-            return;
-        }
         if self.muted {
             return;
         }
-        if self.talk.is_some() {
-            self.talk_mic();
-            return;
+        if let Some(v) = &mut self.voice {
+            let (sound, echo) = v.read_mic();
+            self.gate.hear(sound, echo);
         }
-        if let Some(l) = &mut self.listener {
-            l.hear(&self.mic_buf, &self.playing_buf, &self.recorded_buf, runtime::time::now_ns());
-        }
-    }
-
-    /// What the microphone recorded since the last call, in whole packets
-    /// of 20 ms: with each, what the echo gate makes of it, and the most
-    /// its echo of the agent's voice can be (dBFS).
-    pub(crate) fn gated(&mut self) -> Vec<(Verdict, Vec<i16>, f32)> {
-        use audio::level::rms_dbfs;
-        self.mic_pending.extend_from_slice(&self.mic_buf);
-        self.playing_pending.extend_from_slice(&self.playing_buf);
-        self.recorded_pending.extend_from_slice(&self.recorded_buf);
-        let whole = self.mic_pending.len() / MIC_PACKET * MIC_PACKET;
-        // The gate works against the echo of everything playing (of the
-        // agent's voice alone if the audio service does not say what
-        // plays).
-        let voice_db = self.voice.as_ref().map_or(-100.0, Voice::output_db);
-        let mut packets = Vec::with_capacity(whole / MIC_PACKET);
-        for (k, p) in self.mic_pending[..whole].chunks(MIC_PACKET).enumerate() {
-            let at = k * MIC_PACKET..(k + 1) * MIC_PACKET;
-            let mic_db = rms_dbfs(p);
-            let playing_db = self.playing_pending.get(at.clone()).map_or(voice_db, rms_dbfs);
-            let recorded_db = self.recorded_pending.get(at).map_or(mic_db, rms_dbfs);
-            // All the computer plays is its own, as it is while the agent
-            // listens for its name: music under the conversation is
-            // nobody speaking.
-            let verdict = self.gate.packet(mic_db, recorded_db, playing_db, playing_db);
-            packets.push((verdict, p.to_vec(), self.gate.expected_db()));
-        }
-        self.mic_pending.drain(..whole);
-        let side = whole.min(self.playing_pending.len());
-        self.playing_pending.drain(..side);
-        let side = whole.min(self.recorded_pending.len());
-        self.recorded_pending.drain(..side);
-        packets
-    }
-
-    /// Adds to `out` what a recogniser hears of `packet`, which the echo
-    /// gate judged `verdict`: silence in place of the agent's own voice,
-    /// and what was held back from just before once the user talks over
-    /// it.
-    pub(crate) fn gate_out(&mut self, verdict: Verdict, packet: &[i16], echo_db: f32, out: &mut Vec<i16>) {
-        match verdict {
-            Verdict::Pass => {
-                self.preroll.clear();
-                out.extend_from_slice(packet);
+        let now = runtime::time::now_ns();
+        while let Some(packet) = self.gate.packet() {
+            if let Some(v) = &mut self.voice {
+                v.meter(&packet);
             }
-            Verdict::Through => out.extend_from_slice(packet),
-            Verdict::Hold => {
-                if self.preroll.len() == gate::PREROLL_PACKETS {
-                    self.preroll.pop_front();
-                }
-                self.preroll.push_back(packet.to_vec());
-                out.extend(core::iter::repeat_n(0i16, packet.len()));
-            }
-            Verdict::Open => {
-                println!(
-                    "the user talks over the agent (microphone at {:.0} dBFS, its echo at most {:.0})",
-                    audio::level::rms_dbfs(packet),
-                    echo_db
-                );
-                for q in self.preroll.drain(..) {
-                    out.extend_from_slice(&q);
-                }
-                out.extend_from_slice(packet);
+            if self.talk.is_some() {
+                self.talk_hears(&packet, now);
+            } else if let Some(l) = &mut self.listener {
+                l.hears(&packet, &mut self.gate, now);
             }
         }
     }

@@ -45,8 +45,8 @@
 //!   short, `status N …` with that status in place of an answer;
 //! * `mistrust …` (Anthropic) refuses a conversation that gives thoughts
 //!   back, as the service does one it does not take for the same;
-//! * `speak N …` with a sentence that the stand-in for the voice takes N
-//!   seconds to say (a tenth of a second for each letter);
+//! * `speak N …` with sentences that the stand-in for the voice takes about
+//!   N seconds to say;
 //! * anything else with `You said: … [N messages; MODEL; it was MOMENT]`,
 //!   the moment being the computer's line before what the user wrote (the
 //!   time, and what was on the screen), where there is one.
@@ -584,8 +584,8 @@ fn rule(text: &str, result: Option<(&str, bool)>, tools: bool, messages: usize, 
     if let Some(status) = said.strip_prefix("status ").and_then(|s| s.split(' ').next()?.parse().ok()) {
         return Rule::Status(status);
     }
-    // The stand-in for the voice says a letter in a tenth of a second:
-    // sentences of two seconds.
+    // Sentences of a little over two seconds, as the stand-in for the voice
+    // says them.
     if let Some(secs) = said.strip_prefix("speak ").and_then(|s| s.split(' ').next()?.parse::<usize>().ok()) {
         let sentence = format!("{}.", ["abcd"; 5].join(" "));
         let sentences: Vec<&str> = std::iter::repeat_n(sentence.as_str(), secs.clamp(2, 60) / 2).collect();

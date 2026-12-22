@@ -61,7 +61,7 @@ mod ui;
 mod voice;
 mod worker;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ::agent::feed::Feed;
@@ -142,20 +142,9 @@ struct Agent {
     installed: Vec<AppInfo>,
     /// Calls the language model is waiting on.
     calls_in_flight: usize,
-    mic_buf: Vec<i16>,
-    /// What was playing while `mic_buf` was recorded, and `mic_buf` before
-    /// echo cancellation (empty if the audio service does not say).
-    playing_buf: Vec<i16>,
-    recorded_buf: Vec<i16>,
-    /// Microphone audio short of a whole packet (and what goes with it).
-    mic_pending: Vec<i16>,
-    playing_pending: Vec<i16>,
-    recorded_pending: Vec<i16>,
-    /// Keeps the agent's own voice from the recogniser.
+    /// Tells whoever speaks into the microphone from what else it hears, the
+    /// agent's own voice first of all.
     gate: EchoGate,
-    /// Packets the gate held back, the newest last (sent if the user turns
-    /// out to be talking).
-    preroll: VecDeque<Vec<i16>>,
     /// What to give the agent as the user's turn when the next conversation
     /// starts: what woke it (said with its name, typed), notices.
     on_wake: Vec<(String, Kind)>,
@@ -368,7 +357,7 @@ impl Agent {
                 None => {}
             }
             if let Some(l) = &mut self.listener
-                && let Some(said) = l.poll(runtime::time::now_ns())
+                && let Some(said) = l.poll(&mut self.gate, runtime::time::now_ns())
             {
                 // What woke it is the first thing the user said.
                 self.called(said);
@@ -542,14 +531,7 @@ fn run() -> i32 {
         prompt_stale: false,
         installed: Vec::new(),
         calls_in_flight: 0,
-        mic_buf: Vec::new(),
-        playing_buf: Vec::new(),
-        recorded_buf: Vec::new(),
-        mic_pending: Vec::new(),
-        playing_pending: Vec::new(),
-        recorded_pending: Vec::new(),
-        gate: EchoGate::new(),
-        preroll: VecDeque::new(),
+        gate: EchoGate::default(),
         on_wake: Vec::new(),
         seen_config: 0,
         seen_apps: 0,

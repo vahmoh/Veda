@@ -16,9 +16,10 @@
 # the turn ends where the listener's judge takes the speaker to have
 # finished (or, where it does not, after a silence), and the model's
 # answer is said a sentence at a time while the rest is still being
-# written. Talking over the agent stops its voice and drops the answer on
-# its way. A function the model calls runs. What is typed is answered
-# aloud too, and Escape stops the voice. The model ends the conversation,
+# written. While someone speaks the agent's voice waits: it goes on after
+# a nod, waits on when asked to, and what says more stops it and drops the
+# answer on its way. A function the model calls runs. What is typed is
+# answered aloud too, and Escape stops the voice. The model ends the conversation,
 # which is over once its goodbye is said; a conversation in which nothing
 # is said ends by itself.
 web-server
@@ -77,6 +78,32 @@ wait-serial "agent: interrupted by the user: voice stopped" 20
 wait-serial "agent: agent (cut): You said: What time is it?" 10
 wait-serial "agent: user: Stop there." 20
 wait-serial "agent: agent: You said: Stop there. [3 messages" 30
+wait-serial "state: Speaking" 20
+# A nod does not: the voice waits while it is said, and goes on.
+mic-say "Say all of this sentence, please, from its start to its very end."
+wait-serial "agent: says: You said: Say" 30
+checkpoint
+mic-say "Okay."
+wait-serial "agent: someone speaks while the agent does" 10
+wait-serial "state: Listening" 10
+wait-serial "agent: the user listens: the agent goes on" 10
+wait-serial "state: Speaking" 10
+# Asked to wait it does, until it is asked to go on, and says the rest.
+mic-say "Wait."
+wait-serial "agent: asked to wait" 20
+wait 3
+reject-serial "agent: says: You said: Say all of this sentence, please, from its start to its very end."
+mic-say "Go on."
+wait-serial "agent: asked to go on" 20
+wait-serial "state: Speaking" 10
+wait-serial "agent: says: You said: Say all of this sentence, please, from its start to its very end." 20
+wait-serial "state: Listening" 20
+reject-serial "agent: interrupted by the user"
+reject-serial "agent (cut)"
+wait 1
+checkpoint
+mic-say "What time is it?"
+wait-serial "agent: agent: You said: What time is it?" 30
 wait-serial "state: Speaking" 20
 # In Agentic Mode, where the conversation is on the screen, Escape stops
 # it too.

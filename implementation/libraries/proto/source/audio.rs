@@ -158,8 +158,8 @@ message! {
     pub struct InputSpec {
         /// Sample rate the client wants (8 000 ..= 48 000 Hz).
         pub rate: u32,
-        /// 1 (mono) or 2 (stereo, interleaved); see `echo_cancel` for its
-        /// third channel.
+        /// 1 (mono) or 2 (stereo, interleaved; see `echo_cancel` for what its
+        /// two channels hold).
         pub channels: u32,
         /// Ring capacity in frames (rounded up to a power of two, clamped
         /// to 1 024 ..= 262 144). Frames the client does not read in time
@@ -171,11 +171,12 @@ message! {
         /// A name for diagnostics ("Agent").
         pub name: String,
         /// Remove what the system itself plays from the signal (acoustic
-        /// echo cancellation), so a voice assistant can listen while it
-        /// talks. Needs a stream at 16 000 Hz: its first channel is the
-        /// cleaned microphone, a second one what was playing when it was
-        /// recorded (the echo's source), a third the microphone as
-        /// recorded.
+        /// echo cancellation). Needs a stream at 16 000 Hz. One channel holds
+        /// the microphone for people to hear, the echo that is left
+        /// suppressed. Two are for a voice assistant, which listens while it
+        /// talks: the first holds the microphone with only the echo taken out
+        /// that is known, the second how loud the echo left in it may be (a
+        /// constant amplitude; 0 while nothing plays).
         pub echo_cancel: bool,
     }
 }

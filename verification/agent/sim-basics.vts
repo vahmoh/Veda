@@ -26,10 +26,12 @@ wait-serial "agent: waking (a test's notice)" 10
 wait-serial "started editor" 30
 agent-call get_status '{}' 30
 agent-result "Text Editor"
-# The agent talks; the user talks over it and the voice stops at once.
+# The agent talks; the user talks over it and the voice stops. (Whether
+# any of it comes back into the microphone is known after a second or two
+# of the first thing it says.)
 agent-speak 8
 wait-serial "state: Speaking" 60
-wait 1
+wait 3
 mic-say "Stop there."
 wait-serial "agent: interrupted by the user: voice stopped" 20
 wait-serial "agent: user: Stop there." 20

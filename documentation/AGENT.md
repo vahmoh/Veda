@@ -29,9 +29,10 @@ memory, and neither listens nor speaks.
 
 Say its name ("Hey Veda, open my shopping list"), click its ring at the
 right of the taskbar, or press **Super+Space**. What you say with the name
-is the first thing it hears. Interrupt it whenever you like: it stops
-speaking at once. It falls asleep after a goodbye, or after a quiet spell
-(40 seconds by default).
+is the first thing it hears. Interrupt it whenever you like: its voice
+falls silent at once. Say "wait" and it waits, "go on" and it goes on where
+it was. It falls asleep after a goodbye, or after a quiet spell (40 seconds
+by default).
 
 On the desktop its window opens as you call it by name, as it does at a
 click, and one that opened that way closes again three seconds after the
@@ -90,67 +91,61 @@ I/O is its library (`source/lib.rs`), tested on the host.
 ### Waking by name
 
 With "Answer when someone says its name" on
-(`implementation/services/agent/source/listen.rs`), a voice detector
-(`audio::vad`) runs on the computer, and nothing is recognised while
-nobody speaks. A fifth of a second of speech begins recognition: what is
-said, with the 0.6 seconds before, goes to the computer's listener
-([Speech](MODELS.md#speech)) a turn at a time, until 3 s of quiet or 8 s
-without a word. Nothing that is said leaves the computer. `agent::wake`
-wakes the agent when the name starts or ends a sentence ("Hey Veda, …",
+(`implementation/services/agent/source/listen.rs`), the
+[echo gate](#echo-cancellation-and-the-echo-gate) runs on the computer, and
+nothing is recognised while nobody speaks. A fifth of a second of speech
+begins recognition: what is said, with the 0.6 seconds before, goes to the
+computer's listener ([Speech](MODELS.md#speech)) a turn at a time. Nothing
+that is said leaves the computer. `agent::wake` wakes the agent when the name starts or ends a sentence ("Hey Veda, …",
 "… Veda?"), not when it is only mentioned; one letter off counts
 ("Vida"), common words aside. A call wakes the agent when the speaker has
 finished; what follows the name, to the end of the sentence, comes with
 the call.
 
-While the computer plays something, only a sound louder than its echo can
-be starts recognition, as the echo gate decides. Other wordless sound (a
-television, music from elsewhere) is taken for a background: until it
-stops, only a sound clearly louder than its usual peaks starts recognition.
+What the computer plays itself starts no recognition: the echo gate tells
+it from someone who speaks. Other sound (someone humming, music from
+elsewhere) may start it. Once 8 seconds of it held no word, all its pieces
+taken together that came within 30 seconds of one another, it is taken for a
+background: until it stops, only a sound clearly louder than it usually is
+starts recognition.
 Recognition is capped at ten minutes an hour for the agent as a whole, so a
 television or music playing all day cannot keep the processors busy.
 
 ### Echo cancellation and the echo gate
 
-The audio service cancels the echo in the microphone (`audio::aec`, with
-the mixed speaker output as the reference), but no canceller removes
-everything, and the listener would take what is left of the agent's voice
-for you. So while the agent's voice is audible, and for its echo's length
-after, the echo gate (`agent::gate`) passes silence instead of the
-microphone, unless you are clearly louder than the echo could be; it then
-passes the last 300 ms too, so your first words are not lost. Music on its
-own is not held back.
+What the computer plays comes back into the microphone, the agent's voice
+first of all, and on a laptop often louder than you are. The audio service
+takes this echo out (`audio::aec`): it knows what plays, keeps that in step
+with the microphone (`audio::reference`), and learns how the loudspeakers
+and the room sound. It keeps what it learnt from one conversation to the
+next. But no canceller removes everything, and the listener would take what
+is left of the agent's voice for you. So the audio service also says,
+moment by moment, how loud the echo it left may be.
 
-The gate opens only when both the cleaned microphone and the microphone as
-recorded are louder than their echo: a canceller that loses track for a
-moment raises the first, but only someone talking raises the second.
+The echo gate (`agent::gate`) hears someone speak where a voice detector
+(`audio::vad`) finds speech for a fifth of a second and the sound is
+clearly louder, by 3 dB, than what there is without them: the echo that may
+be left or, while nothing plays, the room. So the agent does not hear
+itself, however loud it speaks, nor the hiss of a microphone turned up.
+From then on you are heard until you have been quiet for 0.3 seconds, also
+where a sentence ends softly. The 0.6 seconds before are heard too, so your
+first word is not lost.
 
-How loud the echo gets, the gate learns while the agent talks, and only
-from echo. If you are still talking as the agent starts to answer (a
-pause in a sentence can be taken for its end), what the microphone
-holds is you, as it was before the voice: nothing is learnt until you have
-been quiet for a moment, or for three seconds at most. Otherwise your voice
-would be taken for a loud echo, and you could not talk over the agent for
-the rest of the conversation.
-
-The first time the agent talks after it has started, the gate does not know
-yet how loud its echo is on this machine, and assumes a loud one: talking
-over those first seconds takes a voice far louder than the agent's. What
-the microphone holds then is learnt as echo only once it has shown to be
-one. An echo follows the agent's voice, a fixed moment later, and is there
-whenever the voice is loud; you pause between words whatever plays. So if
-the sound follows the voice, it is learnt; if it is far louder than an echo
-can be in this room, or stops while the agent goes on, it was you: nothing
-is learnt from it, and from then on (a second or two into the answer, more
-if you hardly pause) you are heard. A short word on its own, in those first
-seconds, cannot be told from the burst of echo some laptops let through as
-a sentence starts, and is taken for one.
+When something begins to play after a pause, the sound card may have
+started again with another delay. Until the canceller has shown that it
+still fits, which takes it a fifth of a second as a rule, anything counts
+as echo: talking over the very first word of an answer is heard a moment
+later. The first sound of all since the computer has started takes longer.
+The canceller then has to find the echo first, in a second or two of sound,
+and what you say over it meanwhile is not heard.
 
 ### Ducking and playback
 
 During a conversation, the audio service ducks every other sound by 20 dB
 so that the agent hears you. The agent's voice is played a sentence at a
-time, as the computer's voice makes it, and stops at once when you start
-talking.
+time, as the computer's voice makes it, and falls silent at once when you
+start talking ([what then](#by-voice-on-this-computer) depends on what you
+say).
 
 ## What it can do
 
@@ -501,6 +496,8 @@ at all. Which voice and which listener is not a setting.
 | `implementation/services/agent/source/spoken.rs` | The conversation by voice: waking, the microphone, whose turn it is, its end |
 | `implementation/services/agent/source/ears.rs` | One turn of the user's, heard by the listener |
 | `implementation/services/agent/source/turn.rs` | Where a turn of the user's ends |
+| `implementation/services/agent/source/meant.rs` | What someone means who speaks while the agent does |
+| `implementation/services/agent/source/gap.rs` | Where a voice that fell silent goes on |
 | `implementation/services/agent/source/mouth.rs` | What the agent says, asked of the voice a sentence at a time |
 | `implementation/services/agent/source/sentences.rs` | An answer cut into sentences as it is written, without the marks a model writes |
 | `implementation/services/agent/source/chat.rs` | The conversation with the model, as in writing |
@@ -510,9 +507,9 @@ at all. Which voice and which listener is not a setting.
   with nothing asked, the agent greets by the hour ("Good morning."), or
   with "Yes?" if it has greeted within the last hour. The greeting is a
   line of its own, said at once: no model is asked for it.
-* **Your turn.** The microphone goes through the
-  [echo gate](#echo-cancellation-and-the-echo-gate), and a voice detector
-  hears when someone speaks: a fifth of a second of speech begins a turn.
+* **Your turn.** The
+  [echo gate](#echo-cancellation-and-the-echo-gate) tells when someone
+  speaks: a fifth of a second of speech begins a turn.
   From then on, with the 0.6 seconds before, the sound goes to the
   listener, which writes the words as they are said. When you pause for
   0.3 seconds, the listener's judge of a turn's end (Smart Turn) is asked
@@ -527,10 +524,21 @@ at all. Which voice and which listener is not a setting.
   being said. Marks a model writes around words (`**so**`, a list's
   dashes) are not said. The answer is shown as the agent's line when it
   is whole.
-* **Talking over it** stops the voice at once and drops the answer on
-  its way. The line shown is what was heard of it, marked as cut.
-  Functions that already run go on, and the model has what came of them
-  with what you said next. Esc in Agentic Mode stops the voice too.
+* **Talking over it** has the voice fall silent at once and wait, until
+  it is plain what you mean:
+  * Nothing (a noise, no words in three seconds, or the agent's own
+    words, back from the loudspeakers after all): it goes on, from the last
+    gap between two words.
+  * A nod ("mm-hmm", "right"): it goes on. If it has just asked you
+    something, or was about to finish, the nod is your answer.
+  * "Wait", "hold on": it waits, without a word, until you say more. "Go
+    on" has it go on where it was.
+  * Anything else is your turn, from the first words that say so. The
+    answer is dropped, and its line ends where you heard it end, marked as
+    cut. Functions that already run go on, and the model has what came of
+    them with what you said.
+
+  Esc in Agentic Mode ends the answer too.
 * **What you write** in Agentic Mode during such a conversation is a turn
   like any other, and is answered aloud.
 * **The end.** The conversation ends when the model ends it, once its
@@ -776,11 +784,11 @@ Any program may register, so the agent bounds what one says about itself
 
 | Tests | What they check | Run by |
 |-------|-----------------|--------|
-| Host unit tests | The agent's library, and the `audio` library's echo canceller and voice detector | `cargo automation test` |
+| Host unit tests | The agent's library, its echo gate with it, and the `audio` library's echo canceller, reference and voice detector | `cargo automation test` |
 | `verification/agent/` | The agent in Veda, with the script as its language model, and by voice with stand-ins for the voice and the listener: offline, free, deterministic ([Agentic Mode](AGENTIC.md#testing)'s among them, `agentic.vts`) | `cargo automation test --ui` |
 | `verification/ui/models-agent.vts` | The agent with a model on this computer (a stand-in for the engine): in writing, with its tools ([Language models](MODELS.md#testing)) | `cargo automation test --ui` |
 | `verification/ui/agent-anthropic.vts`, `agent-openai.vts` | The agent with a service's model (stand-ins for the services): in writing, with its tools, a call that does not fit, an answer declined or cut short, a refusal by the service, a picture shown to the model | `cargo automation test --ui` |
-| `verification/ui/agent-voice.vts` | A conversation by voice on this computer (stand-ins for the voice, the listener and the service): nothing by voice before speech is fetched, the greeting, a turn heard and answered aloud, talking over an answer, a speaker waited for, a function called, a typed turn answered aloud, the model ending the conversation, the quiet end | `cargo automation test --ui` |
+| `verification/ui/agent-voice.vts` | A conversation by voice on this computer (stand-ins for the voice, the listener and the service): nothing by voice before speech is fetched, the greeting, a turn heard and answered aloud, talking over an answer, a nod, "wait" and "go on", a speaker waited for, a function called, a typed turn answered aloud, the model ending the conversation, the quiet end | `cargo automation test --ui` |
 | `verification/ui/agent-voice-name.vts` | Waking by name with the listener on this computer: talk that is not a call, the name alone, the name with a request | `cargo automation test --ui` |
 | `verification/ui/settings-agent-services.vts` | Settings → Agent: a service's key stored and removed, its models listed, one chosen and answering | `cargo automation test --ui` |
 | `verification/real/agent-voice.vts` | The agent by voice with the computer's real voice and listener, which bill nobody: called by its name, a question heard and answered aloud, an answer talked over, the quiet end ([Language models](MODELS.md#testing)) | By hand |
@@ -822,12 +830,14 @@ picture they are shown (`[shown: NAME WIDTHxHEIGHT]`), which
 
 The stand-ins for the voice and the listener
 (`verification/modelstand`, started with `{speech}` on the kernel command
-line) speak and hear by rule. The voice makes a tenth of a second of
-sound for each letter. The listener reads the tests' own voice
-(`verification/testvoice`), which a script says into the microphone with
-`mic-say`: sound a voice detector takes for speech, with the text coded
-in it, so that the stand-in writes the words as they are said, and takes
-the speaker to have finished when what was said ends a sentence.
+line) speak and hear by rule, both in the tests' own voice
+(`verification/testvoice`): sound a voice detector takes for speech, with
+the text coded in it. A script says it into the microphone with `mic-say`,
+and the agent speaks so too. The listener writes the words as they are
+said, and takes the speaker to have finished when what was said ends a
+sentence. So a script with `mic-echo` shows whether the agent hears itself:
+what comes back of its voice has words. Any other sound (`mic-tone`,
+`mic-music`) has none.
 
 The real listener hears speech alone, so the real test has the computer's
 own voice say the user's sentences first, aloud from the Terminal. QEMU
@@ -855,9 +865,10 @@ way there.
 * English only: the listener and the voice are English.
 * Speech recognition can mishear. The agent asks when a word seems out of
   place, but a misheard name can wake it, or not.
-* You must be louder at the microphone than the echo to talk over the
-  agent or music, or to call it over music: with loud speakers right next
-  to it, speak up or use headphones.
+* To talk over the agent or music, or to call it over music, you must be
+  louder at the microphone than the echo left in it. With loud speakers
+  right next to the microphone, a word said softly over the agent's voice
+  is not heard.
 * The agent speaks with one voice, and hears and speaks on the
   processors: the first words after waking wait for the voice and the
   listener to load, two seconds each in QEMU.

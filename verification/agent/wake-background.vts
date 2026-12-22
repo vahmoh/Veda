@@ -1,14 +1,14 @@
 # SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 # SPDX-License-Identifier: GPL-3.0-only
 
-# Music from elsewhere in the room, with the script as the agent's
-# language model and the stand-ins for the voice and the listener
-# ({speech}): another device plays it, so the machine's echo canceller
-# knows nothing of it. The name listener hears its start, and once that
-# brought no words takes it for a background, which does not keep the
-# listener busy; when the music stops, so does the background (music
-# starting again is listened to again); and calling the agent over it
-# still wakes it.
+# Sound without words from elsewhere in the room, with the script as the
+# agent's language model and the stand-ins for the voice and the listener
+# ({speech}). Someone hums, and pauses now and then: what passes for
+# speech is listened to, and once eight seconds of it, taken together,
+# brought no words, it is a background, which does not keep the listener
+# busy. When it stops, so does the background. Music that another device
+# plays, so that the machine's echo canceller knows nothing of it, is
+# seldom taken for someone; and calling the agent over it wakes it.
 web-server
 model-disk 64
 memory 4096
@@ -19,25 +19,27 @@ mic-silence 2
 agent-connected 120
 wait-serial "agent: speech is on this computer: conversations are by voice" 60
 wait-serial "listening for its name" 30
-# The music starts: listened to, and a background once eight seconds
-# brought no words.
-mic-music "Neon Horizon" -6
+wait 2
+mic-tone 5
+mic-silence 2
+mic-tone 5
+mic-silence 2
+mic-tone 6
 wait-serial "someone is speaking" 20
+wait-serial "it was not a call" 20
 wait-serial "sound without words; listening for its name over it" 20
-# It stops for longer than a pause between songs: so does the background.
-mic-music off
-wait-serial "the sound without words stopped" 15
-# It starts again: listened to again, a background again.
+reject-serial-count "someone is speaking" 3
+# It stops for longer than a pause between songs, and is listened to
+# again when it starts again.
+wait-serial "the sound without words stopped" 20
+checkpoint
+mic-tone 3
+wait-serial "someone is speaking" 20
+wait-serial "it was not a call" 20
+# Music does not keep the listener busy either.
 checkpoint
 mic-music "Neon Horizon" -6
-wait-serial "someone is speaking" 20
-wait-serial "sound without words; listening for its name over it" 20
-# Over it, only what stands out is listened to: its start, and once more
-# as it grows louder than its quiet beginning, which holds no words
-# either.
-wait-serial "someone is speaking" 20
-wait-serial "it was not a call" 40
-wait 20
+wait 40
 reject-serial-count "someone is speaking" 3
 # Calling over it stands out of it, a little into what is said: the
 # call is heard whole when something was said before it.

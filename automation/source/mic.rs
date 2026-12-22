@@ -7,7 +7,8 @@
 //! (started with the boot argument from [`MicServer::boot_arg`]) connects
 //! to it through QEMU's NAT (the host is 10.0.2.2) and attaches to the audio
 //! service as the microphone. The server streams 16 kHz mono 16-bit PCM in
-//! real time: queued audio when there is some, silence otherwise.
+//! real time: queued audio when there is some, and always the faint noise of
+//! a microphone in a quiet room.
 //!
 //! With `mic-echo GAIN DELAY`, the machine's own sound output (the WAV
 //! file QEMU records) comes back into the microphone, delayed and quieter,
@@ -41,6 +42,8 @@ use crate::voice;
 pub const RATE: u32 = 16_000;
 /// Samples sent per packet (20 ms).
 const CHUNK: usize = (RATE / 50) as usize;
+/// The loudest sample of the microphone's own noise (about -71 dBFS).
+const NOISE: i16 = 16;
 
 struct Shared {
     queue: Mutex<VecDeque<i16>>,
@@ -75,7 +78,9 @@ struct Echo {
     /// The recording's channels and the converter from its rate to the
     /// microphone's, once its header has been read.
     input: Option<(usize, Resampler)>,
-    /// The output at 16 kHz, delayed: what the microphone hears next.
+    /// How late the output comes back (samples), and what the microphone
+    /// hears of it next (at 16 kHz).
+    delay: usize,
     delay_line: VecDeque<i16>,
 }
 
@@ -125,6 +130,11 @@ impl Echo {
             if n == 0 {
                 break;
             }
+            // The machine stopped playing for a while, and plays again: as
+            // late as before.
+            if self.delay_line.is_empty() {
+                self.delay_line.resize(self.delay, 0);
+            }
             let gain = self.gain;
             self.delay_line.extend(out[..n].iter().map(|&s| (s as f64 * gain).clamp(-32768.0, 32767.0) as i16));
         }
@@ -172,16 +182,11 @@ impl MicServer {
     /// louder (negative: quieter).
     pub fn echo(&self, wav: PathBuf, gain_db: f64, delay_ms: f64) {
         let delay = (delay_ms / 1000.0 * RATE as f64) as usize;
-        let mut echo = Echo {
-            wav,
-            gain: 10f64.powf(gain_db / 20.0),
-            offset: 0,
-            input: None,
-            delay_line: VecDeque::from(vec![0i16; delay]),
-        };
+        let mut echo =
+            Echo { wav, gain: 10f64.powf(gain_db / 20.0), offset: 0, input: None, delay, delay_line: VecDeque::new() };
         // Only what plays from now on comes back.
         echo.refill();
-        echo.delay_line = VecDeque::from(vec![0i16; delay]);
+        echo.delay_line.clear();
         *self.shared.echo.lock().unwrap() = Some(echo);
     }
 
@@ -264,6 +269,7 @@ fn stream_to(mut stream: TcpStream, shared: &Shared) {
     let period = Duration::from_millis(20);
     let mut next = Instant::now();
     let mut packet = Vec::with_capacity(CHUNK * 2);
+    let mut noise = 0x2545_F491u32;
     loop {
         if shared.stop.load(Ordering::SeqCst) {
             return;
@@ -279,7 +285,12 @@ fn stream_to(mut stream: TcpStream, shared: &Shared) {
             for _ in 0..CHUNK {
                 let back = echo.as_mut().and_then(|e| e.delay_line.pop_front()).unwrap_or(0);
                 let beside = room.as_mut().map_or(0, Room::next);
-                let s = q.pop_front().unwrap_or(0).saturating_add(back).saturating_add(beside);
+                noise ^= noise << 13;
+                noise ^= noise >> 17;
+                noise ^= noise << 5;
+                let own = (noise % (2 * NOISE as u32 + 1)) as i16 - NOISE;
+                let heard = q.pop_front().unwrap_or(0).saturating_add(back).saturating_add(beside);
+                let s = heard.saturating_add(own);
                 packet.extend_from_slice(&s.to_le_bytes());
             }
         }
@@ -357,7 +368,7 @@ mod tests {
         // 200 ms of audio takes about 200 ms to arrive.
         assert!(start.elapsed() >= Duration::from_millis(150), "{:?}", start.elapsed());
         let samples = pcm_from_bytes(&got);
-        assert!(samples.iter().filter(|&&s| s == 1000).count() >= 1500);
+        assert!(samples.iter().filter(|&&s| (s - 1000).abs() <= NOISE).count() >= 1500);
         mic.wait_drained(Duration::from_secs(2)).unwrap();
     }
 
@@ -404,9 +415,11 @@ mod tests {
         let samples = pcm_from_bytes(&got);
         // The queue and the room (6 dB quieter) at once, then the room alone
         // until it ends, then silence: it plays once.
-        assert!(samples[..320].iter().all(|&s| s == 1000 + 200), "{:?}", &samples[..4]);
-        assert!(samples[320..640].iter().all(|&s| s == 200), "{:?}", &samples[320..324]);
-        assert!(samples[640..].iter().all(|&s| s == 0));
+        let about = |s: &i16, level: i16| (s - level).abs() <= NOISE;
+        assert!(samples[..320].iter().all(|s| about(s, 1000 + 200)), "{:?}", &samples[..4]);
+        assert!(samples[320..640].iter().all(|s| about(s, 200)), "{:?}", &samples[320..324]);
+        assert!(samples[640..].iter().all(|s| about(s, 0)));
+        assert!(samples[640..].iter().any(|&s| s != 0), "a microphone is never silent");
         mic.room_sound(&[300; 32_000], 0.0);
         mic.room_quiet();
         assert!(mic.shared.room.lock().unwrap().is_none());
@@ -435,7 +448,7 @@ mod tests {
         file[data + 4..data + 8].copy_from_slice(&0u32.to_le_bytes());
         std::fs::write(&path, &file).unwrap();
         let mut echo =
-            Echo { wav: path.clone(), gain: 0.5, offset: 0, input: None, delay_line: VecDeque::from(vec![0; 160]) };
+            Echo { wav: path.clone(), gain: 0.5, offset: 0, input: None, delay: 160, delay_line: VecDeque::new() };
         echo.refill();
         let first = echo.delay_line.len();
         // Half a second, 6 dB quieter, after 10 ms of the delay's silence
@@ -443,14 +456,21 @@ mod tests {
         assert!((160 + 7900..=160 + 8000).contains(&first), "{first}");
         // More of the recording: the echo continues where it was.
         let more: Vec<u8> = tone(48_000, 2, 1.0)[48_000..].iter().flat_map(|s| s.to_le_bytes()).collect();
-        std::fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(&more).unwrap();
+        let grow = || std::fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(&more).unwrap();
+        grow();
         echo.refill();
-        let _ = std::fs::remove_file(&path);
-        let echoed: Vec<i16> = echo.delay_line.iter().copied().collect();
+        let echoed: Vec<i16> = echo.delay_line.drain(..).collect();
         assert!((160 + 15_900..=160 + 16_000).contains(&echoed.len()), "{}", echoed.len());
         assert!(echoed[..160].iter().all(|&s| s == 0));
         let (rms, crossings) = measure(&echoed[400..16_000]);
         assert!((rms - 2828.0).abs() < 40.0, "{rms}");
         assert!(crossings.abs_diff(1950) <= 4, "{crossings}");
+        // All of it was heard. What the machine plays next comes back as late.
+        grow();
+        echo.refill();
+        let _ = std::fs::remove_file(&path);
+        assert!(echo.delay_line.range(..160).all(|&s| s == 0));
+        let (rms, _) = measure(&echo.delay_line.make_contiguous()[160..4160]);
+        assert!((rms - 2828.0).abs() < 40.0, "{rms}");
     }
 }

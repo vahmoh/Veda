@@ -8,10 +8,11 @@
 //! for speech and that the listener then makes the right words of. A real
 //! recogniser needs a real voice, and both need their models. This voice
 //! instead says its text in a code: a buzz rich in harmonics, as a voice
-//! is, whose pitch changes forty times a second, each pitch standing for
+//! is, whose pitch changes 25 times a second, each pitch standing for
 //! four bits ([`say`]). The stand-in for the listener reads the pitches
 //! back as the sound comes ([`Reader`]): of a sentence half said it reads
-//! the half, and of several one after another, each.
+//! the half, and of several one after another, each. The stand-in for the
+//! agent's voice speaks so too, which is heard where it should not be.
 //!
 //! * **The sound**: 16 kHz, one channel. A pitch lasts 40 ms
 //!   ([`SYMBOL`]); there are sixteen, between 103 and 200 Hz

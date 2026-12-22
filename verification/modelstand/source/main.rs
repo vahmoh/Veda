@@ -31,39 +31,34 @@
 //! - A request is stopped when it is cancelled, and the engine ends when
 //!   its input does.
 //! - It is the voice too, as the engine is: asked for speech
-//!   (`/v1/audio/speech`), it answers with sound that is no speech, a
-//!   tenth of a second for each byte of the text, as the engine sends
-//!   sound (base64). A text that begins `refuse` is refused, one that
-//!   begins `slowly` takes three seconds (for a script to stop it in),
-//!   and one that begins `leave` ends the engine.
+//!   (`/v1/audio/speech`), it says the text in the tests' voice
+//!   (`verification/testvoice`: text said in a code of pitches), and
+//!   sends the sound as the engine does (base64). A text that begins
+//!   `refuse` is refused, one that begins `slowly` takes three seconds
+//!   (for a script to stop it in), and one that begins `leave` ends the
+//!   engine.
 //!
 //! Started as the listener is (`models.listener=/system/bin/modelstand`:
 //! without `--host`), it speaks as the listener does (Veda's patch of
-//! transcribe.cpp; `models::speech`) and hears by rule: a word for every
-//! whole second of sound it is sent (`one`, `one two`, ...), all but the
-//! last of them settled; a speaker is judged to have finished once two
-//! seconds were heard; and the end says the words with a full stop.
-//! Sound that is none is an error, as the listener's. Where the sound is
-//! a test's voice (`verification/testvoice`: text said in a code of
-//! pitches), it hears what that voice says instead, as it is said, all of
-//! it settled; such a speaker has finished once a sentence is over that
-//! ends in a full stop, a question mark or an exclamation mark; and the
-//! end says the text as it was said.
+//! transcribe.cpp; `models::speech`) and hears what the tests' voice
+//! says, as it is said, all of it settled. A speaker has finished once a
+//! sentence is over that ends in a full stop, a question mark or an
+//! exclamation mark. Any other sound has no words, and sound that is
+//! none is an error, as the listener's.
 
 use std::io::{BufRead, Read, Write};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
+use audio::resample::Resampler;
 use base64ct::{Base64, Encoding};
 use serde_json::{Value, json};
 
-/// The type the engine gives the voice's sound, and its rate.
+/// The type the engine gives the voice's sound, its rate, and about its
+/// loudest sample.
 const VOICE_SOUND: &str = "audio/pcm;rate=24000;encoding=signed-int;bits=16";
-const VOICE_RATE: usize = 24_000;
-/// The rate of the sound the listener is sent.
-const HEARING_RATE: usize = 16_000;
-/// The words the listener hears, one for each second of sound.
-const WORDS: [&str; 10] = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+const VOICE_RATE: u32 = 24_000;
+const VOICE_PEAK: f32 = 8000.0;
 
 /// Says one line of the protocol.
 fn say(line: &Value) {
@@ -189,8 +184,7 @@ fn converse(id: u64, body: &Value, model: &str, lines: &Receiver<String>) {
     say(&json!({"id": id, "done": true}));
 }
 
-/// The voice: sound for the text `body` asks for, a tenth of a second a
-/// byte, each sample the byte it stands for.
+/// The voice: says the text `body` asks for.
 fn speak(id: u64, body: &Value, lines: &Receiver<String>) {
     let text = body.get("input").and_then(Value::as_str).unwrap_or_default();
     if text.is_empty() || text.starts_with("refuse") {
@@ -211,28 +205,20 @@ fn speak(id: u64, body: &Value, lines: &Receiver<String>) {
             std::thread::sleep(Duration::from_millis(100));
         }
     }
-    let mut sound = Vec::with_capacity(text.len() * VOICE_RATE / 10 * 2);
-    for byte in text.bytes() {
-        for _ in 0..VOICE_RATE / 10 {
-            sound.extend_from_slice(&(i16::from(byte) * 64).to_le_bytes());
-        }
+    let (mut said, mut rest) = (Vec::new(), text);
+    while !rest.is_empty() {
+        let (part, after) = rest.split_at(rest.floor_char_boundary(testvoice::TEXT_BYTES));
+        said.extend(testvoice::say(part, VOICE_PEAK));
+        rest = after;
     }
-    say(&json!({"id": id, "status": 200, "type": VOICE_SOUND, "data64": Base64::encode_string(&sound)}));
+    let sound = Resampler::process_all(testvoice::RATE, VOICE_RATE, 1, &said);
+    let bytes: Vec<u8> = sound.iter().flat_map(|s| s.to_le_bytes()).collect();
+    say(&json!({"id": id, "status": 200, "type": VOICE_SOUND, "data64": Base64::encode_string(&bytes)}));
 }
 
-/// The words for `samples` samples of sound, and how many of their bytes
-/// are settled: all but the last word.
-fn words(samples: usize) -> (String, usize) {
-    let heard: Vec<&str> = WORDS.iter().copied().take(samples / HEARING_RATE).collect();
-    let settled = heard.len().checked_sub(1).map_or(0, |all_but_one| heard[..all_but_one].join(" ").len());
-    (heard.join(" "), settled)
-}
-
-/// A speaker the listener hears: the samples it was sent, and what a
-/// test's voice says in them.
+/// A speaker the listener hears.
 struct Speaker {
     id: u64,
-    samples: usize,
     voice: testvoice::Reader,
     /// What it last said the voice says.
     told: String,
@@ -247,27 +233,19 @@ fn listen() {
         let Some(id) = asked.get("id").and_then(Value::as_u64) else { continue };
         let flag = |name: &str| asked.get(name).and_then(Value::as_bool) == Some(true);
         if flag("listen") {
-            open = Some(Speaker { id, samples: 0, voice: testvoice::Reader::new(), told: String::new() });
+            open = Some(Speaker { id, voice: testvoice::Reader::new(), told: String::new() });
             continue;
         }
         let Some(speaker) = open.as_mut().filter(|speaker| speaker.id == id) else { continue };
         if let Some(sound) = asked.get("sound").and_then(Value::as_str) {
             match Base64::decode_vec(sound) {
                 Ok(bytes) if bytes.len() % 2 == 0 => {
-                    let before = speaker.samples;
-                    speaker.samples += bytes.len() / 2;
                     let sound: Vec<i16> = bytes.as_chunks::<2>().0.iter().map(|s| i16::from_le_bytes(*s)).collect();
                     speaker.voice.hear(&sound);
-                    if speaker.voice.heard() {
-                        // A test's voice: what it says, as it says it.
-                        let text = speaker.voice.text();
-                        if text != speaker.told {
-                            say(&json!({"id": id, "text": text, "settled": text.len()}));
-                            speaker.told = text;
-                        }
-                    } else if speaker.samples / HEARING_RATE > before / HEARING_RATE {
-                        let (text, settled) = words(speaker.samples);
-                        say(&json!({"id": id, "text": text, "settled": settled}));
+                    let text = speaker.voice.text();
+                    if text != speaker.told {
+                        say(&json!({"id": id, "text": text, "settled": text.len()}));
+                        speaker.told = text;
                     }
                 }
                 _ => {
@@ -276,20 +254,10 @@ fn listen() {
                 }
             }
         } else if flag("pause") {
-            let finished = if speaker.voice.heard() {
-                !speaker.voice.midway() && speaker.voice.text().ends_with(['.', '?', '!'])
-            } else {
-                speaker.samples >= 2 * HEARING_RATE
-            };
+            let finished = !speaker.voice.midway() && speaker.voice.text().ends_with(['.', '?', '!']);
             say(&json!({"id": id, "turn": if finished { 0.9 } else { 0.1 }}));
         } else if flag("end") {
-            let text = if speaker.voice.heard() {
-                speaker.voice.text()
-            } else {
-                let (text, _) = words(speaker.samples);
-                if text.is_empty() { text } else { format!("{text}.") }
-            };
-            say(&json!({"id": id, "final": text}));
+            say(&json!({"id": id, "final": speaker.voice.text()}));
             open = None;
         } else if flag("cancel") {
             open = None;

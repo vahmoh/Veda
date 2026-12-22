@@ -12,24 +12,28 @@
 //! frames, which are counted as overruns; it can never block the device or
 //! the other streams.
 //!
-//! **Echo cancellation.** Streams opened with `echo_cancel` (16 kHz mono,
-//! for voice assistants) share one path: the microphone is converted to
-//! 16 kHz mono, and the echo canceller removes the system's own playback,
-//! which the mixer hands out in step with it ([`audio::reference`]). The
-//! canceller ([`audio::aec`]) finds the delay from there to the microphone
-//! itself; how well it does is logged once a minute while it works. What it
-//! learns, how the room and the loudspeakers sound to this microphone,
-//! outlasts the streams: a voice assistant knows its own voice from the
-//! first word of the next conversation. A stream may ask for more channels
-//! beside the cleaned microphone: what was playing when it was recorded (the
-//! echo's source), and the microphone as recorded — so a voice assistant can
-//! tell its own echo from the user (see `agent::gate`).
+//! **Echo cancellation.** Streams opened with `echo_cancel` (16 kHz) share
+//! one path: the microphone is converted to 16 kHz mono, and the echo
+//! canceller removes the system's own playback, which the mixer hands out in
+//! step with it ([`audio::reference`]). The canceller ([`audio::aec`]) finds
+//! the delay from there to the microphone itself; how well it does is logged
+//! once a minute while it works. What it learns, how the room and the
+//! loudspeakers sound to this microphone, outlasts the streams: a voice
+//! assistant knows its own voice from the first word of the next
+//! conversation.
+//!
+//! Such a stream of one channel is for people to hear: the echo that is left
+//! is suppressed, and with it now and then a word said over it. One of two
+//! channels is for a voice assistant: the first holds the microphone with no
+//! more taken out of it than the echo the canceller knows, which a recogniser
+//! understands best, the second how loud the echo left in it may be, so that
+//! the assistant can tell its own voice from the user (see `agent::gate`).
 //!
 //! **Power.** The device records only while some stream is open: the
 //! service sets the ring's CAPTURE flag and signals `wake_event` when the
 //! first stream opens and clears it when the last one closes.
 
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -83,39 +87,36 @@ struct InStream {
     overruns: u32,
 }
 
-/// The shared echo-cancelled 16 kHz mono path.
+/// The shared echo-cancelled 16 kHz path.
 struct EchoPath {
     to_16k: Resampler,
     canceller: EchoCanceller,
     /// 16 kHz microphone samples not yet processed (the canceller works on
     /// whole frames).
     pending: Vec<i16>,
-    /// The reference and the recorded microphone, delayed like the
-    /// canceller's output.
-    side: VecDeque<(i16, i16)>,
     report_at_ns: u64,
-    /// Scratch, kept from delivery to delivery: what was playing, the
-    /// cleaned microphone, and the streams' interleaved frames.
+    /// Scratch, kept from delivery to delivery: what was playing; the
+    /// microphone without it, for people; the same for a recogniser, and how
+    /// loud the echo left in that may be; and those two interleaved.
     reference: Vec<i16>,
     cleaned: Vec<i16>,
-    wide: Vec<i16>,
+    heard: Vec<i16>,
+    left: Vec<i16>,
     two: Vec<i16>,
 }
 
 impl EchoPath {
     /// The path of a microphone at `rate` that nothing is known about.
     fn new(rate: u32) -> EchoPath {
-        let canceller = EchoCanceller::new(ECHO_RATE, ECHO_TAIL_MS);
-        let side = core::iter::repeat_n((0, 0), canceller.latency_samples()).collect();
         EchoPath {
             to_16k: Resampler::new(rate, ECHO_RATE, 1),
-            canceller,
+            canceller: EchoCanceller::new(ECHO_RATE, ECHO_TAIL_MS),
             pending: Vec::new(),
-            side,
             report_at_ns: 0,
             reference: Vec::new(),
             cleaned: Vec::new(),
-            wide: Vec::new(),
+            heard: Vec::new(),
+            left: Vec::new(),
             two: Vec::new(),
         }
     }
@@ -125,7 +126,6 @@ impl EchoPath {
         self.canceller.rest();
         self.to_16k.reset();
         self.pending.clear();
-        self.side.iter_mut().for_each(|v| *v = (0, 0));
         self.report_at_ns = 0;
     }
 }
@@ -246,10 +246,7 @@ impl Capture {
 
     /// Opens a capture stream for client `owner`.
     pub fn open(&mut self, owner: u64, spec: &InputSpec) -> Result<InputHandle, AudioError> {
-        // Echo-cancelled streams have up to three channels: the cleaned
-        // microphone, what was playing, the microphone as recorded.
-        let max_channels = if spec.echo_cancel { 3 } else { 2 };
-        if !(8_000..=48_000).contains(&spec.rate) || !(1..=max_channels).contains(&spec.channels) {
+        if !(8_000..=48_000).contains(&spec.rate) || !(1..=2).contains(&spec.channels) {
             return Err(AudioError::BadFormat);
         }
         if spec.echo_cancel && spec.rate != ECHO_RATE {
@@ -398,8 +395,7 @@ impl Capture {
                 }
                 echo.pending.extend_from_slice(&self.resampled[..got]);
             }
-            let frame = ECHO_FRAME;
-            let whole = echo.pending.len() / frame * frame;
+            let whole = echo.pending.len() / ECHO_FRAME * ECHO_FRAME;
             if whole == 0 {
                 return;
             }
@@ -410,31 +406,21 @@ impl Capture {
             if mixer.read_reference(end_ns.saturating_sub(pending_ns), &mut echo.reference) {
                 echo.canceller.moved();
             }
-            echo.cleaned.resize(whole, 0);
-            for (i, chunk) in echo.pending[..whole].chunks_exact(frame).enumerate() {
-                let r = &echo.reference[i * frame..(i + 1) * frame];
-                echo.canceller.process(chunk, r, &mut echo.cleaned[i * frame..(i + 1) * frame]);
+            for out in [&mut echo.cleaned, &mut echo.heard, &mut echo.left] {
+                out.resize(whole, 0);
             }
-            // Beside the cleaned microphone (for the streams that want
-            // them): what was playing and the microphone as recorded.
-            let widest = self.streams.values().filter(|s| s.echo_cancel).map(|s| s.ring.channels()).max();
-            echo.wide.clear();
-            echo.two.clear();
-            if widest.is_some_and(|c| c > 1) {
-                for ((&c, &r), &m) in echo.cleaned.iter().zip(&echo.reference).zip(&echo.pending[..whole]) {
-                    echo.side.push_back((r, m));
-                    let (r, m) = echo.side.pop_front().unwrap_or((0, 0));
-                    echo.wide.extend_from_slice(&[c, r, m]);
-                    echo.two.extend_from_slice(&[c, r]);
-                }
-            }
+            echo.canceller.process_split(
+                &echo.pending[..whole],
+                &echo.reference,
+                &mut echo.cleaned,
+                &mut echo.heard,
+                &mut echo.left,
+            );
             echo.pending.drain(..whole);
+            echo.two.clear();
+            echo.two.extend(echo.heard.iter().zip(&echo.left).flat_map(|(&heard, &left)| [heard, left]));
             for s in self.streams.values_mut().filter(|s| s.echo_cancel) {
-                match s.ring.channels() {
-                    1 => write_stream(s, &echo.cleaned, end_ns),
-                    2 => write_stream(s, &echo.two, end_ns),
-                    _ => write_stream(s, &echo.wide, end_ns),
-                }
+                write_stream(s, if s.ring.channels() == 1 { &echo.cleaned } else { &echo.two }, end_ns);
             }
             if echo.canceller.converged() && end_ns >= echo.report_at_ns {
                 let c = &echo.canceller;

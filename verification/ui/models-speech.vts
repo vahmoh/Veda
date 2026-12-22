@@ -50,20 +50,19 @@ type "model speech > speech.txt; grep 'Kept       here' speech.txt && logger spe
 key ret
 wait-serial "terminal: speech-here" 30
 wait-serial "terminal: speech-listed-1" 30
-# The voice is started with its model, and says a sentence into a file:
-# 23 letters are 2.3 seconds.
-type "model say -o hello.wav good morning to you all 2> said.txt; logger said-$?; grep '(2.3 s of sound' said.txt && logger said-all"
+# The voice is started with its model, and says a sentence into a file.
+type "model say -o hello.wav good morning to you all. 2> said.txt; logger said-$?; grep '(2.2 s of sound' said.txt && logger said-all"
 key ret
 wait-serial "models: the voice is loaded" 60
 wait-serial "terminal: said-0" 30
 wait-serial "terminal: said-all" 30
 # The listener is started with its models, and hears the recording as it
-# comes: a word a second, then the end.
+# comes, then the end.
 type "model hear hello.wav > heard.txt 2> hearing.txt; logger heard-$?"
 key ret
 wait-serial "models: the listener is loaded" 60
 wait-serial "terminal: heard-0" 30
-type "grep 'one two.' heard.txt && grep -v two hearing.txt | grep 'heard: one' && grep 'heard: one two' hearing.txt && grep '90% likely' hearing.txt && logger heard-right"
+type "grep 'good morning to you all.' heard.txt && grep -v all hearing.txt | grep 'heard: good morning' && grep '90% likely' hearing.txt && logger heard-right"
 key ret
 wait-serial "terminal: heard-right" 30
 type "model speech > speech.txt; grep 'Voice      ready' speech.txt && grep 'Listener   ready' speech.txt && logger speech-ready"
@@ -93,8 +92,8 @@ type "model hear said.txt 2> none.txt; logger none-$?; grep 'no WAV file' none.t
 key ret
 wait-serial "terminal: none-1" 30
 wait-serial "terminal: none-said" 30
-# The listener goes on after it: a second of sound is one word.
-type "model hear back.wav > heard.txt 2> hearing.txt; logger second-$?; grep 'one.' heard.txt && logger heard-second"
+# The listener goes on after it.
+type "model hear back.wav > heard.txt 2> hearing.txt; logger second-$?; grep 'back again' heard.txt && logger heard-second"
 key ret
 wait-serial "terminal: second-0" 30
 wait-serial "terminal: heard-second" 30

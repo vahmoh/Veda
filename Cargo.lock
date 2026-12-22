@@ -1787,6 +1787,7 @@ dependencies = [
 name = "modelstand"
 version = "0.1.0"
 dependencies = [
+ "audio",
  "base64ct",
  "serde_json",
  "testvoice",

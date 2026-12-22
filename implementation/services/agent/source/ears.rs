@@ -4,9 +4,10 @@
 //! One speaker's turn being heard, by the listener on this computer
 //! (`proto::models`, [MODELS](../../../../documentation/MODELS.md)).
 //!
-//! The agent's own voice detector says when someone speaks; from then on
-//! their sound goes to the models service's listener, which writes their
-//! words as they are said ([`Ears`]). Nothing of it leaves the computer.
+//! The agent's echo gate (`::agent::gate`) says when someone speaks; from
+//! then on their sound goes to the models service's listener, which writes
+//! their words as they are said ([`Ears`]). Nothing of it leaves the
+//! computer.
 //!
 //! * **Begun on a thread.** The listener may have to be started first,
 //!   which takes as long as loading its models does: a thread asks, the
@@ -15,7 +16,7 @@
 //!   hears. With it goes the moment before the speaker began, which the
 //!   caller gives, so that the first word is not cut.
 //! * **Ended where the speaker has finished** (`::agent::turn`): at each
-//!   pause the detector hears, the listener is asked whether they have,
+//!   pause the gate hears, the listener is asked whether they have,
 //!   and when the turn is over it is asked for all that was said. A
 //!   listener that then says nothing in time ([`END_NS`]) is not waited
 //!   for: what it had written so far is what was said.
@@ -67,6 +68,8 @@ pub(crate) struct Ears {
     /// Sound the listener has not been sent yet.
     held: Vec<i16>,
     turn: Turn,
+    /// Since when the listener hears.
+    hears: Option<u64>,
     /// What the listener has written so far.
     words: String,
     /// When the listener was asked for all that was said.
@@ -101,6 +104,7 @@ impl Ears {
             hearing: None,
             held: before.to_vec(),
             turn: Turn::new(now),
+            hears: None,
             words: String::new(),
             ending: None,
             failed: None,
@@ -137,9 +141,9 @@ impl Ears {
         let asked = match (what, &self.hearing) {
             (Do::Nothing, _) => return,
             // The listener does not hear yet, and its judge is not there
-            // to ask: the pause is waited out.
+            // to ask.
             (Do::Ask, None) => {
-                self.turn.judged(0);
+                self.turn.not_judged();
                 return;
             }
             // The turn ended before the listener heard: it is asked for
@@ -160,8 +164,13 @@ impl Ears {
         }
     }
 
-    /// Takes the next of the speaker's sound, which the detector takes
-    /// for speech (`speaking`) or not.
+    /// For how long the listener has heard a sound without any words (ms).
+    pub(crate) fn wordless_ms(&self, now: u64) -> u32 {
+        self.hears.filter(|_| self.words.is_empty()).map_or(0, |since| (now.saturating_sub(since) / 1_000_000) as u32)
+    }
+
+    /// Takes the next of the speaker's sound, which the gate takes for
+    /// speech (`speaking`) or not.
     pub(crate) fn sound(&mut self, frame: &[i16], speaking: bool, now: u64) {
         if self.turn.over() {
             return;
@@ -184,6 +193,7 @@ impl Ears {
             match begun {
                 Ok(hearing) => {
                     self.hearing = Some(hearing);
+                    self.hears = Some(now);
                     self.send(false);
                     // A turn that was over before the listener heard.
                     if self.turn.over() {
@@ -200,6 +210,7 @@ impl Ears {
             match self.hearing.as_mut()?.poll() {
                 Said::Words(words) if words.text != self.words => {
                     self.words = words.text;
+                    self.turn.words(now);
                     return Some(Heard::Words(self.words.clone()));
                 }
                 Said::Words(_) => {}

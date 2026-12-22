@@ -18,20 +18,23 @@
 //!   are there when the user has said their first words. Woken with
 //!   nothing asked (a click, its name alone), the agent greets: a line of
 //!   its own, said at once, which no model is asked for.
-//! * **The user's turn** ([`Agent::talk_mic`]). The microphone goes
-//!   through the echo gate (`::agent::gate`), which tells the agent's own
-//!   voice in the room from someone speaking, and a voice detector hears
-//!   when someone does. From then on, with the moment before, the sound
-//!   goes to the listener ([`crate::ears`]), which decides where the turn
-//!   ends (`::agent::turn`). What was said is the user's turn, as what
-//!   they write is ([`Agent::chat_turn`]).
+//! * **The user's turn** ([`Agent::talk_hears`]). The echo gate
+//!   (`::agent::gate`) tells someone who speaks from the room and from the
+//!   agent's own voice in it. From then on, with the moment before, the
+//!   sound goes to the listener ([`crate::ears`]), which decides where the
+//!   turn ends (`::agent::turn`). What was said is the user's turn, as what
+//!   they write is ([`Agent::chat_turn`]). The agent says nothing while
+//!   someone speaks.
 //! * **The agent's turn.** The model's answer is said a sentence at a
 //!   time as it is written ([`crate::mouth`]), and shown as its line when
 //!   it is whole.
-//! * **Talking over it** stops the voice at once and drops the answer on
-//!   its way; what the model had written of it is its turn, and what was
-//!   heard of it is its line. Functions that run go on: the model has
-//!   what came of them with what the user said next.
+//! * **Talking over it** has the voice fall silent at once, and wait
+//!   ([`Held`]). It goes on from there if that was nothing, or no more than
+//!   a nod; it goes on waiting if it was asked to; and the first words that
+//!   say more than that ([`meant`]) end the answer. What the model had
+//!   written of it is its turn, and what was heard of it is its line.
+//!   Functions that run go on: the model has what came of them with what
+//!   the user said next.
 //! * **The end.** A conversation ends when the model ends it, once its
 //!   goodbye is said; when nothing was said or done for the time set in
 //!   Settings; or when the user sends the agent to sleep. The
@@ -42,15 +45,13 @@
 //!   it, so that the screen does not lock in the middle
 //!   (`::agent::presence`).
 
-use std::collections::VecDeque;
-
-use ::agent::gate::Verdict;
+use ::agent::gate::Packet;
 use ::agent::given::{Kind, Role};
+use ::agent::meant::{self, Meant};
 use ::agent::notice;
 use ::agent::presence::Presence;
 use ::agent::said;
 use ::agent::wake;
-use ::audio::vad::Vad;
 use proto::agent::{AgentState, SAY_MAX, Speaker};
 use proto::models::{Failure, Kept, ModelsError, models};
 use runtime::println;
@@ -58,22 +59,27 @@ use runtime::println;
 use crate::Agent;
 use crate::ears::{Ears, Heard};
 use crate::mouth::Mouth;
-use crate::voice::{MIC_PACKET, MIC_RATE, Voice};
+use crate::voice::{VOICE_RATE, Voice};
 
-/// A packet of the microphone's (ms).
-const PACKET_MS: u32 = 1000 / (MIC_RATE / MIC_PACKET as u32);
-/// Someone speaks once the detector has heard speech for this long
-/// without a break (ms): a word takes longer, a knock or a cough does
-/// not.
-const START_MS: u32 = 200;
-/// A speaker pauses once the detector has heard none for this long (ms):
-/// the judge of a turn's end is asked then.
-const PAUSE_MS: u32 = 300;
-/// Sound kept from before someone speaks.
-const BEFORE: usize = MIC_RATE as usize * 6 / 10;
-/// The detector hears the room for this long before anything is taken
-/// for speech (ns).
-const WARM_UP_NS: u64 = 400_000_000;
+/// The gate hears the room for this long before anything is taken for
+/// speech (ms).
+const WARM_UP_MS: u32 = 400;
+/// Whoever is this much louder than the echo of the agent's voice may be (dB)
+/// this long after it fell silent (ns) is someone, whatever the words are. Its
+/// echo is not, even where a sound card has just lost a piece of sound: the
+/// canceller knows by then.
+const PERSON_DB: f32 = 12.0;
+const LOUD_NS: u64 = 200_000_000;
+/// So is whoever still speaks this long after it (ns): the room is quiet, and
+/// the gate has told a pause.
+const PERSON_NS: u64 = 900_000_000;
+/// A sound without words is listened to for this long (ms): over what the
+/// agent was saying, or else.
+const WORDLESS_OVER_MS: u32 = 3_000;
+const WORDLESS_MS: u32 = 8_000;
+/// With less than this left to say (frames; a second), the agent has
+/// finished: a nod is an answer.
+const LEFT: usize = VOICE_RATE as usize;
 /// How often the models service is asked whether speech is here, at most
 /// (ns), and how long it may take to say (ns): it answers at once.
 const SPEECH_ASK_NS: u64 = 2_000_000_000;
@@ -115,18 +121,29 @@ impl Speech {
     }
 }
 
+/// Why the agent's voice waits: someone speaks, or asked it to.
+struct Held {
+    /// The agent had the word.
+    over: bool,
+    /// What it said last, and when it was last heard.
+    said: String,
+    silent_since: u64,
+    /// A person speaks, whatever the words are.
+    person: bool,
+    /// They asked it to wait.
+    asked: bool,
+}
+
 /// A conversation by voice (see the module's documentation).
 pub(crate) struct Talk {
     started_ns: u64,
     presence: Presence,
-    vad: Vad,
-    /// For how long the detector has heard speech without a break (ms).
-    speech_ms: u32,
-    /// The sound of the moment before someone speaks.
-    before: VecDeque<i16>,
-    /// The user's turn being heard.
+    /// The user's turn being heard, and since then the voice waits.
     ears: Option<Ears>,
+    held: Option<Held>,
     mouth: Mouth,
+    /// When the voice was last heard (0: not yet).
+    sounded_ns: u64,
     /// The answer the model has written whole and the voice is still
     /// saying: its line is whole on the screen once it is said.
     saying: Option<String>,
@@ -138,16 +155,13 @@ pub(crate) struct Talk {
 
 impl Talk {
     fn new(now: u64, attended: bool) -> Talk {
-        let mut vad = Vad::new(MIC_RATE);
-        vad.set_timing(START_MS, PAUSE_MS);
         Talk {
             started_ns: now,
             presence: Presence::new(attended),
-            vad,
-            speech_ms: 0,
-            before: VecDeque::with_capacity(BEFORE),
             ears: None,
+            held: None,
             mouth: Mouth::default(),
+            sounded_ns: 0,
             saying: None,
             last_activity_ns: now,
             ending: false,
@@ -178,13 +192,6 @@ impl Talk {
     pub(crate) fn deadline(&self) -> Option<u64> {
         let ears = self.ears.as_ref().and_then(Ears::deadline);
         [ears, self.mouth.deadline()].into_iter().flatten().min()
-    }
-
-    /// The microphone was closed: the turn being heard is not heard out.
-    pub(crate) fn deaf(&mut self) {
-        self.ears = None;
-        self.speech_ms = 0;
-        self.before.clear();
     }
 }
 
@@ -243,6 +250,11 @@ impl Agent {
     /// Wakes the agent for a conversation by voice, or goes on with the
     /// one there is: `attended` if the user asked for it.
     pub(crate) fn talk_wake(&mut self, reason: &str, attended: bool) {
+        // What the computer has to tell waits until whoever speaks has
+        // finished ([`Agent::talk_poll`]).
+        if !attended && self.talk.as_ref().is_some_and(|talk| talk.held.is_some()) {
+            return;
+        }
         let now = runtime::time::now_ns();
         let given = core::mem::take(&mut self.on_wake);
         let begins = self.talk.is_none();
@@ -262,7 +274,12 @@ impl Agent {
                 // user the agent).
                 if let Some(v) = &mut self.voice {
                     v.duck_others(true);
-                    if !self.muted && !v.open_mic() {
+                    // The echo of its first word is known for what it is
+                    // where the output has started before it.
+                    if self.voice_on {
+                        v.open_speaker();
+                    }
+                    if !self.muted && !self.open_mic() {
                         println!("listening without a microphone");
                     }
                 }
@@ -293,15 +310,19 @@ impl Agent {
     /// now. Whether it was saying something.
     pub(crate) fn talk_hush(&mut self) -> bool {
         let Some(talk) = &mut self.talk else { return false };
-        let saying = talk.mouth.busy();
+        let saying = talk.mouth.busy() || self.voice.as_ref().is_some_and(Voice::speaking);
         talk.mouth.stop();
-        let speaking = self.voice.as_ref().is_some_and(Voice::speaking);
-        if let Some(v) = &mut self.voice
-            && speaking
-        {
-            v.stop_speaking();
+        if talk.ears.is_none() {
+            talk.held = None;
         }
-        saying || speaking
+        if let Some(v) = &mut self.voice {
+            v.stop_speaking();
+            // Nothing is said while someone speaks.
+            if talk.held.is_some() {
+                v.hold();
+            }
+        }
+        saying
     }
 
     /// Greets the user: a line of the agent's own, which no model is
@@ -429,7 +450,7 @@ impl Agent {
     pub(crate) fn talk_state(&mut self) {
         let Some(talk) = &self.talk else { return };
         let speaking = talk.mouth.busy() || self.voice.as_ref().is_some_and(Voice::speaking);
-        let state = if talk.ears.is_some() {
+        let state = if talk.held.is_some() {
             AgentState::Listening
         } else if speaking {
             AgentState::Speaking
@@ -444,79 +465,165 @@ impl Agent {
         }
     }
 
-    /// The microphone in a conversation by voice: through the echo gate
-    /// to the detector, and to the listener while someone speaks.
-    pub(crate) fn talk_mic(&mut self) {
-        let now = runtime::time::now_ns();
-        let packets = self.gated();
-        let mut began = false;
-        for (verdict, packet, echo_db) in packets {
-            // What a listener hears of it: not the agent's own voice.
-            let mut heard = Vec::with_capacity(packet.len());
-            self.gate_out(verdict, &packet, echo_db, &mut heard);
-            let Some(talk) = &mut self.talk else { return };
-            // The detector hears the room as it is, the agent's voice in
-            // it too: what the gate holds back is not someone speaking.
-            let speech = talk.vad.process(&packet).is_speech() && verdict != Verdict::Hold;
-            talk.speech_ms = if speech { talk.speech_ms.saturating_add(PACKET_MS) } else { 0 };
-            let speaking = talk.vad.speaking() && verdict != Verdict::Hold;
-            if let Some(ears) = &mut talk.ears {
-                ears.sound(&heard, speaking, now);
-                continue;
+    /// A packet of the microphone's in a conversation by voice: for the
+    /// listener while someone speaks.
+    pub(crate) fn talk_hears(&mut self, packet: &Packet, now: u64) {
+        let Some(talk) = &mut self.talk else { return };
+        if let Some(ears) = &mut talk.ears {
+            if let Some(held) = &mut talk.held {
+                let silent = now.saturating_sub(held.silent_since);
+                held.person |= silent > LOUD_NS && packet.over_db > PERSON_DB || silent > PERSON_NS && packet.speaking;
             }
-            for sample in heard {
-                if talk.before.len() == BEFORE {
-                    talk.before.pop_front();
-                }
-                talk.before.push_back(sample);
-            }
-            if talk.speech_ms >= START_MS && now >= talk.started_ns + WARM_UP_NS {
-                let before: Vec<i16> = talk.before.drain(..).collect();
-                talk.ears = Ears::begin(&before, now);
-                match talk.ears {
-                    Some(_) => began = true,
-                    None => println!("cannot start a thread to hear the user"),
-                }
-            }
+            ears.sound(&packet.sound, packet.speaking, now);
+            return;
         }
-        if began {
-            self.talk_user_speaks(now);
+        self.gate.keep(packet);
+        if !packet.begins || self.gate.heard_ms() < WARM_UP_MS {
+            return;
+        }
+        talk.ears = Ears::begin(&self.gate.before(), now);
+        if talk.ears.is_some() {
+            self.talk_someone_speaks(packet.over_db, now);
+        } else {
+            println!("cannot start a thread to hear the user");
         }
     }
 
-    /// The user began to speak: the agent's voice stops at once, and the
-    /// answer on its way is dropped.
-    fn talk_user_speaks(&mut self, now: u64) {
+    /// Someone began to speak, `over_db` louder than the echo or the room:
+    /// the agent's voice falls silent, and waits for what they have to say.
+    fn talk_someone_speaks(&mut self, over_db: f32, now: u64) {
         let unplayed = self.voice.as_ref().map_or(0, Voice::unplayed);
         let speaking = self.voice.as_ref().is_some_and(Voice::speaking);
         let Some(talk) = &mut self.talk else { return };
         talk.last_activity_ns = now;
-        talk.presence.started();
-        let answering = self.chat.answering();
-        if talk.mouth.busy() || speaking || answering {
-            let heard = talk.mouth.heard(unplayed);
-            talk.mouth.stop();
-            // Talking over the goodbye: the conversation goes on.
-            talk.ending = false;
-            if let Some(v) = &mut self.voice {
-                v.stop_speaking();
+        // (Asked to wait before, it still has the word.)
+        if talk.held.is_none() {
+            let over = talk.mouth.busy() || speaking || self.chat.answering();
+            if speaking {
+                println!(
+                    "someone speaks while the agent does ({over_db:.0} dB louder than its echo may be): its voice waits"
+                );
             }
-            println!("interrupted by the user: voice stopped");
-            // Its line ends where it was heard, and says that it was cut
-            // off.
-            if answering {
-                let line = self.feed.growing(Speaker::Agent, &heard);
-                self.tell_line(line);
-                self.chat_drop("the user talks over it");
-                if !heard.is_empty() {
-                    let unix = runtime::time::unix_time_ns() / 1_000_000_000;
-                    self.shared.lock().memory.add_turn(Role::Assistant, &heard, unix);
-                }
-            } else {
-                self.talk_cut();
+            let silent_since = if speaking { now } else { talk.sounded_ns };
+            let said = talk.mouth.lately(unplayed);
+            talk.held = Some(Held { over, said, silent_since, person: false, asked: false });
+            if !over {
+                talk.presence.started();
+            }
+            if let Some(v) = &mut self.voice {
+                v.hold();
             }
         }
         self.set_state(AgentState::Listening, "");
+    }
+
+    /// The user takes the word: what the agent was saying ends where it was
+    /// heard, and the answer on its way is dropped.
+    fn talk_yields(&mut self) {
+        let unplayed = self.voice.as_ref().map_or(0, Voice::unplayed);
+        let speaking = self.voice.as_ref().is_some_and(Voice::speaking);
+        let answering = self.chat.answering();
+        let Some(talk) = &mut self.talk else { return };
+        if let Some(held) = &mut talk.held
+            && held.over
+        {
+            held.over = false;
+            held.asked = false;
+            talk.presence.started();
+        }
+        // Talking over the goodbye: the conversation goes on.
+        talk.ending = false;
+        if !talk.mouth.busy() && !speaking && !answering {
+            return;
+        }
+        let heard = talk.mouth.heard(unplayed);
+        self.talk_hush();
+        println!("interrupted by the user: voice stopped");
+        // Its line ends where it was heard, and says that it was cut off.
+        if answering {
+            let line = self.feed.growing(Speaker::Agent, &heard);
+            self.tell_line(line);
+            self.chat_drop("the user talks over it");
+            if !heard.is_empty() {
+                let unix = runtime::time::unix_time_ns() / 1_000_000_000;
+                self.shared.lock().memory.add_turn(Role::Assistant, &heard, unix);
+            }
+        } else {
+            self.talk_cut();
+        }
+    }
+
+    /// Nobody speaks any more: the voice goes on with what it has to say,
+    /// unless it was asked to wait.
+    fn talk_goes_on(&mut self) {
+        let Some(talk) = &mut self.talk else { return };
+        talk.ears = None;
+        if talk.held.take_if(|held| !held.asked).is_some()
+            && let Some(v) = &mut self.voice
+        {
+            v.go_on();
+        }
+    }
+
+    /// The microphone was closed: whoever speaks is not heard out.
+    pub(crate) fn talk_deafened(&mut self) {
+        self.heard_nothing();
+        self.talk_goes_on();
+    }
+
+    /// Whoever speaks has said more, `words` in all: where the agent had the
+    /// word, that ends its answer once it is plain that they mean to.
+    fn talk_words(&mut self, words: &str, now: u64) {
+        self.gate.worded();
+        let Some(talk) = &mut self.talk else { return };
+        talk.last_activity_ns = now;
+        if said::logs_words() {
+            println!("hears: {words}");
+        }
+        let theirs = talk.held.as_ref().is_none_or(|held| match held.over {
+            true => meant::takes_the_word(words, &held.said, held.person),
+            false => meant::meant(words, &held.said, held.person) != Meant::Nothing,
+        });
+        if theirs {
+            self.talk_yields();
+            self.hears_line(words);
+        }
+    }
+
+    /// Whoever spoke has finished, and said `text`.
+    fn talk_finished(&mut self, text: &str, now: u64) {
+        let unplayed = self.voice.as_ref().map_or(0, Voice::unplayed);
+        let answering = self.chat.answering();
+        let Some(talk) = &mut self.talk else { return };
+        let wordless_ms = talk.ears.take().map_or(0, |ears| ears.wordless_ms(now));
+        let more = talk.mouth.busy() || answering || unplayed > LEFT;
+        let meant = talk.held.as_mut().map_or(Meant::Turn, |held| {
+            let meant = match meant::meant(text, &held.said, held.person) {
+                Meant::Nothing => Meant::Nothing,
+                Meant::Wait if held.over => Meant::Wait,
+                // With nothing left to say, a nod is an answer, and "go on"
+                // something to do.
+                meant if held.over && more => meant,
+                _ => Meant::Turn,
+            };
+            held.asked = meant == Meant::Wait || held.asked && meant == Meant::Nothing;
+            meant
+        });
+        match meant {
+            Meant::Nothing => {
+                println!("heard {}", if text.trim().is_empty() { "no words" } else { "its own words" });
+                self.gate.mistaken(wordless_ms);
+                self.heard_nothing();
+            }
+            Meant::Nod => println!("the user listens: the agent goes on"),
+            Meant::Wait => println!("asked to wait"),
+            Meant::GoOn => println!("asked to go on"),
+            Meant::Turn => self.talk_yields(),
+        }
+        self.talk_goes_on();
+        if meant == Meant::Turn {
+            self.talk_said(text, now);
+        }
     }
 
     /// The user's turn is over: what they said is theirs, as what they
@@ -526,7 +633,6 @@ impl Agent {
         // taken out of it.
         let text = notice::untrusted_line(text, SAY_MAX);
         if text.is_empty() {
-            println!("heard no words");
             self.heard_nothing();
             return;
         }
@@ -588,23 +694,22 @@ impl Agent {
         while let Some(talk) = &mut self.talk {
             let Some(heard) = talk.ears.as_mut().and_then(|ears| ears.poll(now)) else { break };
             match heard {
-                Heard::Words(words) => {
-                    talk.last_activity_ns = now;
-                    if said::logs_words() {
-                        println!("hears: {words}");
-                    }
-                    self.hears_line(&words);
-                }
-                Heard::Said(text) => {
-                    talk.ears = None;
-                    self.talk_said(&text, now);
-                }
+                Heard::Words(words) => self.talk_words(&words, now),
+                Heard::Said(text) => self.talk_finished(&text, now),
                 Heard::Failed(failure) => {
-                    talk.ears = None;
                     self.heard_nothing();
+                    self.talk_goes_on();
                     self.talk_deaf(&failure);
                 }
             }
+        }
+        // A sound without words goes on: music, a television.
+        if let Some(talk) = &self.talk
+            && let (Some(ears), Some(held)) = (&talk.ears, &talk.held)
+            && self.gate.wordless(ears.wordless_ms(now), if held.over { WORDLESS_OVER_MS } else { WORDLESS_MS })
+        {
+            println!("sound without words; listening over it");
+            self.talk_goes_on();
         }
         // The answer, as far as the model has written it.
         if self.chat.answering() {
@@ -613,6 +718,14 @@ impl Agent {
         let Some(talk) = &mut self.talk else { return };
         if let Some(v) = &mut self.voice {
             talk.mouth.poll(v, now);
+            if v.speaking() && talk.held.is_none() {
+                talk.sounded_ns = now;
+            }
+        }
+        // What the computer had to tell while someone spoke, once they have
+        // their answer.
+        if !self.on_wake.is_empty() && !self.chat.answering() && self.calls_in_flight == 0 {
+            self.talk_wake("a notice", false);
         }
         self.talk_line_follows();
         self.talk_state();
@@ -625,21 +738,28 @@ impl Agent {
         let speaking = self.voice.as_ref().is_some_and(Voice::speaking);
         let busy = self.chat.answering() || self.calls_in_flight > 0 || !self.approvals.is_empty();
         let Some(talk) = &mut self.talk else { return };
+        // (Neither someone who says no word, nor an answer that waits, keeps
+        // the conversation.)
         let saying = speaking || talk.mouth.busy();
-        if saying || busy || talk.ears.is_some() {
+        if (saying && talk.held.is_none()) || busy {
             talk.last_activity_ns = now;
         }
-        let present = talk.presence.tell(now, speaking);
-        let over = talk.ending && !saying && !self.chat.answering();
+        let present = talk.presence.tell(now, speaking && talk.held.is_none());
+        let over = talk.ending && !saying && talk.held.is_none() && !self.chat.answering();
         let quiet = now.saturating_sub(talk.last_activity_ns) > idle_ns;
         if present {
             self.user_active();
         }
-        if over {
-            self.end_conversation(None);
-        } else if quiet {
+        if !over && !quiet {
+            return;
+        }
+        if !over {
             println!("quiet for a while; going to sleep");
-            self.end_conversation(None);
+        }
+        self.end_conversation(None);
+        // (Told to wait, it kept what the computer had to tell.)
+        if !self.on_wake.is_empty() {
+            self.wake("a notice", false);
         }
     }
 

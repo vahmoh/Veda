@@ -167,15 +167,13 @@ impl agent::Server for Client<'_> {
         self.shell()?;
         self.agent.muted = muted;
         println!("microphone {}", if muted { "muted" } else { "on" });
-        if let Some(v) = &mut self.agent.voice {
-            if muted {
-                v.close_mic();
-            } else if self.agent.talk.is_some() {
-                v.open_mic();
-            }
+        if !muted && self.agent.talk.is_some() {
+            self.agent.open_mic();
+        } else if muted && let Some(v) = &mut self.agent.voice {
+            v.close_mic();
         }
-        if let Some(talk) = self.agent.talk.as_mut().filter(|_| muted) {
-            talk.deaf();
+        if muted {
+            self.agent.talk_deafened();
         }
         self.agent.update_listening();
         self.agent.publish();

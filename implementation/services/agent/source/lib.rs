@@ -29,15 +29,18 @@
 //!   done with the applications it started in the background.
 //! * [`wake`]: recognising the agent's name in what it hears, and the
 //!   budget of recognition.
-//! * [`gate`]: keeping the agent from hearing its own voice.
+//! * [`gate`]: telling someone who speaks from the computer's own sound,
+//!   the agent's voice first of all, and [`meant`]: what they mean who speak
+//!   while the agent does.
 //! * [`presence`]: what in a conversation tells the window system that the
 //!   user is there, so that the screen does not lock while they talk.
 //! * [`activity`]: each function the language model calls, in plain words,
 //!   and [`feed`]: the conversation as the interface is told it, what was
 //!   said and what was done, which the shell's Agentic Mode shows.
 //! * [`turn`]: when someone the agent hears with the listener on this
-//!   computer has finished speaking, and [`sentences`]: its answer cut
-//!   into sentences for the voice on this computer, as it is written.
+//!   computer has finished speaking, [`sentences`]: its answer cut into
+//!   sentences for the voice on this computer, as it is written, and
+//!   [`gap`]: where that voice goes on after it paused.
 //! * [`given`]: who said a turn of the conversation, and whether one the
 //!   model is given as the user's is theirs or a notice of the computer's.
 
@@ -50,9 +53,11 @@ pub mod background;
 pub mod config;
 pub mod feed;
 pub mod files;
+pub mod gap;
 pub mod gate;
 pub mod given;
 pub mod local;
+pub mod meant;
 pub mod memory;
 pub mod notice;
 pub mod policy;

@@ -4,8 +4,7 @@
 //! Something like a voice, for the tests that need sound a voice detector
 //! takes for speech but nothing need understand: a buzz rich in harmonics
 //! (like vocal cords) at a wandering pitch, in syllables four times a
-//! second. The test microphone's user (`mic-tone`) and the stand-in for
-//! the agent's voice (`agent-speak`) speak it, each in a voice of its own.
+//! second. The test microphone gives it for `mic-tone`.
 
 use std::f64::consts::TAU;
 
