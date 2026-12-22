@@ -273,6 +273,20 @@ const RECALL: &str = "recall";
 /// The most of what is on the screen that a turn carries.
 const SCREEN_CHARS: usize = 400;
 
+/// A time as people say it: "5:33 in the afternoon". A model that speaks and
+/// is given 17:33 works out the minutes to or past an hour, often wrongly.
+pub fn time_said(hour: u32, minute: u32) -> String {
+    let part = match hour {
+        0 if minute == 0 => return "midnight".into(),
+        12 if minute == 0 => return "noon".into(),
+        1..=11 => "in the morning",
+        12..=17 => "in the afternoon",
+        18..=21 => "in the evening",
+        _ => "at night",
+    };
+    format!("{}:{minute:02} {part}", (hour + 11) % 12 + 1)
+}
+
 /// The line the computer puts before what the user wrote: the time, and
 /// what was on the screen. One line, whatever a window calls itself.
 fn moment(now: &str, screen: &str) -> String {
@@ -821,6 +835,27 @@ mod tests {
         assert!(said.starts_with("You are Veda, the assistant built into Veda"));
         assert!(said.contains("you cannot open applications"));
         assert!(said.ends_with("It is Wednesday 9 December 2026, 21:41."));
+    }
+
+    #[test]
+    fn a_time_is_given_as_people_say_it() {
+        let said = [(0, 0), (0, 24), (3, 48), (9, 5), (12, 0), (12, 5), (17, 33), (18, 0), (21, 59), (22, 43)];
+        let said = said.map(|(hour, minute)| time_said(hour, minute));
+        assert_eq!(
+            said,
+            [
+                "midnight",
+                "12:24 at night",
+                "3:48 in the morning",
+                "9:05 in the morning",
+                "noon",
+                "12:05 in the afternoon",
+                "5:33 in the afternoon",
+                "6:00 in the evening",
+                "9:59 in the evening",
+                "10:43 at night",
+            ]
+        );
     }
 
     #[test]

@@ -286,7 +286,8 @@ impl Agent {
                 s.memory.note_used(&ids, runtime::time::unix_time_ns() / 1_000_000_000);
                 line
             };
-            self.chat.history.written(text, &worker::now_text(), &worker::screen_summary(), &recall);
+            let now = worker::now_text(self.spoken());
+            self.chat.history.written(text, &now, &worker::screen_summary(), &recall);
         } else {
             self.chat.history.user(text);
         }
@@ -318,7 +319,7 @@ impl Agent {
         // In writing, what the instructions hold of the memory does not
         // depend on the moment (`agent::memory::Memory::recall`).
         self.chat.shown = self.shared.lock().memory.recall("", true).shown();
-        self.chat.plain = local::plain(&self.config().name, &worker::now_text());
+        self.chat.plain = local::plain(&self.config().name, &worker::now_text(self.spoken()));
         self.prompt_stale = false;
     }
 

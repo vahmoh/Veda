@@ -11,7 +11,7 @@ use super::{Ctx, now_text, windows::windows_json};
 impl Ctx {
     /// `get_status`.
     pub(super) fn status(&self) -> Value {
-        let mut v = json!({ "time": now_text() });
+        let mut v = json!({ "time": now_text(false) });
         if let Some(windows) = windows_json() {
             v["windows"] = windows;
         }

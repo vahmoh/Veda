@@ -382,10 +382,14 @@ pub fn hour() -> u32 {
     u32::from(DateTime::now().hour)
 }
 
-/// Local date and time as people say it.
-pub fn now_text() -> String {
+/// Local date and time as people write them, or say them `aloud`.
+pub fn now_text(aloud: bool) -> String {
     let t = DateTime::now();
-    format!("{} {} {} {}, {:02}:{:02}", t.weekday_name(), t.day, t.month_name(), t.year, t.hour, t.minute)
+    let time = match aloud {
+        true => ::agent::local::time_said(t.hour.into(), t.minute.into()),
+        false => format!("{:02}:{:02}", t.hour, t.minute),
+    };
+    format!("{} {} {} {}, {time}", t.weekday_name(), t.day, t.month_name(), t.year)
 }
 
 /// The installed applications (for the prompt).

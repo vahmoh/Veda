@@ -53,7 +53,9 @@ I/O is its library (`source/lib.rs`), tested on the host.
   application's actions and how the last conversation ended (for
   reference: each conversation starts afresh). They hold nothing of the
   moment: the time and what is on the screen come with each turn of
-  yours. The function that ends the conversation is offered first.
+  yours. By voice the time comes as people say it ("5:33 in the
+  afternoon"): models that turned 17:33 into words themselves often got
+  it wrong. The function that ends the conversation is offered first.
 * **Doing.** The language model calls functions, which a worker thread
   runs, answering with JSON. One that needs consent answers "waiting for
   approval", and its outcome comes later as a notice
