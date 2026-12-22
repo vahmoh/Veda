@@ -13,7 +13,7 @@
 //! The canceller takes 16-bit mono frames of any length at 8 to 48 kHz
 //! (16 kHz is the main target). It works on blocks of `B` samples, the
 //! smallest power of two that lasts 1/128 s (128 at 16 kHz, 512 at 48 kHz),
-//! with FFTs of `2B` points, in four parts.
+//! with FFTs of `2B` points, in six parts.
 //!
 //! **Delay.** Reference and capture may be offset by up to 500 ms (output
 //! buffers, the sound card, the way to the microphone). The delay estimator
@@ -68,6 +68,10 @@
 //! echo, near-end sound does not); and the error times the squared
 //! correlation of error and echo estimate over about 100 ms. A filter that
 //! has just replaced the old one is assumed to leave all the echo at first.
+//! An error louder than the far end's echo can be is not learnt from as
+//! fast; how loud that is, is measured: a microphone turned up for a voice
+//! across the desk hears the loudspeakers beside it far louder than what
+//! they play.
 //! Double talk is declared when, in two blocks in a row, the errors of both
 //! filters exceed the residual echo expected from the echo reduction by
 //! 9 dB (after an echo path change the shadow soon follows the new echo; it
@@ -75,6 +79,22 @@
 //! the filter works (reduces the capture by 9 dB) is judged apart from
 //! them, since an echo path change can pass for double talk. A filter that
 //! makes the echo louder for 0.3 s is reset.
+//!
+//! **Lost sound.** A sound card that loses a piece of sound moves the echo by
+//! as much from one sample to the next, in the middle of a word. Learning it
+//! anew would take the filters a second or more. So the main filter is kept
+//! while it is right, and once neither filter explains the capture, the kept
+//! one's echo is looked for in the last 128 ms, up to 48 ms earlier or later.
+//! Where it fits, the shadow takes that filter, moved there, and the main
+//! filter takes it as it does any better one.
+//!
+//! **What is left.** A voice assistant has to tell its user's voice from what
+//! the filter leaves of its own. In each of 20 bands, that is expected to be
+//! the share of the echo estimate that the filter usually leaves there, with
+//! the room's noise; and where the filter removes less sound than it expects
+//! of echo, the echo is not where the filter has it, and may be there whole.
+//! Someone who talks makes the error louder than that, and does not change
+//! how much the filter removes ([`EchoCanceller::process_split`]).
 //!
 //! **Residual echo suppression.** The filter leaves some echo: its
 //! misadjustment (largest at the onsets of new sounds), loudspeaker
@@ -97,23 +117,28 @@
 //! The output lags the capture by `2B - 1` samples (16 ms at 16 kHz): `B -
 //! 1` to collect blocks from frames of any length, `B` for the overlap-add.
 //! While the far end plays, a block costs eleven real FFTs of `2B` points
-//! and about `4P` complex multiply-adds per bin; while the loudspeakers are
-//! silent there is no filtering, and one capture FFT every fourth block
-//! keeps the noise estimate current.
+//! and about `4P` complex multiply-adds per bin (a search for a moved echo,
+//! every fourth block while it lasts, about 28 FFTs and `28P` multiply-adds
+//! more); while the loudspeakers are silent there is no filtering, and one
+//! capture FFT every fourth block keeps the noise estimate current.
 //!
-//! Input is DC-blocked (a 30 Hz high-pass on both signals), clipped capture
-//! blocks do not adapt the filters, and non-finite values reset the
-//! canceller, so the output is always finite.
+//! Input is DC-blocked (a 30 Hz high-pass on both signals). A sample that
+//! the microphone clipped was at least that loud, and an echo estimate beyond
+//! it is no error; that is all the filters learn from it. Non-finite values
+//! reset the canceller, so the output is always finite.
 //!
 //! The code follows the parts: this module holds the canceller's state and
 //! runs a block through them; `delay` estimates the delay and keeps the
 //! filters aligned with it, `filter` adapts and compares the two filters,
-//! `control` keeps the statistics their step and the suppressor follow, and
-//! `suppress` makes the output.
+//! `control` keeps the statistics their step and the suppressor follow,
+//! `jump` follows an echo that moved, `left` tells how loud the echo may be
+//! that is left, and `suppress` makes the output.
 
 mod control;
 mod delay;
 mod filter;
+mod jump;
+mod left;
 mod suppress;
 #[cfg(test)]
 mod tests;
@@ -129,6 +154,8 @@ use crate::synth::filter::DcBlock;
 
 use delay::DelayEstimator;
 use filter::{Partitions, filter_error};
+use jump::Jump;
+use left::Left;
 
 /// Supported sample rates.
 const MIN_RATE: u32 = 8_000;
@@ -155,8 +182,13 @@ const REV_RATIO: f32 = 0.01;
 /// Far-end activity: mean square of the reference over the modelled span
 /// (-66 dBFS).
 const FAR_FLOOR: f32 = 2.5e-7;
-/// Capture samples at or above this magnitude mark a clipped block.
+/// The microphone clipped a sample of this magnitude or more (its peaks lose
+/// a little on their way through a resampler).
 const CLIP: i32 = 32_000;
+/// Echo in one bin may be this much louder (in power, 6 dB) than how much
+/// louder the capture is than the far end on the whole, at most 20 dB.
+const REACH_BIN: f32 = 4.0;
+const REACH_MAX: f32 = 100.0;
 /// Both signals are high-passed above this (their DC and rumble).
 const DC_CUTOFF_HZ: f32 = 30.0;
 /// Values below this are flushed to zero (avoids denormals).
@@ -273,7 +305,7 @@ pub struct EchoCanceller {
     parts: usize,
     /// Largest bulk delay in blocks.
     max_delay: usize,
-    /// Reference spectra kept (max_delay + P + 1).
+    /// Reference spectra kept (max_delay + P + 1, and what `jump` needs).
     hist_len: usize,
     fft: RealFft,
     /// Periodic Hann window of 2B samples.
@@ -285,9 +317,18 @@ pub struct EchoCanceller {
     // Input collection and output.
     cap_in: Vec<f32>,
     ref_in: Vec<f32>,
-    cap_peak: i32,
+    /// The samples of `cap_in` that the microphone clipped: 1 at the top, -1
+    /// at the bottom, 0 elsewhere.
+    clip: Vec<i8>,
     fill: usize,
     out: Fifo,
+    /// What a recogniser hears, and how loud the echo in it may be (see
+    /// `process_split`), in step with `out`; and that loudness for this
+    /// block and the last (an amplitude).
+    heard: Fifo,
+    echo: Fifo,
+    level: f32,
+    level_prev: f32,
     dc_cap: DcBlock,
     dc_ref: DcBlock,
 
@@ -316,6 +357,8 @@ pub struct EchoCanceller {
     /// error.
     sh: Partitions,
     sh_delay: usize,
+    /// The shadow holds the main filter, moved to where the echo jumped.
+    sh_jumped: bool,
     sh_slots: Vec<usize>,
     /// Blocks before the shadow may probe another delay, and the last span
     /// it searched blind.
@@ -412,6 +455,12 @@ pub struct EchoCanceller {
     /// statistics, and an echo path change can pass for double talk).
     now_d: f32,
     now_e: f32,
+    /// The far-end power the filter sees, smoothed like the capture's, and
+    /// how much louder than the far end its echo may be: a microphone turned
+    /// up for a voice across the desk hears the loudspeakers beside it far
+    /// louder than what they play.
+    now_x: f32,
+    reach: f32,
     working: bool,
     /// Blocks of far-end sound the filter has kept working.
     work_age: u32,
@@ -472,6 +521,8 @@ pub struct EchoCanceller {
     band_hi: usize,
 
     delay_est: DelayEstimator,
+    jump: Jump,
+    left: Left,
 }
 
 impl fmt::Debug for EchoCanceller {
@@ -511,7 +562,7 @@ impl EchoCanceller {
         // direct path.
         let parts = tail.div_ceil(block) + 1;
         let max_delay = ((MAX_DELAY_MS as u64 * rate as u64 / 1000) as usize).div_ceil(block);
-        let hist_len = max_delay + parts + 1;
+        let hist_len = max_delay + parts + 1 + jump::HISTORY;
         let hann = fft::hann_periodic(n);
         let bin_hz = rate as f32 / n as f32;
         let spec = || vec![0.0f32; bins];
@@ -528,9 +579,13 @@ impl EchoCanceller {
             blocks: 0,
             cap_in: vec![0.0; block],
             ref_in: vec![0.0; block],
-            cap_peak: 0,
+            clip: vec![0; block],
             fill: 0,
             out: Fifo::new(4 * block),
+            heard: Fifo::new(4 * block),
+            echo: Fifo::new(4 * block),
+            level: 0.0,
+            level_prev: 0.0,
             dc_cap: DcBlock::with_cutoff(DC_CUTOFF_HZ, rate),
             dc_ref: DcBlock::with_cutoff(DC_CUTOFF_HZ, rate),
             ref_prev: vec![0.0; block],
@@ -548,6 +603,7 @@ impl EchoCanceller {
             prior_r: 1.0 - smoothing(block, rate, PRIOR_S),
             sh: Partitions::new(parts, bins),
             sh_delay: 0,
+            sh_jumped: false,
             sh_slots: vec![0; parts],
             probe_wait: 0,
             probe_next: 0,
@@ -611,6 +667,8 @@ impl EchoCanceller {
             erle_e: 0.0,
             now_d: 0.0,
             now_e: 0.0,
+            now_x: 0.0,
+            reach: 1.0,
             working: false,
             work_age: 0,
             bin_d: vec![0.0; 3 * bins],
@@ -649,6 +707,8 @@ impl EchoCanceller {
             band_lo: ((200.0 / bin_hz) as usize).min(block),
             band_hi: ((4000.0 / bin_hz) as usize).min(block),
             delay_est: DelayEstimator::new(rate, block, max_delay + 1),
+            jump: Jump::new(rate, block, parts),
+            left: Left::new(rate, block),
         };
         aec.reset();
         aec
@@ -664,7 +724,8 @@ impl EchoCanceller {
         self.block
     }
 
-    /// How many samples the output lags behind the capture.
+    /// How many samples the output lags behind the capture (all three of
+    /// [`process_split`](EchoCanceller::process_split)'s).
     pub fn latency_samples(&self) -> usize {
         2 * self.block - 1
     }
@@ -682,11 +743,14 @@ impl EchoCanceller {
     /// estimate. The output latency is restored as well.
     pub fn reset(&mut self) {
         self.fill = 0;
-        self.cap_peak = 0;
-        self.out.clear();
-        for _ in 0..self.block - 1 {
-            self.out.push(0);
+        for queue in [&mut self.out, &mut self.heard, &mut self.echo] {
+            queue.clear();
+            for _ in 0..self.block - 1 {
+                queue.push(0);
+            }
         }
+        self.level = 0.0;
+        self.level_prev = 0.0;
         self.dc_cap = DcBlock::with_cutoff(DC_CUTOFF_HZ, self.rate);
         self.dc_ref = DcBlock::with_cutoff(DC_CUTOFF_HZ, self.rate);
         self.ref_prev.fill(0.0);
@@ -698,6 +762,9 @@ impl EchoCanceller {
         self.head = 0;
         self.delay = 0;
         self.sh_delay = 0;
+        self.sh_jumped = false;
+        self.jump.reset();
+        self.left.reset();
         self.probe_wait = 0;
         self.probe_next = 0;
         self.unexplained = 0;
@@ -737,6 +804,7 @@ impl EchoCanceller {
         self.near_hold = 0;
         self.div_d = 0.0;
         self.div_e = 0.0;
+        self.reach = 1.0;
         self.realign_wait = 0;
         self.delay_est.reset();
         self.reset_filter();
@@ -761,6 +829,7 @@ impl EchoCanceller {
         self.leak_blocks = 0;
         self.adapted = false;
         self.diverge = 0;
+        self.left.forget();
         self.forget_reduction();
     }
 
@@ -772,6 +841,7 @@ impl EchoCanceller {
         self.erle_e = 0.0;
         self.now_d = 0.0;
         self.now_e = 0.0;
+        self.now_x = 0.0;
         self.working = false;
         self.work_age = 0;
         self.bin_d.fill(0.0);
@@ -829,6 +899,29 @@ impl EchoCanceller {
     /// any length; `out.len()` samples are processed, and missing capture
     /// or reference samples count as silence.
     pub fn process(&mut self, capture: &[i16], reference: &[i16], out: &mut [i16]) {
+        self.process_split(capture, reference, out, &mut [], &mut []);
+    }
+
+    /// Like [`process`](EchoCanceller::process), with what a voice assistant
+    /// needs to hear the user while it talks, in step with `out` (as far as
+    /// the slices reach):
+    ///
+    /// * `heard`: the microphone without the echo that the filter can
+    ///   explain, and nothing else done to it. A person who listens is best
+    ///   served by `out`, where the echo that is left has been suppressed;
+    ///   but while both talk that takes some of the user's voice along, and
+    ///   a recogniser of speech does better with a little echo.
+    /// * `echo`: how loud the echo left in `heard` may be (with the room's
+    ///   noise), as a constant amplitude: where `heard` is louder than this
+    ///   for a while, someone talks. Zero while nothing plays.
+    pub fn process_split(
+        &mut self,
+        capture: &[i16],
+        reference: &[i16],
+        out: &mut [i16],
+        heard: &mut [i16],
+        echo: &mut [i16],
+    ) {
         let n = out.len();
         let (mut i, mut o) = (0, 0);
         while i < n {
@@ -836,7 +929,7 @@ impl EchoCanceller {
             for j in 0..take {
                 let c = capture.get(i + j).copied().unwrap_or(0);
                 let r = reference.get(i + j).copied().unwrap_or(0);
-                self.cap_peak = self.cap_peak.max((c as i32).abs());
+                self.clip[self.fill + j] = i8::from(c as i32 >= CLIP) - i8::from(c as i32 <= -CLIP);
                 self.cap_in[self.fill + j] = self.dc_cap.process(c as f32 * (1.0 / 32768.0));
                 self.ref_in[self.fill + j] = self.dc_ref.process(r as f32 * (1.0 / 32768.0));
             }
@@ -845,11 +938,16 @@ impl EchoCanceller {
             if self.fill == self.block {
                 self.process_block();
                 self.fill = 0;
-                self.cap_peak = 0;
             }
             while o < i {
                 let Some(v) = self.out.pop() else { break };
                 out[o] = v;
+                for (queue, to) in [(&mut self.heard, &mut *heard), (&mut self.echo, &mut *echo)] {
+                    let v = queue.pop().unwrap_or(0);
+                    if let Some(to) = to.get_mut(o) {
+                        *to = v;
+                    }
+                }
                 o += 1;
             }
         }
@@ -872,6 +970,8 @@ impl EchoCanceller {
     fn process_block(&mut self) {
         let (b, nk, np) = (self.block, self.bins, self.parts);
         self.blocks = self.blocks.wrapping_add(1);
+
+        self.jump.push(&self.cap_in);
 
         // The reference spectrum of the last 2B samples joins the history.
         self.head = (self.head + 1) % self.hist_len;
@@ -943,6 +1043,7 @@ impl EchoCanceller {
         core::mem::swap(&mut self.e_re, &mut self.ep_re);
         core::mem::swap(&mut self.e_im, &mut self.ep_im);
         core::mem::swap(&mut self.err, &mut self.err_prev);
+        self.level_prev = core::mem::take(&mut self.level);
         if idle && !self.blocks.is_multiple_of(4) {
             self.err.copy_from_slice(&self.cap_in);
             self.spectra_valid = false;
@@ -988,6 +1089,7 @@ impl EchoCanceller {
                 &self.x_im,
                 &self.slots,
                 &self.cap_in,
+                &self.clip,
                 &mut self.s1_re,
                 &mut self.s1_im,
                 &mut self.time,
@@ -1002,6 +1104,7 @@ impl EchoCanceller {
                 &self.x_im,
                 &self.sh_slots,
                 &self.cap_in,
+                &self.clip,
                 &mut self.s1_re,
                 &mut self.s1_im,
                 &mut self.time,
@@ -1034,9 +1137,16 @@ impl EchoCanceller {
             self.reset();
             for _ in 0..b {
                 self.out.push(0);
+                self.heard.push(0);
+                self.echo.push(0);
             }
             return;
         }
+
+        // How loud the echo may be that the filter leaves.
+        self.left.update(&self.pd, &self.pe, &self.py, self.far_active);
+        let left: f32 = self.err.iter().map(|v| v * v).sum();
+        self.level = Float::sqrt(self.left.share() * left / b as f32).min(1.0);
 
         // Leakage: regress the error power's fluctuations on the echo
         // estimate's. Not during double talk: the near end's fluctuations
@@ -1070,10 +1180,13 @@ impl EchoCanceller {
             self.mpe[k] = me;
             self.mpy[k] = my;
             // Noise floor: follow the smoothed error power down at once, up
-            // slowly.
-            let n = &mut self.noise[k];
-            *n = if me < *n { me } else { (*n * self.noise_rise).min(NOISE_MAX) };
-            *n = n.max(TINY);
+            // slowly. (Digital silence, a microphone that has not started,
+            // is no noise: from there the floor would never come up again.)
+            if sd > 0.0 {
+                let n = &mut self.noise[k];
+                *n = if me < *n { me } else { (*n * self.noise_rise).min(NOISE_MAX) };
+                *n = n.max(TINY);
+            }
         }
 
         if filtering {
@@ -1126,10 +1239,15 @@ impl EchoCanceller {
         }
 
         // Adaptation.
-        let clipped = self.cap_peak >= CLIP;
-        if self.far_active && !clipped {
+        if self.far_active {
+            // (Both smoothed alike; a 2B window holds twice the power of a
+            // block. The far end is louder than its echo until that arrives.)
+            self.now_d += self.c_erle * (sd - self.now_d);
+            self.now_x += self.c_erle * (0.5 * self.normw.iter().sum::<f32>() - self.now_x);
+            self.reach = (REACH_BIN * self.now_d / (self.now_x + TINY)).clamp(1.0, REACH_MAX);
             self.adapt(far_energy);
             self.adapt_shadow(far_energy);
+            self.follow_jump();
         }
 
         // Statistics: double talk, echo reduction, echo path gain,

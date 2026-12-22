@@ -30,7 +30,6 @@ impl EchoCanceller {
             band_x += self.inv_erle(k) * self.py[k] + 3.0 * self.noise[k];
         }
         // Whether the filter works now, double talk or not.
-        self.now_d += self.c_erle * (sd - self.now_d);
         self.now_e += self.c_erle * (se - self.now_e);
         self.working = self.adapted && self.now_d > DT_EXCESS * self.now_e;
         self.work_age = if self.working { self.work_age.saturating_add(1) } else { 0 };
@@ -90,6 +89,7 @@ impl EchoCanceller {
             if self.no_echo >= self.no_echo_blocks {
                 self.w.clear();
                 self.sh.clear();
+                self.left.forget();
                 self.no_echo = 0;
             }
         } else {

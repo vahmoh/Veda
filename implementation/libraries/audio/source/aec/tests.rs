@@ -86,6 +86,30 @@ fn path_change_scene(seconds: f32, t_change: f32, d0: f32, d1: f32, gain1: f32, 
     Scene { rate, far, echo, near: vec![0.0; n], noise: white(n, 0.001, seed + 200) }
 }
 
+/// A laptop: its microphone, turned up for a voice across the desk, hears
+/// the loudspeakers beside it 18 dB louder than what they play. The echo
+/// clips, the loudspeakers distort, and the room is as loud as the voice of
+/// a quiet speaker. At the times `lost` a piece of sound is lost (10.7 ms,
+/// what a sound card handles at a time), on the way in and on the way out in
+/// turn: the echo jumps that much ahead, or back.
+fn laptop_scene(seconds: f32, lost: &[f32], seed: u64) -> Scene {
+    let rate = 16_000;
+    let far = speech(rate, seconds, FEMALE, MONOLOGUE, seed).samples;
+    let n = far.len();
+    let played: Vec<f32> = far.iter().map(|&v| 8.0 * (3.0 * v).tanh() / 3.0).collect();
+    let echo = convolve(&played, &room(rate, 0.2, 0.22, seed + 100));
+    let mut late = 1_000;
+    let mut moved = vec![0.0; n];
+    let mut from = 0;
+    for (i, &t) in lost.iter().chain(&[seconds]).enumerate() {
+        let to = ((t * rate as f32) as usize).min(n);
+        moved[from..to].copy_from_slice(&delay(&echo, late)[from..to]);
+        late = if i % 2 == 0 { late - 171 } else { late + 171 };
+        from = to;
+    }
+    Scene { rate, far, echo: moved, near: vec![0.0; n], noise: white(n, 0.03, seed + 200) }
+}
+
 /// Runs the canceller in 10 ms frames. Returns the output aligned with
 /// the capture, and per frame whether double talk was reported.
 fn run(aec: &mut EchoCanceller, capture: &[i16], reference: &[i16]) -> (Vec<f32>, Vec<bool>) {
@@ -236,6 +260,126 @@ fn recovers_after_echo_path_changes() {
     );
 }
 
+/// What a listener hears of a scene without the echo that the canceller can
+/// explain, in line with the capture; and how much louder that is than the
+/// echo it may hold, over the 200 ms before each frame of 10 ms (dB, and no
+/// louder while nothing plays).
+fn heard(aec: &mut EchoCanceller, scene: &Scene) -> (Vec<f32>, Vec<f64>) {
+    let (cap, refr) = (scene.capture(), scene.reference());
+    let mut heard = vec![0i16; cap.len()];
+    let mut above: Vec<f64> = Vec::new();
+    let (mut out, mut echo) = ([0i16; 160], [0i16; 160]);
+    for ((c, r), h) in cap.chunks(160).zip(refr.chunks(160)).zip(heard.chunks_mut(160)) {
+        aec.process_split(c, r, &mut out, h, &mut echo);
+        let may = power(&to_f32(&echo));
+        above.push(if may > 0.0 { db(power(&to_f32(h)) / may).clamp(-6.0, 15.0) } else { -6.0 });
+    }
+    let lat = aec.latency_samples();
+    let mut aligned = to_f32(&heard[lat..]);
+    aligned.resize(cap.len(), 0.0);
+    let mean = (0..above.len()).map(|i| above[(i + 1).saturating_sub(20)..=i].iter().sum::<f64>() / 20.0).collect();
+    (aligned, mean)
+}
+
+fn most(v: &[f64]) -> f64 {
+    v.iter().copied().fold(f64::MIN, f64::max)
+}
+
+#[test]
+fn removes_an_echo_that_clips() {
+    let cases: Vec<u64> = seeds(31).collect();
+    for_cases("a laptop's echo (seed)", &cases, |&seed| {
+        let scene = laptop_scene(12.0, &[], seed);
+        let mut aec = EchoCanceller::new(scene.rate, 250);
+        let (out, above) = heard(&mut aec, &scene);
+        let (soon, later) = (erle(&scene, &out, 1.0, 3.0), erle(&scene, &out, 3.0, 12.0));
+        let clipped = scene.capture().iter().filter(|v| v.unsigned_abs() >= 32_767).count() as f32 / out.len() as f32;
+        let most = most(&above[100..]);
+        let line = format!(
+            "{:.1} % clipped; ERLE 1-3 s {soon:.1} dB, 3-12 s {later:.1} dB; heard at most {most:.1} dB above the echo",
+            100.0 * clipped
+        );
+        let mut t = Targets::new();
+        t.check(soon >= 7.0 && later >= 13.0, || format!("ERLE {soon:.1} / {later:.1} dB"));
+        t.check(most < 4.0, || format!("{most:.1} dB above the echo"));
+        (line, t.0)
+    });
+}
+
+#[test]
+fn follows_an_echo_that_jumps() {
+    let cases: Vec<u64> = seeds(41).collect();
+    for_cases("pieces of sound are lost (seed)", &cases, |&seed| {
+        let lost = [5.0, 7.0, 9.0, 11.0];
+        let scene = laptop_scene(13.0, &lost, seed);
+        let mut aec = EchoCanceller::new(scene.rate, 250);
+        let (out, above) = heard(&mut aec, &scene);
+        let after: Vec<f64> = lost.iter().map(|&t| erle(&scene, &out, t + 0.5, t + 2.0)).collect();
+        let line = format!(
+            "ERLE before {:.1} dB, 0.5-2 s after {after:.1?} dB; heard at most {:.1} dB above the echo",
+            erle(&scene, &out, 3.0, 5.0),
+            most(&above[100..])
+        );
+        // (A filter that learns the moved echo anew knows only the last
+        // sounds by then: about 10 dB.)
+        let mean = after.iter().sum::<f64>() / after.len() as f64;
+        let mut t = Targets::new();
+        t.check(mean >= 14.0 && after.iter().all(|&e| e >= 7.0), || format!("ERLE {after:.1?} dB"));
+        (line, t.0)
+    });
+}
+
+#[test]
+fn a_person_stands_out_from_the_echo() {
+    let cases: Vec<(f32, u64)> = [0.2f32, 0.3].into_iter().flat_map(|l| seeds(51).map(move |s| (l, s))).collect();
+    for_cases("someone talks over a laptop's echo (level, seed)", &cases, |&(level, seed)| {
+        let mut scene = laptop_scene(12.0, &[], seed);
+        let talk = speech(scene.rate, 6.0, Voice { level, ..MALE }, Pacing { lead_in: 0.0, ..CONVERSATION }, seed + 7);
+        let start = scene.secs(6.0);
+        scene.near[start..].copy_from_slice(&talk.samples);
+        let mut aec = EchoCanceller::new(scene.rate, 250);
+        let (_, above) = heard(&mut aec, &scene);
+        let before = most(&above[100..600]);
+        let first = above[600..].iter().position(|&a| a > 3.0).map(|i| i * 10);
+        let line = format!("{before:.1} dB before; more than 3 dB {first:?} ms after they begin");
+        let mut t = Targets::new();
+        t.check(first.is_some_and(|ms| ms <= 500), || format!("{first:?} ms"));
+        (line, t.0)
+    });
+}
+
+#[test]
+fn a_microphone_that_starts_late_is_not_quiet() {
+    // It holds digital silence until it runs: that is not how loud the room
+    // is, and a room taken for a silent one is full of people talking.
+    let cases: Vec<u64> = seeds(61).collect();
+    for_cases("a microphone that starts after a second (seed)", &cases, |&seed| {
+        let mut scene = laptop_scene(8.0, &[], seed);
+        let begin = scene.secs(1.0);
+        scene.echo[..begin].fill(0.0);
+        scene.noise[..begin].fill(0.0);
+        let mut aec = EchoCanceller::new(scene.rate, 250);
+        let (out, above) = heard(&mut aec, &scene);
+        let (soon, later) = (erle(&scene, &out, 1.5, 3.0), erle(&scene, &out, 3.0, 8.0));
+        let most = most(&above[100..]);
+        // How loud the room is taken to be, of what it is, a second after the
+        // microphone began. (Each bin of a block holds as much of its noise.)
+        let first = scene.secs(2.0);
+        let mut aec = EchoCanceller::new(scene.rate, 250);
+        run(&mut aec, &scene.capture()[..first], &scene.reference()[..first]);
+        let room = 0.03 * 0.03 * (aec.block * aec.bins) as f64;
+        let noise = [aec.noise.iter().sum(), aec.left.noise()].map(|v: f32| db(v as f64 / room));
+        let mut t = Targets::new();
+        t.check(soon >= 4.0 && later >= 10.0, || format!("ERLE {soon:.1} / {later:.1} dB"));
+        t.check(most < 4.0, || format!("{most:.1} dB above the echo"));
+        t.check(noise.iter().all(|&v| v > -10.0), || format!("noise {noise:.1?} dB"));
+        let line = format!(
+            "ERLE {soon:.1}, {later:.1} dB; heard at most {most:.1} dB above the echo; noise {noise:.1?} dB of what it is"
+        );
+        (line, t.0)
+    });
+}
+
 #[test]
 fn passes_the_near_end_when_there_is_no_echo() {
     // Headphones: the far end plays, the microphone hears only the user.
@@ -286,13 +430,19 @@ fn output_lags_by_the_documented_latency() {
     let mut aec = EchoCanceller::new(16_000, 250);
     let mut capture = vec![0i16; 4000];
     capture[1000] = 20_000;
-    let mut out = vec![0i16; 4000];
-    for (c, o) in capture.chunks(160).zip(out.chunks_mut(160)) {
-        aec.process(c, &[], o);
+    let (mut out, mut heard, mut echo) = (vec![0i16; 4000], vec![0i16; 4000], vec![1i16; 4000]);
+    for (((c, o), h), e) in
+        capture.chunks(160).zip(out.chunks_mut(160)).zip(heard.chunks_mut(160)).zip(echo.chunks_mut(160))
+    {
+        aec.process_split(c, &[], o, h, e);
     }
-    let peak = (0..out.len()).max_by_key(|&i| out[i].unsigned_abs()).unwrap();
-    assert_eq!(peak, 1000 + aec.latency_samples());
+    for signal in [&out, &heard] {
+        let peak = (0..signal.len()).max_by_key(|&i| signal[i].unsigned_abs()).unwrap();
+        assert_eq!(peak, 1000 + aec.latency_samples());
+    }
     assert_eq!(aec.latency_samples(), 255);
+    // Nothing plays, so nothing that is heard is echo.
+    assert!(echo.iter().all(|&v| v == 0));
 }
 
 fn assert_sane(aec: &EchoCanceller) {

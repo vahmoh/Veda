@@ -186,17 +186,40 @@ impl Partitions {
         }
     }
 
-    /// Applies the gradient constraint to the next partition in turn (its
-    /// impulse response keeps only the causal half) and records the
-    /// response's energy and largest tap.
-    pub(super) fn constrain_next(&mut self, fft: &mut RealFft, time: &mut [f32]) {
+    /// Takes the coefficients of `other`, with its impulse response `later`
+    /// samples later (what falls off either end is lost). `time` and `whole`
+    /// (at least as long as the response) are scratch.
+    pub(super) fn copy_moved(
+        &mut self,
+        other: &Partitions,
+        later: isize,
+        fft: &mut RealFft,
+        time: &mut [f32],
+        whole: &mut [f32],
+    ) {
         let np = self.parts();
         let nk = self.re.len() / np;
         let b = nk - 1;
-        let p = self.next_constrain;
-        self.next_constrain = (p + 1) % np;
+        for p in 0..np {
+            let w = p * nk;
+            fft.inverse(&other.re[w..w + nk], &other.im[w..w + nk], time);
+            whole[p * b..(p + 1) * b].copy_from_slice(&time[..b]);
+        }
+        for p in 0..np {
+            for (j, v) in time[..b].iter_mut().enumerate() {
+                let from = usize::try_from((p * b + j) as isize - later).unwrap_or(usize::MAX);
+                *v = if from < np * b { whole[from] } else { 0.0 };
+            }
+            self.set_response(p, fft, time);
+        }
+        self.scanned = np;
+    }
+
+    /// Partition `p` takes the impulse response in the first half of `time`.
+    fn set_response(&mut self, p: usize, fft: &mut RealFft, time: &mut [f32]) {
+        let nk = self.re.len() / self.parts();
+        let b = nk - 1;
         let w = p * nk;
-        fft.inverse(&self.re[w..w + nk], &self.im[w..w + nk], time);
         let (mut energy, mut peak, mut at) = (0.0f32, 0.0f32, 0usize);
         for (j, &v) in time[..b].iter().enumerate() {
             energy += v * v;
@@ -210,6 +233,27 @@ impl Partitions {
         self.energy[p] = energy;
         self.peak[p] = peak;
         self.peak_at[p] = at as u32;
+    }
+
+    /// Adds partition `p`'s part of the echo estimate, from the reference
+    /// spectrum `x`, to `out`.
+    pub(super) fn add_estimate(&self, p: usize, x_re: &[f32], x_im: &[f32], out_re: &mut [f32], out_im: &mut [f32]) {
+        let nk = out_re.len();
+        let w = p * nk;
+        cmac(out_re, out_im, &self.re[w..w + nk], &self.im[w..w + nk], x_re, x_im);
+    }
+
+    /// Applies the gradient constraint to the next partition in turn (its
+    /// impulse response keeps only the causal half) and records the
+    /// response's energy and largest tap.
+    pub(super) fn constrain_next(&mut self, fft: &mut RealFft, time: &mut [f32]) {
+        let np = self.parts();
+        let nk = self.re.len() / np;
+        let p = self.next_constrain;
+        self.next_constrain = (p + 1) % np;
+        let w = p * nk;
+        fft.inverse(&self.re[w..w + nk], &self.im[w..w + nk], time);
+        self.set_response(p, fft, time);
         self.scanned = (self.scanned + 1).min(np);
     }
 }
@@ -217,7 +261,10 @@ impl Partitions {
 /// The error of the filter `f` for this block: the capture `cap` minus the
 /// echo estimate (partition `p` times the reference spectrum in history slot
 /// `slots[p]`, overlap-save), in time (`err`) and as the spectrum of the
-/// block zero-padded in front (`er`, `ei`). `acc` and `time` are scratch.
+/// block zero-padded in front (`er`, `ei`). A sample that the microphone
+/// clipped (`clip`: 1 at the top, -1 at the bottom) says only that the sound
+/// was at least that loud: an estimate beyond it is no error. `acc` and
+/// `time` are scratch.
 pub(super) fn filter_error(
     fft: &mut RealFft,
     f: &Partitions,
@@ -225,6 +272,7 @@ pub(super) fn filter_error(
     x_im: &[f32],
     slots: &[usize],
     cap: &[f32],
+    clip: &[i8],
     acc_re: &mut [f32],
     acc_im: &mut [f32],
     time: &mut [f32],
@@ -237,12 +285,16 @@ pub(super) fn filter_error(
     acc_re.fill(0.0);
     acc_im.fill(0.0);
     for (p, &slot) in slots[..f.parts()].iter().enumerate() {
-        let (s, w) = (slot * nk, p * nk);
-        cmac(acc_re, acc_im, &f.re[w..w + nk], &f.im[w..w + nk], &x_re[s..s + nk], &x_im[s..s + nk]);
+        let s = slot * nk;
+        f.add_estimate(p, &x_re[s..s + nk], &x_im[s..s + nk], acc_re, acc_im);
     }
     fft.inverse(acc_re, acc_im, time);
-    for ((e, &c), &y) in err.iter_mut().zip(cap).zip(&time[b..]) {
-        *e = c - y;
+    for (((e, &c), &clip), &y) in err.iter_mut().zip(cap).zip(clip).zip(&time[b..]) {
+        *e = match clip {
+            0 => c - y,
+            1 => (c - y).max(0.0),
+            _ => (c - y).min(0.0),
+        };
     }
     time[..b].fill(0.0);
     time[b..].copy_from_slice(err);
@@ -279,13 +331,11 @@ impl EchoCanceller {
         for k in 0..nk {
             let den = self.pe[k].max(self.mpe[k]) + self.noise[k] + 1e-12;
             let r = (leak.max(self.inv_erle(k)) * self.mpy[k]).max(rho2 * den);
-            // Echo is not much louder than the far-end sound it comes from:
-            // an error far above the far-end power the filter sees is mostly
-            // near-end sound, which the normalised update would otherwise turn
-            // into large coefficient jumps. (A 2B window holds twice the
-            // power of a block, so equal levels give a ratio of 2; the step is
-            // not limited for echo up to 3 dB louder than the far end.)
-            let plausible = self.normw[k] / den;
+            // An error far above what the far-end power the filter sees can
+            // make (see `reach`) is mostly near-end sound, which the
+            // normalised update would otherwise turn into large coefficient
+            // jumps.
+            let plausible = self.reach * self.normw[k] / den;
             let mu = (r / den).min(MU_MAX).min(plausible);
             let m = mu / (self.normw[k] + reg);
             self.s1_re[k] = m * self.e_re[k];
@@ -315,7 +365,7 @@ impl EchoCanceller {
         for k in 0..nk {
             let (er, ei) = (self.sh_e_re[k], self.sh_e_im[k]);
             let den = er * er + ei * ei + self.noise[k] + 1e-12;
-            let mu = MU_SHADOW.min(self.sh_normw[k] / den);
+            let mu = MU_SHADOW.min(self.reach * self.sh_normw[k] / den);
             let m = mu / (self.sh_normw[k] + reg);
             self.s1_re[k] = m * er;
             self.s1_im[k] = m * ei;
@@ -392,7 +442,10 @@ impl EchoCanceller {
                 self.slots[..self.parts].copy_from_slice(&self.sh_slots);
                 self.slots[self.parts] = self.slot(self.parts);
                 self.norm_stale = true;
-                self.forget_reduction();
+                // (Moved to where its echo jumped, it is as good as it was.)
+                if !self.sh_jumped {
+                    self.forget_reduction();
+                }
             }
         } else if back {
             self.sh.copy_from(&self.w);
@@ -403,6 +456,7 @@ impl EchoCanceller {
             self.sh_e_im.copy_from_slice(&self.e_im);
         }
         if take || back {
+            self.sh_jumped = false;
             self.davg1 = 0.0;
             self.davg2 = 0.0;
             self.dvar1 = 0.0;

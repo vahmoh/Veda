@@ -37,6 +37,11 @@ impl EchoCanceller {
     /// and emits the previous block of output.
     pub(super) fn suppress_and_output(&mut self, filtering: bool) {
         let (b, nk) = (self.block, self.bins);
+        let level = f32_to_i16(self.level_prev);
+        for &v in &self.err_prev {
+            self.heard.push(f32_to_i16(v));
+            self.echo.push(level);
+        }
         if !(self.suppression && filtering) {
             // The Hann-windowed overlap-add of the unmodified error.
             for j in 0..b {

@@ -491,6 +491,7 @@ impl EchoCanceller {
         }
         if let Some(start) = start.filter(|&s| !near(s, self.sh_delay)) {
             self.sh.clear();
+            self.sh_jumped = false;
             self.sh_delay = start;
             // Time for the shadow to converge before it moves again.
             self.probe_wait = (0.3 * self.rate as f32 / self.block as f32) as u32;
