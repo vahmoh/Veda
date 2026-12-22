@@ -16,16 +16,18 @@
 //!   hears. With it goes the moment before the speaker began, which the
 //!   caller gives, so that the first word is not cut.
 //! * **Ended where the speaker has finished** (`::agent::turn`): at each
-//!   pause the gate hears, the listener is asked whether they have,
-//!   and when the turn is over it is asked for all that was said. A
-//!   listener that then says nothing in time ([`END_NS`]) is not waited
-//!   for: what it had written so far is what was said.
+//!   pause the gate hears, the listener is asked whether they have, and
+//!   what they said if so. A turn that is over without that answer asks for
+//!   all that was said; a listener that then says nothing in time
+//!   ([`END_NS`]) is not waited for: what it had written so far is what was
+//!   said.
 //! * **One at a time.** The listener hears one speaker; while someone
 //!   else is heard (the `model` command), a turn here is not, and its
 //!   caller is told so.
 
 use std::sync::Arc;
 
+use ::agent::gate::Packet;
 use ::agent::turn::{Do, Turn};
 use ::agent::wake;
 use abi::{RawHandle, signals};
@@ -73,7 +75,9 @@ pub(crate) struct Ears {
     hears: Option<u64>,
     /// What the listener has written so far.
     words: String,
-    /// When the listener was asked for all that was said.
+    /// The turn is over: all that was said, or when the listener was asked
+    /// for it.
+    said: Option<String>,
     ending: Option<u64>,
     failed: Option<Failure>,
 }
@@ -108,6 +112,7 @@ impl Ears {
             turn: Turn::new(now),
             hears: None,
             words: String::new(),
+            said: None,
             ending: None,
             failed: None,
         })
@@ -142,10 +147,14 @@ impl Ears {
     fn act(&mut self, what: Do, now: u64) {
         let asked = match (what, &self.hearing) {
             (Do::Nothing, _) => return,
+            (Do::Said(said), _) => {
+                self.said = Some(said);
+                return;
+            }
             // The listener does not hear yet, and its judge is not there
             // to ask.
             (Do::Ask, None) => {
-                self.turn.not_judged();
+                self.turn.not_judged(now);
                 return;
             }
             // The turn ended before the listener heard: it is asked for
@@ -171,17 +180,16 @@ impl Ears {
         self.hears.filter(|_| self.words.is_empty()).map_or(0, |since| (now.saturating_sub(since) / 1_000_000) as u32)
     }
 
-    /// Takes the next of the speaker's sound, which the gate takes for
-    /// speech (`speaking`) or not.
-    pub(crate) fn sound(&mut self, frame: &[i16], speaking: bool, now: u64) {
+    /// Takes the next of the speaker's sound, as the gate has it.
+    pub(crate) fn sound(&mut self, packet: &Packet, now: u64) {
         if self.turn.over() {
             return;
         }
-        if self.held.len() + frame.len() <= HOLD_MAX {
-            self.held.extend_from_slice(frame);
+        if self.held.len() + packet.sound.len() <= HOLD_MAX {
+            self.held.extend_from_slice(&packet.sound);
         }
         self.send(false);
-        let what = self.turn.heard(speaking, now);
+        let what = self.turn.heard(packet.speaking, packet.still, now);
         self.act(what, now);
     }
 
@@ -209,6 +217,9 @@ impl Ears {
             return Some(Heard::Failed(failure));
         }
         loop {
+            if let Some(said) = self.said.take() {
+                return Some(Heard::Said(said.trim().into()));
+            }
             match self.hearing.as_mut()?.poll() {
                 Said::Words(words) if words.text != self.words => {
                     self.words = words.text;
@@ -217,7 +228,7 @@ impl Ears {
                 }
                 Said::Words(_) => {}
                 Said::Turn(turn) => {
-                    let what = self.turn.judged(turn.likely);
+                    let what = self.turn.judged(turn.likely, turn.said, now);
                     self.act(what, now);
                     if let Some(failure) = self.failed.take() {
                         return Some(Heard::Failed(failure));

@@ -67,7 +67,7 @@ pub fn budget(now: u64) -> SharedBudget {
 /// Someone called the agent by its name.
 pub(crate) enum Called {
     /// And speaks on: their turn is still being heard.
-    Speaking(Ears),
+    Speaking(Box<Ears>),
     /// And said this, from the call on.
     Said(String),
 }
@@ -118,7 +118,7 @@ impl Listener {
         }
         self.background = gate.over_background();
         if let Some(ears) = &mut self.ears {
-            ears.sound(&packet.sound, packet.speaking, now);
+            ears.sound(packet, now);
             return;
         }
         gate.keep(packet);
@@ -162,13 +162,15 @@ impl Listener {
                     gate.worded();
                     if wake::calling(&words, &self.name) {
                         println!("woken by its name, by someone who may speak on");
-                        return self.stop(now).map(Called::Speaking);
+                        return self.stop(now).map(|ears| Called::Speaking(Box::new(ears)));
                     }
                 }
                 // The speaker has finished.
                 Heard::Said(said) => {
                     if said.is_empty() {
                         gate.mistaken(ears.wordless_ms(now));
+                    } else {
+                        gate.worded();
                     }
                     self.stop(now);
                     if let Some(said) = wake::call(&said, &self.name) {

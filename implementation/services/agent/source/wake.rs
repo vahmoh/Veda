@@ -49,7 +49,7 @@ const COMMON: &[&str] = &[
 ];
 
 /// Lower-case words without punctuation.
-fn words(s: &str) -> Vec<String> {
+pub(crate) fn words(s: &str) -> Vec<String> {
     s.split(|c: char| c.is_whitespace() || is_break(c) || c == '"')
         .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase())
         .filter(|w| !w.is_empty())

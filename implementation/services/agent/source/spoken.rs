@@ -507,7 +507,7 @@ impl Agent {
                 let silent = now.saturating_sub(held.silent_since);
                 held.person |= silent > LOUD_NS && packet.over_db > PERSON_DB || silent > PERSON_NS && packet.speaking;
             }
-            ears.sound(&packet.sound, packet.speaking, now);
+            ears.sound(packet, now);
             return;
         }
         self.gate.keep(packet);
@@ -664,6 +664,9 @@ impl Agent {
             Meant::Turn => self.talk_yields(),
         }
         self.talk_goes_on();
+        if meant != Meant::Nothing {
+            self.gate.worded();
+        }
         if meant == Meant::Turn {
             self.talk_said(text, now);
         }
@@ -843,7 +846,7 @@ impl Agent {
         let name = self.config().name;
         match called {
             // It wakes, and hears them out.
-            Called::Speaking(ears) => self.calling = Some(ears),
+            Called::Speaking(ears) => self.calling = Some(*ears),
             // Its name alone wakes it, and it greets.
             Called::Said(said) => {
                 if wake::addressed(&said, &name).is_some_and(|asked| !asked.is_empty()) && !self.locked {

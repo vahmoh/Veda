@@ -519,13 +519,21 @@ at all. Which voice and which listener is not a setting.
   [echo gate](#echo-cancellation-and-the-echo-gate) tells when someone
   speaks: a fifth of a second of speech begins a turn.
   From then on, with the 0.6 seconds before, the sound goes to the
-  listener, which writes the words as they are said. When you pause for
-  0.3 seconds, the listener's judge of a turn's end (Smart Turn) is asked
-  how likely you have finished. If it is more likely than not, the turn
-  ends there. Otherwise the agent waits: you may go on, and the turn ends
-  after 1.6 seconds of silence. A judge that does not answer within a
-  second is taken to say you have not finished. A turn is a minute long
-  at most.
+  listener, which writes the words as they are said. As soon as it is
+  still for a tenth of a second, the listener is asked two things at once:
+  how likely you have finished, which its judge of a turn's end tells from
+  the sound (Smart Turn), and all you have said if you have. Once the pause
+  is certain, after 0.3 seconds, the answer is mostly there. If you are
+  more likely to have finished than not, the turn ends there. Otherwise the
+  agent waits: you may go on, and the turn ends after 0.7 seconds more, or
+  1.6 where the judge is sure that you have not finished. A judge that does
+  not answer within a second is not waited for. A turn is a minute long at
+  most.
+
+  Of three words or fewer the judge can tell little, so the words decide:
+  "Next song" ends the turn, "Could you" does not. And whatever the judge
+  says, nobody ends with "the" or "and": after such a word the agent waits
+  (`agent::turn`).
 * **Its turn.** The model's answer is said a sentence at a time while
   the rest is still being written, so the first sentence is heard as soon
   as it is whole. The voice makes a sentence before any of it is heard, so

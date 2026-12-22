@@ -69,6 +69,9 @@ const LEAST_ROOM_DB: f32 = -100.0;
 const GOES_ON_DB: f32 = 2.0;
 /// ... and has paused once none did for so many packets (300 ms).
 const PAUSE: u32 = 15;
+/// It is still once so many packets were no louder than the echo or the room
+/// (100 ms).
+const STILL: u32 = 5;
 /// Sound kept from before someone speaks (samples).
 const BEFORE: usize = RATE as usize * 6 / 10;
 /// After each mistake the margin is this much wider (dB), up to three times,
@@ -105,6 +108,9 @@ pub struct Packet {
     pub begins: bool,
     /// Who spoke goes on: they do not pause.
     pub speaking: bool,
+    /// Nothing is to be heard but what there is without them, as after their
+    /// last word, before it is certain that they pause.
+    pub still: bool,
     /// How much louder it has been than what there is without them (dB).
     pub over_db: f32,
 }
@@ -168,8 +174,10 @@ pub struct EchoGate {
     /// were (dB), and whether the detector took them for speech: a ring.
     last: [(f32, bool); SPAN],
     at: usize,
-    /// Packets since one passed for someone who speaks.
+    /// Packets since one passed for someone who speaks, and since one was
+    /// louder than what there is without them.
     quiet: u32,
+    still: u32,
     /// The room's noise (dBFS).
     room_db: f32,
     margin_db: f32,
@@ -197,6 +205,7 @@ impl Default for EchoGate {
             last: [(LEAST_DB, false); SPAN],
             at: 0,
             quiet: PAUSE,
+            still: 0,
             room_db: LEAST_ROOM_DB,
             margin_db: MARGIN_DB,
             wary: 0,
@@ -243,6 +252,7 @@ impl EchoGate {
         let (louder_db, likely) = (level_db - nobody_db, self.vad.probability() > LIKELY);
         let theirs = likely && louder_db > self.margin_db - GOES_ON_DB;
         self.quiet = if theirs { 0 } else { self.quiet.saturating_add(1) };
+        self.still = if louder_db > 0.0 { 0 } else { self.still.saturating_add(1) };
         self.last[self.at] = (louder_db.clamp(LEAST_DB, MOST_DB), likely);
         self.at = (self.at + 1) % SPAN;
         let over_db = self.last.iter().map(|&(db, _)| db).sum::<f32>() / SPAN as f32;
@@ -265,6 +275,7 @@ impl EchoGate {
             sound,
             begins: enough && over_db > self.margin_db && stands_out,
             speaking: self.quiet < PAUSE && over,
+            still: self.still >= STILL,
             over_db,
         })
     }
@@ -430,6 +441,21 @@ mod tests {
             let on = v[200..].iter().position(|p| !p.speaking).expect("they never paused");
             assert!((10..=16).contains(&on), "their pause was told after {on} packets");
             assert!(v[220..].iter().all(|p| !p.speaking && !p.begins));
+        }
+    }
+
+    #[test]
+    fn it_is_still_right_after_their_last_sound() {
+        // Long before their pause is certain: in a room, and with the echo of
+        // what the computer plays.
+        for (room, echo) in [(-60.0, None), (-38.0, Some(-35.0))] {
+            let said = voice(100, -20.0);
+            let v = packets(&mut EchoGate::default(), &mixed(noise(300, room, 21), &[(100, &said)]), |_| echo);
+            let after = begun(&v, 100);
+            assert!(v[100 + after..200].iter().all(|p| !p.still), "room at {room} dBFS: still between two syllables");
+            let still = v[200..].iter().position(|p| p.still).expect("it never was still");
+            assert!((3..=7).contains(&still), "room at {room} dBFS: still after {still} packets");
+            assert!(v[200 + still].speaking && v[200 + still..].iter().all(|p| p.still));
         }
     }
 
