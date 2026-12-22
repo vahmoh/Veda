@@ -71,6 +71,10 @@ million pixels the rate drops (56 Hz at 3840x2160).
   through `-display gtk,gl=on` in the window, and headless through
   `-display egl-headless`, on the GPU the firmware showed its screen on or
   the render node `VEDA_RENDERNODE` names.
+* **Memory.** A machine in a window takes all of its memory before it
+  starts, where this computer has as much again free. Found while Veda
+  runs, a piece of it can take this computer 50 ms, in which all of Veda
+  stands still, its sound too.
 * **Sound.** `--sound hda` is the ICH9's HD Audio controller, which Linux
   drives in the driver VM, as on a PC. Scripts that reset the machine use
   it, as QEMU's virtio sound card, before its commit 75d28444c7 (September

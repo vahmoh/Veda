@@ -460,6 +460,31 @@ pub const STICK_ID: &str = "stick";
 /// The disk a test installs Veda on, as QEMU names the device.
 pub const TARGET_ID: &str = "computer-disk";
 
+/// The machine's memory, on this computer as `/proc/meminfo` describes it.
+///
+/// Linux finds the memory a program asked for as the program first writes to
+/// it, and QEMU's 2 MiB at a time. Where this computer's memory is in pieces,
+/// that can take 50 ms, in which all of Veda stands still, its sound too, and
+/// loading a model writes a gigabyte. So a machine in a window, which someone
+/// uses, takes all of its memory before it starts, in seconds, where as much
+/// again stays free. The others, of which many may run at once, do not.
+fn memory_args(cfg: &VmConfig, meminfo: &str) -> Vec<String> {
+    let mib = cfg.memory_mib;
+    let mut args = vec![String::from("-m"), format!("{mib}M")];
+    let available = meminfo.lines().find_map(|line| line.strip_prefix("MemAvailable:"));
+    let available_kib = available.and_then(|size| size.trim().strip_suffix(" kB")?.parse::<u64>().ok());
+    if cfg.display && available_kib.is_some_and(|kib| kib / 1024 >= 2 * u64::from(mib)) {
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+        args.extend([
+            String::from("-object"),
+            format!("memory-backend-ram,id=memory,size={mib}M,prealloc=on,prealloc-threads={threads}"),
+            String::from("-machine"),
+            String::from("memory-backend=memory"),
+        ]);
+    }
+    args
+}
+
 /// Builds the QEMU command line for booting `disk`.
 pub fn command(install: &QemuInstall, disk: &Path, vars: &Path, cfg: &VmConfig) -> Result<Command> {
     let machine = &architecture::current().qemu;
@@ -480,7 +505,7 @@ pub fn command(install: &QemuInstall, disk: &Path, vars: &Path, cfg: &VmConfig) 
         cmd.args(["-acpitable", &format!("file={}", option_path(t))]);
     }
     cmd.args(["-smp", &cfg.cpus.to_string()]);
-    cmd.args(["-m", &format!("{}M", cfg.memory_mib)]);
+    cmd.args(memory_args(cfg, &std::fs::read_to_string("/proc/meminfo").unwrap_or_default()));
     cmd.args(["-drive", &flash(&install.firmware_code, true)]);
     cmd.args(["-drive", &flash(vars, false)]);
     // What the firmware needs blank at every reset, from a file of zeros
@@ -725,6 +750,21 @@ mod tests {
         assert_eq!(Screen::new(3840, 2400).map(|s| s.refresh), Ok(50_000));
         assert!(Screen::new(1366, 768).is_err());
         assert!(Screen::new(4096, 2160).is_err());
+    }
+
+    #[test]
+    fn a_window_takes_its_memory_before_it_starts() {
+        let cfg = VmConfig { memory_mib: 8192, ..VmConfig::default() };
+        let plenty = "MemTotal:       32016384 kB\nMemFree:          812000 kB\nMemAvailable:   16777216 kB\n";
+        let args = memory_args(&cfg, plenty);
+        assert_eq!(args[..2], ["-m", "8192M"]);
+        assert!(args[3].starts_with("memory-backend-ram,id=memory,size=8192M,prealloc=on"), "{args:?}");
+        assert_eq!(args[4..], ["-machine", "memory-backend=memory"]);
+        // Not where that would leave this computer short, nor in a test.
+        for meminfo in ["MemAvailable:   16777215 kB\n", "MemFree: 16777216 kB\n", ""] {
+            assert_eq!(memory_args(&cfg, meminfo), ["-m", "8192M"], "{meminfo}");
+        }
+        assert_eq!(memory_args(&VmConfig { display: false, ..cfg }, plenty), ["-m", "8192M"]);
     }
 
     /// Every path in QEMU's options has its commas doubled, and the serial
