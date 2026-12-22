@@ -201,13 +201,15 @@ impl Player {
         self.pcm.prepare()?;
         (self.written, self.queued, self.filled) = (0, 0, 0);
         self.chunks.clear();
-        // The card starts with the first period written.
         while self.filled_periods() < self.depth.periods && ring.filled() > 0 {
             let n = ring.filled().min(self.period());
             if self.queue(ring, n)?.is_none() {
                 break;
             }
         }
+        // With all of that written: started on the first period, the card
+        // runs dry if the second comes late.
+        self.pcm.start()?;
         self.running = true;
         self.starving = false;
         self.last_audio_ns = now_ns();

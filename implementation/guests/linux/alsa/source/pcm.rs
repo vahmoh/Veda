@@ -238,14 +238,16 @@ impl Pcm {
             Ok(p)
         };
         let p = configure(true).or_else(|_| configure(false))?;
-        Ok(Pcm {
+        let pcm = Pcm {
             file,
             stream,
             rate,
             channels: p.get(param::CHANNELS),
             period: p.get(param::PERIOD_SIZE),
             buffer: p.get(param::BUFFER_SIZE),
-        })
+        };
+        pcm.wake_at(pcm.period)?;
+        Ok(pcm)
     }
 
     /// Its file, for `poll`.
@@ -264,8 +266,8 @@ impl Pcm {
         self.request::<PREPARE>()
     }
 
-    /// Starts a prepared device (a recording; playback starts with the
-    /// first frames written).
+    /// Starts a prepared device: a recording, or playback of what was
+    /// written.
     pub fn start(&self) -> io::Result<()> {
         self.request::<START>()
     }
@@ -317,8 +319,9 @@ impl Pcm {
 
     /// Makes [`wait`](Self::wait) wait until `frames` frames are free
     /// (playback) or recorded (capture), rather than a period's (ALSA's
-    /// `avail_min`). The rest is as ALSA has it by default: playback
-    /// starts with the first frame written, and stops when it runs dry.
+    /// `avail_min`). Playback starts when it is told to
+    /// ([`start`](Self::start)), not with the first frame written, and stops
+    /// when it runs dry.
     pub fn wake_at(&self, frames: u32) -> io::Result<()> {
         let mut p = SwParams {
             tstamp_mode: 0,
@@ -326,7 +329,7 @@ impl Pcm {
             sleep_min: 0,
             avail_min: frames.max(1) as u64,
             xfer_align: 0,
-            start_threshold: 1,
+            start_threshold: self.buffer as u64 + 1,
             stop_threshold: self.buffer as u64,
             silence_threshold: 0,
             silence_size: 0,
