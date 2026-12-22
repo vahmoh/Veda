@@ -9,11 +9,13 @@
 //! someone does, what they say — with the moment before, so the first word
 //! is not cut — goes to the listener the models service has on this computer
 //! ([`crate::ears`]), which hears it a turn at a time. Nothing that is said
-//! leaves the computer. What was said is checked for the agent's name
-//! ([`agent::wake::call`]) once the speaker has finished, as the listener's
-//! judge of a turn's end has it: a call wakes the agent, and with the rest
-//! of the sentence becomes the first thing the user said in the
-//! conversation.
+//! leaves the computer. A call by the agent's name wakes it, and with the
+//! rest of the sentence becomes the first thing the user said in the
+//! conversation. That may be plain while they still speak ("Hey Veda, play
+//! some ...", [`agent::wake::calling`]): the agent wakes there and then, and
+//! hears them out ([`Called`]). Or once they have finished, as the listener's
+//! judge of a turn's end has it ("What time is it, Veda?",
+//! [`agent::wake::call`]).
 //!
 //! Nothing it hears, the agent's name included, tells the window system
 //! that the user is there: it hears whatever is said near the computer,
@@ -60,6 +62,14 @@ pub type SharedBudget = Rc<RefCell<Budget>>;
 /// The agent's budget of recognition, from `now`.
 pub fn budget(now: u64) -> SharedBudget {
     Rc::new(RefCell::new(Budget::new(BUDGET_NS, HOUR_NS, now)))
+}
+
+/// Someone called the agent by its name.
+pub(crate) enum Called {
+    /// And speaks on: their turn is still being heard.
+    Speaking(Ears),
+    /// And said this, from the call on.
+    Said(String),
 }
 
 /// Listening for the agent's name (see the module documentation).
@@ -134,21 +144,28 @@ impl Listener {
         now >= self.retry_at
     }
 
-    /// Ends recognition (quietly or after an error).
-    fn stop(&mut self, now: u64) {
-        if self.ears.take().is_some() {
-            self.budget.borrow_mut().spend(now.saturating_sub(self.started_ns));
-        }
+    /// Ends recognition (quietly or after an error), whose ears someone else
+    /// may use from here on.
+    fn stop(&mut self, now: u64) -> Option<Ears> {
+        let ears = self.ears.take()?;
+        self.budget.borrow_mut().spend(now.saturating_sub(self.started_ns));
+        Some(ears)
     }
 
-    /// Moves recognition along; returns what was said if it addressed the
-    /// agent by name.
-    pub fn poll(&mut self, gate: &mut EchoGate, now: u64) -> Option<String> {
+    /// Moves recognition along; says so if someone called the agent by its
+    /// name.
+    pub(crate) fn poll(&mut self, gate: &mut EchoGate, now: u64) -> Option<Called> {
         while let Some(ears) = &mut self.ears {
             let Some(heard) = ears.poll(now) else { break };
             match heard {
-                Heard::Words(_) => gate.worded(),
-                // The speaker has finished: a call wakes the agent.
+                Heard::Words(words) => {
+                    gate.worded();
+                    if wake::calling(&words, &self.name) {
+                        println!("woken by its name, by someone who may speak on");
+                        return self.stop(now).map(Called::Speaking);
+                    }
+                }
+                // The speaker has finished.
                 Heard::Said(said) => {
                     if said.is_empty() {
                         gate.mistaken(ears.wordless_ms(now));
@@ -156,7 +173,7 @@ impl Listener {
                     self.stop(now);
                     if let Some(said) = wake::call(&said, &self.name) {
                         println!("woken by its name");
-                        return Some(said);
+                        return Some(Called::Said(said));
                     }
                     if wake::resembles(&said, &self.name) {
                         let start = said.split_whitespace().take(LOG_WORDS).collect::<Vec<_>>().join(" ");

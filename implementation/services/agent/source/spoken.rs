@@ -14,10 +14,10 @@
 //! conversation is in writing, as [`crate::chat`] has it.
 //!
 //! * **Waking** ([`Agent::talk_wake`]) opens the microphone, turns other
-//!   sound down and has the voice and the listener loaded, so that they
-//!   are there when the user has said their first words. Woken with
-//!   nothing asked (a click, its name alone), the agent greets: a line of
-//!   its own, said at once, which no model is asked for.
+//!   sound down and has the voice and the listener loaded, unless they are.
+//!   Called by its name, the agent wakes while its caller speaks on, and
+//!   hears them out. Woken with nothing asked (a click, its name alone), it
+//!   greets: a line of its own, said at once, which no model is asked for.
 //! * **The user's turn** ([`Agent::talk_hears`]). The echo gate
 //!   (`::agent::gate`) tells someone who speaks from the room and from the
 //!   agent's own voice in it. From then on, with the moment before, the
@@ -58,6 +58,7 @@ use runtime::println;
 
 use crate::Agent;
 use crate::ears::{Ears, Heard};
+use crate::listen::Called;
 use crate::mouth::Mouth;
 use crate::voice::{VOICE_RATE, Voice};
 
@@ -84,8 +85,11 @@ const LEFT: usize = VOICE_RATE as usize;
 /// (ns), and how long it may take to say (ns): it answers at once.
 const SPEECH_ASK_NS: u64 = 2_000_000_000;
 const SPEECH_ANSWER_NS: u64 = 500_000_000;
-/// How long the voice and the listener may take to load (ns).
+/// How long the voice and the listener may take to load (ns), and how often
+/// they are asked for to stay: more often than they are stopped for want of
+/// something to do.
 const LOAD_NS: u64 = 120_000_000_000;
+const LOAD_AGAIN_NS: u64 = 300_000_000_000;
 /// Woken again within this long of a greeting, the agent does not greet
 /// the day again (ns).
 const GREETED_NS: u64 = 3_600_000_000_000;
@@ -97,6 +101,8 @@ pub(crate) struct Speech {
     /// The voice and the listener are here, and the agent uses them.
     here: bool,
     next_ask: u64,
+    /// When the voice and the listener are asked for again, to stay loaded.
+    next_load: u64,
     /// When the agent last greeted the day.
     greeted: Option<u64>,
 }
@@ -134,6 +140,13 @@ struct Held {
     asked: bool,
 }
 
+impl Held {
+    /// A person speaks since `now`, and the agent had nothing to say.
+    fn nothing(now: u64) -> Held {
+        Held { over: false, said: String::new(), silent_since: now, person: true, asked: false }
+    }
+}
+
 /// A conversation by voice (see the module's documentation).
 pub(crate) struct Talk {
     started_ns: u64,
@@ -141,6 +154,8 @@ pub(crate) struct Talk {
     /// The user's turn being heard, and since then the voice waits.
     ears: Option<Ears>,
     held: Option<Held>,
+    /// That turn called the agent: the call is in it.
+    called: bool,
     mouth: Mouth,
     /// When the voice was last heard (0: not yet).
     sounded_ns: u64,
@@ -160,6 +175,7 @@ impl Talk {
             presence: Presence::new(attended),
             ears: None,
             held: None,
+            called: false,
             mouth: Mouth::default(),
             sounded_ns: 0,
             saying: None,
@@ -195,8 +211,8 @@ impl Talk {
     }
 }
 
-/// Has the voice and the listener loaded, on a thread of its own: by the
-/// time the user has said their first words, they are there.
+/// Has the voice and the listener loaded, unless they are, on a thread of
+/// its own.
 fn load() {
     let started = runtime::thread::Builder::new().name("speech").spawn(|| {
         let Ok(channel) = proto::connect(models::NAME) else { return };
@@ -247,6 +263,15 @@ impl Agent {
         self.publish();
     }
 
+    /// Has the voice and the listener loaded, and stay so while this is
+    /// called now and then.
+    pub(crate) fn speech_ready(&mut self, now: u64) {
+        if now >= self.speech.next_load {
+            self.speech.next_load = now + LOAD_AGAIN_NS;
+            load();
+        }
+    }
+
     /// Wakes the agent for a conversation by voice, or goes on with the
     /// one there is: `attended` if the user asked for it.
     pub(crate) fn talk_wake(&mut self, reason: &str, attended: bool) {
@@ -257,7 +282,8 @@ impl Agent {
         }
         let now = runtime::time::now_ns();
         let given = core::mem::take(&mut self.on_wake);
-        let begins = self.talk.is_none();
+        let calling = self.calling.take();
+        let greets = self.talk.is_none() && attended && given.is_empty() && calling.is_none();
         match &mut self.talk {
             Some(talk) => {
                 if attended {
@@ -283,12 +309,19 @@ impl Agent {
                         println!("listening without a microphone");
                     }
                 }
-                self.talk = Some(Talk::new(now, attended));
-                load();
+                let mut talk = Talk::new(now, attended);
+                if let Some(ears) = calling {
+                    (talk.ears, talk.called) = (Some(ears), true);
+                    talk.held = Some(Held::nothing(now));
+                    talk.presence.started();
+                }
+                self.talk = Some(talk);
+                self.speech.next_load = 0;
+                self.speech_ready(now);
                 self.set_state(AgentState::Listening, "");
             }
         }
-        if begins && attended && given.is_empty() {
+        if greets {
             self.greet(now);
         }
         for (text, kind) in given {
@@ -557,7 +590,7 @@ impl Agent {
     /// unless it was asked to wait.
     fn talk_goes_on(&mut self) {
         let Some(talk) = &mut self.talk else { return };
-        talk.ears = None;
+        (talk.ears, talk.called) = (None, false);
         if talk.held.take_if(|held| !held.asked).is_some()
             && let Some(v) = &mut self.voice
         {
@@ -580,6 +613,12 @@ impl Agent {
         if said::logs_words() {
             println!("hears: {words}");
         }
+        // Of who calls the agent, what they say from the call on.
+        if talk.called {
+            let name = self.config().name;
+            self.hears_line(&wake::call(words, &name).unwrap_or_default());
+            return;
+        }
         let theirs = talk.held.as_ref().is_none_or(|held| match held.over {
             true => meant::takes_the_word(words, &held.said, held.person),
             false => meant::meant(words, &held.said, held.person) != Meant::Nothing,
@@ -595,6 +634,10 @@ impl Agent {
         let unplayed = self.voice.as_ref().map_or(0, Voice::unplayed);
         let answering = self.chat.answering();
         let Some(talk) = &mut self.talk else { return };
+        if core::mem::take(&mut talk.called) {
+            self.talk_called(text, now);
+            return;
+        }
         let wordless_ms = talk.ears.take().map_or(0, |ears| ears.wordless_ms(now));
         let more = talk.mouth.busy() || answering || unplayed > LEFT;
         let meant = talk.held.as_mut().map_or(Meant::Turn, |held| {
@@ -623,6 +666,41 @@ impl Agent {
         self.talk_goes_on();
         if meant == Meant::Turn {
             self.talk_said(text, now);
+        }
+    }
+
+    /// Whoever called the agent has finished, and said `text`: what they
+    /// asked with the call is their first turn, and the call alone is
+    /// answered with a greeting.
+    fn talk_called(&mut self, text: &str, now: u64) {
+        let name = self.config().name;
+        let said = wake::call(text, &name);
+        self.talk_goes_on();
+        match said {
+            Some(said) if wake::addressed(&said, &name).is_some_and(|asked| !asked.is_empty()) => {
+                self.talk_said(&said, now);
+            }
+            Some(_) => {
+                self.heard_nothing();
+                self.greet(now);
+            }
+            // The word that began with its name went on ("Vedanta").
+            None => {
+                println!("it was not a call");
+                self.heard_nothing();
+                if !self.chat.answering() {
+                    self.talk_over();
+                }
+            }
+        }
+    }
+
+    /// The conversation is over. What the computer had to tell meanwhile
+    /// begins the next one.
+    fn talk_over(&mut self) {
+        self.end_conversation(None);
+        if !self.on_wake.is_empty() {
+            self.wake("a notice", false);
         }
     }
 
@@ -756,25 +834,29 @@ impl Agent {
         if !over {
             println!("quiet for a while; going to sleep");
         }
-        self.end_conversation(None);
-        // (Told to wait, it kept what the computer had to tell.)
-        if !self.on_wake.is_empty() {
-            self.wake("a notice", false);
-        }
+        self.talk_over();
     }
 
-    /// The agent was called by its name, with `said` from the call on:
-    /// what was asked with it is the first thing the user said.
-    pub(crate) fn called(&mut self, said: String) {
+    /// The agent was called by its name: what was asked with it is the first
+    /// thing the user said.
+    pub(crate) fn called(&mut self, called: Called) {
         let name = self.config().name;
-        // Its name alone wakes it, and it greets.
-        if wake::addressed(&said, &name).is_some_and(|asked| !asked.is_empty()) && !self.locked {
-            let said = notice::untrusted_line(&said, SAY_MAX);
-            println!("user: {}", said::said(&said));
-            self.heard_line(&said);
-            self.on_wake.push((said, Kind::Users));
+        match called {
+            // It wakes, and hears them out.
+            Called::Speaking(ears) => self.calling = Some(ears),
+            // Its name alone wakes it, and it greets.
+            Called::Said(said) => {
+                if wake::addressed(&said, &name).is_some_and(|asked| !asked.is_empty()) && !self.locked {
+                    let said = notice::untrusted_line(&said, SAY_MAX);
+                    println!("user: {}", said::said(&said));
+                    self.heard_line(&said);
+                    self.on_wake.push((said, Kind::Users));
+                }
+            }
         }
         self.wake("its name", true);
+        // (No conversation by voice began: the screen was just locked.)
+        self.calling = None;
         // On the desktop its window shows itself, as if it had been opened.
         self.tell_called();
     }

@@ -40,13 +40,14 @@ wait-serial "models: the voice and the listener are fetched (963 MiB)" 900
 wait-serial "terminal: speech-fetched-0" 30
 wait-serial "agent: speech is on this computer: conversations are by voice" 30
 wait-serial "agent: listening for its name" 20
+wait-serial "models: the voice is loaded" 300
+wait-serial "models: the listener is loaded" 300
 # What the user will say, in the computer's own voice. Its name is
 # written here as it is said.
 wait 3
 sound-keep
 type "model say Hey Vayda.; logger said-name-$?"
 key ret
-wait-serial "models: the voice is loaded" 300
 wait-serial "terminal: said-name-0" 120
 wait 1
 sound-keep name
@@ -66,7 +67,6 @@ reject-serial "agent: someone is speaking"
 checkpoint
 mic-kept name
 wait-serial "agent: someone is speaking" 20
-wait-serial "models: the listener is loaded" 300
 wait-serial "agent: woken by its name" 60
 wait-serial "agent: waking (its name)" 10
 wait-serial "agent: greets the user" 10

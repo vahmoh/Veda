@@ -148,6 +148,8 @@ struct Agent {
     /// What to give the agent as the user's turn when the next conversation
     /// starts: what woke it (said with its name, typed), notices.
     on_wake: Vec<(String, Kind)>,
+    /// The turn being heard of someone who calls the agent by its name.
+    calling: Option<ears::Ears>,
     seen_config: u64,
     seen_apps: u64,
     seen_memory: u64,
@@ -357,10 +359,10 @@ impl Agent {
                 None => {}
             }
             if let Some(l) = &mut self.listener
-                && let Some(said) = l.poll(&mut self.gate, runtime::time::now_ns())
+                && let Some(called) = l.poll(&mut self.gate, runtime::time::now_ns())
             {
                 // What woke it is the first thing the user said.
-                self.called(said);
+                self.called(called);
             }
             // The listener on this computer could not hear: it may be
             // gone.
@@ -533,6 +535,7 @@ fn run() -> i32 {
         calls_in_flight: 0,
         gate: EchoGate::default(),
         on_wake: Vec::new(),
+        calling: None,
         seen_config: 0,
         seen_apps: 0,
         seen_memory: 0,

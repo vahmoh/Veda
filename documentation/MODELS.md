@@ -472,10 +472,11 @@ badly, and the patch makes up for them:
   said it.
 
 Both are started when first asked for, or by `model speech load`, and
-stopped when nothing has been asked of them for ten minutes. When the
-service judges which language model suits the computer, it sets aside
-the memory speech takes: 1.8 GiB with both running and their files read.
-Speech runs on the processors only.
+stopped when nothing has been asked of them for ten minutes. The agent asks
+for both while it listens for its name, so they stay. When the service
+judges which language model suits the computer, it sets aside the memory
+speech takes: 1.8 GiB with both running and their files read. Speech runs
+on the processors only.
 
 The agent uses them where it asks its language model itself: its
 conversation is then by voice on this computer

@@ -10,8 +10,10 @@
 //! otherwise.
 //!
 //! * After an error the agent shows it for a moment ([`ERROR_SHOWN_NS`]),
-//!   then rests, listening for its name again: a model that failed once
-//!   does not leave it deaf.
+//!   then rests. It listens for its name all the while: a model that failed
+//!   once does not leave it deaf.
+//! * While it listens for its name, the voice and the listener stay loaded
+//!   ([`Agent::speech_ready`]): called, it is there at once.
 //! * A conversation that a notice started (a due reminder) is not attended
 //!   until the user speaks or writes: until then, nothing that would wake
 //!   the agent again runs (`agent::tools::allowed_unattended`).
@@ -100,7 +102,7 @@ impl Agent {
             && self.spoken()
             && !self.muted
             && !self.locked
-            && self.state == AgentState::Asleep
+            && matches!(self.state, AgentState::Asleep | AgentState::Error)
             && self.talk.is_none()
             // A listener that could not hear is begun anew, if the voice
             // and the listener are still here (`Agent::housekeeping`).
@@ -117,6 +119,7 @@ impl Agent {
         if self.listener.is_none() && self.open_mic() {
             self.listener = Some(listen::Listener::new(&name, self.budget.clone()));
         }
+        self.speech_ready(runtime::time::now_ns());
     }
 
     /// Starts a conversation, or goes on with the one there is;

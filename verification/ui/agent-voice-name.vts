@@ -6,10 +6,13 @@
 # it sleeps, what is said near the computer goes to the listener a turn
 # at a time, and nowhere else. Talk that does not call it leaves it
 # asleep, as does its name in a sentence that only mentions it. Its name
-# alone wakes it, and it greets; its name with a request wakes it with
-# the request, which is the first thing the user said. Asleep again after
-# a conversation, it listens again. When the voice and the listener are
-# removed it finds out, and answers in writing until they are back.
+# alone wakes it, and it greets; its name with a request wakes it while
+# the request is still being said, which is the first thing the user said.
+# A word that only begins with its name wakes it for no longer than it
+# takes to say. Asleep again after a conversation, it listens again, and so
+# it does while it still shows what went wrong in one. When the voice and
+# the listener are removed it finds out, and answers in writing until they
+# are back.
 web-server
 model-disk 64
 memory 4096
@@ -26,12 +29,14 @@ key ret
 wait-serial "terminal: speech-fetched-0" 60
 wait-serial "agent: speech is on this computer: conversations are by voice" 20
 wait-serial "agent: listening for its name" 20
-# The detector hears the room first.
+# Both are loaded before anyone says a word.
+wait-serial "models: the voice is loaded" 60
+wait-serial "models: the listener is loaded" 60
+# The gate hears the room first.
 wait 3
 # Talk that is not for it.
 mic-say "The weather is fine today."
 wait-serial "agent: someone is speaking" 20
-wait-serial "models: the listener is loaded" 60
 wait 5
 reject-serial "agent: woken by its name"
 # Its name, where it is only mentioned.
@@ -66,12 +71,25 @@ wait-serial "shell: the agent's window closes: the conversation is over" 10
 wait 3
 shot target/veda/agent-voice-name-3-closed.png
 expect-same target/veda/agent-voice-name-1-asleep.png target/veda/agent-voice-name-3-closed.png 0.73 0.4 0.99 0.92
-# Its name with a request: the request is the user's first turn.
+# A word that only begins with its name: it wakes, and sleeps again.
+checkpoint
+mic-say "Hey Vedanta is a school of thought."
+wait-serial "agent: woken by its name" 20
+wait-serial "agent: it was not a call" 20
+wait-serial "agent: conversation ended after" 10
+wait-serial "state: Asleep" 10
+wait-serial "shell: the agent's window closes: the conversation is over" 10
+reject-serial "agent: user:"
+reject-serial "agent: greets the user"
+wait 3
+# Its name with a request: it wakes before that is said, and it is the
+# user's first turn.
 checkpoint
 mic-say "Hey Veda, what time is it?"
-wait-serial "agent: woken by its name" 20
-wait-serial "agent: user: Hey Veda, what time is it?" 10
+wait-serial "agent: woken by its name, by someone who may speak on" 20
 wait-serial "agent: waking (its name)" 10
+reject-serial "agent: user: Hey Veda"
+wait-serial "agent: user: Hey Veda, what time is it?" 10
 wait-serial "agent: agent: You said: Hey Veda, what time is it? [1 messages" 30
 wait-serial "state: Speaking" 20
 reject-serial "agent: greets the user"
@@ -81,11 +99,21 @@ wait-serial "shell: the agent's window opens: its name was said" 10
 wait 2
 shot target/veda/agent-voice-name-4-talking.png now
 expect-different target/veda/agent-voice-name-2-called.png target/veda/agent-voice-name-4-talking.png 0.73 0.6 0.99 0.9
+# A turn that fails: what is wrong is shown for ten seconds, and the agent
+# hears its name meanwhile.
+checkpoint
+mic-say "status 401"
+wait-serial "state: Error (" 30
+mic-say "Hey Veda, are you there?"
+wait-serial "agent: woken by its name" 8
+wait-serial "agent: agent: You said: Hey Veda, are you there? [" 30
+wait-serial "state: Speaking" 20
 reject-serial "agent: cannot listen for its name"
 reject-serial "agent: the user was not heard"
 # The voice and the listener are removed while the agent listens, and
 # nothing is said: the agent finds within seconds that they are gone, and
 # answers in writing from then on. Fetched again, it listens again.
+checkpoint
 mic-say "call end_conversation {}"
 wait-serial "agent: conversation ended after" 60
 wait-serial "agent: listening for its name" 10

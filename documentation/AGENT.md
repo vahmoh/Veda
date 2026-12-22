@@ -83,8 +83,8 @@ I/O is its library (`source/lib.rs`), tested on the host.
   instructions say which mode the shell shows, and are given anew when it
   changes.
 * **Errors** (the network, a service, a key, a model that cannot be
-  loaded) are shown for ten seconds; then the agent sleeps and listens
-  for its name again.
+  loaded) are shown for ten seconds; then the agent sleeps. It listens
+  for its name all the while.
 
 ## The voice pipeline
 
@@ -95,12 +95,20 @@ With "Answer when someone says its name" on
 [echo gate](#echo-cancellation-and-the-echo-gate) runs on the computer, and
 nothing is recognised while nobody speaks. A fifth of a second of speech
 begins recognition: what is said, with the 0.6 seconds before, goes to the
-computer's listener ([Speech](MODELS.md#speech)) a turn at a time. Nothing
-that is said leaves the computer. `agent::wake` wakes the agent when the name starts or ends a sentence ("Hey Veda, …",
-"… Veda?"), not when it is only mentioned; one letter off counts
-("Vida"), common words aside. A call wakes the agent when the speaker has
-finished; what follows the name, to the end of the sentence, comes with
-the call.
+computer's listener ([Speech](MODELS.md#speech)) a turn at a time, which is
+told the name to expect. Nothing that is said leaves the computer.
+`agent::wake` wakes the agent when the name starts or ends a sentence
+("Hey Veda, …", "… Veda?"), not when it is only mentioned. After a "hey"
+the name may be written one letter off ("Hey Vida"), common words aside;
+without one it may be somebody else's ("Vera, open the door").
+
+The agent wakes as soon as the call is plain. Someone who says the name and
+goes on ("Hey Veda, play some …") wakes it while they still speak, and it
+hears them out: what follows the name is their first turn. If the rest shows
+that it was no call ("Hey Vedanta, …"), the agent goes back to sleep without
+a word. Someone who only says the name, or says it last, wakes it once they
+have finished. The voice and the listener are loaded while the agent listens
+for its name, so neither the greeting nor your first words wait for them.
 
 What the computer plays itself starts no recognition: the echo gate tells
 it from someone who speaks. Other sound (someone humming, music from
@@ -870,11 +878,12 @@ way there.
   right next to the microphone, a word said softly over the agent's voice
   is not heard.
 * The agent speaks with one voice, and hears and speaks on the
-  processors: the first words after waking wait for the voice and the
-  listener to load, two seconds each in QEMU.
-* The listener has no list of words to expect, so it writes the agent's
-  name as it hears it. A name it writes one letter off still wakes the
-  agent; another name may not be heard as written.
+  processors. Where it does not listen for its name, the first words
+  after waking wait for the voice and the listener to load, two seconds
+  each in QEMU.
+* The listener is told the agent's name and hears it in most voices. In
+  others it still writes what it hears: after a "hey", a name one letter
+  off wakes the agent, another does not.
 * A model of OpenAI's is tested with a stand-in alone.
 * A model on this computer is not shown pictures: the engine is started
   without the second file such a model sees with. It is not offered
