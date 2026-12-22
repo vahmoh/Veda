@@ -8,9 +8,9 @@
 //!
 //! Only output controls are touched (`Master`, `PCM`, the outputs' own):
 //! the loopbacks a mixer may have (a microphone or a line input played
-//! back) stay as they are. Of the inputs, an audio DSP's digital
-//! microphones are unmuted at unity gain (SOF's `Dmic0`, whose switch
-//! starts off); a codec's input is as its driver sets it.
+//! back) stay as they are. The inputs are unmuted at unity gain too, as
+//! their switches start off: an HD Audio codec's (`Capture`), and an audio
+//! DSP's digital microphones (SOF's `Dmic0`).
 
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -20,9 +20,9 @@ use rustix::ioctl::{Direction, Opcode, Updater, ioctl, opcode};
 /// The controls of the output path, by the first word(s) of their names.
 const OUTPUTS: [&str; 10] =
     ["Master", "PCM", "Front", "Surround", "Center", "LFE", "Side", "Speaker", "Headphone", "Line Out"];
-/// The controls of the inputs set, likewise: SOF's digital microphones'
-/// (its `DMIC` device's).
-const INPUTS: [&str; 1] = ["Dmic0"];
+/// The controls of the inputs, likewise: an HD Audio codec's, and SOF's
+/// digital microphones' (its `DMIC` device's).
+const INPUTS: [&str; 2] = ["Capture", "Dmic0"];
 
 const IFACE_MIXER: i32 = 2;
 const TYPE_BOOLEAN: i32 = 1;

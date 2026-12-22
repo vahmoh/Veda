@@ -4,14 +4,16 @@
 # The microphone through Linux's driver: QEMU's Intel HD Audio controller,
 # whose codec has a line input (QEMU's silent sound system records silence,
 # at the card's pace), goes to the driver VM. Veda's ALSA driver attaches
-# the card's input to the audio service too; a recording gets every second
-# of it, at the card's rate, and loses nothing.
+# the card's input to the audio service too, with its switch on (a codec's
+# starts off, and records nothing then); a recording gets every second of
+# it, at the card's rate, and loses nothing.
 sound hda
 audio silent
 boot-cmdline "run=audiotest:record,3"
 fail-on "PANIC"
 fail-on "driver-virtual-machine: processor"
 fail-on "audiotest: FAIL"
+wait-serial "alsa: inputs on, at unity gain: Capture Volume, Capture Switch" 90
 wait-serial "alsa: attached to the audio service (with recording)" 90
 wait-serial "audiotest: input device HDA Intel (Linux)" 60
 wait-serial "alsa: recording started" 30
