@@ -38,7 +38,8 @@
 //!   begins with the very same instructions. So the instructions hold
 //!   nothing of the moment: the time and what is on the screen come with
 //!   each thing the user writes or says
-//!   (`::agent::local::History::written`).
+//!   (`::agent::local::History::written`). A service's model reads them
+//!   ahead as the user calls the agent ([`Agent::chat_ahead`]).
 //! * **A conversation ends** when the model ends it, or after a quiet
 //!   spell ([`QUIET_NS`]); the next begins afresh, with how the last one
 //!   went in the instructions.
@@ -125,6 +126,11 @@ pub(crate) struct Chat {
     /// The model is reading the instructions ahead of a conversation
     /// ([`Agent::chat_warm`]).
     warm: Option<Warm>,
+    /// A service is having its model read them ([`Agent::chat_ahead`]).
+    ahead: Option<Asked>,
+    /// The service's model last asked, and when: the service has kept
+    /// what it read for a while.
+    kept: Option<(String, u64)>,
 }
 
 /// The reading ahead: asked, and then answered with a token that is
@@ -171,6 +177,9 @@ impl Chat {
             handles.push((answer.channel().raw(), abi::signals::READABLE | abi::signals::PEER_CLOSED));
         }
         if let Some((asked, _)) = &self.asked {
+            handles.push(asked.handle());
+        }
+        if let Some(asked) = &self.ahead {
             handles.push(asked.handle());
         }
         if let Some(asking) = self.warm.as_ref().and_then(|warm| warm.asking.as_ref()) {
@@ -384,9 +393,63 @@ impl Agent {
             return;
         };
         self.chat.asked = Some((asked, service));
+        self.chat.kept = Some((model.to_string(), runtime::time::now_ns()));
         self.chat.reply = Reply::default();
         self.talk_answer_begins();
         self.chat_thinks();
+    }
+
+    /// Has the service whose model the agent thinks with read, as the user
+    /// calls the agent, what every conversation begins with
+    /// ([`Service::ahead`]): the functions and what lasts of the
+    /// instructions, and nothing of the user's. By the time they have said
+    /// what they want it is read, and the first answer comes as soon as the
+    /// later ones. Not where the service was asked a moment ago, as it has
+    /// kept what it read then. Nothing comes of its failing.
+    pub(crate) fn chat_ahead(&mut self) {
+        let (config, now) = (self.config(), runtime::time::now_ns());
+        let Some(service) = config.service().filter(|_| config.enabled) else { return };
+        let model = config.think_model;
+        let kept = self.chat.kept.as_ref().is_some_and(|(asked, at)| *asked == model && now < at + think::KEPT_NS);
+        if kept || self.chat.ahead.is_some() {
+            return;
+        }
+        let (endpoint, key) = {
+            let s = self.shared.lock();
+            (s.endpoint(service).to_string(), s.sent_key(service))
+        };
+        let Some(key) = key else { return };
+        // As the first turn will have them, which begins the conversation.
+        self.installed = worker::installed_apps();
+        let instructions = self.prompt_before(None);
+        let Some(request) = service.ahead(&endpoint, &key, &model, &instructions, &tools::offered(true)) else {
+            return;
+        };
+        println!("{model} of {}'s reads the instructions ahead ({} bytes)", service.name(), request.body.len());
+        self.chat.ahead = Asked::start(request);
+        self.chat.kept = Some((model, now));
+    }
+
+    /// Takes what has come of that.
+    fn chat_poll_ahead(&mut self) {
+        let Some(asked) = &self.chat.ahead else { return };
+        for piece in asked.take() {
+            let failed = match piece {
+                Piece::Event(_) => continue,
+                Piece::Ended => None,
+                Piece::Refused(status, _) => Some(format!("the service answered {status}")),
+                Piece::Failed(said) => Some(said),
+            };
+            match failed {
+                None => println!("the instructions are read ahead"),
+                Some(why) => {
+                    println!("the instructions were not read ahead: {why}");
+                    self.chat.kept = None;
+                }
+            }
+            self.chat.ahead = None;
+            return;
+        }
     }
 
     /// Takes what has come of the answer a service was asked for.
@@ -482,6 +545,7 @@ impl Agent {
     /// Takes what has come of the answer.
     pub(crate) fn chat_poll(&mut self) {
         self.chat_poll_warm();
+        self.chat_poll_ahead();
         self.chat_poll_service();
         if let Some(asking) = &self.chat.asking {
             let _ = asking.event.clear();

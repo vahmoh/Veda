@@ -318,6 +318,9 @@ impl Agent {
                 self.talk = Some(talk);
                 self.speech.next_load = 0;
                 self.speech_ready(now);
+                if given.is_empty() {
+                    self.chat_ahead();
+                }
                 self.set_state(AgentState::Listening, "");
             }
         }

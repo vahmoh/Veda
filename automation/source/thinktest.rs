@@ -31,7 +31,8 @@
 //! * **The models** (`GET /v1/models`), in the form of whichever service
 //!   the key's header is of.
 //!
-//! What they answer goes by what the user wrote last:
+//! What is read ahead (Anthropic, `max_tokens` 0) is answered with nothing.
+//! What else they answer goes by what the user wrote last:
 //!
 //! * `call NAME ARGUMENTS` is answered with a call of that function, the
 //!   arguments as written (cut off or not); with more such lines after
@@ -769,7 +770,12 @@ fn anthropic_flaw(head: &str, request: &Value) -> Option<String> {
     if request["model"].as_str().is_none_or(str::is_empty) || !request["max_tokens"].is_u64() {
         return wrong("model and max_tokens: required");
     }
-    if request["stream"] != true {
+    // Without room for an answer it only reads, and that is no stream.
+    let ahead = request["max_tokens"] == 0;
+    if ahead && request["stream"] == true {
+        return wrong("stream: not permitted when max_tokens is 0");
+    }
+    if !ahead && request["stream"] != true {
         return wrong("stream: the stand-in answers as a stream");
     }
     for sampling in ["temperature", "top_p", "top_k"] {
@@ -867,6 +873,12 @@ fn anthropic(head: &str, body: &[u8], hold: &mut dyn FnMut(usize) -> Option<Stri
     };
     if let Some(flaw) = anthropic_flaw(head, &request) {
         return Some(Answer::refusal(400, "invalid_request_error", &flaw));
+    }
+    // What is read ahead is no turn of a conversation: no script plays it.
+    if request["max_tokens"] == 0 {
+        let usage = json!({ "input_tokens": 1, "output_tokens": 0, "cache_creation_input_tokens": body.len() / 4 });
+        return Some(Answer::json(&json!({ "id": "msg_stand_in", "type": "message", "role": "assistant",
+            "model": request["model"], "content": [], "stop_reason": "max_tokens", "usage": usage })));
     }
     let messages = request["messages"].as_array().map_or(&[][..], Vec::as_slice);
     let last = messages.last().and_then(|m| m["content"].as_array()).map_or(&[][..], Vec::as_slice);
@@ -1353,6 +1365,20 @@ mod tests {
         // One that mistrusts a conversation refuses the thoughts in it.
         let mistrusted = asked(json!([user("Hello"), turn(&thought), user("mistrust this")]));
         assert_eq!(respond(ANTHROPIC, mistrusted.to_string().as_bytes()).status, 400);
+    }
+
+    #[test]
+    fn what_is_read_ahead_is_no_turn() {
+        let mut ahead = asked(json!([user("warmup")]));
+        ahead["max_tokens"] = json!(0);
+        assert_eq!(respond(ANTHROPIC, ahead.to_string().as_bytes()).status, 400, "a stream of nothing");
+        ahead.as_object_mut().unwrap().remove("stream");
+        let answer = respond(ANTHROPIC, ahead.to_string().as_bytes());
+        let answered: Value = serde_json::from_str(&answer.text()).unwrap();
+        assert_eq!(
+            (answer.status, &answered["content"], &answered["stop_reason"]),
+            (200, &json!([]), &json!("max_tokens"))
+        );
     }
 
     #[test]

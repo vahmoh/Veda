@@ -48,11 +48,13 @@ wait-serial "agent: speech is on this computer: conversations are by voice" 20
 # Both are loaded before anyone asks for them.
 wait-serial "models: the voice is loaded" 60
 wait-serial "models: the listener is loaded" 60
-# Woken, it greets and listens.
+# Woken, it greets and listens, and has the service read the instructions
+# before anything is asked.
 checkpoint
 key meta_l-spc
 wait-serial "agent: waking (asked)" 20
 wait-serial "agent: greets the user" 10
+wait-serial "agent: the instructions are read ahead" 20
 wait-serial "state: Speaking" 30
 wait-serial "state: Listening" 30
 wait 2

@@ -71,6 +71,9 @@ const FALLBACK: &str = "server-side-fallback-2026-07-01";
 /// the instructions and the functions: some 50 000 tokens. Such models
 /// have room for far more; this bounds what one answer costs.
 pub const HISTORY_CHARS: usize = 200_000;
+/// For how long after it was last asked a service has kept what a model
+/// read: five minutes at Anthropic, less some time to ask again.
+pub const KEPT_NS: u64 = 270_000_000_000;
 /// The most of one event of an answer.
 const EVENT_BYTES: usize = 1 << 20;
 /// The most models of a service that are listed.
@@ -220,6 +223,34 @@ impl Service {
         }
     }
 
+    /// The request that has the service read, before a conversation
+    /// begins, what every one with `model` begins with: the functions and
+    /// what lasts of the `instructions`. There is nothing of the user's in
+    /// it. No answer comes of it (it has room for none), but the service
+    /// keeps what it read for [`KEPT_NS`], and the first answer then comes
+    /// as soon as the later ones. `None` for a service with no such
+    /// request.
+    pub fn ahead(
+        self,
+        endpoint: &str,
+        key: &str,
+        model: &str,
+        instructions: &Instructions,
+        definitions: &[Value],
+    ) -> Option<Request> {
+        if self != Service::Anthropic {
+            return None;
+        }
+        let endpoint = endpoint.trim_end_matches('/');
+        let mut headers = self.headers(key);
+        headers.push(("Content-Type", String::from("application/json")));
+        let mut body = anthropic_head(model, instructions, definitions);
+        body["max_tokens"] = json!(0);
+        // (Something has to be there: it is read, and not kept.)
+        body["messages"] = json!([{ "role": "user", "content": [{ "type": "text", "text": "warmup" }] }]);
+        Some(Request { url: format!("{endpoint}/v1/messages"), headers, body: body.to_string().into_bytes() })
+    }
+
     /// The request for the models the key may use.
     pub fn models(self, endpoint: &str, key: &str) -> Request {
         let endpoint = endpoint.trim_end_matches('/');
@@ -353,11 +384,11 @@ pub fn flaw(call: &Call, definitions: &[Value]) -> Option<String> {
     Some(json!({ "error": format!("{} needs: {}", call.name, missing.join(", ")) }).to_string())
 }
 
-/// The body Anthropic is sent. It is put together as text, so that what
-/// the model wrote as a function's arguments goes back character for
-/// character: a value read and written again would have its members in
-/// another order.
-fn anthropic(model: &str, history: &History, instructions: &Instructions, definitions: &[Value]) -> String {
+/// What every conversation with one of Anthropic's models begins with: the
+/// functions, and what lasts of the instructions, marked to be kept by the
+/// service. The next conversation is given them from there, and so is one
+/// they were read ahead for ([`Service::ahead`]).
+fn anthropic_head(model: &str, instructions: &Instructions, definitions: &[Value]) -> Value {
     let tools: Vec<Value> = definitions
         .iter()
         .map(|d| {
@@ -372,24 +403,27 @@ fn anthropic(model: &str, history: &History, instructions: &Instructions, defini
             })
         })
         .collect();
-    // What was read before is kept by the service for the next turn, which
-    // then costs less. What lasts of the instructions is marked by itself,
-    // with the functions, which it comes after: the next conversation
-    // begins with the same, and is given it from there too.
-    let kept = json!({ "type": "ephemeral" });
-    let mut system = alloc::vec![json!({ "type": "text", "text": instructions.lasting, "cache_control": kept })];
+    let lasting = json!({ "type": "text", "text": instructions.lasting, "cache_control": { "type": "ephemeral" } });
+    json!({ "model": model, "system": [lasting], "tools": tools })
+}
+
+/// The body Anthropic is sent. It is put together as text, so that what
+/// the model wrote as a function's arguments goes back character for
+/// character: a value read and written again would have its members in
+/// another order.
+fn anthropic(model: &str, history: &History, instructions: &Instructions, definitions: &[Value]) -> String {
+    let mut head = anthropic_head(model, instructions, definitions);
     // (The service refuses text with nothing in it.)
-    if !instructions.now.trim().is_empty() {
+    if !instructions.now.trim().is_empty()
+        && let Some(system) = head["system"].as_array_mut()
+    {
         system.push(json!({ "type": "text", "text": instructions.now }));
     }
-    let mut head = json!({
-        "model": model,
-        "max_tokens": ROOM,
-        "stream": true,
-        "system": system,
-        "tools": tools,
-        "cache_control": kept,
-    });
+    head["max_tokens"] = json!(ROOM);
+    head["stream"] = json!(true);
+    // What was read before is kept by the service for the next turn too,
+    // which then costs less.
+    head["cache_control"] = json!({ "type": "ephemeral" });
     if WITH_FALLBACK.contains(&model) {
         head["fallbacks"] = json!("default");
     }
@@ -762,6 +796,34 @@ mod tests {
             json!({ "type": "tool_result", "tool_use_id": "toolu_1", "content": "{\"opened\":true}" })
         );
         assert_eq!(messages[2]["content"][1]["text"], "[System] A timer is due.");
+    }
+
+    #[test]
+    fn anthropic_reads_ahead_what_a_conversation_begins_with() {
+        let (at, key, model) = ("https://api.anthropic.com", "sk-ant-key", "claude-haiku-5-5");
+        let ahead = Service::Anthropic.ahead(at, key, model, &brief(), &definitions()).unwrap();
+        assert_eq!(ahead.url, "https://api.anthropic.com/v1/messages");
+        assert!(ahead.headers.contains(&("x-api-key", String::from(key))));
+        let ahead: Value = serde_json::from_slice(&ahead.body).unwrap();
+        // It asks for no answer, in the one way in which the service takes
+        // that, and what is kept is marked: not the word that stands for the
+        // conversation.
+        assert_eq!(ahead["max_tokens"], 0);
+        assert!(ahead.get("stream").is_none() && ahead.get("cache_control").is_none());
+        // The conversation then begins with the very same.
+        let mut history = History::default();
+        history.written("Hello.", "Sunday 20 December 2026, 18:02", "", "");
+        let first = anthropic(model, &history, &brief(), &definitions());
+        let first: Value = serde_json::from_str(&first).unwrap();
+        for same in ["model", "tools"] {
+            assert_eq!(ahead[same], first[same], "{same}");
+        }
+        assert_eq!(ahead["system"], json!([first["system"][0]]));
+        // Nothing of the user's is in it.
+        assert!(!ahead.to_string().contains("Alex"));
+        assert!(
+            Service::OpenAi.ahead("https://api.openai.com", key, "gpt-4.1-mini", &brief(), &definitions()).is_none()
+        );
     }
 
     #[test]

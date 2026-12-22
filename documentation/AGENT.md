@@ -598,21 +598,24 @@ The agent is `no_std` Rust on Veda, so it speaks the services' HTTP
 protocols itself and uses none of their libraries.
 
 * **Anthropic**: the Messages API (`POST /v1/messages`, version
-  `2026-10-21`), answered as a stream. What the model has read is marked
-  to be kept by the service from one turn to the next, so that a turn
-  costs little more than what is new in it; and so are, by themselves,
-  the functions and what lasts of the instructions, with which the next
-  conversation begins. What a model thought
-  before answering comes back as a block the agent cannot read; the agent
-  gives it back unchanged, since the service takes such a block only in
-  the conversation it was thought in. So the agent never leaves out
-  anything in the middle of its own turn; when it leaves out the oldest
-  turns of a long conversation, or its instructions change, it forgets
-  those blocks, which is always allowed; and if the service still refuses
-  them, it asks once more without them. For the larger models (Claude
-  Fable 5 to 5.2, Opus 5 to 5.6, Sonnet 5.5 and 5.6) the request lets
-  Anthropic have another of its models answer what the first declines
-  (`fallbacks`, in beta).
+  `2026-10-21`), answered as a stream. What the model has read is
+  marked to be kept by the service from one turn to the next, so that
+  a turn costs little more than what is new in it; and so are, by
+  themselves, the functions and what lasts of the instructions, with
+  which the next conversation begins. As you call the agent, it has
+  the service read those ahead (a request with room for no answer, and
+  nothing of yours in it), unless it asked it a moment ago: the first
+  answer then comes as soon as the later ones. What a model thought
+  before answering comes back as a block the agent cannot read; the
+  agent gives it back unchanged, since the service takes such a block
+  only in the conversation it was thought in. So the agent never
+  leaves out anything in the middle of its own turn; when it leaves
+  out the oldest turns of a long conversation, or its instructions
+  change, it forgets those blocks, which is always allowed; and if the
+  service still refuses them, it asks once more without them. For the
+  larger models (Claude Fable 5 to 5.2, Opus 5 to 5.6, Sonnet 5.5 and
+  5.6) the request lets Anthropic have another of its models answer
+  what the first declines (`fallbacks`, in beta).
 * **OpenAI**: Chat Completions (`POST /v1/chat/completions`), answered as
   a stream.
 * **Pictures** a function showed go with the conversation. Anthropic
