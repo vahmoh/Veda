@@ -381,6 +381,30 @@ fn a_microphone_that_starts_late_is_not_quiet() {
 }
 
 #[test]
+fn what_was_learnt_outlasts_a_break() {
+    // Between two conversations the microphone is off. A second of silence
+    // clears what was sounding then, and nothing else: the voice is known
+    // from its first words in the next one.
+    let cases: Vec<u64> = seeds(71).collect();
+    for_cases("a second conversation (seed)", &cases, |&seed| {
+        let mut scene = laptop_scene(12.0, &[], seed);
+        let off = scene.span(7.0, 8.0);
+        for source in [&mut scene.far, &mut scene.echo, &mut scene.noise] {
+            source[off.clone()].fill(0.0);
+        }
+        let mut aec = EchoCanceller::new(scene.rate, 250);
+        let (out, above) = heard(&mut aec, &scene);
+        // (Until 8.2 s this room still rings with what was played before.)
+        let (soon, later) = (erle(&scene, &out, 8.2, 8.7), erle(&scene, &out, 8.7, 12.0));
+        let most = most(&above[840..940]);
+        let mut t = Targets::new();
+        t.check(soon >= 12.0 && later >= 13.0, || format!("ERLE {soon:.1} / {later:.1} dB"));
+        t.check(most < 4.0, || format!("{most:.1} dB above the echo"));
+        (format!("ERLE {soon:.1} dB at once, then {later:.1} dB; heard {most:.1} dB above the echo at first"), t.0)
+    });
+}
+
+#[test]
 fn passes_the_near_end_when_there_is_no_echo() {
     // Headphones: the far end plays, the microphone hears only the user.
     let cases: Vec<u64> = seeds(11).collect();

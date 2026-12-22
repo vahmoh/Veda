@@ -1372,7 +1372,9 @@ by `cargo automation linux`.
   arithmetic), ramped gains, click-free pause and seek, master volume and
   mute. It converts the input for each capture stream, cancelling the echo
   for a stream that asks (the agent's microphone) with the mixed output as
-  reference. The device records only while a capture stream is open.
+  reference. For a minute after the last sound, the output then goes on in
+  silence, as each start of the card would change the echo's delay. The
+  device records only while a capture stream is open.
 - **Rings.** PCM never travels in messages: each stream, and the device
   link, is a single-producer, single-consumer ring of 16-bit frames in a
   shared VMO, with an event for back-pressure and a play position stamped
@@ -1388,6 +1390,7 @@ by `cargo automation linux`.
 | Part | What it does |
 |------|--------------|
 | `aec::EchoCanceller` | removes the loudspeakers' sound from the microphone: a partitioned-block frequency-domain adaptive filter (tails up to 1 s) that holds still during double talk and re-converges when the echo path changes, a bulk delay estimator (0 to 500 ms) and a residual echo suppressor; 16 ms of latency at 16 kHz |
+| `reference::Reference` | what the speakers play, in one piece and a little ahead of the microphone: the devices' clocks, which are late by more or less at each period, only watch over it, as an adaptive filter cannot follow a reference that jumps by 10 ms |
 | `vad::Vad` | flags speech every 10 ms: minimum-statistics noise floors, a likelihood ratio test, click rejection, hysteresis per utterance |
 | `level` | RMS and peak levels in dBFS, which the agent's animation uses |
 

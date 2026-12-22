@@ -18,6 +18,7 @@
 //! | [`mix`] | gains, volume curves, mixing and sample conversion |
 //! | [`fft`] | a real FFT and its inverse, windows and log-spaced spectrum bands for visualisers |
 //! | [`aec`] | an acoustic echo canceller for a microphone that hears the speakers (adaptive filter, delay estimation, residual echo suppression) |
+//! | [`mod@reference`] | what the speakers play, in step with the microphone, for the echo canceller |
 //! | [`vad`] | voice activity detection with utterance hysteresis |
 //! | [`level`] | RMS and peak levels in dBFS and a level meter with ballistics |
 //! | [`synth`] | oscillators, envelopes, filters, drums, effects and a sequencer for offline rendering |
@@ -61,6 +62,7 @@ pub mod fft;
 pub mod level;
 pub mod mix;
 pub mod qoa;
+pub mod reference;
 pub mod resample;
 pub mod source;
 pub mod synth;

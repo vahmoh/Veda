@@ -807,22 +807,6 @@ impl Ring {
     }
 }
 
-/// When frame `pos` of a capture ring at `rate` Hz was recorded, by its
-/// capture clock `clock` (frame `clock.0` recorded at `clock.1` ns, as
-/// [`Ring::capture_clock`] gives it); `None` if the producer never
-/// published one. A clock far ahead of `pos` (a producer's mistake, or
-/// worse) cannot overflow the arithmetic: it only makes the moment earlier,
-/// down to 0.
-pub fn recorded_at(clock: (u64, u64), pos: u64, rate: u32) -> Option<u64> {
-    let (clock_pos, clock_ns) = clock;
-    if clock_ns == 0 {
-        return None;
-    }
-    let after = clock_pos.saturating_sub(pos);
-    let back = after as u128 * 1_000_000_000 / rate.max(1) as u128;
-    Some(clock_ns.saturating_sub(back.min(u64::MAX as u128) as u64))
-}
-
 /// The client side of a playback stream: a mapped ring plus its event.
 ///
 /// ```ignore
@@ -1089,17 +1073,6 @@ mod tests {
         c.set_played(250, 77);
         assert_eq!(p.played(), (250, 77));
         assert!(unsafe { Ring::attach_raw(_mem.0.as_ptr() as *mut u8, 10, Role::Consumer) }.is_err());
-    }
-
-    #[test]
-    fn the_capture_clock_dates_frames() {
-        // Frame 16 000 recorded at 5 s: frame 8 000 half a second before.
-        assert_eq!(recorded_at((16_000, 5_000_000_000), 8_000, 16_000), Some(4_500_000_000));
-        assert_eq!(recorded_at((16_000, 5_000_000_000), 20_000, 16_000), Some(5_000_000_000));
-        assert_eq!(recorded_at((0, 0), 8_000, 16_000), None);
-        // A clock position far ahead does not overflow.
-        assert_eq!(recorded_at((u64::MAX, 5_000_000_000), 0, 8_000), Some(0));
-        assert_eq!(recorded_at((1 << 40, 5_000_000_000), 0, 0), Some(0));
     }
 
     #[test]

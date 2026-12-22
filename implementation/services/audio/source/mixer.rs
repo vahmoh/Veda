@@ -31,9 +31,12 @@
 //! a quarter of a second.
 //!
 //! **Echo reference.** While an echo-cancelled capture stream is open, the
-//! mixer also keeps the last two seconds of what it sent to the device,
-//! as 16 kHz mono ([`Reference`]); [`Mixer::reference`] finds the part
-//! that was playing at a given moment from the device's played position.
+//! mixer also keeps what it sent to the device, as 16 kHz mono, and hands it
+//! out in step with the microphone ([`Reference`]). The echo canceller knows
+//! how long the sound takes from there to the microphone, which another
+//! start of the sound card changes. So, for a minute after the last sound,
+//! the output goes on in silence: the pauses of a conversation do not stop
+//! the card.
 
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::string::String;
@@ -41,6 +44,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use audio::mix;
+use audio::reference::Reference;
 use audio::resample::Resampler;
 use proto::audio::{
     AudioError, AudioStatus, DeviceFormat, DeviceLink, Ring, RingError, Role, StreamHandle, StreamSpec, ring,
@@ -61,6 +65,12 @@ const DUCK_GAIN: f32 = 0.1;
 const DUCK_FADE_S: f32 = 0.25;
 /// A stream counts as active for this long after it last produced audio.
 const ACTIVE_HOLD_NS: u64 = 300_000_000;
+/// The output goes on in silence for this long after the last sound, while
+/// someone needs the echo reference ...
+const LINGER_NS: u64 = 60_000_000_000;
+/// ... which is kept this many periods ahead of what plays: more than the
+/// driver pads with silence of its own, that nobody would know of.
+const LINGER_PERIODS: u64 = 4;
 /// Limits.
 pub const MAX_STREAMS: usize = 64;
 pub const MAX_STREAMS_PER_CLIENT: usize = 16;
@@ -127,66 +137,6 @@ impl Stream {
     }
 }
 
-/// Rate of the echo reference.
-pub const REFERENCE_RATE: u32 = 16_000;
-/// Reference kept, in 16 kHz samples (two seconds).
-const REFERENCE_KEEP: usize = 32_000;
-
-/// The recent output as 16 kHz mono, for echo cancellation.
-pub struct Reference {
-    resampler: Resampler,
-    mono: Vec<i16>,
-    pulled: Vec<i16>,
-    history: VecDeque<i16>,
-    /// Reference sample index of `history[0]`.
-    start: u64,
-    /// Output frame at which reference sample 0 was produced.
-    origin: u64,
-    /// The output rate.
-    rate: u32,
-}
-
-impl Reference {
-    fn new(rate: u32, origin: u64) -> Reference {
-        Reference {
-            resampler: Resampler::new(rate, REFERENCE_RATE, 1),
-            mono: vec![0; MAX_BLOCK],
-            pulled: vec![0; MAX_BLOCK],
-            history: VecDeque::with_capacity(REFERENCE_KEEP + MAX_BLOCK),
-            start: 0,
-            origin,
-            rate,
-        }
-    }
-
-    /// Appends output frames (`channels` interleaved).
-    fn push(&mut self, frames: &[i16], channels: usize) {
-        let n = frames.len() / channels;
-        for chunk in (0..n).step_by(MAX_BLOCK) {
-            let m = (n - chunk).min(MAX_BLOCK);
-            let src = &frames[chunk * channels..(chunk + m) * channels];
-            if channels == 1 {
-                self.mono[..m].copy_from_slice(src);
-            } else {
-                mix::convert_channels(src, channels, &mut self.mono[..m], 1);
-            }
-            self.resampler.push(&self.mono[..m]);
-            loop {
-                let got = self.resampler.pull(&mut self.pulled);
-                if got == 0 {
-                    break;
-                }
-                self.history.extend(&self.pulled[..got]);
-            }
-        }
-        let excess = self.history.len().saturating_sub(REFERENCE_KEEP);
-        if excess > 0 {
-            self.history.drain(..excess);
-            self.start += excess as u64;
-        }
-    }
-}
-
 /// A sound driver's output device: the ring the mixer fills, its events,
 /// its name and its period.
 pub struct Device {
@@ -216,8 +166,11 @@ pub struct Mixer {
     pub written: u64,
     pub master: f32,
     pub muted: bool,
-    /// The echo reference, while someone needs it.
+    /// The echo reference, while someone needs it; when a stream last was
+    /// active, and whether the output goes on after it in silence.
     reference: Option<Reference>,
+    active_ns: Option<u64>,
+    lingers: bool,
     /// Clients ducking the others, and the others' ducking gain now.
     duckers: Vec<u64>,
     duck: f32,
@@ -251,6 +204,8 @@ impl Mixer {
             master: 1.0,
             muted: false,
             reference: None,
+            active_ns: None,
+            lingers: false,
             duckers: Vec::new(),
             duck: 1.0,
             next_id: 1,
@@ -267,9 +222,6 @@ impl Mixer {
     fn set_format(&mut self, rate: u32, channels: usize) {
         self.rate = rate;
         self.channels = channels;
-        if self.reference.is_some() {
-            self.reference = Some(Reference::new(rate, self.written));
-        }
         for s in self.streams.values_mut() {
             s.resampler = Resampler::new(s.ring.rate(), rate, s.ring.channels() as usize);
             s.tail_flushed = false;
@@ -302,14 +254,10 @@ impl Mixer {
         if rate != self.rate || channels != self.channels {
             self.set_format(rate, channels);
         }
-        self.written = 0;
-        for s in self.streams.values_mut() {
-            s.reset_positions(0);
-        }
-        if self.reference.is_some() {
-            self.reference = Some(Reference::new(rate, 0));
-        }
-        self.take_device(Output::Device(device))
+        self.written = device.ring.write_pos();
+        let previous = self.take_device(Output::Device(device));
+        self.begin_output();
+        previous
     }
 
     /// The device played on went away, or plays no more: continue with the
@@ -320,11 +268,19 @@ impl Mixer {
         if self.rate != NULL_RATE || self.channels != NULL_CHANNELS {
             self.set_format(NULL_RATE, NULL_CHANNELS);
         }
-        let w = self.written;
-        for s in self.streams.values_mut() {
-            s.reset_positions(w);
-        }
+        self.begin_output();
         device
+    }
+
+    /// The streams, and the echo reference, go on from here on another
+    /// output.
+    fn begin_output(&mut self) {
+        for s in self.streams.values_mut() {
+            s.reset_positions(self.written);
+        }
+        if self.reference.is_some() {
+            self.reference = Some(Reference::new(self.rate, self.written));
+        }
     }
 
     /// Puts `output` in place, and hands back the device played on before,
@@ -349,32 +305,13 @@ impl Mixer {
         }
     }
 
-    /// Fills `out` with the 16 kHz mono reference that was playing up to
-    /// monotonic time `end_ns` (silence where nothing was playing or the
-    /// history does not reach). The position is extrapolated from the
-    /// moment the driver last saw it advance, so once the device runs dry
-    /// the reference falls silent with it.
-    pub fn reference(&self, end_ns: u64, out: &mut [i16]) {
-        out.fill(0);
-        let (Some(r), Output::Device(Device { ring, .. })) = (&self.reference, &self.output) else { return };
-        let (played, played_ns) = ring.played();
-        if played_ns == 0 {
-            return;
-        }
-        // The output frame playing at `end_ns`, extrapolated from the
-        // driver's last report.
-        let dt = end_ns as i128 - played_ns as i128;
-        let frame = played as i128 + dt * r.rate as i128 / 1_000_000_000;
-        let end = (frame - r.origin as i128) * REFERENCE_RATE as i128 / r.rate as i128;
-        let start = end - out.len() as i128;
-        // Nothing the driver has not taken yet can be playing.
-        let taken = (ring.read_pos() as i128 - r.origin as i128) * REFERENCE_RATE as i128 / r.rate as i128;
-        let available = (taken - r.start as i128).clamp(0, r.history.len() as i128);
-        for (i, o) in out.iter_mut().enumerate() {
-            let idx = start + i as i128 - r.start as i128;
-            if idx >= 0 && idx < available {
-                *o = r.history[idx as usize];
-            }
+    /// Fills `out` with the echo reference for the microphone's next samples
+    /// (16 kHz mono), the first of which was recorded at `ns`: see
+    /// [`Reference::read`]. Silence, without one.
+    pub fn read_reference(&mut self, ns: u64, out: &mut [i16]) {
+        match &mut self.reference {
+            Some(r) => r.read(ns, out),
+            None => out.fill(0),
         }
     }
 
@@ -578,11 +515,11 @@ impl Mixer {
 
     /// When the main loop should call [`Mixer::run`] again at the latest.
     pub fn deadline(&self, now: u64) -> u64 {
-        let playing = self.streams.values().any(|s| !s.paused);
+        let playing = self.lingers || self.streams.values().any(|s| !s.paused);
         match &self.output {
             Output::Null { .. } if playing => now + 10_000_000,
             Output::Device(Device { ring, .. }) if playing => {
-                if ring.consumer_flags() & ring::flags::RUNNING != 0 {
+                if ring.consumer_flags() & ring::flags::RUNNING != 0 && !self.lingers {
                     // The driver wakes us; this is only a safety net.
                     now + 50_000_000
                 } else {
@@ -680,15 +617,34 @@ impl Mixer {
         produced_max
     }
 
+    /// Puts up to `n` frames of silence into `self.out`, at most a period, if
+    /// the output is about to run out of sound (see the module documentation);
+    /// returns how many.
+    fn silence(&mut self, n: usize, now: u64) -> usize {
+        let Output::Device(Device { period, .. }) = &self.output else { return 0 };
+        let playing = self.reference.as_ref().and_then(|r| r.playing(now)).unwrap_or(0);
+        if self.written.saturating_sub(playing) >= LINGER_PERIODS * *period as u64 {
+            return 0;
+        }
+        let n = n.min(*period as usize).min(MAX_BLOCK);
+        self.out[..n * self.channels].fill(0);
+        n
+    }
+
     /// Mixes as much as the output wants, publishes positions and signals
     /// streams with free space.
     pub fn run(&mut self, now: u64) {
         let active = self.active(now);
-        match &self.output {
-            Output::Device(Device { ring, .. }) => {
-                ring.set_producer_flags(if active { ring::flags::ACTIVE } else { 0 });
+        if active {
+            self.active_ns = Some(now);
+        }
+        let recently = self.active_ns.is_some_and(|at| now.saturating_sub(at) < LINGER_NS);
+        self.lingers = self.reference.is_some() && recently && matches!(self.output, Output::Device(_));
+        if let Output::Device(Device { ring, .. }) = &self.output {
+            ring.set_producer_flags(if active || self.lingers { ring::flags::ACTIVE } else { 0 });
+            if let (Some(r), (frame, at @ 1..)) = (&mut self.reference, ring.played()) {
+                r.played(frame, at);
             }
-            Output::Null { .. } => {}
         }
         let mut emitted = false;
         for _ in 0..8 {
@@ -706,7 +662,10 @@ impl Mixer {
             if room == 0 {
                 break;
             }
-            let n = self.mix_block(room, now);
+            let mut n = self.mix_block(room, now);
+            if n == 0 && self.lingers {
+                n = self.silence(room, now);
+            }
             match &mut self.output {
                 Output::Device(Device { ring, .. }) => {
                     if n == 0 {

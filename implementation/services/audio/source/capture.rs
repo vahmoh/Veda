@@ -15,14 +15,15 @@
 //! **Echo cancellation.** Streams opened with `echo_cancel` (16 kHz mono,
 //! for voice assistants) share one path: the microphone is converted to
 //! 16 kHz mono, and the echo canceller removes the system's own playback,
-//! taken from the mixer's [`Reference`](crate::mixer::Reference) at the
-//! moment the frames were recorded (the driver publishes a capture
-//! clock). The canceller ([`audio::aec`]) estimates the remaining delay
-//! itself; how well it does is logged once a minute while it works. A
-//! stream may ask for more channels beside the cleaned microphone: what
-//! was playing when it was recorded (the echo's source), and the
-//! microphone as recorded — so a voice assistant can tell its own echo
-//! from the user (see `agent::gate`).
+//! which the mixer hands out in step with it ([`audio::reference`]). The
+//! canceller ([`audio::aec`]) finds the delay from there to the microphone
+//! itself; how well it does is logged once a minute while it works. What it
+//! learns, how the room and the loudspeakers sound to this microphone,
+//! outlasts the streams: a voice assistant knows its own voice from the
+//! first word of the next conversation. A stream may ask for more channels
+//! beside the cleaned microphone: what was playing when it was recorded (the
+//! echo's source), and the microphone as recorded — so a voice assistant can
+//! tell its own echo from the user (see `agent::gate`).
 //!
 //! **Power.** The device records only while some stream is open: the
 //! service sets the ring's CAPTURE flag and signals `wake_event` when the
@@ -33,21 +34,20 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use audio::aec::EchoCanceller;
 use audio::mix;
+use audio::reference::{self, Clock};
 use audio::resample::Resampler;
-use proto::audio::{
-    AudioError, DeviceFormat, InputHandle, InputLink, InputSpec, Ring, RingError, Role, recorded_at, ring,
-};
+use proto::audio::{AudioError, DeviceFormat, InputHandle, InputLink, InputSpec, Ring, RingError, Role, ring};
 use runtime::object::Event;
 
 use crate::mixer::Mixer;
-use audio::aec::EchoCanceller;
 
 /// Capture stream ids carry this bit, so `close` can tell them from
 /// playback streams.
 pub const ID_BIT: u32 = 0x8000_0000;
 /// Rate and channel count of echo-cancelled streams.
-pub const ECHO_RATE: u32 = 16_000;
+pub const ECHO_RATE: u32 = reference::RATE;
 /// Echo-cancelled audio is processed in 10 ms frames.
 const ECHO_FRAME: usize = (ECHO_RATE / 100) as usize;
 /// How often the canceller's performance is logged.
@@ -62,6 +62,8 @@ const MAX_INPUT_STREAMS_PER_CLIENT: usize = 4;
 
 struct Device {
     ring: Ring,
+    /// When its frames were recorded.
+    clock: Clock,
     data_event: Event,
     wake_event: Event,
     name: String,
@@ -88,8 +90,6 @@ struct EchoPath {
     /// 16 kHz microphone samples not yet processed (the canceller works on
     /// whole frames).
     pending: Vec<i16>,
-    /// Time the newest pending sample was recorded.
-    pending_end_ns: u64,
     /// The reference and the recorded microphone, delayed like the
     /// canceller's output.
     side: VecDeque<(i16, i16)>,
@@ -102,11 +102,44 @@ struct EchoPath {
     two: Vec<i16>,
 }
 
+impl EchoPath {
+    /// The path of a microphone at `rate` that nothing is known about.
+    fn new(rate: u32) -> EchoPath {
+        let canceller = EchoCanceller::new(ECHO_RATE, ECHO_TAIL_MS);
+        let side = core::iter::repeat_n((0, 0), canceller.latency_samples()).collect();
+        EchoPath {
+            to_16k: Resampler::new(rate, ECHO_RATE, 1),
+            canceller,
+            pending: Vec::new(),
+            side,
+            report_at_ns: 0,
+            reference: Vec::new(),
+            cleaned: Vec::new(),
+            wide: Vec::new(),
+            two: Vec::new(),
+        }
+    }
+
+    /// Nobody listens any more: a second of silence clears what was sounding,
+    /// and keeps what the canceller learnt.
+    fn rest(&mut self) {
+        let silence = [0; ECHO_FRAME];
+        for _ in 0..100 {
+            self.canceller.process(&silence, &silence, &mut [0; ECHO_FRAME]);
+        }
+        self.to_16k.reset();
+        self.pending.clear();
+        self.side.iter_mut().for_each(|v| *v = (0, 0));
+        self.report_at_ns = 0;
+    }
+}
+
 /// The input device and the capture streams.
 pub struct Capture {
     device: Option<Device>,
     streams: BTreeMap<u32, InStream>,
     next_id: u32,
+    /// Since the first echo-cancelled stream, for as long as the device stays.
     echo: Option<EchoPath>,
     raw: Vec<i16>,
     converted: Vec<i16>,
@@ -151,6 +184,7 @@ impl Capture {
         let link = InputLink { ring: vmo, data_event: dup(&data_event)?, wake_event: dup(&wake_event)? };
         self.device = Some(Device {
             ring,
+            clock: Clock::new(f.rate),
             data_event,
             wake_event,
             name: f.name.clone(),
@@ -162,9 +196,8 @@ impl Capture {
                 s.resampler = Resampler::new(f.rate, s.ring.rate(), s.ring.channels() as usize);
             }
         }
-        if let Some(e) = &mut self.echo {
-            e.to_16k = Resampler::new(f.rate, ECHO_RATE, 1);
-            e.pending.clear();
+        if let Some(echo) = &mut self.echo {
+            *echo = EchoPath::new(f.rate);
         }
         self.update_wanted();
         Ok(link)
@@ -191,7 +224,7 @@ impl Capture {
 
     /// True if an echo-cancelled stream needs the playback reference.
     pub fn wants_reference(&self) -> bool {
-        self.echo.is_some()
+        self.streams.values().any(|s| s.echo_cancel)
     }
 
     /// The device's data event (to wait on).
@@ -202,9 +235,10 @@ impl Capture {
     /// Tells the driver whether to record (some stream is open).
     fn update_wanted(&mut self) {
         let want = !self.streams.is_empty();
-        if let Some(d) = &self.device {
+        if let Some(d) = &mut self.device {
             let flags = if want { ring::flags::CAPTURE } else { 0 };
             if d.ring.consumer_flags() != flags {
+                d.clock = Clock::new(d.rate);
                 d.ring.set_consumer_flags(flags);
                 let _ = d.wake_event.signal();
             }
@@ -242,21 +276,8 @@ impl Capture {
         }
         let device_rate = self.device_rate();
         let in_rate = if device_rate == 0 { spec.rate } else { device_rate };
-        if spec.echo_cancel && self.echo.is_none() {
-            let canceller = EchoCanceller::new(ECHO_RATE, ECHO_TAIL_MS);
-            let side = core::iter::repeat_n((0, 0), canceller.latency_samples()).collect();
-            self.echo = Some(EchoPath {
-                to_16k: Resampler::new(in_rate, ECHO_RATE, 1),
-                canceller,
-                pending: Vec::new(),
-                pending_end_ns: 0,
-                side,
-                report_at_ns: 0,
-                reference: Vec::new(),
-                cleaned: Vec::new(),
-                wide: Vec::new(),
-                two: Vec::new(),
-            });
+        if spec.echo_cancel {
+            self.echo.get_or_insert_with(|| EchoPath::new(in_rate));
         }
         self.streams.insert(
             id,
@@ -280,25 +301,31 @@ impl Capture {
         if !self.streams.get(&id).is_some_and(|s| s.owner == owner) {
             return Err(AudioError::NoSuchStream);
         }
+        let heard_echo = self.wants_reference();
         if let Some(s) = self.streams.remove(&id) {
             runtime::println!("capture stream {} \"{}\" closed ({} overruns)", id & !ID_BIT, s.name, s.overruns);
         }
-        self.after_close();
+        self.after_close(heard_echo);
         Ok(())
     }
 
     /// Closes every capture stream of a client that disconnected.
     pub fn close_owner(&mut self, owner: u64) {
-        let before = self.streams.len();
+        let (before, heard_echo) = (self.streams.len(), self.wants_reference());
         self.streams.retain(|_, s| s.owner != owner);
         if self.streams.len() != before {
-            self.after_close();
+            self.after_close(heard_echo);
         }
     }
 
-    fn after_close(&mut self) {
-        if !self.streams.values().any(|s| s.echo_cancel) {
-            self.echo = None;
+    /// Some stream closed; before that, there was an echo-cancelled one or
+    /// not.
+    fn after_close(&mut self, heard_echo: bool) {
+        if heard_echo
+            && !self.wants_reference()
+            && let Some(echo) = &mut self.echo
+        {
+            echo.rest();
         }
         self.update_wanted();
     }
@@ -306,28 +333,30 @@ impl Capture {
     /// Delivers what the device recorded to the streams: at most a ring's
     /// capacity each pass; if more is waiting, the device's event is left
     /// signalled, so that the loop comes back for it after its other work.
-    pub fn run(&mut self, mixer: &Mixer, now: u64) {
+    pub fn run(&mut self, mixer: &mut Mixer, now: u64) {
         let Some(dev) = &self.device else { return };
         let _ = dev.data_event.clear();
         let dch = dev.channels;
-        let rate = dev.rate;
         let mut budget = dev.ring.capacity() as usize;
         while budget > 0 {
-            let Some(dev) = &self.device else { return };
+            let Some(dev) = &mut self.device else { return };
             let waiting = dev.ring.filled() as usize;
             if waiting == 0 {
                 return;
             }
             let n = waiting.min(MAX_BLOCK).min(budget);
-            // When the newest frame in the ring was recorded, and so the
-            // last of those taken now.
-            let clock = dev.ring.capture_clock();
+            // When the driver took the newest frame in the ring, and so when
+            // the last of those read now was recorded.
+            let (frame, at) = dev.ring.capture_clock();
             let got = dev.ring.read(&mut self.raw[..n * dch]);
             if got == 0 {
                 return;
             }
             budget -= got;
-            let end_ns = recorded_at(clock, dev.ring.read_pos(), rate).unwrap_or(now);
+            if at != 0 {
+                dev.clock.stamp(frame, at);
+            }
+            let end_ns = dev.clock.when(dev.ring.read_pos()).unwrap_or(now);
             self.deliver(got, dch, end_ns, mixer);
         }
         if let Some(dev) = &self.device
@@ -338,7 +367,8 @@ impl Capture {
     }
 
     /// Converts `n` device frames in `self.raw` for every stream.
-    fn deliver(&mut self, n: usize, dch: usize, end_ns: u64, mixer: &Mixer) {
+    fn deliver(&mut self, n: usize, dch: usize, end_ns: u64, mixer: &mut Mixer) {
+        let echo_heard = self.wants_reference();
         let raw = &self.raw[..n * dch];
         for s in self.streams.values_mut().filter(|s| !s.echo_cancel) {
             let sch = s.ring.channels() as usize;
@@ -357,7 +387,7 @@ impl Capture {
                 write_stream(s, &self.resampled[..got * sch], end_ns);
             }
         }
-        if let Some(echo) = &mut self.echo {
+        if let Some(echo) = self.echo.as_mut().filter(|_| echo_heard) {
             let mono: &[i16] = if dch == 1 {
                 raw
             } else {
@@ -372,18 +402,16 @@ impl Capture {
                 }
                 echo.pending.extend_from_slice(&self.resampled[..got]);
             }
-            echo.pending_end_ns = end_ns;
             let frame = ECHO_FRAME;
             let whole = echo.pending.len() / frame * frame;
             if whole == 0 {
                 return;
             }
-            // The reference that was playing while these samples were
-            // recorded (the newest pending sample was recorded at
-            // `pending_end_ns`).
+            // What was playing meanwhile (the last of the pending samples was
+            // recorded at `end_ns`).
             echo.reference.resize(whole, 0);
-            let backlog_ns = (echo.pending.len() - whole) as u64 * 1_000_000_000 / ECHO_RATE as u64;
-            mixer.reference(echo.pending_end_ns.saturating_sub(backlog_ns), &mut echo.reference);
+            let pending_ns = echo.pending.len() as u64 * 1_000_000_000 / ECHO_RATE as u64;
+            mixer.read_reference(end_ns.saturating_sub(pending_ns), &mut echo.reference);
             echo.cleaned.resize(whole, 0);
             for (i, chunk) in echo.pending[..whole].chunks_exact(frame).enumerate() {
                 let r = &echo.reference[i * frame..(i + 1) * frame];
@@ -410,15 +438,11 @@ impl Capture {
                     _ => write_stream(s, &echo.wide, end_ns),
                 }
             }
-            if end_ns >= echo.report_at_ns {
-                if echo.report_at_ns != 0 && echo.canceller.converged() {
-                    let c = &echo.canceller;
-                    match c.echo_delay_ms() {
-                        Some(d) => {
-                            runtime::println!("echo cancellation: {:.0} dB, echo delay {:.0} ms", c.erle_db(), d)
-                        }
-                        None => runtime::println!("echo cancellation: {:.0} dB", c.erle_db()),
-                    }
+            if echo.canceller.converged() && end_ns >= echo.report_at_ns {
+                let c = &echo.canceller;
+                match c.echo_delay_ms() {
+                    Some(d) => runtime::println!("echo cancellation: {:.0} dB, echo delay {:.0} ms", c.erle_db(), d),
+                    None => runtime::println!("echo cancellation: {:.0} dB", c.erle_db()),
                 }
                 echo.report_at_ns = end_ns + ECHO_REPORT_NS;
             }

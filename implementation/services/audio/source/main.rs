@@ -486,7 +486,7 @@ impl Service {
             }
             let now = runtime::time::now_ns();
             self.mixer.run(now);
-            self.capture.run(&self.mixer, now);
+            self.capture.run(&mut self.mixer, now);
         }
     }
 }
