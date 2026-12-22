@@ -159,6 +159,12 @@ impl Most {
         }
     }
 
+    /// For how many blocks the far end has been silent, up to as many as its
+    /// echo may take.
+    pub(super) fn quiet(&self) -> usize {
+        self.quiet
+    }
+
     /// The far end is silent, and so is any echo of it.
     pub(super) fn silent(&self) -> bool {
         self.quiet >= self.far.len()

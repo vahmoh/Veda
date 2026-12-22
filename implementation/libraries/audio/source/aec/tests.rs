@@ -501,6 +501,47 @@ fn an_echo_that_comes_back_elsewhere_is_no_person() {
 }
 
 #[test]
+fn a_card_that_ran_dry_is_no_person() {
+    // The card had nothing to play for a moment, and was given more. The
+    // canceller is told at once; but what was on its way still comes as
+    // before, for 190 ms, and only then the silence, and the echo after it.
+    // The silence in the reference may have been longer, or shorter.
+    let silences = [(525, 480), (460, 430), (430, 450), (490, 535), (75, 28), (35, 80)];
+    let cases: Vec<((usize, usize), u64)> =
+        silences.into_iter().flat_map(|ms| seeds(111).map(move |s| (ms, s))).collect();
+    for_cases(
+        "the card runs dry (ms of silence in the reference, heard; seed)",
+        &cases,
+        |&((reference, heard_), seed)| {
+            let mut scene = laptop_scene(16.0, &[], seed);
+            let echo = laptop_echo(scene.rate, &scene.far, seed);
+            let (played, on_its_way) = (scene.far.clone(), scene.secs(0.19));
+            let told = [6.0f32, 9.0, 12.0];
+            let [mut far, mut late] = [0, on_its_way];
+            scene.echo.copy_from_slice(&delay(&echo, late));
+            for &t in &told {
+                let (from, to) = (scene.secs(t), scene.secs(t) + on_its_way);
+                (far, late) = (far + 16 * reference, late + 16 * heard_);
+                scene.far[from..].copy_from_slice(&delay(&played, far)[from..]);
+                scene.far[from..from + 16 * reference].fill(0.0);
+                scene.echo[to..].copy_from_slice(&delay(&echo, late)[to..]);
+                scene.echo[to..to + 16 * heard_].fill(0.0);
+            }
+            let mut aec = EchoCanceller::new(scene.rate, 250);
+            heard(&mut aec, &scene.part(0.0, told[0]));
+            let above = told.iter().zip(told[1..].iter().chain(&[15.0])).map(|(&from, &to)| {
+                aec.moved();
+                most(&heard(&mut aec, &scene.part(from, to)).1)
+            });
+            let above: Vec<f64> = above.collect();
+            let mut t = Targets::new();
+            t.check(above.iter().all(|&a| a < 3.0), || format!("{above:.1?} dB above the echo"));
+            (format!("heard at most {above:.1?} dB above the echo in the three seconds after it"), t.0)
+        },
+    );
+}
+
+#[test]
 fn an_echo_is_found_in_short_sounds() {
     // Sounds that swell and die away, with long pauses between them: little
     // marks when their echo begins, and nothing can be learnt in the pauses.

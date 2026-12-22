@@ -139,10 +139,11 @@ From then on you are heard until you have been quiet for 0.3 seconds, also
 where a sentence ends softly. The 0.6 seconds before are heard too, so your
 first word is not lost.
 
-When something begins to play after a pause, the sound card may have
-started again with another delay. Until the canceller has shown that it
-still fits, which takes it a fifth of a second as a rule, anything counts
-as echo: talking over the very first word of an answer is heard a moment
+When something begins to play after a pause, or a busy computer has left
+the sound card with nothing to play for a moment, the echo may come with
+another delay than before. Until the canceller has shown that it still
+fits, which takes it a fifth of a second as a rule, anything counts as
+echo: talking over the very first word of an answer is heard a moment
 later. The first sound of all since the computer has started takes longer.
 The canceller then has to find the echo first, in a second or two of sound,
 and what you say over it meanwhile is not heard.

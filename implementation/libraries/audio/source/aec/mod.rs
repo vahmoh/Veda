@@ -181,6 +181,9 @@ use left::Left;
 /// Supported sample rates.
 const MIN_RATE: u32 = 8_000;
 const MAX_RATE: u32 = 48_000;
+/// The echo of a sound rings on for so long, in milliseconds, as far as it
+/// counts in what is left of the echo.
+const RINGS_MS: f32 = 100.0;
 /// Longest bulk delay between reference and capture that is searched.
 const MAX_DELAY_MS: u32 = 500;
 /// Limits of the modelled echo tail.
@@ -898,9 +901,11 @@ impl EchoCanceller {
 
     /// The echo may come sooner or later than before: a sound device was
     /// started again, or the reference was put somewhere else. What the filter
-    /// knows counts again as soon as it has shown that it still fits.
+    /// knows counts again as soon as it has shown that it still fits, by
+    /// sounds that played since.
     pub fn moved(&mut self) {
-        self.left.moved();
+        let lasts = self.echo_delay_ms().unwrap_or(0.0) + RINGS_MS;
+        self.left.moved((lasts * self.rate as f32 / 1000.0 / self.block as f32) as usize);
     }
 
     /// Echo return loss enhancement of the linear filter in dB: how much

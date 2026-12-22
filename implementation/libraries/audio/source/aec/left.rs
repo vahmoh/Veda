@@ -90,6 +90,8 @@ pub(super) struct Left {
     /// not).
     placed: bool,
     fits: i32,
+    /// Blocks for which the echo may still come as it did before it moved.
+    before: u32,
     /// Blocks for which it is still in doubt whose echo the filter removes.
     doubt: u32,
     /// How loud the whole echo can be.
@@ -139,6 +141,7 @@ impl Left {
             helped: 0,
             placed: false,
             fits: 0,
+            before: 0,
             doubt: 0,
             // (Bins 0..=B of a 2B window hold about half of 2B x energy.)
             most: Most::new(rate, block, span, FAR_FLOOR * (2 * block * block) as f32),
@@ -176,7 +179,7 @@ impl Left {
         self.usual = [0.0; BANDS];
         self.of = [0.0; BANDS];
         self.learnt = 0;
-        self.moved();
+        self.moved(0);
     }
 
     /// Nothing has played for so long that no echo is left.
@@ -190,8 +193,10 @@ impl Left {
     }
 
     /// The echo may come with another delay from now on: the filter has to
-    /// show that it knows it.
-    pub(super) fn moved(&mut self) {
+    /// show that it knows it. What was on its way still comes as before, which
+    /// shows nothing: a sound is heard for `lasts` blocks after it played.
+    pub(super) fn moved(&mut self, lasts: usize) {
+        self.before = lasts.saturating_sub(self.most.quiet()) as u32;
         self.helped = 0;
         self.placed = false;
         self.fits = 0;
@@ -264,6 +269,7 @@ impl Left {
             |v: &[f32]| -> [f32; BANDS] { core::array::from_fn(|i| v[self.edges[i]..self.edges[i + 1]].iter().sum()) };
         let (d, e, y, x) = (bands(pd), bands(pe), bands(py), px.map_or([0.0; BANDS], bands));
         self.started |= zeros < 1.0;
+        self.before = self.before.saturating_sub(1);
         self.most.update(&bands(latest), self.started.then_some(&d));
         let [sum_d, sum_e, sum_y] = [d, e, y].map(|v| v.iter().sum::<f32>());
         if self.started {
@@ -284,7 +290,8 @@ impl Left {
         let far = x.map(|x| x + SPREAD * all);
         let share = |i: usize| if self.of[i] > 0.0 { self.usual[i] / self.of[i] * far[i] } else { e[i] };
         let usual: f32 = (0..BANDS).map(share).sum();
-        let (audible, noise, most) = (self.audible(), NOISE * self.noise(), self.most.power());
+        let (noise, most) = (NOISE * self.noise(), self.most.power());
+        let audible = self.audible() && self.before == 0;
         // (Nothing is to be told where there is more than an echo could be.)
         if audible && self.d <= most + noise {
             self.follow_place(usual + noise);
