@@ -89,7 +89,7 @@ impl EchoCanceller {
             if self.no_echo >= self.no_echo_blocks {
                 self.w.clear();
                 self.sh.clear();
-                self.left.none();
+                self.left.forget();
                 self.no_echo = 0;
             }
         } else {

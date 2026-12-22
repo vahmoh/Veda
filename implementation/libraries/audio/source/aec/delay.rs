@@ -22,6 +22,11 @@ const Z_DELAY: f32 = 4.5;
 const Z_CHANGE: f32 = 5.5;
 const Z_LEAD: f32 = 2.5;
 const Z_PROBE: f32 = 2.0;
+/// Seconds of audible sound: that the shadow has to converge in before it
+/// probes another delay; and without echo removed before it searches where the
+/// onsets do not point to.
+const CONVERGE_S: f32 = 0.3;
+const BLIND_S: f32 = 0.6;
 /// Blocks between the start of the modelled span and an estimated delay
 /// (which can be late by up to two and a half).
 const ALIGN_MARGIN: usize = 3;
@@ -426,13 +431,16 @@ impl EchoCanceller {
             // filters learn an echo at the front of the span fastest, and
             // the shift keeps what they learnt).
             let (start, target) = (self.delay as f32, (q as usize).saturating_sub(ALIGN_MARGIN));
-            if self.working {
+            let late = q > start + (self.parts / 2) as f32;
+            // (What someone says over the echo can seem to come after it: a
+            // filter that is trusted has to agree.)
+            if self.working || !(self.left.lost() || (late && self.w.late())) {
                 // (A young filter that works is left to settle.)
             } else if q + 1.0 < start {
                 self.realign(target);
                 self.reset_filter();
                 self.realign_wait = wait;
-            } else if q > start + (self.parts / 2) as f32 {
+            } else if late {
                 self.realign(target);
                 self.realign_wait = wait;
                 // (What the filters achieved before they stopped working no
@@ -442,18 +450,23 @@ impl EchoCanceller {
         }
     }
 
-    /// While the main filter does not work, the shadow probes the delay that
-    /// the fast onset correlation points to, before that is certain: if the
-    /// echo is there, the shadow converges, and the main filter takes it
-    /// with its delay (see `compare_filters`). Once the main filter works,
-    /// the shadow follows it again.
+    /// While the main filter neither works nor is trusted, the shadow probes
+    /// the delay that the fast onset correlation points to, before that is
+    /// certain: if the echo is there, the shadow converges, and the main
+    /// filter takes it with its delay (see `compare_filters`). Once the main
+    /// filter works, the shadow follows it again.
     fn probe(&mut self) {
-        if self.working {
-            if self.sh_delay != self.delay {
-                self.sh.copy_from(&self.w);
-                self.sh_delay = self.delay;
-            }
+        if self.working && self.sh_delay != self.delay {
+            self.sh.copy_from(&self.w);
+            self.sh_delay = self.delay;
+        }
+        if self.working || !self.left.lost() {
             self.unexplained = 0;
+            return;
+        }
+        // (Nothing is learnt while nothing is heard: a pause between two
+        // words is no time to converge in.)
+        if !self.far_active || !self.left.heard() {
             return;
         }
         if self.probe_wait > 0 {
@@ -461,40 +474,41 @@ impl EchoCanceller {
             return;
         }
         // (A shadow that has started to remove echo stays where it is.)
-        let explains = self.cmp_s < 0.5 * self.cmp_d;
-        if explains || !self.far_active {
-            if explains {
-                self.unexplained = 0;
-            }
+        if self.cmp_s < 0.5 * self.cmp_d {
+            self.unexplained = 0;
             return;
         }
         self.unexplained = self.unexplained.saturating_add(1);
-        // The delay the onsets point to, or else (or if the shadow is
-        // already there) the next of the spans that together cover all the
-        // searched delays, overlapping by a few blocks.
+        let blocks = |seconds: f32| (seconds * self.rate as f32 / self.block as f32) as u32;
+        // Not where either filter has shown that the echo is not (an empty
+        // main filter has shown nothing: it only learns from the shadow).
         let near = |a: usize, b: usize| a.abs_diff(b) <= 1;
-        let mut start = self.delay_est.candidate().map(|q| q.saturating_sub(ALIGN_MARGIN).min(self.max_delay));
-        // (The blind search waits until no filter has removed echo for a
-        // while: at the start, the echo is most likely in the first span.)
-        let blind = self.unexplained > (0.6 * self.rate as f32 / self.block as f32) as u32;
-        if blind && start.is_none_or(|s| near(s, self.sh_delay) || near(s, self.delay)) {
+        let shown = |s: usize| near(s, self.sh_delay) || (near(s, self.delay) && !self.w.is_empty());
+        // Where the onsets point to, or else (or if the shadow is already
+        // there) the next of the spans that together cover all the searched
+        // delays, overlapping by a few blocks. (This blind search waits until
+        // no filter has removed echo for a while: at the start, the echo is
+        // most likely in the first span.)
+        let hint = self.delay_est.candidate().map(|q| q.saturating_sub(ALIGN_MARGIN).min(self.max_delay));
+        let mut start = hint.filter(|&s| !shown(s));
+        if start.is_none() && self.unexplained > blocks(BLIND_S) {
             let step = self.parts.saturating_sub(4).max(1);
             let spans = self.max_delay / step + 1;
             for _ in 0..spans {
                 self.probe_next = (self.probe_next + 1) % spans;
                 let s = (self.probe_next * step).min(self.max_delay);
-                if !near(s, self.sh_delay) && !near(s, self.delay) {
+                if !shown(s) {
                     start = Some(s);
                     break;
                 }
             }
         }
-        if let Some(start) = start.filter(|&s| !near(s, self.sh_delay)) {
+        if let Some(start) = start {
             self.sh.clear();
             self.sh_jumped = false;
             self.sh_delay = start;
             // Time for the shadow to converge before it moves again.
-            self.probe_wait = (0.3 * self.rate as f32 / self.block as f32) as u32;
+            self.probe_wait = blocks(CONVERGE_S);
         }
     }
 

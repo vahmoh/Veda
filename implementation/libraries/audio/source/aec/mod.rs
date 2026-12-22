@@ -53,10 +53,12 @@
 //! be well below the capture, since unrelated sounds can seem to correlate
 //! for a moment (while a far-end harmonic and a near-end one coincide). A
 //! shadow far worse than the main filter takes the main filter's
-//! coefficients. While the main filter does not work, the shadow *probes*
-//! the delay that the fast correlation points to before that is certain, or
-//! else searches all delays span by span: where the echo is, it converges,
-//! and the main filter takes it with its delay.
+//! coefficients. While the main filter neither works nor is trusted (below),
+//! the shadow *probes* the delay that the fast correlation points to before
+//! that is certain, or else searches all delays span by span: where the echo
+//! is, it converges, and the main filter takes it with its delay. The time
+//! that this takes is counted in audible sound: in the pauses between words
+//! nothing is learnt.
 //!
 //! **Step control.** Near-end sound is noise to the main filter (double
 //! talk). Its step is the optimal one, residual echo power over error power
@@ -90,14 +92,22 @@
 //!
 //! **What is left.** A voice assistant has to tell its user's voice from what
 //! the filter leaves of its own. In each of 20 bands, that is expected to be
-//! the share of the echo estimate that the filter usually leaves there, with
-//! the room's noise; and where the filter removes less sound than it expects
-//! of echo, the echo is not where the filter has it, and may be there whole.
-//! Someone who talks makes the error louder than that, and does not change
-//! how much the filter removes. After a pause the sound card may have been
-//! started again, with another delay: until the filter has shown that it is
-//! still in its place, all that is heard may be echo
-//! ([`EchoCanceller::process_split`]).
+//! the share of what the far end plays there that the filter usually leaves;
+//! in all, no less than a little (-16 dB) of the echo estimate, since a sound
+//! that did not play before is learnt anew where it lies; and the room's
+//! noise. Where the filter removes less sound than it expects of echo, the
+//! echo is not where the filter has it, and may be there whole.
+//!
+//! Someone who talks makes the error louder than that, but does not change
+//! how much the filter removes. So once a filter has fitted for a while it is
+//! trusted, over pauses and whoever talks, until it no longer fits; and only
+//! then the echo is looked for elsewhere, since what someone says over it can
+//! seem to be its echo. While no filter is trusted, all that is heard may be
+//! echo, up to how loud an echo can be at all: the microphone has shown that
+//! after every sound that was played. That is all there is to go by where no
+//! echo can be learnt because there is none (the user wears headphones), and
+//! after a sound device was started again, with another delay
+//! ([`EchoCanceller::moved`], [`EchoCanceller::process_split`]).
 //!
 //! **Residual echo suppression.** The filter leaves some echo: its
 //! misadjustment (largest at the onsets of new sounds), loudspeaker
@@ -135,13 +145,15 @@
 //! filters aligned with it, `filter` adapts and compares the two filters,
 //! `control` keeps the statistics their step and the suppressor follow,
 //! `jump` follows an echo that moved, `left` tells how loud the echo may be
-//! that is left, and `suppress` makes the output.
+//! that is left and `most` how loud it can be at all, and `suppress` makes
+//! the output.
 
 mod control;
 mod delay;
 mod filter;
 mod jump;
 mod left;
+mod most;
 mod suppress;
 #[cfg(test)]
 mod tests;
@@ -355,6 +367,8 @@ pub struct EchoCanceller {
     prior_first: usize,
     /// The prior's decay per partition.
     prior_r: f32,
+    /// The last estimated delay, in blocks.
+    expected: Option<usize>,
     /// The shadow filter (fixed step), its bulk delay (the main filter's,
     /// except while it probes another one), its weights, normaliser and
     /// error.
@@ -363,8 +377,8 @@ pub struct EchoCanceller {
     /// The shadow holds the main filter, moved to where the echo jumped.
     sh_jumped: bool,
     sh_slots: Vec<usize>,
-    /// Blocks before the shadow may probe another delay, and the last span
-    /// it searched blind.
+    /// Blocks before the shadow may probe another delay, and the last span it
+    /// searched blind.
     probe_wait: u32,
     probe_next: usize,
     /// Blocks of far-end sound since a filter last removed echo.
@@ -603,6 +617,7 @@ impl EchoCanceller {
             prop: vec![0.0; parts],
             prior: vec![0.0; parts],
             prior_first: usize::MAX,
+            expected: None,
             prior_r: 1.0 - smoothing(block, rate, PRIOR_S),
             sh: Partitions::new(parts, bins),
             sh_delay: 0,
@@ -711,7 +726,7 @@ impl EchoCanceller {
             band_hi: ((4000.0 / bin_hz) as usize).min(block),
             delay_est: DelayEstimator::new(rate, block, max_delay + 1),
             jump: Jump::new(rate, block, parts),
-            left: Left::new(rate, block),
+            left: Left::new(rate, block, max_delay + parts),
         };
         aec.reset();
         aec
@@ -771,6 +786,7 @@ impl EchoCanceller {
         self.probe_wait = 0;
         self.probe_next = 0;
         self.unexplained = 0;
+        self.expected = None;
         self.prior_first = usize::MAX;
         self.sh_prior_first = usize::MAX;
         for v in [&mut self.d_re, &mut self.d_im, &mut self.dp_re, &mut self.dp_im] {
@@ -832,7 +848,6 @@ impl EchoCanceller {
         self.leak_blocks = 0;
         self.adapted = false;
         self.diverge = 0;
-        self.left.forget();
         self.forget_reduction();
     }
 
@@ -850,6 +865,14 @@ impl EchoCanceller {
         self.bin_d.fill(0.0);
         self.bin_e.fill(0.0);
         self.young = 1.0;
+        self.left.forget();
+    }
+
+    /// The echo may come sooner or later than before: a sound device was
+    /// started again, or the reference was put somewhere else. What the filter
+    /// knows counts again as soon as it has shown that it still fits.
+    pub fn moved(&mut self) {
+        self.left.moved();
     }
 
     /// Echo return loss enhancement of the linear filter in dB: how much
@@ -1048,7 +1071,7 @@ impl EchoCanceller {
         core::mem::swap(&mut self.err, &mut self.err_prev);
         self.level_prev = core::mem::take(&mut self.level);
         if idle {
-            self.left.pause();
+            self.left.rest();
         }
         if idle && !self.blocks.is_multiple_of(4) {
             self.err.copy_from_slice(&self.cap_in);
@@ -1149,11 +1172,6 @@ impl EchoCanceller {
             return;
         }
 
-        // How loud the echo may be that the filter leaves.
-        self.left.update(&self.pd, &self.pe, &self.py, self.far_active);
-        let left: f32 = self.err.iter().map(|v| v * v).sum();
-        self.level = Float::sqrt(self.left.share() * left / b as f32).min(1.0);
-
         // Leakage: regress the error power's fluctuations on the echo
         // estimate's. Not during double talk: the near end's fluctuations
         // (and its starts and ends) would only add noise.
@@ -1199,9 +1217,9 @@ impl EchoCanceller {
             // Proportionate weights, and the far-end power weighted alike: the
             // normaliser, and the far-end power that the echo comes from.
             // Each filter's prior expects the echo where the delay estimator
-            // finds it (at the front of the span while that is unknown).
-            let est = self.delay_est.estimate();
-            let first = |delay: usize| est.map_or(0, |q| (q as usize).saturating_sub(delay).min(np - 1));
+            // found it last (at the front of the span before that is known).
+            self.expected = self.delay_est.estimate().map(|q| q as usize).or(self.expected);
+            let first = |delay: usize| self.expected.map_or(0, |q| q.saturating_sub(delay).min(np - 1));
             let (f, g) = (first(self.delay), first(self.sh_delay));
             if f != self.prior_first {
                 prior(&mut self.prior, f, self.prior_r);
@@ -1243,6 +1261,12 @@ impl EchoCanceller {
                 };
             }
         }
+
+        // How loud the echo may be that the filter leaves.
+        let echoed = filtering.then_some(&self.normw[..]);
+        self.left.update(&self.pd, &self.pe, &self.py, &self.x_pow[slot..slot + nk], echoed);
+        let left: f32 = self.err.iter().map(|v| v * v).sum();
+        self.level = Float::sqrt(self.left.share() * left / b as f32).min(1.0);
 
         // Adaptation.
         if self.far_active {

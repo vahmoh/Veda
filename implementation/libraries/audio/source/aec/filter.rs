@@ -92,6 +92,11 @@ impl Partitions {
         self.energy.len()
     }
 
+    /// Nothing has been learnt since the last `clear`.
+    pub(super) fn is_empty(&self) -> bool {
+        self.energy.iter().all(|&e| e == 0.0)
+    }
+
     pub(super) fn clear(&mut self) {
         self.re.fill(0.0);
         self.im.fill(0.0);
@@ -124,6 +129,14 @@ impl Partitions {
             }
         }
         top
+    }
+
+    /// The impulse response has a part late in the span that is too strong
+    /// for the end of what starts at its front (-10 dB of it).
+    pub(super) fn late(&self) -> bool {
+        let most = |energy: &[f32]| energy.iter().copied().fold(0.0, f32::max);
+        let (front, back) = self.energy.split_at(self.parts() / 2);
+        most(back) > 0.1 * most(front)
     }
 
     /// Recomputes the spectral energy of every fourth partition, starting

@@ -19,7 +19,7 @@
 //! output started (which plays silence until then, if it can), and moved
 //! when it is not there any more. That takes a card that lost or repeated
 //! sound more than once: the canceller follows a small jump by itself, and
-//! moving the reference is one more.
+//! moving the reference is one more, which it is told of.
 
 use alloc::collections::VecDeque;
 use alloc::vec;
@@ -135,6 +135,8 @@ pub struct Reference {
     /// it has not been in step.
     placed: bool,
     astray: Option<u64>,
+    /// The output started, or the reference was moved, since the last read.
+    moved: bool,
 }
 
 impl Reference {
@@ -155,6 +157,7 @@ impl Reference {
             ran_out: None,
             placed: false,
             astray: None,
+            moved: true,
         }
     }
 
@@ -191,6 +194,7 @@ impl Reference {
             self.clock = Clock::new(self.rate);
             self.placed = false;
             self.astray = None;
+            self.moved = true;
         }
         self.clock.stamp(frame, ns);
         self.ran_out = (frame >= self.written).then_some(frame);
@@ -204,8 +208,9 @@ impl Reference {
 
     /// Fills `out` with the reference for the microphone's next samples, the
     /// first of which was recorded at `ns`: what follows the last ones, and
-    /// silence for what has not been written yet.
-    pub fn read(&mut self, ns: u64, out: &mut [i16]) {
+    /// silence for what has not been written yet. `true` if its echo may come
+    /// sooner or later from now on.
+    pub fn read(&mut self, ns: u64, out: &mut [i16]) -> bool {
         self.keep_in_step(ns);
         let at = (self.next - self.start) as usize;
         let n = out.len().min(self.kept.len() - at);
@@ -214,6 +219,7 @@ impl Reference {
         }
         out[n..].fill(0);
         self.next += n as u64;
+        core::mem::take(&mut self.moved)
     }
 
     /// Puts the reference in step with what the device played at `ns` once the
@@ -239,6 +245,7 @@ impl Reference {
         self.next = ((playing + LEAD) as u64).clamp(self.start, end);
         self.placed = true;
         self.astray = None;
+        self.moved = true;
     }
 }
 
@@ -303,6 +310,8 @@ mod tests {
         /// sample of the sound (none in silence), and by how many it was
         /// ahead of the one that was heard then.
         got: Vec<Option<(u64, i64)>>,
+        /// From which of them on it was told that the echo may have moved.
+        told: Vec<usize>,
     }
 
     impl Bench {
@@ -323,6 +332,7 @@ mod tests {
                 burst,
                 held_up: 0,
                 got: Vec::new(),
+                told: Vec::new(),
             }
         }
 
@@ -376,7 +386,9 @@ mod tests {
             while let Some(end) = self.waiting.pop_front() {
                 self.clock.stamp(self.taken + PERIOD, self.now * MS + late);
                 let mut out = [0i16; PERIOD as usize];
-                self.reference.read(self.clock.when(self.taken).unwrap(), &mut out);
+                if self.reference.read(self.clock.when(self.taken).unwrap(), &mut out) {
+                    self.told.push(self.got.len());
+                }
                 self.taken += PERIOD;
                 for (i, &v) in out.iter().enumerate() {
                     let heard = self.heard_at(end - (PERIOD - i as u64) * 62_500) as i64;
@@ -397,10 +409,18 @@ mod tests {
         /// sound than what follows the last (silence aside), and by how much
         /// it was ahead of what was heard, least and most (ms).
         fn result(&self, from: usize) -> (usize, i64, i64) {
-            let got: Vec<(u64, i64)> = self.got[from..].iter().flatten().copied().collect();
-            let jumps = got.windows(2).filter(|w| w[1].0 != w[0].0 + 1).count();
-            let lead = |f: fn(i64, i64) -> i64| got.iter().map(|&(_, lead)| lead).reduce(f).unwrap() / 16;
-            (jumps, lead(i64::min), lead(i64::max))
+            let got = self.got.iter().enumerate().skip(from).filter_map(|(at, got)| got.map(|(i, lead)| (at, i, lead)));
+            let got: Vec<(usize, u64, i64)> = got.collect();
+            let jumps: Vec<_> = got.windows(2).filter(|w| w[1].1 != w[0].1 + 1).collect();
+            for w in &jumps {
+                assert!(
+                    self.told.iter().any(|&at| w[0].0 < at && at <= w[1].0),
+                    "nobody told of the jump at {}",
+                    w[1].0
+                );
+            }
+            let lead = |f: fn(i64, i64) -> i64| got.iter().map(|&(.., lead)| lead).reduce(f).unwrap() / 16;
+            (jumps.len(), lead(i64::min), lead(i64::max))
         }
     }
 
@@ -461,6 +481,8 @@ mod tests {
                 let (jumps, least, most) = bench.result(from);
                 assert_eq!(jumps, 0, "{name}");
                 assert!(least >= 15 && most <= 40, "{name}: ahead by {least} to {most} ms");
+                // (With the first of it, and when it was put in step.)
+                assert_eq!(bench.told.len(), 2, "{name}");
             });
         }
     }

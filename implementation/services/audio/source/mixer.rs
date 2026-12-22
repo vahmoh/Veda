@@ -308,10 +308,13 @@ impl Mixer {
     /// Fills `out` with the echo reference for the microphone's next samples
     /// (16 kHz mono), the first of which was recorded at `ns`: see
     /// [`Reference::read`]. Silence, without one.
-    pub fn read_reference(&mut self, ns: u64, out: &mut [i16]) {
+    pub fn read_reference(&mut self, ns: u64, out: &mut [i16]) -> bool {
         match &mut self.reference {
             Some(r) => r.read(ns, out),
-            None => out.fill(0),
+            None => {
+                out.fill(0);
+                false
+            }
         }
     }
 

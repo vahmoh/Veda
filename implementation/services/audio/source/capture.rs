@@ -411,7 +411,9 @@ impl Capture {
             // recorded at `end_ns`).
             echo.reference.resize(whole, 0);
             let pending_ns = echo.pending.len() as u64 * 1_000_000_000 / ECHO_RATE as u64;
-            mixer.read_reference(end_ns.saturating_sub(pending_ns), &mut echo.reference);
+            if mixer.read_reference(end_ns.saturating_sub(pending_ns), &mut echo.reference) {
+                echo.canceller.moved();
+            }
             echo.cleaned.resize(whole, 0);
             for (i, chunk) in echo.pending[..whole].chunks_exact(frame).enumerate() {
                 let r = &echo.reference[i * frame..(i + 1) * frame];

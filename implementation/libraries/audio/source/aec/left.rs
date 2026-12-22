@@ -4,18 +4,24 @@
 //! How loud the echo may be that the main filter leaves in its error: what a
 //! voice assistant needs to tell the user's voice from its own (see the
 //! module documentation of [`super`]).
+//!
+//! It may be the share of what the far end plays that the filter usually
+//! leaves, and part of what the filter expects of echo now; all of that and
+//! more while the filter is not known to be right. It is never more than the
+//! microphone has shown that an echo can be ([`super::most`]).
 
-use super::{TINY, smoothing};
+use super::most::Most;
+use super::{FAR_FLOOR, TINY, smoothing};
 
 /// Bands of the comparison, from 125 Hz to 6 kHz.
-const BANDS: usize = 20;
+pub(super) const BANDS: usize = 20;
 const LOWEST_HZ: f32 = 125.0;
 const HIGHEST_HZ: f32 = 6_250.0;
 /// Each band may also hold this share of all the echo (-33 dB): loudspeakers
 /// distort, which spreads the loud bands' sound over the others.
 const SPREAD: f32 = 5e-4;
-/// Time constants, in seconds: of the filter's estimate and of the room that
-/// rings on after it; of what the filter usually leaves, at first and later.
+/// Time constants, in seconds: of the powers that are compared; of what the
+/// filter usually leaves, at first and later.
 const SMOOTH_S: f32 = 0.06;
 const USUAL_FIRST_S: f32 = 0.3;
 const USUAL_S: f32 = 3.0;
@@ -35,57 +41,61 @@ const NOISE: f32 = 3.0;
 const HELPS: f32 = 0.3;
 const MISPLACED: f32 = 2.0;
 /// What the filter leaves is known once it has helped for `KNOWN_S` seconds of
-/// audible echo. After a pause the echo may come with another delay (the sound
-/// card may have been started again), so the filter has to show for `FITS_S`
-/// that it is still in its place. Until then anything may be echo, unless so
-/// much far-end sound had none that there is none.
+/// audible echo and is in its place: it takes `FITS_S` more of fitting than
+/// not to show that, and as much of the opposite to show that it has to learn
+/// the echo anew. While that is not known, anything may be echo.
 const KNOWN_S: f32 = 0.5;
-const FITS_S: f32 = 0.2;
-const NONE_S: f32 = 2.0;
-/// For so long after a pause it may leave more than usual (2 dB).
-const SETTLED_S: f32 = 1.0;
-const UNSETTLED: f32 = 1.6;
+const FITS_S: f32 = 0.15;
+/// Up to all of the echo may be left at first, half as much after every
+/// `TRUST_S` that the filter helped, and never less than `LEAST` (-16 dB) of
+/// what it was within about `HOLD_S`: a sound that did not play before (an
+/// instrument, the hiss at the end of a word) is learnt anew where it lies.
+const TRUST_S: f32 = 0.33;
+const LEAST: f32 = 2.5e-2;
+const HOLD_S: f32 = 0.2;
 
 pub(super) struct Left {
     /// The bands' first bins, and the end of the last.
     edges: [usize; BANDS + 1],
-    /// Per band: the echo the filter expects, held while the room rings; what
-    /// the filter usually leaves, and of how much echo; the error's smoothed
-    /// power and its least in this window and the ones before.
-    held: [f32; BANDS],
+    /// Per band: what the filter usually leaves, and of how much of the far
+    /// end's power; the error's smoothed power and its least in this window
+    /// and the ones before.
     usual: [f32; BANDS],
     of: [f32; BANDS],
     smooth: [f32; BANDS],
     least: [[f32; BANDS]; WINDOWS],
     /// Blocks in this window.
     window: u32,
-    /// Smoothed power of capture, error and echo estimate.
+    /// Smoothed power of capture, error and echo estimate, and the last held
+    /// while the room rings.
     d: f32,
     e: f32,
     y: f32,
+    echo: f32,
     /// Blocks of audible echo that have been learnt from, and in how many of
-    /// them the filter helped; blocks of far-end sound since the last pause.
+    /// them the filter helped.
     learnt: u32,
     helped: u32,
-    since: u32,
-    /// In how many more blocks the filter fitted than not since the last
-    /// pause, until it has shown that it is in its place; and blocks of
-    /// far-end sound since what it leaves was last known.
-    fits: u32,
+    /// The filter is taken to be in its place; and in how many more blocks it
+    /// fitted than not, up to as many as show that (or, below zero, that it is
+    /// not).
     placed: bool,
-    unknown: u32,
+    fits: i32,
+    /// How loud the whole echo can be.
+    most: Most,
     /// The power of the echo that may be left (and of the noise) as a share
     /// of the error's.
     share: f32,
     // Per-block coefficients.
     c_smooth: f32,
-    ring: f32,
+    hold: f32,
     window_blocks: u32,
     per_second: f32,
 }
 
 impl Left {
-    pub(super) fn new(rate: u32, block: usize) -> Left {
+    /// `span`: how many blocks after the far end's sound its echo may come.
+    pub(super) fn new(rate: u32, block: usize, span: usize) -> Left {
         let bin_hz = rate as f32 / (2 * block) as f32;
         let highest = HIGHEST_HZ.min(0.45 * rate as f32);
         // Even steps to 1 kHz, as the ear's bands are, then even ratios.
@@ -104,7 +114,6 @@ impl Left {
         }
         let mut left = Left {
             edges,
-            held: [0.0; BANDS],
             usual: [0.0; BANDS],
             of: [0.0; BANDS],
             smooth: [0.0; BANDS],
@@ -113,15 +122,16 @@ impl Left {
             d: 0.0,
             e: 0.0,
             y: 0.0,
+            echo: 0.0,
             learnt: 0,
             helped: 0,
-            since: 0,
-            fits: 0,
             placed: false,
-            unknown: 0,
+            fits: 0,
+            // (Bins 0..=B of a 2B window hold about half of 2B x energy.)
+            most: Most::new(rate, block, span, FAR_FLOOR * (2 * block * block) as f32),
             share: 0.0,
             c_smooth: smoothing(block, rate, SMOOTH_S),
-            ring: 1.0 - smoothing(block, rate, SMOOTH_S),
+            hold: 1.0 - smoothing(block, rate, HOLD_S),
             window_blocks: (WINDOW_S * rate as f32 / block as f32) as u32,
             per_second: rate as f32 / block as f32,
         };
@@ -133,37 +143,61 @@ impl Left {
         self.least = [[f32::MAX; BANDS]; WINDOWS];
         self.smooth = [0.0; BANDS];
         self.window = 0;
+        self.most.reset();
         self.forget();
     }
 
-    /// Forgets what the filter usually leaves (it was cleared, and the echo
-    /// is somewhere else).
+    /// The filter was cleared, or is another one now.
     pub(super) fn forget(&mut self) {
-        self.held = [0.0; BANDS];
-        self.usual = [0.0; BANDS];
-        self.of = [0.0; BANDS];
         self.d = 0.0;
         self.e = 0.0;
         self.y = 0.0;
-        self.learnt = 0;
-        self.helped = 0;
+        self.echo = 0.0;
         self.share = 0.0;
-        self.unknown = 0;
-        self.pause();
+        self.learn_anew();
     }
 
-    /// There is no echo: the filter was cleared of what else it had learnt.
-    pub(super) fn none(&mut self) {
-        let unknown = self.unknown;
-        self.forget();
-        self.unknown = unknown;
+    /// Forgets what the filter usually leaves.
+    fn learn_anew(&mut self) {
+        self.usual = [0.0; BANDS];
+        self.of = [0.0; BANDS];
+        self.learnt = 0;
+        self.moved();
     }
 
-    /// Nothing has played for a while.
-    pub(super) fn pause(&mut self) {
-        self.since = 0;
-        self.fits = 0;
+    /// Nothing has played for so long that no echo is left.
+    pub(super) fn rest(&mut self) {
+        self.most.rest();
+    }
+
+    /// The echo may come with another delay from now on: the filter has to
+    /// show that it knows it.
+    pub(super) fn moved(&mut self) {
+        self.helped = 0;
         self.placed = false;
+        self.fits = 0;
+    }
+
+    /// The echo is to be looked for: the filter has not learnt it, or lately
+    /// it was as often wrong as right. (Someone who talks does not make it so:
+    /// they hide the echo, but the filter goes on taking that much out of what
+    /// they say.)
+    pub(super) fn lost(&self) -> bool {
+        self.fits <= 0 || !self.trusted()
+    }
+
+    /// What the filter leaves is known.
+    fn trusted(&self) -> bool {
+        self.placed && self.known()
+    }
+
+    fn known(&self) -> bool {
+        self.lasts(self.helped, KNOWN_S)
+    }
+
+    /// The microphone hears more than the room's noise.
+    pub(super) fn heard(&self) -> bool {
+        self.d > 2.0 * self.noise()
     }
 
     /// The echo is loud enough to judge the filter by it.
@@ -194,15 +228,15 @@ impl Left {
         if least < f32::MAX { least } else { 0.0 }
     }
 
-    /// Follows a block's powers: capture, error and echo estimate per bin.
-    /// `far`: the far end plays.
-    pub(super) fn update(&mut self, pd: &[f32], pe: &[f32], py: &[f32], far: bool) {
-        let band = |v: &[f32], i: usize| v[self.edges[i]..self.edges[i + 1]].iter().sum::<f32>();
-        let (mut d, mut e, mut y) = ([0.0f32; BANDS], [0.0f32; BANDS], [0.0f32; BANDS]);
-        for i in 0..BANDS {
-            (d[i], e[i], y[i]) = (band(pd, i), band(pe, i), band(py, i));
-        }
-        let (sum_d, sum_e, sum_y): (f32, f32, f32) = (d.iter().sum(), e.iter().sum(), y.iter().sum());
+    /// Follows a block's powers per bin: capture, error, echo estimate, and the
+    /// far end's, both the latest and where its echo comes from (`None` while
+    /// the filter has none to work on).
+    pub(super) fn update(&mut self, pd: &[f32], pe: &[f32], py: &[f32], latest: &[f32], px: Option<&[f32]>) {
+        let bands =
+            |v: &[f32]| -> [f32; BANDS] { core::array::from_fn(|i| v[self.edges[i]..self.edges[i + 1]].iter().sum()) };
+        let (d, e, y, x) = (bands(pd), bands(pe), bands(py), px.map_or([0.0; BANDS], bands));
+        self.most.update(&bands(latest), &d);
+        let [sum_d, sum_e, sum_y] = [d, e, y].map(|v| v.iter().sum::<f32>());
         // Digital silence (a microphone that has not started) is no noise.
         if sum_d > 0.0 {
             self.follow_noise(&e);
@@ -211,31 +245,32 @@ impl Left {
         self.d += c * (sum_d - self.d);
         self.e += c * (sum_e - self.e);
         self.y += c * (sum_y - self.y);
-        for (h, &y) in self.held.iter_mut().zip(&y) {
-            *h = y.max(*h * self.ring);
-        }
-        if !far {
+        self.echo = sum_y.max(self.echo * self.hold);
+        if px.is_none() && (self.known() || self.most.silent()) {
             self.share = 0.0;
             return;
         }
-        self.since = self.since.saturating_add(1);
-        // The usual share of the echo in each band, and the noise.
-        let all: f32 = self.held.iter().sum();
-        let echo: [f32; BANDS] = core::array::from_fn(|i| self.held[i] + SPREAD * all);
-        let mut may = NOISE * self.noise();
-        for ((&echo, &usual), &of) in echo.iter().zip(&self.usual).zip(&self.of) {
-            may += if of > 0.0 { usual / of * echo } else { echo };
+        // The far end in each band: its own sound there, and what the
+        // loudspeaker spreads from the others; and the usual share of that.
+        let all: f32 = x.iter().sum();
+        let far = x.map(|x| x + SPREAD * all);
+        let share = |i: usize| if self.of[i] > 0.0 { self.usual[i] / self.of[i] * far[i] } else { e[i] };
+        let usual: f32 = (0..BANDS).map(share).sum();
+        let (audible, noise, most) = (self.audible(), NOISE * self.noise(), self.most.power());
+        // (Nothing is to be told where there is more than an echo could be.)
+        if audible && self.d <= most + noise {
+            self.follow_place(usual + noise);
         }
-        let audible = self.audible();
+        let mut may = if self.trusted() {
+            let halved = self.helped as f32 / (TRUST_S * self.per_second);
+            usual.max(LEAST.max(num_traits::Float::exp2(-halved)) * self.echo)
+        } else {
+            f32::MAX
+        };
         if audible {
-            may = may.max(MISPLACED * (HELPS - self.helps()).max(0.0) * all);
+            may = may.max(MISPLACED * (HELPS - self.helps()).max(0.0) * self.echo);
         }
-        if !self.follow_place(audible) {
-            may = may.max(sum_d).max(sum_e);
-        }
-        if !self.lasts(self.since, SETTLED_S) {
-            may *= UNSETTLED;
-        }
+        may = may.min(most).min(sum_d.max(sum_e)) + noise;
         self.share = (may + TINY) / (sum_e + TINY);
         // Learn from it, more slowly while someone talks.
         if audible {
@@ -247,9 +282,8 @@ impl Left {
                 c *= NEAR_SLOWER;
             }
             for i in 0..BANDS {
-                let left = (e[i] - 0.5 * NOISE * self.band_noise(i)).max(0.0);
-                self.usual[i] += c * (left - self.usual[i]);
-                self.of[i] += c * (echo[i] - self.of[i]);
+                self.usual[i] += c * (e[i] - self.usual[i]);
+                self.of[i] += c * (far[i] - self.of[i]);
             }
         }
     }
@@ -258,20 +292,18 @@ impl Left {
         blocks as f32 >= seconds * self.per_second
     }
 
-    /// Follows whether the filter is in its place. True once what it leaves is
-    /// known, or that there is no echo.
-    fn follow_place(&mut self, audible: bool) -> bool {
-        if audible {
-            let fits = self.helps() > HELPS;
-            self.fits = if fits { self.fits.saturating_add(1) } else { self.fits.saturating_sub(1) };
+    /// Follows whether the filter is in its place, where it leaves `usual`.
+    fn follow_place(&mut self, usual: f32) {
+        let sure = (FITS_S * self.per_second) as i32;
+        let fits = self.placed || self.e < 2.0 * usual;
+        self.fits += if self.helps() > HELPS { i32::from(fits) } else { -1 };
+        if self.fits >= sure {
+            self.fits = sure;
+            self.placed = true;
+        } else if self.fits <= -sure {
+            // The echo is somewhere else. The filter learns it anew.
+            self.learn_anew();
         }
-        self.placed |= self.lasts(self.fits, FITS_S);
-        if self.placed && self.lasts(self.helped, KNOWN_S) {
-            self.unknown = 0;
-            return true;
-        }
-        self.unknown = self.unknown.saturating_add(1);
-        self.lasts(self.unknown, NONE_S)
     }
 
     /// The noise in each band: the least of the error's smoothed power over
