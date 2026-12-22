@@ -9,7 +9,8 @@
 //!
 //! * **No words**, or the agent's own: a noise, or its voice come back from
 //!   the loudspeakers after all. It goes on.
-//! * **A nod** ("mm-hmm", "right"): someone listens. It goes on; but once it
+//! * **A nod** ("mm-hmm", "right"), or a sound that people make who have not
+//!   found their words yet ("um"): someone listens. It goes on; but once it
 //!   has asked something, the same word is the answer.
 //! * **"Wait"**: it waits, without a word, until it hears more. "Go on" has it
 //!   go on where it was.
@@ -69,7 +70,19 @@ const NODS: &[&str] = &[
     "nice",
     "cool",
     "wow",
+    // Nothing yet, or a hum with the mouth half open.
+    "uh",
+    "um",
+    "umm",
+    "er",
+    "erm",
+    "huh",
+    "eh",
+    "maam",
+    "mama",
 ];
+/// Those of them that ask what it said, with a question mark.
+const PARDON: &[&str] = &["hm", "hmm", "huh", "eh", "maam"];
 const WAIT: &[&str] = &[
     "wait",
     "hold on",
@@ -162,6 +175,11 @@ fn own(heard: &[String], said: &[String]) -> bool {
     })
 }
 
+/// Whether `heard`, whose words are `theirs`, asks what the agent said.
+fn pardon(heard: &str, theirs: &[String]) -> bool {
+    heard.trim_end().ends_with('?') && theirs.last().is_some_and(|last| PARDON.contains(&last.as_str()))
+}
+
 /// What someone means who says `heard` while the agent speaks, whose voice has
 /// come to the end of `said` (or a word before it). `person`: someone speaks,
 /// whatever the words are. `more`: they have not finished, and it is what they
@@ -175,7 +193,7 @@ fn meaning(heard: &str, said: &str, person: bool, more: bool) -> Meant {
         Meant::Wait
     } else if only(&theirs, GO_ON, &[NODS, POLITE], more) {
         Meant::GoOn
-    } else if only(&theirs, NODS, &[], more) && !said.contains('?') {
+    } else if only(&theirs, NODS, &[], more) && !said.contains('?') && !pardon(heard, &theirs) {
         Meant::Nod
     } else {
         Meant::Turn
@@ -203,13 +221,27 @@ mod tests {
 
     #[test]
     fn a_nod_does_not_stop_the_agent() {
-        for heard in ["Mm-hmm.", "Uh-huh.", "Okay.", "Yeah, okay.", "Right. I see.", "Mhm.", "Hmm.", "All right."] {
+        for heard in [
+            "Mm-hmm.",
+            "Uh-huh.",
+            "Okay.",
+            "Yeah, okay.",
+            "Right. I see.",
+            "Mhm.",
+            "Hmm.",
+            "All right.",
+            "Uh...",
+            "Um, okay.",
+            "Huh.",
+            "Ma'am.",
+        ] {
             assert_eq!(meant(heard, SAID, true), Meant::Nod, "{heard}");
             assert!(!takes_the_word(heard, SAID, true), "{heard}");
             // Asked something, that is the answer.
             assert_eq!(meant(heard, "Shall I move the dentist? It is at three", true), Meant::Turn, "{heard}");
         }
-        for heard in ["Okay, and tomorrow?", "Right, cancel it.", "Yes.", "No.", "I see a problem."] {
+        for heard in ["Okay, and tomorrow?", "Right, cancel it.", "Yes.", "No.", "I see a problem.", "Um, no.", "Huh?"]
+        {
             assert_eq!(meant(heard, SAID, true), Meant::Turn, "{heard}");
         }
     }
