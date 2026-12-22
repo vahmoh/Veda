@@ -34,6 +34,9 @@ const NEAR_SLOWER: f32 = 0.1;
 const WINDOWS: usize = 3;
 const WINDOW_S: f32 = 0.8;
 const NOISE: f32 = 3.0;
+/// Zeros for so long (in seconds) are what a headset gives while nobody
+/// speaks; fewer are a piece of sound that was lost.
+const SILENT_S: f32 = 0.2;
 /// A filter in its place removes as much sound as it expects of echo,
 /// whoever talks. One that removes less than this share of it (over about
 /// 60 ms) subtracts its echo where that no longer is, and may leave this
@@ -41,10 +44,11 @@ const NOISE: f32 = 3.0;
 const HELPS: f32 = 0.3;
 const MISPLACED: f32 = 2.0;
 /// What the filter leaves is known once it has helped for `KNOWN_S` seconds of
-/// audible echo and is in its place: it takes `FITS_S` more of fitting than
-/// not to show that, and as much of the opposite to show that it has to learn
-/// the echo anew. While that is not known, anything may be echo.
+/// audible echo. While it is not, anything may be echo.
 const KNOWN_S: f32 = 0.5;
+/// It takes `FITS_S` more of fitting than not to show that the filter is in its
+/// place, and as much of the opposite to show that it has to learn the echo
+/// anew.
 const FITS_S: f32 = 0.15;
 /// Up to all of the echo may be left at first, half as much after every
 /// `TRUST_S` that the filter helped, and never less than `LEAST` (-16 dB) of
@@ -64,6 +68,9 @@ pub(super) struct Left {
     of: [f32; BANDS],
     smooth: [f32; BANDS],
     least: [[f32; BANDS]; WINDOWS],
+    /// The microphone has given more than zeros: one that has not may not have
+    /// started.
+    started: bool,
     /// Blocks in this window.
     window: u32,
     /// Smoothed power of capture, error and echo estimate, and the last held
@@ -118,6 +125,7 @@ impl Left {
             of: [0.0; BANDS],
             smooth: [0.0; BANDS],
             least: [[0.0; BANDS]; WINDOWS],
+            started: false,
             window: 0,
             d: 0.0,
             e: 0.0,
@@ -143,6 +151,7 @@ impl Left {
         self.least = [[f32::MAX; BANDS]; WINDOWS];
         self.smooth = [0.0; BANDS];
         self.window = 0;
+        self.stopped();
         self.most.reset();
         self.forget();
     }
@@ -170,6 +179,11 @@ impl Left {
         self.most.rest();
     }
 
+    /// The microphone stops: zeros that it gives from now on tell nothing.
+    pub(super) fn stopped(&mut self) {
+        self.started = false;
+    }
+
     /// The echo may come with another delay from now on: the filter has to
     /// show that it knows it.
     pub(super) fn moved(&mut self) {
@@ -183,16 +197,12 @@ impl Left {
     /// they hide the echo, but the filter goes on taking that much out of what
     /// they say.)
     pub(super) fn lost(&self) -> bool {
-        self.fits <= 0 || !self.trusted()
+        self.fits <= 0 || !self.known()
     }
 
     /// What the filter leaves is known.
-    fn trusted(&self) -> bool {
-        self.placed && self.known()
-    }
-
     fn known(&self) -> bool {
-        self.lasts(self.helped, KNOWN_S)
+        self.helped as f32 >= KNOWN_S * self.per_second
     }
 
     /// The microphone hears more than the room's noise.
@@ -230,16 +240,17 @@ impl Left {
 
     /// Follows a block's powers per bin: capture, error, echo estimate, and the
     /// far end's, both the latest and where its echo comes from (`None` while
-    /// the filter has none to work on).
-    pub(super) fn update(&mut self, pd: &[f32], pe: &[f32], py: &[f32], latest: &[f32], px: Option<&[f32]>) {
+    /// the filter has none to work on). `zeros`: for how many blocks the
+    /// microphone has given nothing else.
+    pub(super) fn update(&mut self, [pd, pe, py]: [&[f32]; 3], latest: &[f32], px: Option<&[f32]>, zeros: f32) {
         let bands =
             |v: &[f32]| -> [f32; BANDS] { core::array::from_fn(|i| v[self.edges[i]..self.edges[i + 1]].iter().sum()) };
         let (d, e, y, x) = (bands(pd), bands(pe), bands(py), px.map_or([0.0; BANDS], bands));
-        self.most.update(&bands(latest), &d);
+        self.started |= zeros < 1.0;
+        self.most.update(&bands(latest), self.started.then_some(&d));
         let [sum_d, sum_e, sum_y] = [d, e, y].map(|v| v.iter().sum::<f32>());
-        // Digital silence (a microphone that has not started) is no noise.
-        if sum_d > 0.0 {
-            self.follow_noise(&e);
+        if self.started {
+            self.follow_noise(&e, zeros);
         }
         let c = self.c_smooth;
         self.d += c * (sum_d - self.d);
@@ -261,7 +272,7 @@ impl Left {
         if audible && self.d <= most + noise {
             self.follow_place(usual + noise);
         }
-        let mut may = if self.trusted() {
+        let mut may = if self.known() {
             let halved = self.helped as f32 / (TRUST_S * self.per_second);
             usual.max(LEAST.max(num_traits::Float::exp2(-halved)) * self.echo)
         } else {
@@ -288,10 +299,6 @@ impl Left {
         }
     }
 
-    fn lasts(&self, blocks: u32, seconds: f32) -> bool {
-        blocks as f32 >= seconds * self.per_second
-    }
-
     /// Follows whether the filter is in its place, where it leaves `usual`.
     fn follow_place(&mut self, usual: f32) {
         let sure = (FITS_S * self.per_second) as i32;
@@ -309,13 +316,19 @@ impl Left {
     /// The noise in each band: the least of the error's smoothed power over
     /// the last few windows, so that a moment of silence (a microphone that
     /// is just starting) is soon forgotten.
-    fn follow_noise(&mut self, e: &[f32; BANDS]) {
+    fn follow_noise(&mut self, e: &[f32; BANDS], zeros: f32) {
         if self.window >= self.window_blocks {
             self.window = 0;
             self.least.rotate_right(1);
             self.least[0] = self.smooth;
         }
         self.window += 1;
+        if zeros >= SILENT_S * self.per_second {
+            self.least[0] = [0.0; BANDS];
+        }
+        if zeros >= 1.0 {
+            return;
+        }
         for ((s, least), &e) in self.smooth.iter_mut().zip(&mut self.least[0]).zip(e) {
             *s = if *s > 0.0 { *s + self.c_smooth * (e - *s) } else { e };
             *least = least.min(*s);

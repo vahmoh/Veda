@@ -370,14 +370,21 @@ fn a_person_stands_out_from_the_echo() {
 #[test]
 fn who_talks_with_headphones_on_stands_out() {
     // The far end plays, and none of it reaches the microphone: after a few
-    // seconds nothing that is heard is taken for echo.
-    let cases: Vec<u64> = seeds(91).collect();
-    for_cases("someone talks with headphones on (seed)", &cases, |&seed| {
+    // seconds nothing that is heard is taken for echo. A headset may give
+    // nothing but zeros while its user is silent.
+    let cases: Vec<(bool, u64)> = [false, true].into_iter().flat_map(|z| seeds(91).map(move |s| (z, s))).collect();
+    for_cases("someone talks with headphones on (zeros between, seed)", &cases, |&(zeros, seed)| {
         let mut scene = laptop_scene(12.0, &[], seed);
         scene.echo.fill(0.0);
-        let talk = speech(scene.rate, 5.0, MALE, Pacing { lead_in: 0.0, ..CONVERSATION }, seed + 7);
+        let talk = speech(scene.rate, 5.0, MALE, Pacing { lead_in: 0.0, ..CONVERSATION }, seed + 7).samples;
+        if zeros {
+            scene.noise.fill(0.0);
+            // (It has started once it has heard a word.)
+            let word = scene.span(0.5, 1.0);
+            scene.near[word.clone()].copy_from_slice(&talk[..word.len()]);
+        }
         let start = scene.secs(7.0);
-        scene.near[start..].copy_from_slice(&talk.samples);
+        scene.near[start..].copy_from_slice(&talk);
         let mut aec = EchoCanceller::new(scene.rate, 250);
         let (_, above) = heard(&mut aec, &scene);
         let first = above[700..].iter().position(|&a| a > 3.0).map(|i| i * 10);
@@ -445,21 +452,19 @@ fn a_microphone_that_starts_late_is_not_quiet() {
 
 #[test]
 fn what_was_learnt_outlasts_a_break() {
-    // Between two conversations the microphone is off. A second of silence
-    // clears what was sounding then, and nothing else: the voice is known
-    // from its first words in the next one.
+    // Between two conversations the microphone is off, and the canceller
+    // rests: the voice is known from its first words in the next one.
     let cases: Vec<u64> = seeds(71).collect();
     for_cases("a second conversation (seed)", &cases, |&seed| {
-        let mut scene = laptop_scene(12.0, &[], seed);
-        let off = scene.span(7.0, 8.0);
-        for source in [&mut scene.far, &mut scene.echo, &mut scene.noise] {
-            source[off.clone()].fill(0.0);
-        }
+        let scene = laptop_scene(12.0, &[], seed);
         let mut aec = EchoCanceller::new(scene.rate, 250);
+        heard(&mut aec, &scene.part(0.0, 7.0));
+        aec.rest();
+        let scene = scene.part(8.0, 12.0);
         let (out, above) = heard(&mut aec, &scene);
-        // (Until 8.2 s this room still rings with what was played before.)
-        let (soon, later) = (erle(&scene, &out, 8.2, 8.7), erle(&scene, &out, 8.7, 12.0));
-        let most = most(&above[840..940]);
+        // (At first this room still rings with what was played before.)
+        let (soon, later) = (erle(&scene, &out, 0.2, 0.7), erle(&scene, &out, 0.7, 4.0));
+        let most = most(&above[40..140]);
         let mut t = Targets::new();
         t.check(soon >= 12.0 && later >= 13.0, || format!("ERLE {soon:.1} / {later:.1} dB"));
         t.check(most < 4.0, || format!("{most:.1} dB above the echo"));
@@ -581,7 +586,7 @@ impl Measured {
             self.far.push(x);
             let late = self.far.len().checked_sub(1 + self.delay);
             let back = late.map_or([0.0; left::BANDS], |i| self.far[i].map(|x| self.gain * x));
-            self.most.update(&x, &back.map(|e| e + person + 1.0));
+            self.most.update(&x, Some(&back.map(|e| e + person + 1.0)));
             echo += 0.1 * (back.iter().sum::<f32>() - echo);
             loudest = loudest.max(echo);
             let power = self.most.power();
@@ -620,29 +625,29 @@ fn the_microphone_tells_how_loud_an_echo_can_be() {
 
 #[test]
 fn nothing_played_or_heard_tells_nothing_of_the_echo() {
-    // A microphone that has not started gives zeros, which is no proof that
-    // it hears nothing of what is played.
+    // A microphone that has not started is no proof that it hears nothing of
+    // what is played.
     let mut most = most::Most::new(16_000, 128, Measured::SPAN, 1.0);
     for _ in 0..500 {
-        most.update(&[100.0; left::BANDS], &[0.0; left::BANDS]);
+        most.update(&[100.0; left::BANDS], None);
     }
     assert_eq!(most.power(), f32::MAX);
     // Once it has, an echo that does not come (the user wears headphones)
     // cannot be loud.
     for _ in 0..500 {
-        most.update(&[100.0; left::BANDS], &[1.0; left::BANDS]);
+        most.update(&[100.0; left::BANDS], Some(&[1.0; left::BANDS]));
     }
     assert!(!most.silent());
     assert!(most.power() < 2.0 * left::BANDS as f32, "{}", most.power());
     // Soon after the last sound nothing can come of it any more; the canceller
     // stops counting blocks then, so it says so itself.
     for rested in [false, true] {
-        most.update(&[100.0; left::BANDS], &[1.0; left::BANDS]);
+        most.update(&[100.0; left::BANDS], Some(&[1.0; left::BANDS]));
         assert!(!most.silent() && most.power() > 0.0);
         if rested {
             most.rest();
         } else {
-            (0..2 * Measured::SPAN).for_each(|_| most.update(&[0.0; left::BANDS], &[1.0; left::BANDS]));
+            (0..2 * Measured::SPAN).for_each(|_| most.update(&[0.0; left::BANDS], Some(&[1.0; left::BANDS])));
         }
         assert!(most.silent(), "rested: {rested}");
         assert!(most.power() < 1e-3, "rested: {rested}: {}", most.power());

@@ -335,6 +335,8 @@ pub struct EchoCanceller {
     /// The samples of `cap_in` that the microphone clipped: 1 at the top, -1
     /// at the bottom, 0 elsewhere.
     clip: Vec<i8>,
+    /// How many samples the microphone has given that were nothing but zeros.
+    zeros: usize,
     fill: usize,
     out: Fifo,
     /// What a recogniser hears, and how loud the echo in it may be (see
@@ -597,6 +599,7 @@ impl EchoCanceller {
             cap_in: vec![0.0; block],
             ref_in: vec![0.0; block],
             clip: vec![0; block],
+            zeros: 0,
             fill: 0,
             out: Fifo::new(4 * block),
             heard: Fifo::new(4 * block),
@@ -767,6 +770,7 @@ impl EchoCanceller {
                 queue.push(0);
             }
         }
+        self.zeros = 0;
         self.level = 0.0;
         self.level_prev = 0.0;
         self.dc_cap = DcBlock::with_cutoff(DC_CUTOFF_HZ, self.rate);
@@ -868,6 +872,16 @@ impl EchoCanceller {
         self.left.forget();
     }
 
+    /// The microphone stops for now. A second of silence clears what was
+    /// sounding, and what was learnt is kept.
+    pub fn rest(&mut self) {
+        self.left.stopped();
+        let (silence, mut out) = (vec![0; self.block], vec![0; self.block]);
+        for _ in 0..self.rate as usize / self.block {
+            self.process(&silence, &silence, &mut out);
+        }
+    }
+
     /// The echo may come sooner or later than before: a sound device was
     /// started again, or the reference was put somewhere else. What the filter
     /// knows counts again as soon as it has shown that it still fits.
@@ -955,6 +969,7 @@ impl EchoCanceller {
             for j in 0..take {
                 let c = capture.get(i + j).copied().unwrap_or(0);
                 let r = reference.get(i + j).copied().unwrap_or(0);
+                self.zeros = if c == 0 { self.zeros.saturating_add(1) } else { 0 };
                 self.clip[self.fill + j] = i8::from(c as i32 >= CLIP) - i8::from(c as i32 <= -CLIP);
                 self.cap_in[self.fill + j] = self.dc_cap.process(c as f32 * (1.0 / 32768.0));
                 self.ref_in[self.fill + j] = self.dc_ref.process(r as f32 * (1.0 / 32768.0));
@@ -1264,7 +1279,8 @@ impl EchoCanceller {
 
         // How loud the echo may be that the filter leaves.
         let echoed = filtering.then_some(&self.normw[..]);
-        self.left.update(&self.pd, &self.pe, &self.py, &self.x_pow[slot..slot + nk], echoed);
+        let zeros = self.zeros as f32 / b as f32;
+        self.left.update([&self.pd, &self.pe, &self.py], &self.x_pow[slot..slot + nk], echoed, zeros);
         let left: f32 = self.err.iter().map(|v| v * v).sum();
         self.level = Float::sqrt(self.left.share() * left / b as f32).min(1.0);
 

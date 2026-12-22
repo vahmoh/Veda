@@ -120,13 +120,9 @@ impl EchoPath {
         }
     }
 
-    /// Nobody listens any more: a second of silence clears what was sounding,
-    /// and keeps what the canceller learnt.
+    /// Nobody listens any more. What the canceller learnt is kept.
     fn rest(&mut self) {
-        let silence = [0; ECHO_FRAME];
-        for _ in 0..100 {
-            self.canceller.process(&silence, &silence, &mut [0; ECHO_FRAME]);
-        }
+        self.canceller.rest();
         self.to_16k.reset();
         self.pending.clear();
         self.side.iter_mut().for_each(|v| *v = (0, 0));

@@ -49,9 +49,6 @@ pub(super) struct Most {
     loudest: [Bands; 2],
     /// Blocks in this stretch.
     stretch: usize,
-    /// The microphone has given more than zeros: one that has not may not have
-    /// started.
-    started: bool,
     /// Means over the far end's sounds: how loud they were, and how loud the
     /// microphone was at the most while their echo could come.
     of: Bands,
@@ -83,7 +80,6 @@ impl Most {
             d: [0.0; BANDS],
             loudest: [[0.0; BANDS]; 2],
             stretch: 0,
-            started: false,
             of: [0.0; BANDS],
             after: [0.0; BANDS],
             least: [[0.0; BANDS]; WINDOWS],
@@ -104,7 +100,6 @@ impl Most {
         self.rest();
         self.d = [0.0; BANDS];
         self.loudest = [[0.0; BANDS]; 2];
-        self.started = false;
         self.of = [0.0; BANDS];
         self.after = [0.0; BANDS];
         self.least = [[f32::MAX; BANDS]; WINDOWS];
@@ -121,24 +116,27 @@ impl Most {
         }
     }
 
-    /// Takes the next block's powers: the far end's and the microphone's.
-    pub(super) fn update(&mut self, x: &Bands, d: &Bands) {
+    /// Takes the next block's powers: the far end's, and the microphone's
+    /// (`None` before it has started).
+    pub(super) fn update(&mut self, x: &Bands, d: Option<&Bands>) {
+        for (smooth, x) in self.x.iter_mut().zip(x) {
+            *smooth += self.c_smooth * (x - *smooth);
+        }
+        self.quiet = if sounds(&self.x, self.floor) { 0 } else { (self.quiet + 1).min(self.far.len()) };
+        // The echo of this sound has come by now, if there is one.
+        let x = core::mem::replace(&mut self.far[self.next], self.x);
+        self.next = (self.next + 1) % self.far.len();
+        let Some(d) = d else { return };
         if self.stretch >= self.far.len() {
             self.stretch = 0;
             self.loudest = [[0.0; BANDS], self.loudest[0]];
         }
         self.stretch += 1;
-        for i in 0..BANDS {
-            self.x[i] += self.c_smooth * (x[i] - self.x[i]);
-            self.d[i] += self.c_smooth * (d[i] - self.d[i]);
-            self.loudest[0][i] = self.loudest[0][i].max(self.d[i]);
+        for ((smooth, loudest), d) in self.d.iter_mut().zip(&mut self.loudest[0]).zip(d) {
+            *smooth += self.c_smooth * (d - *smooth);
+            *loudest = loudest.max(*smooth);
         }
-        self.started |= d.iter().any(|&d| d > 0.0);
-        self.quiet = if sounds(&self.x, self.floor) { 0 } else { (self.quiet + 1).min(self.far.len()) };
-        // The echo of this sound has come by now, if there is one.
-        let x = core::mem::replace(&mut self.far[self.next], self.x);
-        self.next = (self.next + 1) % self.far.len();
-        if !self.started || !sounds(&x, self.floor) {
+        if !sounds(&x, self.floor) {
             return;
         }
         for (i, x) in x.into_iter().enumerate() {
