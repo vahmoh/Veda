@@ -43,8 +43,8 @@
 //! transcribe.cpp; `models::speech`) and hears what the tests' voice
 //! says, as it is said, all of it settled. A speaker has finished once a
 //! sentence is over that ends in a full stop, a question mark or an
-//! exclamation mark. Any other sound has no words, and sound that is
-//! none is an error, as the listener's.
+//! exclamation mark, and has surely not before. Any other sound has no
+//! words, and sound that is none is an error, as the listener's.
 
 use std::io::{BufRead, Read, Write};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -255,7 +255,7 @@ fn listen() {
             }
         } else if flag("pause") {
             let finished = !speaker.voice.midway() && speaker.voice.text().ends_with(['.', '?', '!']);
-            say(&json!({"id": id, "turn": if finished { 0.9 } else { 0.1 }}));
+            say(&json!({"id": id, "turn": if finished { 0.9 } else { 0.01 }, "whole": speaker.voice.text()}));
         } else if flag("end") {
             say(&json!({"id": id, "final": speaker.voice.text()}));
             open = None;

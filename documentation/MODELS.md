@@ -457,22 +457,25 @@ never has the microphone: whoever is heard sends their sound through the
 service, 16-bit samples at 16 kHz. It writes what it has heard so far as
 the sound comes, with how much of that will not change. Told that the
 speaker has paused, it says how likely they have finished, which Smart Turn
-judges from the sound itself. Told that this was all, it says the whole.
+judges from the sound itself, and all they have said if they have. The two
+are worked out side by side, and the speaker may go on as if nothing had
+been asked. Told that this was all, it says the whole.
 One speaker is listened to at a time, on two threads. In QEMU it loads in
 two seconds and writes each word of a sentence as it is spoken.
 
-The listener's model writes whole sentences well. Three things it does
+The listener's model writes whole sentences well. Four things it does
 badly, and the patch makes up for them:
 
 * **Names it does not know.** Of "Hey Veda" it made "Hey Ved" or "How you
   value that". So whoever listens may name a few words to expect, as the
   agent does its own name. Each is followed beside the words, and written in
   their place once it explains the sound nearly as well as they do.
+* **The last word.** It writes a word once it has heard what follows it: of
+  "the salt, please" it had "the salt, ple" right after the last sound. So it
+  is given 0.3 seconds of silence there, and a second after three words or
+  fewer.
 * **Short words said alone.** For "Stop." or "Wait." it wrote nothing at all
-  with one voice in three. So silence counts for less before the first word;
-  and an utterance of three words at most hears a second of silence after its
-  end, since the last sound of a word is written up to a second after it was
-  heard. That costs 0.2 seconds; longer ones end in 0.05.
+  with one voice in three. So silence counts for less before the first word.
 * **Noises.** For a knock, a click or typing it writes "Thank you.". That is
   left out unless it is far likelier than silence, as it is where somebody
   said it.

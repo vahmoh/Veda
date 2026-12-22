@@ -317,8 +317,9 @@ pub enum Heard {
     /// What stream `id`'s speaker has said so far; the first `settled`
     /// bytes of it will not change, unless a name takes their place.
     Words { id: u64, text: String, settled: u32 },
-    /// How likely stream `id`'s speaker has finished, in thousandths.
-    Turn { id: u64, likely: u32 },
+    /// How likely stream `id`'s speaker has finished, in thousandths, and all
+    /// they said if they have.
+    Turn { id: u64, likely: u32, said: String },
     /// All that stream `id`'s speaker said: the stream is over.
     Final { id: u64, text: String },
     /// Stream `id` is over, because of `why`.
@@ -345,9 +346,9 @@ pub fn heard(line: &str) -> Heard {
         }
         return Heard::Words { id, text, settled: settled as u32 };
     }
-    if let Some(likely) = object.get("turn").and_then(Value::as_f64) {
+    if let (Some(likely), Some(said)) = (object.get("turn").and_then(Value::as_f64), text("whole")) {
         let likely = if likely.is_finite() { (likely.clamp(0.0, 1.0) * 1000.0).round() as u32 } else { 0 };
-        return Heard::Turn { id, likely };
+        return Heard::Turn { id, likely, said };
     }
     if let Some(text) = text("final") {
         return Heard::Final { id, text };
@@ -522,10 +523,11 @@ mod tests {
             Heard::Words { id: 1, text: "café".into(), settled: 3 }
         );
         assert_eq!(heard(r#"{"id":1,"text":"hello"}"#), Heard::Words { id: 1, text: "hello".into(), settled: 0 });
-        assert_eq!(heard(r#"{"id":2,"turn":0.9891}"#), Heard::Turn { id: 2, likely: 989 });
-        assert_eq!(heard(r#"{"id":2,"turn":1}"#), Heard::Turn { id: 2, likely: 1000 });
-        assert_eq!(heard(r#"{"id":2,"turn":7.5}"#), Heard::Turn { id: 2, likely: 1000 });
-        assert_eq!(heard(r#"{"id":2,"turn":-1}"#), Heard::Turn { id: 2, likely: 0 });
+        for (turn, likely) in [("0.9891", 989), ("1", 1000), ("7.5", 1000), ("-1", 0)] {
+            let line = format!(r#"{{"id":2,"turn":{turn},"whole":"Stop."}}"#);
+            assert_eq!(heard(&line), Heard::Turn { id: 2, likely, said: "Stop.".into() });
+        }
+        assert_eq!(heard(r#"{"id":2,"turn":0.9}"#), Heard::Other);
         assert_eq!(
             heard(r#"{"id":4,"final":"Switch my wallpaper to the dunes."}"#),
             Heard::Final { id: 4, text: "Switch my wallpaper to the dunes.".into() }

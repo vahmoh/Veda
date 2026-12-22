@@ -21,7 +21,7 @@
 +)
 --- a/examples/stdio/main.cpp
 +++ b/examples/stdio/main.cpp
-@@ -0,0 +1,561 @@
+@@ -0,0 +1,581 @@
 +// transcribe-stdio: a streaming recogniser for a parent process, over the standard input and output
 +//
 +// no socket and no microphone are opened: the parent sends the sound and reads the words
@@ -31,13 +31,14 @@
 +//                                         they are written, as they are spelled here, where they explain the sound
 +//                                         nearly as well as other words do
 +//        {"id": 1, "sound": "<base64>"}   its next sound: 16 kHz mono, signed 16-bit little-endian
-+//        {"id": 1, "pause": true}         the speaker paused: has the turn ended?
++//        {"id": 1, "pause": true}         the speaker paused: has the turn ended, and what was said if it has?
 +//        {"id": 1, "end": true}           no more sound: write what is left, and close the stream
 +//        {"id": 1, "cancel": true}        drop the stream, nothing is answered
 +//   out: {"ready": true}                  the models are loaded
 +//        {"id": 1, "text": "...", "settled": 12}   the words so far; the first "settled" bytes will not change,
 +//                                         unless a name takes their place
-+//        {"id": 1, "turn": 0.97}          the probability that the turn has ended (1 without a turn model)
++//        {"id": 1, "turn": 0.97, "whole": "..."}   the probability that the turn has ended (1 without a turn
++//                                         model), and what "final" would be; the stream goes on
 +//        {"id": 1, "final": "..."}        the words of the whole stream, which is closed
 +//        {"id": 1, "error": "..."}        the stream failed and is closed
 +// a line for a stream that is not open is passed over: it was sent before the parent knew
@@ -56,6 +57,7 @@
 +#include <cstring>
 +#include <map>
 +#include <string>
++#include <thread>
 +#include <vector>
 +
 +#include <unistd.h>
@@ -76,10 +78,12 @@
 +// how much less likely silence is taken to be before the first word: of "Wait." alone, or "Stop.", nothing was written
 +// for one voice in three, and other sentences come out as they did
 +static const float FIRST_WORD_BIAS = 2.0f;
-+// a stream of so few words hears so much silence after its end: the last sound of "Hey Veda" is written up to a second
-+// after it was heard, and without it the last of two words was wrong twice as often. With more words it changes nothing
-+static const int     FEW_WORDS        = 3;
-+static const int32_t FINAL_SILENCE_MS = 960;
++// a stream hears so much silence after its end: a word is written once what follows it was heard, and right after a
++// sentence's last sound "please" was "ple". One of few words hears more: the last sound of "Hey Veda" is written up to a
++// second after it was heard, and without it the last of two words was wrong twice as often
++static const int32_t FINAL_SILENCE_MS     = 320;
++static const int     FEW_WORDS            = 3;
++static const int32_t FEW_WORDS_SILENCE_MS = 960;
 +// what the model writes for a knock, a click or a rustle, and how surely (transcribe_parakeet_stream_certainty): under 2
 +// for those, and 4 or more where somebody said it
 +static const char * const NOISE_WORDS = "Thank you.";
@@ -295,9 +299,14 @@
 +    }
 +
 +    // whether the words are only what a noise is written as
-+    bool noise(const std::string & text) const {
-+        return std::string(NOISE_WORDS).compare(0, text.size(), text) == 0 &&
-+               transcribe_parakeet_stream_certainty(session) < NOISE_SURE;
++    static bool noise(const std::string & text, float certainty) {
++        return std::string(NOISE_WORDS).compare(0, text.size(), text) == 0 && certainty < NOISE_SURE;
++    }
++
++    // how much silence the stream is to hear after its end
++    int32_t final_silence() const {
++        const char * said = transcribe_full_text(session);
++        return said == nullptr || count_words(said) <= FEW_WORDS ? FEW_WORDS_SILENCE_MS : FINAL_SILENCE_MS;
 +    }
 +
 +    bool begin(int64_t stream, const std::string & words) {
@@ -351,7 +360,7 @@
 +            return true;
 +        }
 +        const std::string heard(text.full_text, text.full_text_bytes);
-+        if (noise(heard)) {
++        if (noise(heard, transcribe_parakeet_stream_certainty(session))) {
 +            return true;
 +        }
 +        return send_line("{\"id\":" + std::to_string(id) + ",\"text\":" + quoted(heard) +
@@ -383,7 +392,7 @@
 +        return update.result_changed ? words() : true;
 +    }
 +
-+    bool pause() {
++    double judge() {
 +        double p = 1.0;
 +        if (turn_session != nullptr && !turn.empty()) {
 +            transcribe_turn_result result;
@@ -393,25 +402,36 @@
 +                p = result.p;
 +            }
 +        }
++        return p;
++    }
++
++    bool pause() {
++        // both at once: the speaker waits for the answer
++        double             p = 1.0;
++        std::thread        judging([&] { p = judge(); });
++        float              certainty = 0.0f;
++        const char * const whole     = transcribe_parakeet_stream_if_ended(session, final_silence(), &certainty);
++        judging.join();
++        if (whole == nullptr) {
++            return fail("the stream's end was not tried");
++        }
 +        char number[32];
 +        std::snprintf(number, sizeof(number), "%.4f", p);
-+        return send_line("{\"id\":" + std::to_string(id) + ",\"turn\":" + number + "}");
++        return send_line("{\"id\":" + std::to_string(id) + ",\"turn\":" + number +
++                         ",\"whole\":" + quoted(noise(whole, certainty) ? "" : whole) + "}");
 +    }
 +
 +    bool end() {
 +        transcribe_stream_update update;
 +        transcribe_stream_update_init(&update);
-+        const char * said = transcribe_full_text(session);
-+        if (said == nullptr || count_words(said) <= FEW_WORDS) {
-+            transcribe_parakeet_stream_final_silence(session, FINAL_SILENCE_MS);
-+        }
++        transcribe_parakeet_stream_final_silence(session, final_silence());
 +        const transcribe_status st = transcribe_stream_finalize(session, &update);
 +        if (st != TRANSCRIBE_OK) {
 +            return fail(std::string("the stream did not end: ") + transcribe_status_string(st));
 +        }
 +        const char * text  = transcribe_full_text(session);
 +        std::string  heard = text != nullptr ? text : "";
-+        if (noise(heard)) {
++        if (noise(heard, transcribe_parakeet_stream_certainty(session))) {
 +            heard.clear();
 +        }
 +        open = false;
@@ -585,7 +605,7 @@
 +}
 --- a/include/transcribe/parakeet.h
 +++ b/include/transcribe/parakeet.h
-@@ -57,16 +57,52 @@
+@@ -57,16 +57,63 @@
   *     entry corresponds to are documented in the model's family doc
   *     (docs/models/nemotron-speech-streaming-en-0.6b.md); -1 selects
   *     the model's default (max-accuracy / max-latency) entry.
@@ -634,6 +654,17 @@
 + * or two that end with the stream, the last is often cut, or missing.
 + */
 +TRANSCRIBE_API void transcribe_parakeet_stream_final_silence(struct transcribe_session * session, int32_t ms);
++
++/*
++ * What transcribe_full_text would be if a cache-aware stream were finalized
++ * now, with `silence_ms` of silence after its sound, and how certain it is
++ * of that (transcribe_parakeet_stream_certainty; may be NULL). The stream
++ * goes on as if it had not been asked. NULL if it cannot be said; the text
++ * is the session's, until the next call.
++ */
++TRANSCRIBE_API const char * transcribe_parakeet_stream_if_ended(struct transcribe_session * session,
++                                                                int32_t                     silence_ms,
++                                                                float *                     certainty);
 +
 +/*
   * Chunked-attention (buffered) streaming knob (parakeet-unified-en-0.6b,
@@ -1072,6 +1103,27 @@
          }
          pc->boost.build(phrases, kVocabularyBoost);
          pc->boost_terms = std::move(terms);
+@@ -2960,9 +2993,9 @@
+     // (backend-side copy, no host roundtrip). KV-cache mode rotates
+     // last_k/last_v (channel_out is null); the recompute path rotates
+     // last_channel. The time (conv) cache rotates in both. An unallocated
+-    // cache_out here is a builder bug.
++    // cache_out here is a builder bug. No chunk follows that of a trial.
+     const bool kv_mode = !cache_io.k_out.empty();
+-    for (int i = 0; i < n_layers; ++i) {
++    for (int i = 0; i < n_layers && !pc->stream_trial; ++i) {
+         ggml_tensor * ch      = cache_io.channel_out[i];
+         ggml_tensor * tm      = cache_io.time_out[i];
+         ggml_tensor * ko      = kv_mode ? cache_io.k_out[i] : nullptr;
+@@ -2991,7 +3024,7 @@
+     // after the cache rotation: ensure_pos_proj_cache resets the
+     // scheduler, releasing this chunk's compute buffers (cache_out lives
+     // there). A failure only loses the memoization, so it logs and degrades.
+-    if (eb.pos_emb_in != nullptr) {
++    if (eb.pos_emb_in != nullptr && !pc->stream_trial) {
+         const int pos_len_cur = static_cast<int>(eb.pos_emb_in->ne[1]);
+         if (pos_len_cur != pc->stream_caches.pos_proj_len) {
+             if (const transcribe_status st = ensure_pos_proj_cache(pc, pm, pos_len_cur); st != TRANSCRIBE_OK) {
 @@ -3016,7 +3049,7 @@
      if (const transcribe_status st = decode_rnnt_greedy_streaming(
              pm->host_decoder, pc->enc_host.data(), T_q_new, d_enc, pc->stream_dec_state.lstm_state,
@@ -1169,7 +1221,53 @@
      if (tokens_changed || !pc->has_result) {
          rebuild_streaming_result_text(pc, pm);
      }
-@@ -4265,6 +4311,19 @@
+@@ -4200,6 +4246,45 @@
+     return TRANSCRIBE_OK;
+ }
+ 
++// The text of a cache-aware stream if it ended now. It is ended, but for the
++// caches on the backend, and put back as it was.
++static const char * stream_if_ended(ParakeetSession * pc, ParakeetModel * pm, int32_t silence_ms, float * certainty) {
++    const std::vector<float>            pcm           = pc->stream_pcm_buffer;
++    const std::vector<TdtToken>         written       = pc->raw_tokens;
++    const StreamReadings                readings      = pc->readings;
++    const ParakeetStreamingDecoderState decoder       = pc->stream_dec_state;
++    const ParakeetStreamingCaches       caches        = pc->stream_caches;
++    const size_t                        final_silence = pc->stream_final_silence;
++    const int64_t                       committed_us  = pc->stream_audio_committed_us;
++    const int                           n_tokens      = pc->n_committed_tokens;
++    const int                           n_words       = pc->n_committed_words;
++    const int                           n_segments    = pc->n_committed_segments;
++    const int                           revision      = pc->stream_revision;
++
++    pc->stream_final_silence   = static_cast<size_t>(std::max(silence_ms, 0)) * pm->hparams.fe_sample_rate / 1000;
++    pc->stream_trial           = true;
++    const transcribe_status st = stream_finalize(pc, nullptr);
++    pc->stream_trial           = false;
++    pc->stream_trial_text      = pc->has_result ? pc->full_text : std::string();
++    if (certainty != nullptr) {
++        *certainty = static_cast<float>(pc->readings.written - pc->readings.silence);
++    }
++
++    pc->stream_pcm_buffer         = pcm;
++    pc->raw_tokens                = written;
++    pc->readings                  = readings;
++    pc->stream_dec_state          = decoder;
++    pc->stream_caches             = caches;
++    pc->stream_final_silence      = final_silence;
++    pc->stream_audio_committed_us = committed_us;
++    rebuild_streaming_result_text(pc, pm);
++    pc->n_committed_tokens   = n_tokens;
++    pc->n_committed_words    = n_words;
++    pc->n_committed_segments = n_segments;
++    pc->stream_revision      = revision;
++    return st == TRANSCRIBE_OK ? pc->stream_trial_text.c_str() : nullptr;
++}
++
+ void stream_reset(transcribe_session * session) {
+     auto * pc = static_cast<ParakeetSession *>(session);
+     pc->stream_pcm_buffer.clear();  // keep the allocation
+@@ -4265,6 +4350,30 @@
      p->att_context_right = -1;  // model default (max accuracy / max latency)
  }
  
@@ -1186,12 +1284,23 @@
 +    }
 +}
 +
++extern "C" const char * transcribe_parakeet_stream_if_ended(struct transcribe_session * session,
++                                                            int32_t                     silence_ms,
++                                                            float *                     certainty) {
++    auto * const pc = dynamic_cast<transcribe::parakeet::ParakeetSession *>(session);
++    auto * const pm = pc != nullptr ? dynamic_cast<transcribe::parakeet::ParakeetModel *>(pc->model) : nullptr;
++    if (pm == nullptr || pc->stream_state != TRANSCRIBE_STREAM_ACTIVE || pc->buf_active) {
++        return nullptr;
++    }
++    return transcribe::parakeet::stream_if_ended(pc, pm, silence_ms, certainty);
++}
++
  extern "C" void transcribe_parakeet_buffered_stream_ext_init(struct transcribe_parakeet_buffered_stream_ext * p) {
      if (p == nullptr) {
          return;
 --- a/src/arch/parakeet/parakeet.h
 +++ b/src/arch/parakeet/parakeet.h
-@@ -342,6 +342,11 @@
+@@ -342,6 +342,16 @@
      std::vector<std::string> boost_terms;
      transcribe::PhraseBoost  boost;
  
@@ -1199,6 +1308,11 @@
 +    // it hears after its end (samples).
 +    StreamReadings readings;
 +    size_t         stream_final_silence = 0;
++
++    // The end of such a stream is tried: its next chunk leaves the caches as
++    // they are. And the text of the last trial.
++    bool        stream_trial = false;
++    std::string stream_trial_text;
 +
      // Multitalker bundle scratch: streaming-diarizer AOSC/FIFO state for
      // the embedded sortformer forward (diarize=ON runs only).

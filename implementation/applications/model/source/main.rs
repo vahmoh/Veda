@@ -587,11 +587,11 @@ fn hear(service: &models::Client, file: &str) -> Result<(), Failed> {
                     last = words.text;
                 }
                 Heard::Words(_) => {}
-                Heard::Turn(likely) => {
+                Heard::Turn(paused) => {
                     if shows {
                         eprintln!();
                     }
-                    eprintln!("(the speaker has finished: {}% likely)", (likely + 5) / 10);
+                    eprintln!("(the speaker has finished: {}% likely)", (paused.likely + 5) / 10);
                 }
                 Heard::Final(text) => return Ok(Some(text)),
                 Heard::Failed(f) => return Err(fail(&f.to_string())),

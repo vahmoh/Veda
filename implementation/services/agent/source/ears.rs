@@ -216,8 +216,8 @@ impl Ears {
                     return Some(Heard::Words(self.words.clone()));
                 }
                 Said::Words(_) => {}
-                Said::Turn(likely) => {
-                    let what = self.turn.judged(likely);
+                Said::Turn(turn) => {
+                    let what = self.turn.judged(turn.likely);
                     self.act(what, now);
                     if let Some(failure) = self.failed.take() {
                         return Some(Heard::Failed(failure));

@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 use abi::signals;
 use ipc::WaitSet;
 use models::speech::{self, File};
-use proto::models::{CHAT_BYTES, Engine as EngineState, Failure, ModelsError, SOUND_BYTES, Words, hearing};
+use proto::models::{CHAT_BYTES, Engine as EngineState, Failure, ModelsError, Paused, SOUND_BYTES, Words, hearing};
 use runtime::object::{Channel, Event, Message};
 use runtime::println;
 
@@ -314,12 +314,11 @@ impl Worker {
                     speech::Heard::Words { id: of, text, settled } if of == id && text.len() <= CHAT_BYTES => {
                         let _ = ipc::send_event(caller, hearing::WORDS, Words { text, settled });
                     }
-                    speech::Heard::Turn { id: of, likely } if of == id => {
-                        engine::deliver(caller, hearing::TURN, likely);
+                    speech::Heard::Turn { id: of, likely, said } if of == id => {
+                        engine::deliver(caller, hearing::TURN, Paused { likely, said: carried(&said) });
                     }
                     speech::Heard::Final { id: of, text } if of == id => {
-                        let text: String = text.chars().take(CHAT_BYTES / 4).collect();
-                        engine::deliver(caller, hearing::FINAL, text);
+                        engine::deliver(caller, hearing::FINAL, carried(&text));
                         return Ended::Over;
                     }
                     speech::Heard::Failed { id: of, why } if of == id => {
@@ -366,6 +365,11 @@ impl Worker {
             }
         }
     }
+}
+
+/// What was said, no longer than an event carries.
+fn carried(text: &str) -> String {
+    text.chars().take(CHAT_BYTES / 4).collect()
 }
 
 /// The line the program is told for what a caller sent of stream `id`,

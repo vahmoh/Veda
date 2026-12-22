@@ -499,8 +499,8 @@ pub mod hearing {
     pub const END: u32 = 3;
     /// From the service: what has been said so far ([`super::Words`]).
     pub const WORDS: u32 = 4;
-    /// From the service: how likely the speaker has finished, in
-    /// thousandths (`u32`): 1000 where no judge is at hand.
+    /// From the service: whether the speaker has finished
+    /// ([`super::Paused`]).
     pub const TURN: u32 = 5;
     /// From the service: all that was said (`String`). Nothing follows.
     pub const FINAL: u32 = 6;
@@ -518,6 +518,18 @@ message! {
         /// unless one of the listener's `names` takes their place: what
         /// follows them may still be heard otherwise.
         pub settled: u32,
+    }
+}
+
+message! {
+    /// A speaker who has paused.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Paused {
+        /// How likely they have finished, in thousandths: 1000 where no
+        /// judge is at hand.
+        pub likely: u32,
+        /// All they said, if they have: what [`hearing::FINAL`] would be.
+        pub said: String,
     }
 }
 
@@ -828,9 +840,9 @@ impl Spoken {
 pub enum Heard {
     /// What has been said so far.
     Words(Words),
-    /// How likely the speaker has finished, in thousandths: the answer
-    /// to [`Hearing::pause`].
-    Turn(u32),
+    /// Whether the speaker has finished, and what they said if they have:
+    /// the answer to [`Hearing::pause`].
+    Turn(Paused),
     /// All that was said: the answer to [`Hearing::end`], and the last
     /// of this hearing.
     Final(String),
@@ -906,8 +918,8 @@ impl Hearing {
                     }
                 }
                 hearing::TURN => {
-                    if let Ok((_, likely)) = ipc::decode_event::<u32>(message) {
-                        return Heard::Turn(likely.min(1000));
+                    if let Ok((_, paused)) = ipc::decode_event::<Paused>(message) {
+                        return Heard::Turn(Paused { likely: paused.likely.min(1000), ..paused });
                     }
                 }
                 hearing::FINAL => {
@@ -1034,6 +1046,7 @@ mod tests {
             problem: String::new(),
         });
         round_trip(Words { text: "Switch my wallpaper".into(), settled: 9 });
+        round_trip(Paused { likely: 980, said: "Switch my wallpaper.".into() });
         round_trip(Progress { stage: Stage::Verify, done: 1, total: 2 });
         round_trip(Failure::new(ModelsError::Download, "huggingface.co did not answer"));
     }
