@@ -5,7 +5,8 @@
 # agent asks itself (1280x800 with the taskbar; documentation/AGENT.md):
 # the key for a service is typed on the page, kept by the agent and shown
 # again by its last characters alone; the service then lists the models
-# the key may use, and one of them is chosen for the agent to think with.
+# the key may use. With no other model to think with, the agent is set to
+# the service's usual one; then another is chosen.
 # Stand-ins on the host answer for the services (`agent.anthropic=`,
 # `agent.openai=`; automation/source/thinktest.rs): what is typed here as
 # a key is stored and goes nowhere, for a stand-in is sent the word "test"
@@ -36,12 +37,14 @@ type "-key-0123456789abcd"
 key ret
 wait-serial "agent: Anthropic key stored" 20
 wait-serial "agent settings: Anthropic lists 3 models" 30
+wait-serial "agent settings: the agent thinks with claude-haiku-5-5 of anthropic" 5
+wait-serial "agent: settings changed" 20
 wait 2
 shot target/veda/settings-agent-services-3-models.png
 # One of them is chosen: the agent thinks with it from now.
 click 0.6 0.824
 wait-serial "agent settings: the agent thinks with claude-sonnet-5-5 of anthropic" 20
-wait-serial "agent: settings changed" 20
+wait-serial-count "agent: settings changed" 2 20
 wait 2
 shot target/veda/settings-agent-services-4-chosen.png
 # The agent answers what is written to it, with that model.
@@ -67,10 +70,12 @@ key ret
 wait-serial "agent: OpenAI key stored" 20
 wait-serial "agent settings: OpenAI lists 2 models" 30
 wait 2
+# (The agent keeps what it can think with.)
+reject-serial-count "having nothing else to think with" 2
 shot target/veda/settings-agent-services-5-openai.png
 click 0.6 0.834
 wait-serial "agent settings: the agent thinks with gpt-5-mini of openai" 20
-wait-serial-count "agent: settings changed" 2 20
+wait-serial-count "agent: settings changed" 3 20
 wait 2
 # The conversation goes on with the other service's model.
 key meta_l-a

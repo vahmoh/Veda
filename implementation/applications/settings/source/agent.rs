@@ -9,7 +9,9 @@
 //! * **Intelligence**: the language model it thinks with: one on this
 //!   computer, or one of a service's the agent asks itself (Anthropic's,
 //!   OpenAI's: the user's key for it is typed here, kept by the agent, and
-//!   never shown again; the service lists the models the key may use).
+//!   never shown again; the service lists the models the key may use). With
+//!   a key for a service and nothing else to think with, the agent is set
+//!   to the service's usual model: whoever gives it a key can talk to it.
 //! * **Listening**: answering to its name, and how long a quiet
 //!   conversation lasts.
 //! * **Memory**: whether the agent learns and uses what it remembers, and a
@@ -55,7 +57,8 @@ enum Reply {
     /// The agent service is not running.
     Unavailable,
     State(Box<Loaded>),
-    ServiceKeySaved(String, Result<(), AgentError>),
+    /// And whether a language model is on this computer.
+    ServiceKeySaved(String, Result<(), AgentError>, bool),
     ServiceModels(String, Result<Vec<ModelChoice>, AgentError>),
     ConfigSaved(Result<(), AgentError>),
     /// The folder now trusted, as the agent keeps it.
@@ -183,7 +186,7 @@ fn serve(c: &agent::Client, req: Request, replies: &Sender<Reply>) -> bool {
         }
         Request::SetServiceKey(service, key) => match c.set_service_key(service.clone(), key) {
             Ok(r) => {
-                push(Reply::ServiceKeySaved(service, r));
+                push(Reply::ServiceKeySaved(service, r, crate::models::one_is_here()));
                 true
             }
             Err(_) => return false,
@@ -245,6 +248,9 @@ struct Service {
     models: Vec<ModelChoice>,
     asked: bool,
     listed: bool,
+    /// The key was just saved here, and whether a language model was on
+    /// this computer then: the service has not said yet that it takes it.
+    saved: Option<bool>,
 }
 
 impl Service {
@@ -258,6 +264,7 @@ impl Service {
             models: Vec::new(),
             asked: false,
             listed: false,
+            saved: None,
         }
     }
 
@@ -478,6 +485,9 @@ impl AgentPage {
 
     /// Takes the agent's answers; returns when to look again.
     pub fn poll(&mut self, now: u64) -> u64 {
+        // A service that takes the key just saved, and whether a model is on
+        // this computer.
+        let mut taken = None;
         if let Some(l) = &self.link {
             for r in l.take() {
                 match r {
@@ -512,7 +522,7 @@ impl AgentPage {
                         self.trusted = trusted;
                         self.loaded = true;
                     }
-                    Reply::ServiceKeySaved(id, r) => {
+                    Reply::ServiceKeySaved(id, r, one_is_here) => {
                         let Some(service) = self.services.iter_mut().find(|s| s.info.id == id) else { continue };
                         match r {
                             Ok(()) => {
@@ -523,6 +533,7 @@ impl AgentPage {
                                 service.message = None;
                                 service.models.clear();
                                 (service.asked, service.listed) = (false, false);
+                                service.saved = Some(one_is_here);
                             }
                             Err(e) => {
                                 println!("agent settings: the {} key is not stored ({e})", service.info.name);
@@ -533,11 +544,13 @@ impl AgentPage {
                     Reply::ServiceModels(id, r) => {
                         let Some(service) = self.services.iter_mut().find(|s| s.info.id == id) else { continue };
                         service.listed = true;
+                        let saved = service.saved.take();
                         match r {
                             Ok(models) => {
                                 println!("agent settings: {} lists {} models", service.info.name, models.len());
                                 service.models = models;
                                 service.message = None;
+                                taken = saved.map(|one_is_here| (id, one_is_here)).or(taken);
                             }
                             Err(e) => {
                                 println!("agent settings: {} does not list its models ({e})", service.info.name);
@@ -584,6 +597,9 @@ impl AgentPage {
             }
         }
         self.now = now;
+        if let Some((id, one_is_here)) = taken {
+            self.think_with(&id, one_is_here);
+        }
         if let Some(at) = self.dirty
             && now >= at + SETTLE_NS
         {
@@ -600,6 +616,29 @@ impl AgentPage {
             Some(at) => self.refresh_at.min(at + SETTLE_NS),
             None => self.refresh_at,
         }
+    }
+
+    /// Sets the agent to service `id`'s usual model, if the key for it may
+    /// use that and the agent has nothing else to think with: no model on
+    /// this computer (`one_is_here`), or a service's without its key. What
+    /// it can think with stays: nobody's words go to a service because its
+    /// key was given.
+    fn think_with(&mut self, id: &str, one_is_here: bool) {
+        let provider = self.config.as_ref().map_or(LOCAL, |c| c.think_provider.as_str());
+        let can = match provider {
+            LOCAL => one_is_here,
+            other => self.services.iter().any(|s| s.info.id == other && s.info.has_key),
+        };
+        let Some(service) = self.services.iter().find(|s| s.info.id == id) else { return };
+        let usual = service.info.model.clone();
+        if can || !service.models.iter().any(|m| m.id == usual) {
+            return;
+        }
+        println!("agent settings: the agent thinks with {usual} of {id}, having nothing else to think with");
+        self.change(|c| {
+            c.think_model = usual;
+            c.think_provider = id.into();
+        });
     }
 
     /// Changes a setting; it is saved once it has settled.

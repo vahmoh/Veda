@@ -385,6 +385,13 @@ fn connect() -> Option<models::Client> {
     proto::connect(models::NAME).ok().map(models::Client::new)
 }
 
+/// Whether a language model is on this computer, whole.
+pub fn one_is_here() -> bool {
+    let Some(service) = connect() else { return false };
+    service.set_timeout(ASK_NS);
+    service.list().is_ok_and(|all| all.iter().any(|model| model.kept == Kept::Here))
+}
+
 /// A connection to the agent, if it runs.
 fn connect_agent() -> Option<agent::Client> {
     if !registered(agent::NAME) {
