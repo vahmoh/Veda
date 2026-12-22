@@ -27,6 +27,10 @@ const Z_PROBE: f32 = 2.0;
 /// onsets do not point to.
 const CONVERGE_S: f32 = 0.3;
 const BLIND_S: f32 = 0.6;
+/// Onsets that correlate more than this at another delay, and nearly as well
+/// as where the filter is, leave open which of them is the echo's.
+const OTHER: f32 = 0.25;
+const OTHER_SHARE: f32 = 0.9;
 /// Blocks between the start of the modelled span and an estimated delay
 /// (which can be late by up to two and a half).
 const ALIGN_MARGIN: usize = 3;
@@ -41,9 +45,10 @@ struct Correlation {
     cross: Vec<f32>,
     ref_energy: Vec<f32>,
     cap_energy: f32,
-    /// Smoothed mean onsets of capture and reference per band.
+    /// Smoothed mean onsets per band: of the capture, and of the reference
+    /// per candidate delay.
     cap_mean: [f32; BANDS],
-    ref_mean: [f32; BANDS],
+    ref_mean: Vec<[f32; BANDS]>,
     norm: Vec<f32>,
     /// Best candidate and for how many updates it has stayed the best, give
     /// or take a block (a delay between two blocks splits the peak).
@@ -63,7 +68,7 @@ impl Correlation {
             ref_energy: vec![0.0; candidates],
             cap_energy: 0.0,
             cap_mean: [0.0; BANDS],
-            ref_mean: [0.0; BANDS],
+            ref_mean: vec![[0.0; BANDS]; candidates],
             norm: vec![0.0; candidates],
             best: 0,
             stable: 0,
@@ -77,7 +82,7 @@ impl Correlation {
         self.ref_energy.fill(0.0);
         self.cap_energy = 0.0;
         self.cap_mean = [0.0; BANDS];
-        self.ref_mean = [0.0; BANDS];
+        self.ref_mean.fill([0.0; BANDS]);
         self.norm.fill(0.0);
         self.best = 0;
         self.stable = 0;
@@ -91,7 +96,7 @@ impl Correlation {
         self.ref_energy.copy_from_slice(&other.ref_energy);
         self.cap_energy = other.cap_energy;
         self.cap_mean = other.cap_mean;
-        self.ref_mean = other.ref_mean;
+        self.ref_mean.copy_from_slice(&other.ref_mean);
         self.norm.copy_from_slice(&other.norm);
         self.best = other.best;
         self.stable = other.stable;
@@ -100,40 +105,38 @@ impl Correlation {
     }
 
     /// Adds a block: the products of the capture's onsets with the
-    /// reference's at every candidate delay (`prod`), the reference onset
-    /// energy there and the capture's onset energy. The runner-up must lie
-    /// outside the best candidate's peak, which onsets (tens of
+    /// reference's at every candidate delay (`prod`), the reference's onsets
+    /// there (`refs`) and their energy, and the capture's. The runner-up must
+    /// lie outside the best candidate's peak, which onsets (tens of
     /// milliseconds long) make `peak_width` blocks wide on either side.
-    fn update(
+    fn update<'a>(
         &mut self,
         prod: &[f32],
-        ref_energy: &[f32],
+        refs: impl Iterator<Item = (&'a [f32; BANDS], f32)>,
         cap: &[f32; BANDS],
         cap_energy: f32,
-        newest_ref: &[f32; BANDS],
         peak_width: usize,
     ) {
         let c = self.c;
         self.cap_energy += c * (cap_energy - self.cap_energy);
-        for ((mc, mr), (&a, &b)) in self.cap_mean.iter_mut().zip(&mut self.ref_mean).zip(cap.iter().zip(newest_ref)) {
-            *mc += c * (a - *mc);
-            *mr += c * (b - *mr);
+        for (m, &v) in self.cap_mean.iter_mut().zip(cap) {
+            *m += c * (v - *m);
         }
         // Covariances rather than plain products: onsets are never
-        // negative, and their means would add the same to every candidate.
-        let (mut mm, mut cc, mut rr) = (0.0f32, 0.0f32, 0.0f32);
-        for (&a, &b) in self.cap_mean.iter().zip(&self.ref_mean) {
-            mm += a * b;
-            cc += a * a;
-            rr += b * b;
-        }
-        let cap_var = (self.cap_energy - cc).max(0.0);
+        // negative, and their means would add to every candidate. (At a delay
+        // where nothing has played yet there is nothing to compare.)
+        let dot = |a: &[f32; BANDS], b: &[f32; BANDS]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>();
+        let cap_var = (self.cap_energy - dot(&self.cap_mean, &self.cap_mean)).max(0.0);
         let mut best = 0;
-        for q in 0..self.cross.len() {
+        for (q, (onsets, energy)) in refs.enumerate() {
             self.cross[q] += c * (prod[q] - self.cross[q]);
-            self.ref_energy[q] += c * (ref_energy[q] - self.ref_energy[q]);
-            let ref_var = (self.ref_energy[q] - rr).max(0.0);
-            self.norm[q] = (self.cross[q] - mm) / Float::sqrt(ref_var * cap_var + 1e-20);
+            self.ref_energy[q] += c * (energy - self.ref_energy[q]);
+            let mean = &mut self.ref_mean[q];
+            for (m, &v) in mean.iter_mut().zip(onsets) {
+                *m += c * (v - *m);
+            }
+            let ref_var = (self.ref_energy[q] - dot(mean, mean)).max(0.0);
+            self.norm[q] = (self.cross[q] - dot(&self.cap_mean, mean)) / Float::sqrt(ref_var * cap_var + 1e-12);
             if self.norm[q] > self.norm[best] {
                 best = q;
             }
@@ -202,9 +205,8 @@ pub(super) struct DelayEstimator {
     ref_flux_energy: Vec<f32>,
     head: usize,
     /// This block's capture onsets times the reference onsets at every
-    /// candidate delay, and the energy of those (scratch).
+    /// candidate delay (scratch).
     prod: Vec<f32>,
-    prod_energy: Vec<f32>,
     /// The correlation over about a second, which gives the delay, and over
     /// about 0.3 s, which notices a new delay sooner.
     slow: Correlation,
@@ -245,7 +247,6 @@ impl DelayEstimator {
             ref_flux_energy: vec![0.0; candidates],
             head: 0,
             prod: vec![0.0; candidates],
-            prod_energy: vec![0.0; candidates],
             slow: Correlation::new(smoothing(block, rate, 1.0), candidates),
             fast: Correlation::new(smoothing(block, rate, 0.3), candidates),
             updates: 0,
@@ -353,11 +354,11 @@ impl DelayEstimator {
                 x += a * b;
             }
             self.prod[q] = x;
-            self.prod_energy[q] = self.ref_flux_energy[i];
         }
-        let newest = &self.ref_flux[self.head];
-        self.slow.update(&self.prod, &self.prod_energy, &flux, energy, newest, self.peak_width);
-        self.fast.update(&self.prod, &self.prod_energy, &flux, energy, newest, self.peak_width);
+        let refs =
+            || (0..len).map(|q| (self.head + len - q) % len).map(|i| (&self.ref_flux[i], self.ref_flux_energy[i]));
+        self.slow.update(&self.prod, refs(), &flux, energy, self.peak_width);
+        self.fast.update(&self.prod, refs(), &flux, energy, self.peak_width);
         self.updates = self.updates.saturating_add(1);
         // A clear peak of the fast correlation that has stayed away from the
         // slow one's for a while is a new delay (the echo path changed): the
@@ -385,6 +386,25 @@ impl DelayEstimator {
     /// stands out somewhat and has for a while: worth probing.
     fn candidate(&self) -> Option<usize> {
         (self.updates >= 20 && self.fast.stable >= 8 && self.fast.z >= Z_PROBE).then_some(self.fast.best)
+    }
+
+    /// Whether the last second's onsets point as well to a delay before or
+    /// after the `parts` blocks from `start` on. (Music that repeats itself
+    /// sounds the same a bar later: a filter that is a bar off removes its
+    /// echo, until the tune changes.)
+    pub(super) fn elsewhere(&self, start: usize, parts: usize) -> bool {
+        let (mut inside, mut outside) = (0.0f32, 0.0f32);
+        for (q, &v) in self.slow.norm.iter().enumerate() {
+            let best = if (start..start + parts).contains(&q) { &mut inside } else { &mut outside };
+            *best = best.max(v);
+        }
+        outside > OTHER && outside > OTHER_SHARE * inside
+    }
+
+    /// How well the onsets fit at every delay, over a second and over less.
+    #[cfg(test)]
+    pub(super) fn correlations(&self) -> impl Iterator<Item = f32> {
+        self.slow.norm.iter().chain(&self.fast.norm).copied()
     }
 
     /// Forgets the delay learnt before the last few tenths of a second (the

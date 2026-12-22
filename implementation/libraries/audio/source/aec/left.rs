@@ -44,8 +44,10 @@ const SILENT_S: f32 = 0.2;
 const HELPS: f32 = 0.3;
 const MISPLACED: f32 = 2.0;
 /// What the filter leaves is known once it has helped for `KNOWN_S` seconds of
-/// audible echo. While it is not, anything may be echo.
+/// audible echo, and not until `DOUBT_S` after the last doubt about where the
+/// echo is. While it is not known, anything may be echo.
 const KNOWN_S: f32 = 0.5;
+const DOUBT_S: f32 = 0.5;
 /// It takes `FITS_S` more of fitting than not to show that the filter is in its
 /// place, and as much of the opposite to show that it has to learn the echo
 /// anew.
@@ -88,6 +90,8 @@ pub(super) struct Left {
     /// not).
     placed: bool,
     fits: i32,
+    /// Blocks for which it is still in doubt whose echo the filter removes.
+    doubt: u32,
     /// How loud the whole echo can be.
     most: Most,
     /// The power of the echo that may be left (and of the noise) as a share
@@ -135,6 +139,7 @@ impl Left {
             helped: 0,
             placed: false,
             fits: 0,
+            doubt: 0,
             // (Bins 0..=B of a 2B window hold about half of 2B x energy.)
             most: Most::new(rate, block, span, FAR_FLOOR * (2 * block * block) as f32),
             share: 0.0,
@@ -197,12 +202,24 @@ impl Left {
     /// they hide the echo, but the filter goes on taking that much out of what
     /// they say.)
     pub(super) fn lost(&self) -> bool {
-        self.fits <= 0 || !self.known()
+        self.fits <= 0 || !self.learnt()
+    }
+
+    /// The next block: whether the echo may as well come at another delay than
+    /// the filter has. (That is no reason to look for it there while the
+    /// filter removes it: someone may talk along with what plays.)
+    pub(super) fn doubt(&mut self, doubt: bool) {
+        self.doubt = if doubt { (DOUBT_S * self.per_second) as u32 } else { self.doubt.saturating_sub(1) };
+    }
+
+    /// The filter has helped for long enough.
+    fn learnt(&self) -> bool {
+        self.helped as f32 >= KNOWN_S * self.per_second
     }
 
     /// What the filter leaves is known.
     fn known(&self) -> bool {
-        self.helped as f32 >= KNOWN_S * self.per_second
+        self.learnt() && self.doubt == 0
     }
 
     /// The microphone hears more than the room's noise.

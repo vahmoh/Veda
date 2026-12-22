@@ -552,6 +552,58 @@ fn notes(rate: u32, seconds: f32, (low, high): (f32, f32), seed: u64) -> Vec<f32
     out
 }
 
+#[test]
+fn a_delay_with_nothing_to_compare_counts_for_nothing() {
+    // Soon after a first sound, nothing had played yet at most of the delays:
+    // none of them seems to fit perfectly, or more than that.
+    let cases: Vec<u64> = seeds(151).collect();
+    for_cases("a sound starts (seed)", &cases, |&seed| {
+        let rate = 16_000;
+        let mut far = vec![0.0; rate as usize];
+        far.extend(notes(rate, 1.0, (200.0, 2_000.0), seed));
+        let n = far.len();
+        let echo = delay(&convolve(&far, &room(rate, 0.25, 0.28, seed + 100)), 5_000);
+        let scene = Scene { rate, far, echo, near: vec![0.0; n], noise: white(n, 0.0005, seed + 200) };
+        let mut aec = EchoCanceller::new(rate, 250);
+        let mut best = 0.0f32;
+        for part in 0..100 {
+            heard(&mut aec, &scene.part(0.02 * part as f32, 0.02 * (part + 1) as f32));
+            best = aec.delay_est.correlations().fold(best, |m, v| m.max(v.abs()));
+        }
+        let mut t = Targets::new();
+        t.check(best <= 1.001, || format!("a correlation of {best}"));
+        (format!("the best correlation is {best:.2}"), t.0)
+    });
+}
+
+#[test]
+fn music_that_repeats_is_seldom_a_person() {
+    // A sequencer plays the same bar again and again: the echo of one comes
+    // along with the next, and only the first shows how late it is. A filter
+    // that takes it for the echo of the bar that plays is wrong once the tune
+    // changes.
+    let delays = [150.0f32, 290.0, 310.0, 430.0];
+    let cases: Vec<(f32, u64)> = delays.into_iter().flat_map(|d| seeds(141).map(move |s| (d, s))).collect();
+    let alarms = AtomicUsize::new(0);
+    for_cases("a bar of 0.3 s again and again (delay ms, seed)", &cases, |&(ms, seed)| {
+        let rate = 16_000;
+        let mut far = vec![0.0; rate as usize];
+        for tune in 0..4 {
+            let bar = notes(rate, 0.3, (200.0, 2_000.0), seed + tune);
+            (0..8).for_each(|_| far.extend_from_slice(&bar));
+        }
+        let n = far.len();
+        let echo = delay(&convolve(&far, &room(rate, 0.25, 0.28, seed + 100)), (ms / 1000.0 * rate as f32) as usize);
+        let scene = Scene { rate, far, echo, near: vec![0.0; n], noise: white(n, 0.0005, seed + 200) };
+        let above = most(&heard(&mut EchoCanceller::new(rate, 250), &scene).1);
+        alarms.fetch_add(usize::from(above >= 3.0), Ordering::Relaxed);
+        (format!("heard at most {above:.1} dB above the echo"), Vec::new())
+    });
+    let alarms = alarms.into_inner();
+    println!("taken for a person {alarms} times of {}", cases.len());
+    assert!(alarms * 4 <= cases.len(), "taken for a person {alarms} times of {}", cases.len());
+}
+
 /// How loud the echo can be, measured in a room where a loudspeaker's sound
 /// comes back `delay` blocks later, `gain` times as strong.
 struct Measured {

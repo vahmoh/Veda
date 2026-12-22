@@ -102,12 +102,15 @@
 //! how much the filter removes. So once a filter has fitted for a while it is
 //! trusted, over pauses and whoever talks, until it no longer fits; and only
 //! then the echo is looked for elsewhere, since what someone says over it can
-//! seem to be its echo. While no filter is trusted, all that is heard may be
-//! echo, up to how loud an echo can be at all: the microphone has shown that
-//! after every sound that was played. That is all there is to go by where no
-//! echo can be learnt because there is none (the user wears headphones), and
-//! after a sound device was started again, with another delay
-//! ([`EchoCanceller::moved`], [`EchoCanceller::process_split`]).
+//! seem to be its echo. (A trusted filter can still be wrong where music
+//! repeats itself: what it removes may be the echo of the bar before. What it
+//! leaves is not known while the onsets fit another delay as well.) While no
+//! filter is trusted, all that is heard may be echo, up to how loud an echo
+//! can be at all: the microphone has shown that after every sound that was
+//! played. That is all there is to go by where no echo can be learnt because
+//! there is none (the user wears headphones), and after a sound device was
+//! started again, with another delay ([`EchoCanceller::moved`],
+//! [`EchoCanceller::process_split`]).
 //!
 //! **Residual echo suppression.** The filter leaves some echo: its
 //! misadjustment (largest at the onsets of new sounds), loudspeaker
@@ -1280,6 +1283,7 @@ impl EchoCanceller {
         // How loud the echo may be that the filter leaves.
         let echoed = filtering.then_some(&self.normw[..]);
         let zeros = self.zeros as f32 / b as f32;
+        self.left.doubt(self.delay_est.elsewhere(self.delay, self.parts));
         self.left.update([&self.pd, &self.pe, &self.py], &self.x_pow[slot..slot + nk], echoed, zeros);
         let left: f32 = self.err.iter().map(|v| v * v).sum();
         self.level = Float::sqrt(self.left.share() * left / b as f32).min(1.0);
