@@ -128,8 +128,11 @@ VEDA_ENGINE_OPTIONS=(
 # The instructions each of Veda's engines is compiled for. AVX2 with FMA,
 # F16C and BMI2 is what processors have had since 2013 (Intel's Haswell,
 # AMD's Excavator); SSE4.2 what the low-power ones still sold without it
-# have, and every one since 2008.
+# have, and every one since 2008. These options are ggml's, for its own
+# files: what the voice computes beside them (its recurrent layers, in
+# llama.cpp's own) is told by the compiler's.
 VEDA_FAST=(-DGGML_SSE42=ON -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON)
+VEDA_FAST_CXXFLAGS="$VEDA_CFLAGS -mavx2 -mfma -mf16c -mbmi2"
 VEDA_PLAIN=(-DGGML_SSE42=ON -DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF -DGGML_BMI2=OFF)
 
 # Engine NAME for Veda, configured with OPTIONS: its server, in
@@ -143,9 +146,9 @@ veda_engine() {
 	quiet "$b-build.log" ninja -C "$b" -j"$JOBS" llama-server
 }
 
-stage_veda_fast() { veda_engine veda-fast "${VEDA_FAST[@]}"; }
+stage_veda_fast() { veda_engine veda-fast "${VEDA_FAST[@]}" -DCMAKE_CXX_FLAGS="$VEDA_FAST_CXXFLAGS"; }
 stage veda_fast src_llama "${CONFIG_FILES[@]}" "${COMPILED_BY[@]}" @ENGINE_OPTIONS @VEDA_ENGINE_OPTIONS @VEDA_FAST \
-	@VEDA_CFLAGS @ROOT @TOOLCHAIN @TARGET
+	@VEDA_FAST_CXXFLAGS @VEDA_CFLAGS @ROOT @TOOLCHAIN @TARGET
 
 stage_veda_plain() { veda_engine veda-plain "${VEDA_PLAIN[@]}"; }
 stage veda_plain src_llama "${CONFIG_FILES[@]}" "${COMPILED_BY[@]}" @ENGINE_OPTIONS @VEDA_ENGINE_OPTIONS @VEDA_PLAIN \

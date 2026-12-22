@@ -206,8 +206,15 @@ What the patches change:
   output (`--host stdio`, `tools/server/server-stdio.h`) and opens no
   socket; an answer that is not text (a voice's sound) is sent as
   base64; on Veda its first act is to give up the file system, every
-  service and starting programs (`server.cpp`, `server-http.cpp`); and
-  one header that is found where Veda has it (`common/download.cpp`).
+  service and starting programs (`server.cpp`, `server-http.cpp`); one
+  header that is found where Veda has it (`common/download.cpp`); and
+  the voice computed in half the time, its sound the same: ggml's
+  convolution along a row sums straight from its input, where it copied
+  the input once for every step of the kernel (`ggml-cpu/ops.cpp`; its
+  own `test-backend-ops` compares the two), and the voice's graph uses
+  it, normalises and bends the sound in one pass where it took nine, and
+  goes through its recurrent layers' weights in parts that stay in the
+  processor's cache (`mtmd/models/kokoro.cpp`).
 * **transcribe.cpp**: one program more among its examples
   (`examples/stdio/`), which is all Veda builds of them. It is given
   sound and says the words as they are spoken, and whether the speaker

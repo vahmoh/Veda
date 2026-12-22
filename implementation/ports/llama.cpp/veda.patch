@@ -9,6 +9,409 @@
  #else
  #include <sys/syslimits.h>
  #endif
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -3115,7 +3115,7 @@
+                 case GGML_OP_CONV_2D:
+                 case GGML_OP_CONV_3D:
+                     {
+-                        cur = GGML_IM2COL_WORK_SIZE;
++                        cur = MAX(GGML_IM2COL_WORK_SIZE, ggml_conv_row_work_size(node, n_tasks));
+                     } break;
+                 case GGML_OP_CONV_TRANSPOSE_2D:
+                     {
+--- a/ggml/src/ggml-cpu/ops.cpp
++++ b/ggml/src/ggml-cpu/ops.cpp
+@@ -7566,6 +7566,157 @@
+     }
+ }
+ 
++// ggml_conv_row: the convolution of a row (kernel, input and output of height 1, stride 1)
++//
++// Each output channel is a sum of the input's channels, shifted and scaled. So a few steps of a few output channels are
++// summed at a time, straight from the input, where im2col would copy the input once for each step of the kernel.
++
++#if defined(GGML_SIMD) && !defined(__ARM_FEATURE_SVE)
++
++// output channels and registers of steps summed at once: with the input's steps they fill 16 registers
++static const int64_t ggml_conv_row_n_oc  = 4;
++static const int64_t ggml_conv_row_n_reg = 3;
++static const int64_t ggml_conv_row_steps = ggml_conv_row_n_reg * GGML_F32_EPR;
++
++struct ggml_conv_row {
++    int64_t kw, ic, oc; // steps of the kernel, input and output channels
++    int64_t groups;     // of ggml_conv_row_n_oc output channels
++    int64_t block;      // output steps a thread computes at a time
++    int64_t span;       // input steps a block takes
++    size_t  n_w, n_x;   // floats of the kernel, and of the input of a block
++};
++
++static bool ggml_conv_row_init(ggml_conv_row & c, const ggml_tensor * dst, int nth) {
++    const ggml_tensor * kernel = dst->src[0];
++    const ggml_tensor * src    = dst->src[1];
++    if (dst->op != GGML_OP_CONV_2D || kernel->ne[1] != 1 || src->ne[1] != 1 || dst->ne[1] != 1 || dst->ne[3] != 1 ||
++        ggml_get_op_params_i32(dst, 0) != 1 || ggml_get_op_params_i32(dst, 3) != 0 || !ggml_is_contiguous(kernel) ||
++        src->type != GGML_TYPE_F32 || src->nb[0] != sizeof(float) || dst->nb[0] != sizeof(float)) {
++        return false;
++    }
++    const int64_t steps = ggml_conv_row_steps;
++    c.kw     = kernel->ne[0];
++    c.ic     = kernel->ne[2];
++    c.oc     = kernel->ne[3];
++    c.groups = (c.oc + ggml_conv_row_n_oc - 1) / ggml_conv_row_n_oc;
++    // enough blocks for the threads to share, each small enough for the cache
++    c.block  = std::clamp<int64_t>(dst->ne[0] / (4 * nth) / steps, 1, 10) * steps;
++    c.span   = GGML_PAD(c.block + (c.kw - 1) * ggml_get_op_params_i32(dst, 4), (int64_t) CACHE_LINE_SIZE_F32);
++    c.n_w    = c.groups * ggml_conv_row_n_oc * c.ic * c.kw;
++    c.n_x    = c.ic * c.span;
++    return true;
++}
++
++size_t ggml_conv_row_work_size(const ggml_tensor * dst, int nth) {
++    ggml_conv_row c;
++    return ggml_conv_row_init(c, dst, nth) ? (c.n_w + nth * c.n_x + CACHE_LINE_SIZE_F32) * sizeof(float) : 0;
++}
++
++// x [span, ic] and w [ggml_conv_row_n_oc, kw, ic] -> ggml_conv_row_steps steps of each y
++static void ggml_conv_row_kernel(const ggml_conv_row & c, int64_t dilation, const float * x, const float * w, float * const * y) {
++    GGML_F32_VEC sum[ggml_conv_row_n_oc][ggml_conv_row_n_reg];
++    for (int64_t j = 0; j < ggml_conv_row_n_oc; ++j) {
++        for (int64_t r = 0; r < ggml_conv_row_n_reg; ++r) {
++            sum[j][r] = GGML_F32_VEC_ZERO;
++        }
++    }
++    for (int64_t ic = 0; ic < c.ic; ++ic) {
++        for (int64_t k = 0; k < c.kw; ++k) {
++            GGML_F32_VEC in[ggml_conv_row_n_reg];
++            for (int64_t r = 0; r < ggml_conv_row_n_reg; ++r) {
++                in[r] = GGML_F32_VEC_LOAD(x + ic * c.span + k * dilation + r * GGML_F32_EPR);
++            }
++            for (int64_t j = 0; j < ggml_conv_row_n_oc; ++j) {
++                const GGML_F32_VEC scale = GGML_F32_VEC_SET1(w[j]);
++                for (int64_t r = 0; r < ggml_conv_row_n_reg; ++r) {
++                    sum[j][r] = GGML_F32_VEC_FMA(sum[j][r], in[r], scale);
++                }
++            }
++            w += ggml_conv_row_n_oc;
++        }
++    }
++    for (int64_t j = 0; j < ggml_conv_row_n_oc; ++j) {
++        for (int64_t r = 0; r < ggml_conv_row_n_reg; ++r) {
++            GGML_F32_VEC_STORE(y[j] + r * GGML_F32_EPR, sum[j][r]);
++        }
++    }
++}
++
++static void ggml_compute_forward_conv_row(const ggml_compute_params * params, const ggml_conv_row & c, ggml_tensor * dst) {
++    const ggml_tensor * kernel = dst->src[0];
++    const ggml_tensor * src    = dst->src[1];
++    GGML_ASSERT(params->wsize >= ggml_conv_row_work_size(dst, params->nth));
++
++    const int     ith      = params->ith;
++    const int     nth      = params->nth;
++    const int64_t pad      = ggml_get_op_params_i32(dst, 2);
++    const int64_t dilation = ggml_get_op_params_i32(dst, 4);
++    const int64_t n_oc     = ggml_conv_row_n_oc;
++    const int64_t steps    = ggml_conv_row_steps;
++
++    float * w = (float *) GGML_PAD((uintptr_t) params->wdata, CACHE_LINE_SIZE);
++    float * x = w + c.n_w + ith * c.n_x;
++
++    // the kernel, the output channels of a group side by side
++    for (int64_t g = c.groups * ith / nth; g < c.groups * (ith + 1) / nth; ++g) {
++        float * to = w + g * n_oc * c.ic * c.kw;
++        for (int64_t j = 0; j < n_oc; ++j) {
++            const int64_t from = (g * n_oc + j) * c.ic * c.kw;
++            for (int64_t i = 0; i < c.ic * c.kw; ++i) {
++                to[i * n_oc + j] = g * n_oc + j >= c.oc ? 0.0f :
++                    kernel->type == GGML_TYPE_F16 ? GGML_CPU_FP16_TO_FP32(((const ggml_fp16_t *) kernel->data)[from + i]) :
++                                                    ((const float *) kernel->data)[from + i];
++            }
++        }
++    }
++
++    if (ith == 0) {
++        // the block each thread takes first is its own number
++        ggml_threadpool_chunk_set(params->threadpool, nth);
++    }
++    ggml_barrier(params->threadpool);
++
++    const int64_t n_steps = dst->ne[0];
++    std::vector<float> spare(n_oc * steps);
++    for (int64_t start = ith * c.block; start < n_steps; start = ggml_threadpool_chunk_add(params->threadpool, 1) * c.block) {
++        // the input the block takes, zeros before and after it
++        const int64_t first = start - pad;
++        const int64_t from  = std::clamp<int64_t>(-first, 0, c.span);
++        const int64_t to    = std::clamp<int64_t>(src->ne[0] - first, from, c.span);
++        for (int64_t ic = 0; ic < c.ic; ++ic) {
++            const float * row = (const float *) ((const char *) src->data + ic * src->nb[2]);
++            float * at = x + ic * c.span;
++            std::fill(at, at + from, 0.0f);
++            std::copy(row + first + from, row + first + to, at + from);
++            std::fill(at + to, at + c.span, 0.0f);
++        }
++        for (int64_t g = 0; g < c.groups; ++g) {
++            for (int64_t i = start; i < std::min(start + c.block, n_steps); i += steps) {
++                float * y[n_oc];
++                for (int64_t j = 0; j < n_oc; ++j) {
++                    y[j] = spare.data() + j * steps;
++                    if (i + steps <= n_steps && g * n_oc + j < c.oc) {
++                        y[j] = (float *) ((char *) dst->data + (g * n_oc + j) * dst->nb[2]) + i;
++                    }
++                }
++                ggml_conv_row_kernel(c, dilation, x + i - start, w + g * n_oc * c.ic * c.kw, y);
++                // the last steps, fewer than are summed at once
++                for (int64_t j = 0; i + steps > n_steps && j < n_oc && g * n_oc + j < c.oc; ++j) {
++                    std::copy(y[j], y[j] + n_steps - i, (float *) ((char *) dst->data + (g * n_oc + j) * dst->nb[2]) + i);
++                }
++            }
++        }
++    }
++}
++
++#else
++
++size_t ggml_conv_row_work_size(const ggml_tensor *, int) {
++    return 0;
++}
++
++#endif
++
+ void ggml_compute_forward_conv_2d(
+         const ggml_compute_params * params,
+         ggml_tensor * dst) {
+@@ -7573,6 +7724,14 @@
+     const ggml_tensor * src0 = dst->src[0];
+     const ggml_tensor * src1 = dst->src[1];
+ 
++#if defined(GGML_SIMD) && !defined(__ARM_FEATURE_SVE)
++    ggml_conv_row row;
++    if (!params->use_ref && ggml_conv_row_init(row, dst, params->nth)) {
++        ggml_compute_forward_conv_row(params, row, dst);
++        return;
++    }
++#endif
++
+     ggml_compute_forward_conv_2d_impl(params, src0, src1, dst, src0->type);
+ }
+ 
+--- a/ggml/src/ggml-cpu/ops.h
++++ b/ggml/src/ggml-cpu/ops.h
+@@ -67,6 +67,8 @@
+ void ggml_compute_forward_im2col_back_f32(const struct ggml_compute_params * params, struct ggml_tensor * dst);
+ void ggml_compute_forward_im2col_3d(const struct ggml_compute_params * params, struct ggml_tensor * dst);
+ void ggml_compute_forward_col2im_1d(const struct ggml_compute_params * params, struct ggml_tensor * dst);
++// work buffer size of a CONV_2D node that is the convolution of a row, 0 if it is none
++size_t ggml_conv_row_work_size(const struct ggml_tensor * dst, int nth);
+ void ggml_compute_forward_conv_2d(const struct ggml_compute_params * params, struct ggml_tensor * dst);
+ void ggml_compute_forward_conv_3d(const struct ggml_compute_params * params, struct ggml_tensor * dst);
+ void ggml_compute_forward_conv_transpose_2d(const struct ggml_compute_params * params, struct ggml_tensor * dst);
+--- a/tools/mtmd/models/kokoro.cpp
++++ b/tools/mtmd/models/kokoro.cpp
+@@ -31,7 +31,12 @@
+ 
+ // x [T, IC] -> [T_out, OC], with the bias if the module has one
+ ggml_tensor * mtmd_graph_kokoro::conv(const std::string & name, ggml_tensor * x, int stride, int pad, int dil) const {
+-    ggml_tensor * y = ggml_conv_1d(ctx0, tensor(name + ".weight"), x, stride, pad, dil);
++    // direct: ggml_conv_1d would copy x once for every step of the kernel
++    ggml_tensor * w = tensor(name + ".weight");
++    w = ggml_reshape_4d(ctx0, w, w->ne[0], 1, w->ne[1], w->ne[2]);
++    x = ggml_reshape_4d(ctx0, x, x->ne[0], 1, x->ne[1], 1);
++    ggml_tensor * y = ggml_conv_2d_direct(ctx0, w, x, stride, 1, pad, 0, dil, 1);
++    y = ggml_reshape_2d(ctx0, y, y->ne[0], y->ne[2]);
+     if (has_tensor(name + ".bias")) {
+         ggml_tensor * b = tensor(name + ".bias");
+         y = ggml_add(ctx0, y, ggml_reshape_2d(ctx0, b, 1, b->ne[0]));
+@@ -49,15 +54,6 @@
+     return ggml_add(ctx0, ggml_add(ctx0, xn, ggml_mul(ctx0, xn, gamma)), beta);
+ }
+ 
+-// x + sin^2(alpha x) / alpha, alpha per channel
+-ggml_tensor * mtmd_graph_kokoro::snake(const std::string & name, ggml_tensor * x) const {
+-    ggml_tensor * alpha = tensor(name);
+-    alpha = ggml_reshape_2d(ctx0, alpha, 1, alpha->ne[0]);
+-    ggml_tensor * sx = ggml_sin(ctx0, ggml_mul(ctx0, x, alpha));
+-    sx = ggml_div(ctx0, ggml_mul(ctx0, sx, sx), alpha);
+-    return ggml_add(ctx0, x, sx);
+-}
+-
+ // a [T, C] and b [T, C] -> [2T, C] with a on the even steps
+ ggml_tensor * mtmd_graph_kokoro::interleave(ggml_tensor * a, ggml_tensor * b) const {
+     const int64_t n_t = a->ne[0], n_ch = a->ne[1];
+@@ -98,17 +94,79 @@
+     return ggml_scale(ctx0, ggml_add(ctx0, r, sc), (float) M_SQRT1_2);
+ }
+ 
++// eight floats at any address, whatever registers the processor has
++typedef float kokoro_f32x8 __attribute__((vector_size(32), aligned(4), may_alias));
++
++// x + sin^2(alpha x) / alpha
++static inline kokoro_f32x8 kokoro_snake(kokoro_f32x8 x, float alpha) {
++    // sin^2 repeats every pi: what is left of alpha x lies within pi / 2 of 0
++    const kokoro_f32x8 a = x * alpha;
++    const kokoro_f32x8 n = (a * (float) M_1_PI + 12582912.0f) - 12582912.0f; // rounds
++    const kokoro_f32x8 r = (a - n * 3.140625f) - n * 9.67653589793e-4f;
++    const kokoro_f32x8 q = r * r;
++    const kokoro_f32x8 s = r * (1.0f + q * (-1.0f / 6 + q * (1.0f / 120 + q * (-1.0f / 5040 + q * (1.0f / 362880 - q / 39916800.0f)))));
++    return x + s * s / alpha;
++}
++
++// the sum of x - from, or of its squares
++static float kokoro_sum(const float * x, int64_t n, float from, bool square) {
++    kokoro_f32x8 acc[4] = {};
++    double sum = 0.0;
++    int64_t i = 0;
++    for (; i + 32 <= n; i += 32) {
++        for (int k = 0; k < 4; k++) {
++            const kokoro_f32x8 v = ((const kokoro_f32x8 *) (x + i))[k] - from;
++            acc[k] += square ? v * v : v;
++        }
++    }
++    for (int k = 0; k < 32; k++) {
++        sum += acc[k / 8][k % 8];
++    }
++    for (; i < n; i++) {
++        sum += square ? (x[i] - from) * (x[i] - from) : x[i] - from;
++    }
++    return (float) sum;
++}
++
++// AdaIN1d and snake in one pass over x [T, C]: style [2 * C] holds each channel's scale, then its shift
++static void kokoro_adain_snake(ggml_tensor * dst, const ggml_tensor * x, const ggml_tensor * style, const ggml_tensor * alpha,
++                               int ith, int nth, void *) {
++    GGML_ASSERT(x->type == GGML_TYPE_F32 && x->nb[0] == sizeof(float) && style->type == GGML_TYPE_F32 && alpha->type == GGML_TYPE_F32);
++    const int64_t n_t = x->ne[0], n_ch = x->ne[1];
++    const float * scale = (const float *) style->data;
++    for (int64_t c = n_ch * ith / nth; c < n_ch * (ith + 1) / nth; c++) {
++        const float * in  = (const float *) ((const char *) x->data + c * x->nb[1]);
++        float       * out = (float *) ((char *) dst->data + c * dst->nb[1]);
++        // the mean, then the variance around it
++        const float mean = kokoro_sum(in, n_t, 0.0f, false) / n_t;
++        const float mul  = (1.0f + scale[c]) / sqrtf(kokoro_sum(in, n_t, mean, true) / n_t + 1e-5f);
++        const float add  = scale[n_ch + c];
++        const float a    = ((const float *) alpha->data)[c];
++        int64_t t = 0;
++        for (; t + 8 <= n_t; t += 8) {
++            *(kokoro_f32x8 *) (out + t) = kokoro_snake((*(const kokoro_f32x8 *) (in + t) - mean) * mul + add, a);
++        }
++        for (; t < n_t; t++) {
++            const kokoro_f32x8 v = {in[t]};
++            out[t] = kokoro_snake((v - mean) * mul + add, a)[0];
++        }
++    }
++}
++
++ggml_tensor * mtmd_graph_kokoro::adain_snake(const std::string & norm, const std::string & alpha, ggml_tensor * x, ggml_tensor * style) const {
++    ggml_tensor * h = ggml_add(ctx0, ggml_mul_mat(ctx0, tensor(norm + ".fc.weight"), style), tensor(norm + ".fc.bias"));
++    return ggml_map_custom3(ctx0, x, h, tensor(alpha), kokoro_adain_snake, GGML_N_TASKS_MAX, nullptr);
++}
++
+ // AdaINResBlock1 of the generator: three units with dilations 1/3/5 on convs1
+ ggml_tensor * mtmd_graph_kokoro::gen_resblock(const std::string & name, ggml_tensor * x, ggml_tensor * style) const {
+     static const int dil[3] = {1, 3, 5};
+     for (int j = 0; j < 3; j++) {
+         const std::string js = std::to_string(j);
+         const int k = (int) tensor(name + ".convs1." + js + ".weight")->ne[0];
+-        ggml_tensor * xt = adain(name + ".adain1." + js, x, style);
+-        xt = snake(name + ".alpha1." + js, xt);
++        ggml_tensor * xt = adain_snake(name + ".adain1." + js, name + ".alpha1." + js, x, style);
+         xt = conv(name + ".convs1." + js, xt, 1, (k * dil[j] - dil[j]) / 2, dil[j]);
+-        xt = adain(name + ".adain2." + js, xt, style);
+-        xt = snake(name + ".alpha2." + js, xt);
++        xt = adain_snake(name + ".adain2." + js, name + ".alpha2." + js, xt, style);
+         xt = conv(name + ".convs2." + js, xt, 1, (k - 1) / 2, 1);
+         x = ggml_add(ctx0, xt, x);
+     }
+@@ -262,44 +320,59 @@
+     return 1.0f / (1.0f + expf(-x));
+ }
+ 
+-// y = W x, W row-major [n_out, n_in]
+-static void kokoro_matvec(const float * w, const float * x, int n_out, int n_in, float * y) {
+-    for (int o = 0; o < n_out; o++) {
+-        const float * row = w + (size_t) o * n_in;
+-        float acc[8] = {0.0f};
+-        int i = 0;
+-        for (; i + 8 <= n_in; i += 8) {
+-            for (int k = 0; k < 8; k++) {
+-                acc[k] += row[i + k] * x[i + k];
+-            }
+-        }
+-        float sum = 0.0f;
+-        for (; i < n_in; i++) {
+-            sum += row[i] * x[i];
++static float kokoro_dot(const float * a, const float * b, int n) {
++    kokoro_f32x8 acc[4] = {};
++    int i = 0;
++    for (; i + 32 <= n; i += 32) {
++        for (int k = 0; k < 4; k++) {
++            acc[k] += ((const kokoro_f32x8 *) (a + i))[k] * ((const kokoro_f32x8 *) (b + i))[k];
+         }
+-        for (int k = 0; k < 8; k++) {
+-            sum += acc[k];
++    }
++    const kokoro_f32x8 all = acc[0] + acc[1] + acc[2] + acc[3];
++    float sum = 0.0f;
++    for (int k = 0; k < 8; k++) {
++        sum += all[k];
++    }
++    for (; i < n; i++) {
++        sum += a[i] * b[i];
++    }
++    return sum;
++}
++
++// y = W x for each of n_t rows of x, W row-major [n_out, n_in]: a few rows of W at a time, which stay in the cache
++static void kokoro_matmul(const float * w, const float * x, int n_t, int n_out, int n_in, float * y) {
++    const int n_block = 32;
++    for (int from = 0; from < n_out; from += n_block) {
++        for (int t = 0; t < n_t; t++) {
++            for (int o = from; o < std::min(from + n_block, n_out); o++) {
++                y[(size_t) t * n_out + o] = kokoro_dot(w + (size_t) o * n_in, x + (size_t) t * n_in, n_in);
++            }
+         }
+-        y[o] = sum;
+     }
+ }
+ 
++// y = W x, W row-major [n_out, n_in]
++static void kokoro_matvec(const float * w, const float * x, int n_out, int n_in, float * y) {
++    kokoro_matmul(w, x, 1, n_out, n_in, y);
++}
++
+ // bidirectional single-layer LSTM (torch layout, gates i f g o): x [n_t, n_in] -> y [n_t, 2 * n_h]
+ static void kokoro_lstm(const mtmd_model & model, const std::string & name, const std::vector<float> & x, int n_t, int n_in,
+                         std::vector<float> & y) {
+     const int n_h = KOKORO_N_HIDDEN / 2;
+     y.assign((size_t) n_t * 2 * n_h, 0.0f);
+-    std::vector<float> gi(4 * n_h), gh(4 * n_h), h(n_h), c(n_h);
++    std::vector<float> gx((size_t) n_t * 4 * n_h), gh(4 * n_h), h(n_h), c(n_h);
+     for (int dir = 0; dir < 2; dir++) {
+         const std::string sfx = dir == 0 ? "" : "_reverse";
+         const auto w_ih = kokoro_read(model, name + ".weight_ih_l0" + sfx, (size_t) 4 * n_h * n_in);
+         const auto w_hh = kokoro_read(model, name + ".weight_hh_l0" + sfx, (size_t) 4 * n_h * n_h);
+         const auto bias = kokoro_read(model, name + ".bias_l0" + sfx, (size_t) 4 * n_h);
++        kokoro_matmul(w_ih.data(), x.data(), n_t, 4 * n_h, n_in, gx.data());
+         std::fill(h.begin(), h.end(), 0.0f);
+         std::fill(c.begin(), c.end(), 0.0f);
+         for (int s = 0; s < n_t; s++) {
+             const int t = dir == 0 ? s : n_t - 1 - s;
+-            kokoro_matvec(w_ih.data(), x.data() + (size_t) t * n_in, 4 * n_h, n_in, gi.data());
++            const float * gi = gx.data() + (size_t) t * 4 * n_h;
+             kokoro_matvec(w_hh.data(), h.data(), 4 * n_h, n_h, gh.data());
+             float * out = y.data() + (size_t) t * 2 * n_h + (size_t) dir * n_h;
+             for (int j = 0; j < n_h; j++) {
+--- a/tools/mtmd/models/models.h
++++ b/tools/mtmd/models/models.h
+@@ -306,7 +306,7 @@
+     bool          has_tensor(const std::string & name) const;
+     ggml_tensor * conv(const std::string & name, ggml_tensor * x, int stride, int pad, int dil) const;
+     ggml_tensor * adain(const std::string & name, ggml_tensor * x, ggml_tensor * style) const;
+-    ggml_tensor * snake(const std::string & name, ggml_tensor * x) const;
++    ggml_tensor * adain_snake(const std::string & norm, const std::string & alpha, ggml_tensor * x, ggml_tensor * style) const;
+     ggml_tensor * interleave(ggml_tensor * a, ggml_tensor * b) const;
+     ggml_tensor * adain_resblk(const std::string & name, ggml_tensor * x, ggml_tensor * style, bool upsample) const;
+     ggml_tensor * gen_resblock(const std::string & name, ggml_tensor * x, ggml_tensor * style) const;
 --- a/tools/server/CMakeLists.txt
 +++ b/tools/server/CMakeLists.txt
 @@ -54,6 +54,8 @@

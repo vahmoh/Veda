@@ -245,7 +245,7 @@ here already.
 
 The engine is [llama.cpp](https://github.com/ggml-org/llama.cpp)'s
 server, as a port (`implementation/ports/llama.cpp`, release b13104, MIT)
-with a patch of Veda's. The patch does three things:
+with a patch of Veda's. The patch does four things:
 
 * **No socket.** The server is talked to over its standard input and
   output, one JSON object a line (`--host stdio`,
@@ -259,6 +259,9 @@ with a patch of Veda's. The patch does three things:
   that, it does with nothing.
 * **Sound as text.** An answer that is not text (the voice's sound) goes
   out as base64 in the same lines.
+* **A faster voice.** The voice's sound is computed in half the time the
+  release takes, and is the same sound
+  ([what is changed](../implementation/ports/README.md#language-models-and-speech)).
 
 It is built twice for Veda, for processors with AVX2 and for those with
 SSE4.2 alone, and the service starts the one the processor can run. The
