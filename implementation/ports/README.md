@@ -221,8 +221,16 @@ What the patches change:
   has finished, one JSON object a line over its standard input and
   output; it opens no microphone, no file but the models it is started
   with, and no socket; on Veda its first act is to give up the file
-  system, every service and starting programs. The library is as
-  released.
+  system, every service and starting programs. In the library, a stream
+  of the recogniser (`src/arch/parakeet`, `transcribe/parakeet.h`) can
+  be told what its release has no word for: names to listen for, each
+  followed beside the words and written in their place once it explains
+  the sound nearly as well; that silence is less likely before the first
+  word, so that a short word said alone is heard; and how much silence
+  to hear after the end, which the last sound of a short utterance
+  needs. It also says how much likelier the words it wrote are than
+  silence. By that the program leaves out the "Thank you." that the
+  recogniser writes for a knock or a click.
 
 ## Driver VM
 

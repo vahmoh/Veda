@@ -25,7 +25,7 @@
 //! model had a hand in.
 
 use base64ct::{Base64, Encoding};
-use proto::models::{Role, SPEAK_BYTES};
+use proto::models::{NAME_BYTES, NAMES, Role, SPEAK_BYTES};
 use serde_json::{Value, json};
 
 use crate::catalogue::sha256;
@@ -214,9 +214,15 @@ pub fn speech_body(text: &str) -> Result<String, String> {
     Ok(json!({"input": spoken, "voice": VOICE, "speed": SPEED, "response_format": "pcm"}).to_string())
 }
 
-/// The line that has the listener begin on a speaker, as stream `id`.
-pub fn listen(id: u64) -> String {
-    format!("{{\"id\":{id},\"listen\":true}}\n")
+/// The line that has the listener begin on a speaker, as stream `id`, who
+/// may say one of `names` (proto's `listen`). Of a name only what belongs to
+/// words is given on: a comma is between two names, and the line is JSON.
+pub fn listen(id: u64, names: &[String]) -> String {
+    let word = |c: &char| c.is_alphanumeric() || matches!(c, ' ' | '\'' | '-' | '.');
+    let names = names.iter().filter(|name| name.len() <= NAME_BYTES).take(NAMES);
+    let words: Vec<String> = names.map(|name| name.chars().filter(word).collect::<String>().trim().into()).collect();
+    let words = words.iter().filter(|name| !name.is_empty()).map(String::as_str).collect::<Vec<_>>().join(",");
+    format!("{{\"id\":{id},\"listen\":true,\"words\":\"{words}\"}}\n")
 }
 
 /// The line that gives the listener the next of stream `id`'s sound:
@@ -246,7 +252,7 @@ pub enum Heard {
     /// Its models are loaded: it hears from now on.
     Ready,
     /// What stream `id`'s speaker has said so far; the first `settled`
-    /// bytes of it will not change.
+    /// bytes of it will not change, unless a name takes their place.
     Words { id: u64, text: String, settled: u32 },
     /// How likely stream `id`'s speaker has finished, in thousandths.
     Turn { id: u64, likely: u32 },
@@ -370,13 +376,18 @@ mod tests {
 
     #[test]
     fn the_listener_is_told_a_line_at_a_time() {
-        assert_eq!(listen(3), "{\"id\":3,\"listen\":true}\n");
+        assert_eq!(listen(3, &[]), "{\"id\":3,\"listen\":true,\"words\":\"\"}\n");
+        let names =
+            ["Veda".into(), "Hey Veda".into(), " José,\"\\\n\u{1} ".into(), "!".into(), "a".repeat(NAME_BYTES + 1)];
+        assert_eq!(listen(4, &names), "{\"id\":4,\"listen\":true,\"words\":\"Veda,Hey Veda,José\"}\n");
+        let names: Vec<String> = (0..99).map(|n| n.to_string()).collect();
+        assert_eq!(listen(5, &names).matches(',').count(), 2 + NAMES - 1);
         assert_eq!(sound(3, &[0, 1, 2, 255]), "{\"id\":3,\"sound\":\"AAEC/w==\"}\n");
         assert_eq!(sound(3, &[]), "{\"id\":3,\"sound\":\"\"}\n");
         assert_eq!(pause(3), "{\"id\":3,\"pause\":true}\n");
         assert_eq!(end(3), "{\"id\":3,\"end\":true}\n");
         assert_eq!(cancel(3), "{\"id\":3,\"cancel\":true}\n");
-        for line in [listen(1), sound(1, &[7; 100]), pause(1), end(1), cancel(1)] {
+        for line in [listen(1, &names), sound(1, &[7; 100]), pause(1), end(1), cancel(1)] {
             assert!(serde_json::from_str::<Value>(&line).is_ok(), "{line}");
             assert_eq!(line.matches('\n').count(), 1);
         }

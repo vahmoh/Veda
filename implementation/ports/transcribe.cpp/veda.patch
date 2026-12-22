@@ -21,18 +21,22 @@
 +)
 --- a/examples/stdio/main.cpp
 +++ b/examples/stdio/main.cpp
-@@ -0,0 +1,499 @@
+@@ -0,0 +1,561 @@
 +// transcribe-stdio: a streaming recogniser for a parent process, over the standard input and output
 +//
 +// no socket and no microphone are opened: the parent sends the sound and reads the words
 +// one JSON object per line, in both directions; "id" is chosen by the parent and names a stream, one at a time
 +//   in:  {"id": 1, "listen": true}        start a stream (one that is open is dropped)
++//                                         with "words": "Veda,Hey Veda", names it may hear, between commas:
++//                                         they are written, as they are spelled here, where they explain the sound
++//                                         nearly as well as other words do
 +//        {"id": 1, "sound": "<base64>"}   its next sound: 16 kHz mono, signed 16-bit little-endian
 +//        {"id": 1, "pause": true}         the speaker paused: has the turn ended?
 +//        {"id": 1, "end": true}           no more sound: write what is left, and close the stream
 +//        {"id": 1, "cancel": true}        drop the stream, nothing is answered
 +//   out: {"ready": true}                  the models are loaded
-+//        {"id": 1, "text": "...", "settled": 12}   the words so far; the first "settled" bytes will not change
++//        {"id": 1, "text": "...", "settled": 12}   the words so far; the first "settled" bytes will not change,
++//                                         unless a name takes their place
 +//        {"id": 1, "turn": 0.97}          the probability that the turn has ended (1 without a turn model)
 +//        {"id": 1, "final": "..."}        the words of the whole stream, which is closed
 +//        {"id": 1, "error": "..."}        the stream failed and is closed
@@ -43,6 +47,7 @@
 +#include "transcribe/parakeet.h"
 +#include "transcribe/turn.h"
 +
++#include <algorithm>
 +#include <cerrno>
 +#include <csignal>
 +#include <cstdint>
@@ -65,6 +70,20 @@
 +static const int64_t MAX_STREAM_SAMPLES = 16000LL * 60 * 10;
 +// what a turn model is given: the turn's last seconds
 +static const size_t TURN_SAMPLES = 16000u * 8u;
++// how readily a name is heard (name_worth): "Hey Veda" of 96 speakers in 100, of 93 in a loud room, and of nobody who
++// says something else but for its near rhymes ("Hey Vito")
++static const float NAME_WORTH = 6.0f;
++// how much less likely silence is taken to be before the first word: of "Wait." alone, or "Stop.", nothing was written
++// for one voice in three, and other sentences come out as they did
++static const float FIRST_WORD_BIAS = 2.0f;
++// a stream of so few words hears so much silence after its end: the last sound of "Hey Veda" is written up to a second
++// after it was heard, and without it the last of two words was wrong twice as often. With more words it changes nothing
++static const int     FEW_WORDS        = 3;
++static const int32_t FINAL_SILENCE_MS = 960;
++// what the model writes for a knock, a click or a rustle, and how surely (transcribe_parakeet_stream_certainty): under 2
++// for those, and 4 or more where somebody said it
++static const char * const NOISE_WORDS = "Thank you.";
++static const float        NOISE_SURE  = 3.0f;
 +
 +static int fd_out = -1;
 +
@@ -82,6 +101,15 @@
 +        done += (size_t) n;
 +    }
 +    return true;
++}
++
++static int count_words(const char * text) {
++    int  words = 0;
++    char last  = ' ';
++    for (; *text != '\0'; last = *text++) {
++        words += last == ' ' && *text != ' ';
++    }
++    return words;
 +}
 +
 +static std::string quoted(const std::string & text) {
@@ -266,7 +294,13 @@
 +        return send_line("{\"id\":" + std::to_string(id) + ",\"error\":" + quoted(what) + "}");
 +    }
 +
-+    bool begin(int64_t stream) {
++    // whether the words are only what a noise is written as
++    bool noise(const std::string & text) const {
++        return std::string(NOISE_WORDS).compare(0, text.size(), text) == 0 &&
++               transcribe_parakeet_stream_certainty(session) < NOISE_SURE;
++    }
++
++    bool begin(int64_t stream, const std::string & words) {
 +        if (open) {
 +            transcribe_stream_reset(session);
 +        }
@@ -280,12 +314,29 @@
 +        // a cache-aware model is asked for the latency it was trained with
 +        transcribe_parakeet_stream_ext ext;
 +        transcribe_parakeet_stream_ext_init(&ext);
-+        if (right >= 0 && transcribe_model_accepts_ext_kind(model, TRANSCRIBE_EXT_SLOT_STREAM,
-+                                                             TRANSCRIBE_EXT_KIND_PARAKEET_STREAM)) {
-+            ext.att_context_right = right;
++        if (transcribe_model_accepts_ext_kind(model, TRANSCRIBE_EXT_SLOT_STREAM, TRANSCRIBE_EXT_KIND_PARAKEET_STREAM)) {
++            ext.att_context_right = right >= 0 ? right : -1;
++            ext.name_worth        = NAME_WORTH;
++            ext.first_word_bias   = FIRST_WORD_BIAS;
 +            params.family         = &ext.ext;
 +        }
-+        const transcribe_status st = transcribe_stream_begin(session, nullptr, &params);
++        std::vector<std::string> names;
++        for (size_t at = 0; at < words.size();) {
++            const size_t comma = std::min(words.find(',', at), words.size());
++            if (comma > at) {
++                names.push_back(words.substr(at, comma - at));
++            }
++            at = comma + 1;
++        }
++        std::vector<const char *> vocabulary;
++        for (const std::string & name : names) {
++            vocabulary.push_back(name.c_str());
++        }
++        transcribe_run_params run;
++        transcribe_run_params_init(&run);
++        run.vocabulary   = vocabulary.data();
++        run.n_vocabulary = (int32_t) vocabulary.size();
++        const transcribe_status st = transcribe_stream_begin(session, &run, &params);
 +        if (st != TRANSCRIBE_OK) {
 +            return fail(std::string("the stream did not begin: ") + transcribe_status_string(st));
 +        }
@@ -299,8 +350,11 @@
 +        if (transcribe_stream_get_text(session, &text) != TRANSCRIBE_OK || text.full_text == nullptr) {
 +            return true;
 +        }
-+        return send_line("{\"id\":" + std::to_string(id) + ",\"text\":" +
-+                         quoted(std::string(text.full_text, text.full_text_bytes)) +
++        const std::string heard(text.full_text, text.full_text_bytes);
++        if (noise(heard)) {
++            return true;
++        }
++        return send_line("{\"id\":" + std::to_string(id) + ",\"text\":" + quoted(heard) +
 +                         ",\"settled\":" + std::to_string(text.committed_text_bytes) + "}");
 +    }
 +
@@ -347,13 +401,21 @@
 +    bool end() {
 +        transcribe_stream_update update;
 +        transcribe_stream_update_init(&update);
++        const char * said = transcribe_full_text(session);
++        if (said == nullptr || count_words(said) <= FEW_WORDS) {
++            transcribe_parakeet_stream_final_silence(session, FINAL_SILENCE_MS);
++        }
 +        const transcribe_status st = transcribe_stream_finalize(session, &update);
 +        if (st != TRANSCRIBE_OK) {
 +            return fail(std::string("the stream did not end: ") + transcribe_status_string(st));
 +        }
-+        const char * text = transcribe_full_text(session);
++        const char * text  = transcribe_full_text(session);
++        std::string  heard = text != nullptr ? text : "";
++        if (noise(heard)) {
++            heard.clear();
++        }
 +        open = false;
-+        return send_line("{\"id\":" + std::to_string(id) + ",\"final\":" + quoted(text != nullptr ? text : "") + "}");
++        return send_line("{\"id\":" + std::to_string(id) + ",\"final\":" + quoted(heard) + "}");
 +    }
 +
 +    // false once the parent is gone
@@ -365,7 +427,7 @@
 +        }
 +        const int64_t stream = rq.numbers["id"];
 +        if (rq.flags.count("listen") != 0) {
-+            return begin(stream);
++            return begin(stream, rq.strings["words"]);
 +        }
 +        if (!open || stream != id) {
 +            return true;
@@ -521,3 +583,623 @@
 +    transcribe_model_free(l.model);
 +    return 0;
 +}
+--- a/include/transcribe/parakeet.h
++++ b/include/transcribe/parakeet.h
+@@ -57,16 +57,52 @@
+  *     entry corresponds to are documented in the model's family doc
+  *     (docs/models/nemotron-speech-streaming-en-0.6b.md); -1 selects
+  *     the model's default (max-accuracy / max-latency) entry.
++ *
++ *   name_worth
++ *
++ *     What the terms of transcribe_run_params::vocabulary are worth in a
++ *     stream: names it may hear, which greedy decoding rarely writes. A
++ *     term that explains the sound nearly as well as the words written do
++ *     takes their place: one word may be this far behind them, in natural
++ *     logarithms of a probability, and each word more by 2 further. The
++ *     words of a stream may therefore change until it is finalized.
++ *
++ *     0 (default): the terms are ignored.
++ *
++ *   first_word_bias
++ *
++ *     How much less likely silence is taken to be until the first word is
++ *     written, in the same logarithms: a word said alone is often a little
++ *     less likely than none.
++ *
++ *     0 (default): as the model has it.
+  */
+ struct transcribe_parakeet_stream_ext {
+     struct transcribe_ext ext;
+     int32_t               att_context_right;
++    float                 name_worth;
++    float                 first_word_bias;
+ };
+ 
+-/* Fills ext.size/kind and att_context_right = -1 (model default). */
++/* Fills ext.size/kind, att_context_right = -1 (model default) and no biases. */
+ TRANSCRIBE_API void transcribe_parakeet_stream_ext_init(struct transcribe_parakeet_stream_ext * ext);
+ 
+ /*
++ * How much better the words of a cache-aware stream explain its sound than
++ * silence does, in natural logarithms of a probability; 0 for a session of
++ * another family.
++ */
++TRANSCRIBE_API float transcribe_parakeet_stream_certainty(const struct transcribe_session * session);
++
++/*
++ * Has a cache-aware stream hear `ms` of silence after its sound when it is
++ * finalized, in one piece, which costs far less than to feed it. The last
++ * sound of a word is written up to a second after it was heard: of a word
++ * or two that end with the stream, the last is often cut, or missing.
++ */
++TRANSCRIBE_API void transcribe_parakeet_stream_final_silence(struct transcribe_session * session, int32_t ms);
++
++/*
+  * Chunked-attention (buffered) streaming knob (parakeet-unified-en-0.6b,
+  * nemotron-labs-unified-asr-0.6b).
+  *
+--- a/src/arch/parakeet/decoder.cpp
++++ b/src/arch/parakeet/decoder.cpp
+@@ -50,6 +50,11 @@
+ 
+ namespace transcribe::parakeet {
+ 
++// Of a name's score (StreamReadings): no way to hear it.
++constexpr double NEVER    = -std::numeric_limits<double>::infinity();
++// A name this far behind the words is followed no further.
++constexpr double HOPELESS = 24.0;
++
+ // ---------------------------------------------------------------------------
+ // Host weight extraction
+ // ---------------------------------------------------------------------------
+@@ -1446,6 +1451,156 @@
+ }
+ 
+ // ---------------------------------------------------------------------------
++// The other ways to read a stream (StreamReadings)
++// ---------------------------------------------------------------------------
++
++void StreamReadings::begin(const std::vector<std::pair<std::vector<int32_t>, float>> & new_names, float bias) {
++    if (nodes.empty() || new_names != names) {
++        names = new_names;
++        nodes.assign(1, Node{});
++        for (const auto & [name, worth] : names) {
++            int at = 0;
++            for (const int32_t token : name) {
++                int next = 0;
++                for (size_t i = 1; i < nodes.size() && next == 0; ++i) {
++                    next = nodes[i].before == at && nodes[i].token == token ? static_cast<int>(i) : 0;
++                }
++                if (next == 0) {
++                    next = static_cast<int>(nodes.size());
++                    nodes.emplace_back();
++                    nodes.back().before = at;
++                    nodes.back().token  = token;
++                }
++                at = next;
++            }
++            if (at > 0) {
++                nodes[static_cast<size_t>(at)].worth = worth;
++            }
++        }
++    }
++    first_word_bias = bias;
++    written         = 0.0;
++    silence         = 0.0;
++    forget();
++}
++
++void StreamReadings::forget() {
++    for (Node & node : nodes) {
++        node.score = NEVER;
++    }
++}
++
++namespace {
++
++// What the predictor makes of the start and of every name, once for all
++// streams: it depends on the pieces alone. False if the graph compute fails.
++bool predict_readings(const HostPredictor & predictor,
++                      PredGraph &           g,
++                      StreamReadings &      readings,
++                      std::vector<float> &  scratch_x) {
++    if (!readings.nodes.front().state.h.empty()) {
++        return true;
++    }
++    LstmState start;
++    start.reset(static_cast<int>(predictor.lstm.size()), predictor.pred_hidden);
++    for (size_t i = 0; i < readings.nodes.size(); ++i) {
++        StreamReadings::Node & node   = readings.nodes[i];
++        const LstmState &      before = i == 0 ? start : readings.nodes[static_cast<size_t>(node.before)].state;
++        LstmState              after  = start;
++        if (predictor_step_ggml(predictor, g, node.token, before, after, scratch_x) == nullptr) {
++            return false;
++        }
++        node.state = std::move(after);
++    }
++    return true;
++}
++
++// log(sum(exp(logits[0, n)))): a logit less this is the logarithm of its
++// probability.
++double log_sum_exp(const float * logits, int n) {
++    const double most = logits[argmax_range(logits, n)];
++    double       sum  = 0.0;
++    for (int i = 0; i < n; ++i) {
++        sum += std::exp(static_cast<double>(logits[i]) - most);
++    }
++    return most + std::log(sum);
++}
++
++// Follows the names, and silence, through one more frame. `tokens` tokens
++// were written before it, `written` likely; how likely they are after it is
++// in `readings`. The node of a name that was heard goes to `heard`, 0 where
++// none was. False if the graph compute fails.
++bool follow_readings(const HostJoint &    j,
++                     const JointGraph &   g,
++                     StreamReadings &     readings,
++                     const float *        enc_proj,
++                     int                  n_token_cls,
++                     int                  blank_id,
++                     size_t               tokens,
++                     double               written,
++                     std::vector<float> & logits,
++                     int &                heard) {
++    auto & nodes         = readings.nodes;
++    nodes.front().score  = written;
++    nodes.front().tokens = tokens;
++    double nearest       = 0.0;
++    heard                = 0;
++    for (size_t i = 0; i < nodes.size(); ++i) {
++        StreamReadings::Node & node = nodes[i];
++        if (node.score < written - HOPELESS) {
++            node.score = NEVER;
++            continue;
++        }
++        if (!joint_step(j, g, enc_proj, node.state.h.back().data(), logits)) {
++            return false;
++        }
++        const double all  = log_sum_exp(logits.data(), n_token_cls);
++        const double none = logits[static_cast<size_t>(blank_id)] - all;
++        if (i == 0) {
++            readings.silence += none;
++        }
++        // The next piece in this frame, or in a later one.
++        for (size_t k = i + 1; k < nodes.size(); ++k) {
++            if (nodes[k].before != static_cast<int>(i)) {
++                continue;
++            }
++            const double score = node.score + logits[static_cast<size_t>(nodes[k].token)] - all;
++            if (score > nodes[k].score) {
++                nodes[k].score  = score;
++                nodes[k].tokens = node.tokens;
++            }
++        }
++        node.score += none;
++        const double ahead = node.score + node.worth - readings.written;
++        if (node.worth > 0.0f && ahead > nearest) {
++            heard   = static_cast<int>(i);
++            nearest = ahead;
++        }
++    }
++    return true;
++}
++
++// Writes the name that ends at `node` in place of the tokens written since
++// it began.
++void write_name(StreamReadings & readings, int node, int frame, std::vector<TdtToken> & out_tokens) {
++    const StreamReadings::Node & last = readings.nodes[static_cast<size_t>(node)];
++    out_tokens.resize(std::min(out_tokens.size(), last.tokens));
++    const size_t begin = out_tokens.size();
++    for (int at = node; at > 0; at = readings.nodes[static_cast<size_t>(at)].before) {
++        TdtToken tok;
++        tok.id              = readings.nodes[static_cast<size_t>(at)].token;
++        tok.p               = 1.0f;
++        tok.step_at_emit    = frame;
++        tok.duration_frames = 1;
++        out_tokens.insert(out_tokens.begin() + static_cast<std::ptrdiff_t>(begin), tok);
++    }
++    readings.written = last.score;
++    readings.heard += 1;
++}
++
++}  // namespace
++
++// ---------------------------------------------------------------------------
+ // RNNT greedy decode — streaming
+ // ---------------------------------------------------------------------------
+ //
+@@ -1461,7 +1616,8 @@
+                                                int &                      last_token_io,
+                                                int                        frame_offset,
+                                                int                        n_threads,
+-                                               std::vector<TdtToken> &    out_tokens) {
++                                               std::vector<TdtToken> &    out_tokens,
++                                               StreamReadings &           readings) {
+     if (enc_out == nullptr || T_enc_new <= 0 || d_enc <= 0) {
+         return TRANSCRIBE_ERR_INVALID_ARG;
+     }
+@@ -1542,6 +1698,16 @@
+ 
+     bool predictor_dirty = true;
+ 
++    if (readings.nodes.empty()) {
++        readings.begin({}, 0.0f);
++    }
++    if (!predict_readings(w.predictor, pg, readings, scratch_x)) {
++        return TRANSCRIBE_ERR_BACKEND;
++    }
++    // The words as they were before this frame.
++    size_t tokens_before  = out_tokens.size();
++    double written_before = readings.written;
++
+     while (step < T_enc_new && iter < max_iters) {
+         ++iter;
+ 
+@@ -1562,10 +1728,31 @@
+         }
+ 
+         const float * token_logits = logits.data();
+-        const int     pred_token   = argmax_range(token_logits, n_token_cls);
++        const float   none         = logits[static_cast<size_t>(blank_id)];
++        if (out_tokens.empty()) {
++            logits[static_cast<size_t>(blank_id)] = none - readings.first_word_bias;
++        }
++        const int pred_token                  = argmax_range(token_logits, n_token_cls);
++        logits[static_cast<size_t>(blank_id)] = none;
++        readings.written += token_logits[pred_token] - log_sum_exp(token_logits, n_token_cls);
+ 
+         const bool is_blank = (pred_token == blank_id);
+         if (is_blank) {
++            int name = 0;
++            if (!follow_readings(w.joint, jg, readings, enc_proj, n_token_cls, blank_id, tokens_before, written_before,
++                                 logits, name)) {
++                return TRANSCRIBE_ERR_BACKEND;
++            }
++            if (name > 0) {
++                // It is what was said, and the words go on after it.
++                write_name(readings, name, frame_offset + step, out_tokens);
++                state           = readings.nodes[static_cast<size_t>(name)].state;
++                last_token      = readings.nodes[static_cast<size_t>(name)].token;
++                predictor_dirty = true;
++                readings.forget();
++            }
++            tokens_before  = out_tokens.size();
++            written_before = readings.written;
+             step += 1;
+             new_symbols = 0;
+         } else {
+@@ -1583,6 +1770,10 @@
+ 
+             new_symbols += 1;
+             if (w.tdt_max_symbols > 0 && new_symbols >= w.tdt_max_symbols) {
++                // (No name is followed through a frame that is cut short.)
++                readings.forget();
++                tokens_before  = out_tokens.size();
++                written_before = readings.written;
+                 step += 1;
+                 new_symbols = 0;
+             }
+--- a/src/arch/parakeet/decoder.h
++++ b/src/arch/parakeet/decoder.h
+@@ -244,13 +244,59 @@
+                                      std::vector<TdtToken> &         out_tokens,
+                                      const transcribe::PhraseBoost * boost = nullptr);
+ 
++// The other ways to read a stream's sound, beside the words greedy decoding
++// writes: as silence, or as a name somebody may say.
++//
++// Greedy decoding takes the likeliest piece and never goes back, and of a
++// name the model does not know some piece is always a little less likely
++// than another: it writes "Hey Ved", or "How you value that". So each name
++// is followed beside the words: the likeliest way to hear it, beginning at
++// any frame. Once it explains the sound nearly as well as they do, it is
++// what was said, and takes their place.
++struct StreamReadings {
++    // A piece of a name, after the pieces before it; the first is the root,
++    // where every name begins.
++    struct Node {
++        int       before = 0;
++        int32_t   token  = -1;
++        // How far behind the words a name that ends here may be; 0 where
++        // none does. (All of these are natural logarithms of a probability.)
++        float     worth  = 0.0f;
++        // The predictor's state after the piece.
++        LstmState state;
++        // The likeliest way to hear the pieces up to this one, and how many
++        // tokens were written when it began.
++        double    score  = 0.0;
++        size_t    tokens = 0;
++    };
++
++    std::vector<Node> nodes;
++    // How likely the words written are, and silence instead of them.
++    double            written = 0.0;
++    double            silence = 0.0;
++    // How much less likely silence is taken to be before the first word.
++    float             first_word_bias = 0.0f;
++    // How often a name took the place of what was written.
++    uint64_t          heard = 0;
++
++    // A stream begins, with these names and the worth of each.
++    void begin(const std::vector<std::pair<std::vector<int32_t>, float>> & names, float first_word_bias);
++    // No name has begun.
++    void forget();
++
++  private:
++    std::vector<std::pair<std::vector<int32_t>, float>> names;
++};
++
+ // Streaming variant of RNN-T greedy decode. Consumes T_enc_new encoder
+ // frames (the chunk just produced) and APPENDS emitted tokens to
+ // out_tokens. LSTM state and previous-token id carry across calls via
+ // state_io / last_token_io; frame_offset is the absolute encoder-frame
+ // index of this chunk's first frame (so step_at_emit lands in
+ // stream-wide coordinates). state_io must have been reset to a fresh
+-// start-of-sequence state at stream_begin (last_token_io = -1).
++// start-of-sequence state at stream_begin (last_token_io = -1). A name of
++// `readings` that is heard takes the place of the tokens written since it
++// began, which may be tokens of an earlier call.
+ transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights & w,
+                                                const float *              enc_out,
+                                                int                        T_enc_new,
+@@ -259,7 +305,8 @@
+                                                int &                      last_token_io,
+                                                int                        frame_offset,
+                                                int                        n_threads,
+-                                               std::vector<TdtToken> &    out_tokens);
++                                               std::vector<TdtToken> &    out_tokens,
++                                               StreamReadings &           readings);
+ 
+ // Run CTC greedy decode end-to-end. Per-frame: logits = W @ enc[t] + b,
+ // argmax; collapse rule "drop adjacent duplicates, then drop blanks"
+--- a/src/arch/parakeet/model.cpp
++++ b/src/arch/parakeet/model.cpp
+@@ -943,10 +943,72 @@
+     return out;
+ }
+ 
++// The pieces the model writes these vocabulary terms with (with the word
++// boundary marker, so a term matches only from the start of a word), and
++// those with the first letter's case flipped. False when the tokenizer
++// cannot encode any.
++static bool vocabulary_pieces(const ParakeetModel *               pm,
++                              const std::vector<std::string> &    terms,
++                              std::vector<std::vector<int32_t>> & phrases) {
++    for (const std::string & term : terms) {
++        std::vector<int32_t> ids;
++        if (pm->tok.encode_sentencepiece_bpe(term, ids, 0, -1, /*remove_extra_whitespaces=*/true) !=
++            TRANSCRIBE_OK) {
++            log_msg(TRANSCRIBE_LOG_LEVEL_WARN,
++                    "parakeet: this tokenizer cannot encode vocabulary terms; ignoring them");
++            return false;
++        }
++        bool unknown = false;
++        for (const int32_t id : ids) {
++            unknown = unknown || pm->tok.is_unknown(id);
++        }
++        if (unknown) {
++            log_msg(TRANSCRIBE_LOG_LEVEL_WARN,
++                    "parakeet: vocabulary term '%s' has characters the model cannot write; skipped", term.c_str());
++            continue;
++        }
++        phrases.push_back(std::move(ids));
++
++        const std::string flipped = flip_first_letter(term);
++        if (!flipped.empty() &&
++            pm->tok.encode_sentencepiece_bpe(flipped, ids, 0, -1,
++                                             /*remove_extra_whitespaces=*/true) == TRANSCRIBE_OK) {
++            bool flipped_unknown = false;
++            for (const int32_t id : ids) {
++                flipped_unknown = flipped_unknown || pm->tok.is_unknown(id);
++            }
++            if (!flipped_unknown) {
++                phrases.push_back(std::move(ids));
++            }
++        }
++    }
++    return true;
++}
++
++// The vocabulary as the names a stream listens for, each with its worth
++// (transcribe_parakeet_stream_ext).
++static std::vector<std::pair<std::vector<int32_t>, float>> stream_names(const ParakeetModel *         pm,
++                                                                        const transcribe_run_params * params,
++                                                                        float                         word_worth) {
++    std::vector<std::pair<std::vector<int32_t>, float>> names;
++    if (!(word_worth > 0.0f) || pm->host_decoder.head_kind == HostHeadKind::CTC) {
++        return names;
++    }
++    for (const std::string & term : transcribe::prompting::terms(params)) {
++        std::vector<std::vector<int32_t>> phrases;
++        if (!vocabulary_pieces(pm, { term }, phrases)) {
++            return {};
++        }
++        const auto more = std::count(term.begin(), term.end(), ' ');
++        for (auto & phrase : phrases) {
++            names.emplace_back(std::move(phrase), word_worth + 2.0f * static_cast<float>(more));
++        }
++    }
++    return names;
++}
++
+ // The phrase-boost automaton for this run's vocabulary, or nullptr when the
+-// run has none. Terms are tokenized as the model writes them (with the word
+-// boundary marker), so a term matches only from the start of a word. Each
+-// term also matches with its first letter's case flipped.
++// run has none.
+ static const transcribe::PhraseBoost * vocabulary_boost(ParakeetSession *             pc,
+                                                         const ParakeetModel *         pm,
+                                                         const transcribe_run_params * params) {
+@@ -956,37 +1018,8 @@
+     }
+     if (terms != pc->boost_terms || pc->boost.empty()) {
+         std::vector<std::vector<int32_t>> phrases;
+-        for (const std::string & term : terms) {
+-            std::vector<int32_t> ids;
+-            if (pm->tok.encode_sentencepiece_bpe(term, ids, 0, -1, /*remove_extra_whitespaces=*/true) !=
+-                TRANSCRIBE_OK) {
+-                log_msg(TRANSCRIBE_LOG_LEVEL_WARN,
+-                        "parakeet: this tokenizer cannot encode vocabulary terms; ignoring them");
+-                return nullptr;
+-            }
+-            bool unknown = false;
+-            for (const int32_t id : ids) {
+-                unknown = unknown || pm->tok.is_unknown(id);
+-            }
+-            if (unknown) {
+-                log_msg(TRANSCRIBE_LOG_LEVEL_WARN,
+-                        "parakeet: vocabulary term '%s' has characters the model cannot write; skipped", term.c_str());
+-                continue;
+-            }
+-            phrases.push_back(std::move(ids));
+-
+-            const std::string flipped = flip_first_letter(term);
+-            if (!flipped.empty() &&
+-                pm->tok.encode_sentencepiece_bpe(flipped, ids, 0, -1,
+-                                                 /*remove_extra_whitespaces=*/true) == TRANSCRIBE_OK) {
+-                bool flipped_unknown = false;
+-                for (const int32_t id : ids) {
+-                    flipped_unknown = flipped_unknown || pm->tok.is_unknown(id);
+-                }
+-                if (!flipped_unknown) {
+-                    phrases.push_back(std::move(ids));
+-                }
+-            }
++        if (!vocabulary_pieces(pm, terms, phrases)) {
++            return nullptr;
+         }
+         pc->boost.build(phrases, kVocabularyBoost);
+         pc->boost_terms = std::move(terms);
+@@ -3016,7 +3049,7 @@
+     if (const transcribe_status st = decode_rnnt_greedy_streaming(
+             pm->host_decoder, pc->enc_host.data(), T_q_new, d_enc, pc->stream_dec_state.lstm_state,
+             pc->stream_dec_state.prev_token_id, static_cast<int>(pc->stream_dec_state.frame_offset), pc->n_threads,
+-            pc->raw_tokens);
++            pc->raw_tokens, pc->readings);
+         st != TRANSCRIBE_OK) {
+         return st;
+     }
+@@ -3448,7 +3481,7 @@
+     if (const transcribe_status st = decode_rnnt_greedy_streaming(
+             pm->host_decoder, enc_chunk, T_to_decode, d_enc, pc->stream_dec_state.lstm_state,
+             pc->stream_dec_state.prev_token_id, static_cast<int>(pc->stream_dec_state.frame_offset), pc->n_threads,
+-            pc->raw_tokens);
++            pc->raw_tokens, pc->readings);
+         st != TRANSCRIBE_OK) {
+         return st;
+     }
+@@ -3713,14 +3746,21 @@
+ 
+     pc->stream_audio_input_samples = 0;
+ 
+-    // Vocabulary biasing is wired into the offline decoders only; say so
+-    // rather than drop the terms silently.
+-    if (run_params->n_vocabulary > 0) {
++    // Vocabulary biasing is wired into the offline decoders; a cache-aware
++    // stream takes the terms as names when it is told what they are worth.
++    // Say so rather than drop them silently.
++    const auto * const px = pm->hparams.enc_att_context_style == ParakeetHParams::AttContextStyle::ChunkedLimited &&
++                                    stream_params != nullptr ?
++                                reinterpret_cast<const transcribe_parakeet_stream_ext *>(stream_params->family) :
++                                nullptr;
++    const float        name_worth = px != nullptr ? px->name_worth : 0.0f;
++    if (run_params->n_vocabulary > 0 && !(name_worth > 0.0f)) {
+         log_msg(TRANSCRIBE_LOG_LEVEL_WARN,
+-                "parakeet: vocabulary terms are not applied on the streaming API yet; ignoring %d term(s) "
+-                "(use transcribe_run)",
++                "parakeet: vocabulary terms need a worth in a stream (name_worth); ignoring %d term(s)",
+                 run_params->n_vocabulary);
+     }
++    pc->readings.begin(stream_names(pm, run_params, name_worth), px != nullptr ? px->first_word_bias : 0.0f);
++    pc->stream_final_silence = 0;
+ 
+     // -------- Buffered streaming path (parakeet-unified-en-0.6b) --------
+     //
+@@ -3856,7 +3896,8 @@
+     pc->stream_audio_input_samples += n_samples;
+     pc->stream_audio_input_us = samples_to_us(pc->stream_audio_input_samples);
+ 
+-    const int prev_n_tokens = static_cast<int>(pc->raw_tokens.size());
++    const int      prev_n_tokens = static_cast<int>(pc->raw_tokens.size());
++    const uint64_t prev_heard    = pc->readings.heard;
+ 
+     if (pm == nullptr || pm->plan.scheduler_list.empty()) {
+         return TRANSCRIBE_ERR_INVALID_ARG;
+@@ -4018,7 +4059,8 @@
+     }
+ 
+     // Rebuild the partial transcript from committed tokens.
+-    const bool tokens_changed = static_cast<int>(pc->raw_tokens.size()) != prev_n_tokens;
++    const bool tokens_changed =
++        static_cast<int>(pc->raw_tokens.size()) != prev_n_tokens || pc->readings.heard != prev_heard;
+     if (tokens_changed) {
+         rebuild_streaming_result_text(pc, pm);
+         pc->n_committed_tokens   = static_cast<int>(pc->tokens.size());
+@@ -4077,7 +4119,8 @@
+         return TRANSCRIBE_ERR_INVALID_ARG;
+     }
+ 
+-    const int prev_n_tokens = static_cast<int>(pc->raw_tokens.size());
++    const int      prev_n_tokens = static_cast<int>(pc->raw_tokens.size());
++    const uint64_t prev_heard    = pc->readings.heard;
+ 
+     // -------- Buffered streaming finalize --------
+     // Flush retained right context even when the read cursor is already at
+@@ -4120,8 +4163,10 @@
+     //
+     // Recompute mel one last time; if the stream ended mid-chunk, run a
+     // final partial chunk so the tail audio isn't dropped (the encoder
+-    // graph handles arbitrary mel chunk sizes).
++    // graph handles arbitrary mel chunk sizes). The silence that was asked
++    // for comes after it, in the same chunk; it is not counted as input.
+     if (!pc->stream_pcm_buffer.empty()) {
++        pc->stream_pcm_buffer.resize(pc->stream_pcm_buffer.size() + pc->stream_final_silence, 0.0f);
+         int                     mel_n_mels   = 0;
+         int                     mel_n_frames = 0;
+         const transcribe_status mst = pm->mel->compute(pc->stream_pcm_buffer.data(), pc->stream_pcm_buffer.size(),
+@@ -4178,7 +4223,8 @@
+         }
+     }
+ 
+-    const bool tokens_changed = static_cast<int>(pc->raw_tokens.size()) != prev_n_tokens;
++    const bool tokens_changed =
++        static_cast<int>(pc->raw_tokens.size()) != prev_n_tokens || pc->readings.heard != prev_heard;
+     if (tokens_changed || !pc->has_result) {
+         rebuild_streaming_result_text(pc, pm);
+     }
+@@ -4265,6 +4311,19 @@
+     p->att_context_right = -1;  // model default (max accuracy / max latency)
+ }
+ 
++extern "C" float transcribe_parakeet_stream_certainty(const struct transcribe_session * session) {
++    const auto * const pc = dynamic_cast<const transcribe::parakeet::ParakeetSession *>(session);
++    return pc != nullptr ? static_cast<float>(pc->readings.written - pc->readings.silence) : 0.0f;
++}
++
++extern "C" void transcribe_parakeet_stream_final_silence(struct transcribe_session * session, int32_t ms) {
++    auto * const       pc = dynamic_cast<transcribe::parakeet::ParakeetSession *>(session);
++    const auto * const pm = pc != nullptr ? dynamic_cast<const transcribe::parakeet::ParakeetModel *>(pc->model) : nullptr;
++    if (pm != nullptr) {
++        pc->stream_final_silence = static_cast<size_t>(std::max(ms, 0)) * pm->hparams.fe_sample_rate / 1000;
++    }
++}
++
+ extern "C" void transcribe_parakeet_buffered_stream_ext_init(struct transcribe_parakeet_buffered_stream_ext * p) {
+     if (p == nullptr) {
+         return;
+--- a/src/arch/parakeet/parakeet.h
++++ b/src/arch/parakeet/parakeet.h
+@@ -342,6 +342,11 @@
+     std::vector<std::string> boost_terms;
+     transcribe::PhraseBoost  boost;
+ 
++    // The other ways to read a cache-aware stream's sound, and the silence
++    // it hears after its end (samples).
++    StreamReadings readings;
++    size_t         stream_final_silence = 0;
++
+     // Multitalker bundle scratch: streaming-diarizer AOSC/FIFO state for
+     // the embedded sortformer forward (diarize=ON runs only).
+     transcribe::sortformer::DiarStreamScratch diar_scratch;

@@ -569,7 +569,7 @@ fn hear(service: &models::Client, file: &str) -> Result<(), Failed> {
     // The listener is started first, if it does not run: that may take
     // as long as loading its models does.
     service.set_timeout(0);
-    let begun = Hearing::begin(service);
+    let begun = Hearing::begin(service, Vec::new());
     service.set_timeout(ASK_NS);
     let mut hearing = begun.map_err(|f| fail(&f.to_string()))?;
     let shows = std::io::stderr().is_terminal();

@@ -481,7 +481,7 @@ impl Agent {
         if !packet.begins || self.gate.heard_ms() < WARM_UP_MS {
             return;
         }
-        talk.ears = Ears::begin(&self.gate.before(), now);
+        talk.ears = Ears::begin(&self.shared.lock().config.name, &self.gate.before(), now);
         if talk.ears.is_some() {
             self.talk_someone_speaks(packet.over_db, now);
         } else {

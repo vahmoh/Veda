@@ -440,19 +440,36 @@ sound has stopped it. In QEMU on four processors it loads in 1.8 seconds
 and then says "Switch my wallpaper to the dunes." (2.5 seconds of sound)
 in about 1.5.
 
-**The listener** is [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp),
-as a port (`implementation/ports/transcribe.cpp`, release 0.6.0, MIT)
-with a patch of Veda's that adds one program, `transcribe-stdio`. Like
-the engine it is talked to over its standard input and output, one JSON
-object a line, and its first act on Veda is to give up the file system,
-every service and starting programs. It never has the microphone:
-whoever is heard sends their sound through the service, 16-bit samples
-at 16 kHz. It writes what it has heard so far as the sound comes, with
-how much of that will not change. Told that the speaker has paused, it
-says how likely they have finished, which Smart Turn judges from the
-sound itself. Told that this was all, it says the whole. One speaker is
-listened to at a time, on two threads. In QEMU it loads in two seconds
-and writes each word of a sentence as it is spoken.
+**The listener** is
+[transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), as a
+port (`implementation/ports/transcribe.cpp`, release 0.6.0, MIT) with a
+patch of Veda's that adds one program, `transcribe-stdio`, and what is told
+below of names and short words. Like the engine it is talked to over its
+standard input and output, one JSON object a line, and its first act on
+Veda is to give up the file system, every service and starting programs. It
+never has the microphone: whoever is heard sends their sound through the
+service, 16-bit samples at 16 kHz. It writes what it has heard so far as
+the sound comes, with how much of that will not change. Told that the
+speaker has paused, it says how likely they have finished, which Smart Turn
+judges from the sound itself. Told that this was all, it says the whole.
+One speaker is listened to at a time, on two threads. In QEMU it loads in
+two seconds and writes each word of a sentence as it is spoken.
+
+The listener's model writes whole sentences well. Three things it does
+badly, and the patch makes up for them:
+
+* **Names it does not know.** Of "Hey Veda" it made "Hey Ved" or "How you
+  value that". So whoever listens may name a few words to expect, as the
+  agent does its own name. Each is followed beside the words, and written in
+  their place once it explains the sound nearly as well as they do.
+* **Short words said alone.** For "Stop." or "Wait." it wrote nothing at all
+  with one voice in three. So silence counts for less before the first word;
+  and an utterance of three words at most hears a second of silence after its
+  end, since the last sound of a word is written up to a second after it was
+  heard. That costs 0.2 seconds; longer ones end in 0.05.
+* **Noises.** For a knock, a click or typing it writes "Thank you.". That is
+  left out unless it is far likelier than silence, as it is where somebody
+  said it.
 
 Both are started when first asked for, or by `model speech load`, and
 stopped when nothing has been asked of them for ten minutes. When the

@@ -56,6 +56,9 @@ pub const SOUND_BYTES: usize = 16 * 1024;
 /// The voice makes all of a text before any of it sounds, so whoever
 /// speaks gives it a sentence at a time.
 pub const SPEAK_BYTES: usize = 480;
+/// The most names the listener is told to expect, and the most bytes of one.
+pub const NAMES: usize = 16;
+pub const NAME_BYTES: usize = 64;
 
 enumeration! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -511,8 +514,9 @@ message! {
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Words {
         pub text: String,
-        /// The bytes of `text`, from its start, that will not change:
-        /// what follows them may still be heard otherwise.
+        /// The bytes of `text`, from its start, that will not change,
+        /// unless one of the listener's `names` takes their place: what
+        /// follows them may still be heard otherwise.
         pub settled: u32,
     }
 }
@@ -593,8 +597,11 @@ protocol! {
         /// `sound` ([`hearing`]). The answer comes once the listener
         /// hears, which is after it is started if it was not. One is
         /// listened to at a time ([`ModelsError::Busy`]). Who may talk
-        /// with a model may be heard.
-        16 => fn listen(sound: Channel) -> Result<(), Failure>;
+        /// with a model may be heard. `names` are what the speaker may well
+        /// say and the listener would not think of, as they are written:
+        /// words, [`NAMES`] of them and [`NAME_BYTES`] each at most (more
+        /// are left aside). What sounds like one of them is written so.
+        16 => fn listen(sound: Channel, names: Vec<String>) -> Result<(), Failure>;
     }
 }
 
@@ -841,13 +848,14 @@ pub struct Hearing {
 }
 
 impl Hearing {
-    /// Begins to listen. It returns once the listener hears, which is
-    /// after it is started if it was not: `service`'s time to answer is
-    /// to allow for that.
-    pub fn begin(service: &models::Client) -> Result<Hearing, Failure> {
+    /// Begins to listen to a speaker who may say one of `names`
+    /// ([`models::Client::listen`]). It returns once the listener hears,
+    /// which is after it is started if it was not: `service`'s time to
+    /// answer is to allow for that.
+    pub fn begin(service: &models::Client, names: Vec<String>) -> Result<Hearing, Failure> {
         let (ours, theirs) =
             Channel::create().map_err(|_| Failure::new(ModelsError::Invalid, "no channel for the sound"))?;
-        called(service.listen(theirs))?;
+        called(service.listen(theirs, names))?;
         Ok(Hearing { channel: ours, ended: false })
     }
 

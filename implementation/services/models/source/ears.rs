@@ -48,8 +48,9 @@ const PROGRAM_KEY: u64 = 2;
 /// Something for the listener to do. A `ticket` names the call it
 /// answers.
 pub enum Job {
-    /// Listen to the speaker whose sound comes on `sound`.
-    Listen { ticket: u64, sound: Channel },
+    /// Listen to the speaker whose sound comes on `sound`, and who may say
+    /// one of `names`.
+    Listen { ticket: u64, sound: Channel, names: Vec<String> },
     /// Start the listener, if it does not run.
     Load { done: Arc<Both> },
     /// Stop it.
@@ -169,8 +170,8 @@ impl Worker {
             match job {
                 Job::Stop => self.stop(""),
                 Job::Load { done } => done.finish(self.ensure()),
-                Job::Listen { ticket, sound } => {
-                    let began = self.ensure().and_then(|()| self.begin(ticket));
+                Job::Listen { ticket, sound, names } => {
+                    let began = self.ensure().and_then(|()| self.begin(ticket, &names));
                     match began {
                         Ok(id) => {
                             if let Ended::Lost(why) = self.listen(id, &sound) {
@@ -269,13 +270,13 @@ impl Worker {
         Err(engine::engine_failure(why))
     }
 
-    /// Has the program begin on a speaker, and answers the call `ticket`:
-    /// the listener hears. The stream's number.
-    fn begin(&mut self, ticket: u64) -> Result<u64, Failure> {
+    /// Has the program begin on a speaker, who may say one of `names`, and
+    /// answers the call `ticket`: the listener hears. The stream's number.
+    fn begin(&mut self, ticket: u64, names: &[String]) -> Result<u64, Failure> {
         let Some(running) = &mut self.running else { return Err(engine::engine_failure("the listener is gone")) };
         let id = running.next;
         running.next += 1;
-        if !running.link.say(&speech::listen(id)) {
+        if !running.link.say(&speech::listen(id, names)) {
             let why = format!("the listener ended: {}", running.link.log());
             self.stop(&why);
             return Err(engine::engine_failure(why));

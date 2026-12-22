@@ -27,6 +27,7 @@
 use std::sync::Arc;
 
 use ::agent::turn::{Do, Turn};
+use ::agent::wake;
 use abi::{RawHandle, signals};
 use proto::models::{Failure, Heard as Said, Hearing, ModelsError, models};
 use runtime::object::Event;
@@ -79,9 +80,10 @@ pub(crate) struct Ears {
 
 impl Ears {
     /// Begins to hear a speaker, whose sound of the moment before is
-    /// `before`. `None` if no thread could be started to ask the
-    /// listener.
-    pub(crate) fn begin(before: &[i16], now: u64) -> Option<Ears> {
+    /// `before`, and who may call the agent called `name`. `None` if no
+    /// thread could be started to ask the listener.
+    pub(crate) fn begin(name: &str, before: &[i16], now: u64) -> Option<Ears> {
+        let calls = wake::calls(name);
         let (event, result) = (Event::create().ok()?, Arc::new(Mutex::new(None)));
         let signal = event.0.duplicate(None).ok().map(Event::from_handle)?;
         let slot = result.clone();
@@ -93,7 +95,7 @@ impl Ears {
                         .map_err(|_| Failure::new(ModelsError::Engine, "the models service is not there"))?;
                     let service = models::Client::new(channel);
                     service.set_timeout(BEGIN_NS);
-                    Hearing::begin(&service)
+                    Hearing::begin(&service, calls)
                 })();
                 *slot.lock() = Some(begun);
                 let _ = signal.signal();

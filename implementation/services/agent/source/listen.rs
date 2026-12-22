@@ -117,7 +117,7 @@ impl Listener {
         }
         println!("someone is speaking");
         self.started_ns = now;
-        self.ears = Ears::begin(&gate.before(), now);
+        self.ears = Ears::begin(&self.name, &gate.before(), now);
         if self.ears.is_none() {
             self.retry_at = now + RETRY_NS;
         }

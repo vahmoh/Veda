@@ -557,14 +557,14 @@ impl Service {
         Ok(())
     }
 
-    fn listen(&mut self, who: &ClientIdentity, sound: Channel, ticket: u64) -> Admitted {
+    fn listen(&mut self, who: &ClientIdentity, sound: Channel, names: Vec<String>, ticket: u64) -> Admitted {
         let admitted = (|| {
             self.speaks(who)?;
             let Some(ears) = &self.ears else { return Err(failure(ModelsError::Engine, "")) };
             if ears.state().listening {
                 return Err(failure(ModelsError::Busy, "someone is being listened to"));
             }
-            if !ears.give(ears::Job::Listen { ticket, sound }) {
+            if !ears.give(ears::Job::Listen { ticket, sound, names }) {
                 return Err(failure(ModelsError::Engine, "the service's listening thread ended"));
             }
             Ok(())
@@ -1015,9 +1015,13 @@ impl Service {
                 .and_then(|progress| d.finish().map(|()| progress))
                 .map(|progress| self.fetch_speech(who, progress, ticket)),
             LOAD_SPEECH => d.finish().map(|()| self.load_speech(who, ticket)),
-            LISTEN => Channel::decode(&mut d)
-                .and_then(|sound| d.finish().map(|()| sound))
-                .map(|sound| self.listen(who, sound, ticket)),
+            LISTEN => (|| {
+                let sound = Channel::decode(&mut d)?;
+                let names = Vec::<String>::decode(&mut d)?;
+                d.finish()?;
+                Ok::<_, ipc::DecodeError>((sound, names))
+            })()
+            .map(|(sound, names)| self.listen(who, sound, names, ticket)),
             _ => d.finish().map(|()| self.unload(who, ticket)),
         };
         match admitted {
@@ -1153,7 +1157,7 @@ impl protocol::Server for Call<'_> {
         self.0.speak(self.1, &text, sound)
     }
 
-    fn listen(&mut self, _sound: Channel) -> Result<(), Failure> {
+    fn listen(&mut self, _sound: Channel, _names: Vec<String>) -> Result<(), Failure> {
         Err(failure(ModelsError::Engine, ""))
     }
 }
