@@ -641,7 +641,8 @@ mod tests {
         }];
         let text = readme(&parts, &crates, false).unwrap();
         let musl = Port::named("musl").unwrap();
-        assert!(text.contains("\n[Veda]\nversion = 0.1.0\nlicence = GPL-3.0-only\n"), "{text}");
+        let veda = env!("CARGO_PKG_VERSION");
+        assert!(text.contains(&format!("\n[Veda]\nversion = {veda}\nlicence = GPL-3.0-only\n")), "{text}");
         assert!(text.contains("texts = /system/fonts/OFL.txt\n") && !text.contains("Noto"), "{text}");
         assert!(text.contains(&format!("\n[musl]\nversion = {}\nlicence = MIT\n", musl.version)), "{text}");
         assert!(text.contains("licence = each crate's: Apache-2.0, MIT, Unicode-3.0\n"), "{text}");
