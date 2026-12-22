@@ -19,6 +19,11 @@
 //! * **How long**: at most [`SENTENCE_BYTES`], which is the most the
 //!   voice takes at once. A longer one is cut at a comma, or else between
 //!   two words.
+//! * **The first begins soonest**: the voice takes the longer to make a
+//!   sentence the longer it is, and until the first is made nothing is
+//!   heard. So an answer's first sentence is cut after its first clause
+//!   where both parts are long enough to be said for themselves
+//!   ([`CLAUSE_BYTES`]): the rest is made while that sounds.
 //! * **What is said** ([`voiced`]): the words, without the marks a model
 //!   puts around them for emphasis, in front of a list's items or of a
 //!   heading. What has no letter or digit in it is not said.
@@ -34,6 +39,10 @@ use crate::local::unmarked;
 /// The most the voice is given at once (bytes): what the models service
 /// takes (`proto::models::SPEAK_BYTES`).
 pub const SENTENCE_BYTES: usize = 480;
+
+/// The least that is said for itself of a sentence that is cut to begin
+/// soon (bytes): about a second and a half of speech.
+const CLAUSE_BYTES: usize = 24;
 
 /// What has been heard of `said`, sentences given to the voice's stream
 /// one after the other, each with the frames its sound takes, when
@@ -145,6 +154,18 @@ fn cut(text: &str) -> usize {
     comma.or(space).unwrap_or(limit)
 }
 
+/// Where the first clause of a sentence ends that begins `text` and goes
+/// on for `text`'s first `len` bytes at least: after the first comma,
+/// semicolon or colon that leaves [`CLAUSE_BYTES`] on both sides of it.
+/// `None` too while that cannot be told yet, so that it is the same
+/// place however the text comes.
+fn clause(text: &str, len: usize) -> Option<usize> {
+    let sentence = text.get(..len)?;
+    let mut marks = sentence.match_indices([',', ';', ':']).map(|(at, _)| at + 1);
+    let at = marks.find(|at| *at >= CLAUSE_BYTES && sentence[*at..].starts_with(' '))?;
+    (sentence[at..].trim().len() >= CLAUSE_BYTES).then_some(at)
+}
+
 /// What of `text` the voice says: its words (see the module's
 /// documentation). Empty if there is nothing to say in it.
 pub fn voiced(text: &str) -> String {
@@ -177,8 +198,9 @@ impl Sentences {
         loop {
             let rest = text.get(self.taken..)?;
             let whole = boundary(rest, end);
+            let first = if self.taken == 0 { clause(rest, whole.unwrap_or(rest.len())) } else { None };
             // One that does not end in time is cut.
-            let len = match whole {
+            let len = match first.or(whole) {
                 Some(len) if len <= SENTENCE_BYTES => len,
                 Some(_) => cut(rest),
                 None if rest.len() > SENTENCE_BYTES => cut(rest),
@@ -303,9 +325,50 @@ mod tests {
         let run = "é".repeat(600);
         let said = all(&run);
         assert_eq!(said.iter().map(String::len).collect::<Vec<_>>(), [480, 480, 240]);
+        let mut sentences = Sentences { taken: clause.len() + 1 };
+        let next = sentences.next(&long[..clause.len() + SENTENCE_BYTES + 2], false).unwrap_or_default();
+        assert!(next.ends_with(',') && next.len() > SENTENCE_BYTES / 2, "{next:?}");
+    }
+
+    #[test]
+    fn an_answer_begins_with_its_first_clause() {
+        let answer = "I found three flights to Lisbon on Friday, and the cheapest one leaves at ten. \
+                      The next leaves at noon, which leaves you time for breakfast at home.";
+        let cut = [
+            "I found three flights to Lisbon on Friday,",
+            "and the cheapest one leaves at ten.",
+            // Only the first: the voice is ahead by then.
+            "The next leaves at noon, which leaves you time for breakfast at home.",
+        ];
+        assert_eq!(all(answer), cut);
+        // The same as it is written, and as soon as it can be told.
         let mut sentences = Sentences::default();
-        let first = sentences.next(&long[..SENTENCE_BYTES + 1], false).unwrap_or_default();
-        assert!(first.ends_with(',') && first.len() > SENTENCE_BYTES / 2, "{first:?}");
+        let mut said = Vec::new();
+        for end in 1..=answer.len() {
+            while let Some(sentence) = sentences.next(&answer[..end], false) {
+                said.push((end, sentence));
+            }
+        }
+        assert_eq!(said, [(42 + 1 + CLAUSE_BYTES, cut[0].to_string()), (79, cut[1].to_string())]);
+        // Not where a part would be short, nor inside a number or a word.
+        for whole in [
+            "Sure, the library opens at nine tomorrow.",
+            "The library opens at nine tomorrow, I think.",
+            "There are about sixty thousand (60,000) people in the stadium tonight.",
+            "I have put the notes for the meeting at 14:30 into your calendar.",
+        ] {
+            assert_eq!(all(whole), [whole]);
+        }
+        // After a mark that comes too soon, the next one.
+        assert_eq!(
+            all("Yes, of course: it is the third door on the left; you can not miss it, I am sure."),
+            ["Yes, of course: it is the third door on the left;", "you can not miss it, I am sure."]
+        );
+        // Two sentences are two, however long their clauses are.
+        assert_eq!(
+            all("The library opens at nine. It closes at six, which is when the last bus leaves."),
+            ["The library opens at nine.", "It closes at six, which is when the last bus leaves."]
+        );
     }
 
     #[test]

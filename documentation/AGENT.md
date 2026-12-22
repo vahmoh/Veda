@@ -528,7 +528,9 @@ at all. Which voice and which listener is not a setting.
   at most.
 * **Its turn.** The model's answer is said a sentence at a time while
   the rest is still being written, so the first sentence is heard as soon
-  as it is whole. The voice is asked for two sentences ahead of the one
+  as it is whole. The voice makes a sentence before any of it is heard, so
+  a long first one is cut after its first clause, and the rest is made
+  while that is said. The voice is asked for two sentences ahead of the one
   being said. Marks a model writes around words (`**so**`, a list's
   dashes) are not said. The answer is shown as the agent's line when it
   is whole.
