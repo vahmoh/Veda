@@ -83,7 +83,10 @@
 //! cannot remove the near end either); the statistics then pause. Whether
 //! the filter works (reduces the capture by 9 dB) is judged apart from
 //! them, since an echo path change can pass for double talk. A filter that
-//! makes the echo louder for 0.3 s is reset.
+//! makes the echo louder for 0.3 s is reset. Until then, and in every block
+//! that an echo estimate makes louder, the microphone's own sound is given on:
+//! there may be no echo at all (the user wears headphones), and the filter
+//! took someone who talked over the far end for one.
 //!
 //! **Lost sound.** A sound card that loses a piece of sound moves the echo by
 //! as much from one sample to the next, in the middle of a word. Learning it
@@ -457,6 +460,8 @@ pub struct EchoCanceller {
     time: Vec<f32>,
     err: Vec<f32>,
     err_prev: Vec<f32>,
+    /// The echo estimate is taken out of what is given on.
+    subtracts: bool,
 
     // Suppressor.
     gain: Vec<f32>,
@@ -686,6 +691,7 @@ impl EchoCanceller {
             time: vec![0.0; n],
             err: vec![0.0; block],
             err_prev: vec![0.0; block],
+            subtracts: true,
             gain: vec![1.0; bins],
             resid: spec(),
             rev: spec(),
@@ -817,6 +823,7 @@ impl EchoCanceller {
             v.fill(0.0);
         }
         self.spectra_valid = true;
+        self.subtracts = true;
         for v in [&mut self.mpe, &mut self.mpy, &mut self.resid, &mut self.ola, &mut self.err, &mut self.err_prev] {
             v.fill(0.0);
         }
@@ -1336,6 +1343,7 @@ impl EchoCanceller {
             self.delay_est.push_capture(&self.s2_re, !self.working);
         }
 
+        self.add_nothing(sd, se);
         self.suppress_and_output(filtering);
         self.control_alignment();
     }

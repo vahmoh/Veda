@@ -16,6 +16,11 @@ const OVER_SUPPRESS: f32 = 3.0;
 const OVER_SUPPRESS_DT: f32 = 2.0;
 /// Lowest suppressor gain (-40 dB).
 const GAIN_FLOOR: f32 = 0.01;
+/// An echo estimate makes the sound louder that raises its power so many
+/// times in one block (3 dB), or at all in this one and over about 60 ms.
+const LOUDER: f32 = 2.0;
+/// The echo estimate comes and goes over this share of a block (2 ms).
+const FADE: f32 = 0.25;
 
 /// The spectrum of a Hann-windowed frame from the spectrum `f` of the same
 /// unwindowed (rectangular) frame: `h[k] = f[k] / 2 - (f[k - 1] + f[k + 1]) / 4`,
@@ -33,6 +38,27 @@ fn hann_kernel(fr: &[f32], fi: &[f32], hr: &mut [f32], hi: &mut [f32]) {
 }
 
 impl EchoCanceller {
+    /// What is given on is not made louder than the microphone heard it: an
+    /// echo estimate that does so in this block (of the power `d`, and `e`
+    /// without the estimate) is of no echo. A filter that has none to learn,
+    /// as with headphones on, may have taken it from someone who talked while
+    /// the far end did, and it would sound with the far end's next words. (The
+    /// filter itself goes on learning from its error.)
+    pub(super) fn add_nothing(&mut self, d: f32, e: f32) {
+        let before = core::mem::replace(&mut self.subtracts, !(e > LOUDER * d || e > d && self.left.adds()));
+        if before && self.subtracts {
+            return;
+        }
+        let (b, [from, to]) = (self.block, [before, self.subtracts].map(|v| f32::from(u8::from(v))));
+        for (j, (e, &c)) in self.err.iter_mut().zip(&self.cap_in).enumerate() {
+            let share = from + (to - from) * (j as f32 / (FADE * b as f32)).min(1.0);
+            *e = c + share * (*e - c);
+        }
+        self.time[..b].fill(0.0);
+        self.time[b..].copy_from_slice(&self.err);
+        self.fft.forward(&self.time, &mut self.e_re, &mut self.e_im);
+    }
+
     /// Suppresses the residual echo in the frame that ends with this block
     /// and emits the previous block of output.
     pub(super) fn suppress_and_output(&mut self, filtering: bool) {

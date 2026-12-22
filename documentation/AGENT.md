@@ -128,9 +128,10 @@ first of all, and on a laptop often louder than you are. The audio service
 takes this echo out (`audio::aec`): it knows what plays, keeps that in step
 with the microphone (`audio::reference`), and learns how the loudspeakers
 and the room sound. It keeps what it learnt from one conversation to the
-next. But no canceller removes everything, and the listener would take what
-is left of the agent's voice for you. So the audio service also says,
-moment by moment, how loud the echo it left may be.
+next. Where there is no echo, because you wear headphones, it leaves what
+the microphone hears as it is. But no canceller removes everything, and the
+listener would take what is left of the agent's voice for you. So the audio
+service also says, moment by moment, how loud the echo it left may be.
 
 The echo gate (`agent::gate`) hears someone speak where a voice detector
 (`audio::vad`) finds speech for a fifth of a second and the sound is

@@ -244,6 +244,11 @@ impl Left {
         (self.d - self.e) / (self.y + TINY)
     }
 
+    /// The filter has made what is heard louder, over about 60 ms.
+    pub(super) fn adds(&self) -> bool {
+        self.e > self.d
+    }
+
     /// The power of the echo that may be left, and of the noise, as a share
     /// of the error's power.
     pub(super) fn share(&self) -> f32 {

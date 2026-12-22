@@ -395,6 +395,48 @@ fn who_talks_with_headphones_on_stands_out() {
 }
 
 #[test]
+fn what_someone_said_is_no_echo_of_the_next_words() {
+    // With headphones on, in a quiet room, there is no echo. Someone whose
+    // voice is as high as the far end's talks over it, and it falls silent for
+    // them and goes on once they have finished: what a filter took of their
+    // voice for an echo is not heard with its next words.
+    let cases: Vec<(f32, u64)> = [0.1f32, 0.3].into_iter().flat_map(|l| seeds(151).map(move |s| (l, s))).collect();
+    for_cases("the far end goes on after someone with headphones on (level, seed)", &cases, |&(level, seed)| {
+        let (rate, turns) = (16_000, 8.0);
+        let Speech { samples: far, active } = speech(rate, 6.0 * turns, FEMALE, MONOLOGUE, seed);
+        let n = far.len();
+        let mut scene = Scene { rate, far, echo: vec![0.0; n], near: vec![0.0; n], noise: white(n, 0.001, seed + 2) };
+        let talk = speech(rate, 1.5 * turns, Voice { level, ..FEMALE }, MONOLOGUE, seed + 1).samples;
+        let next = |from: usize, sounds: bool| from + active[from..].iter().position(|&a| a == sounds).unwrap_or(0);
+        let tenth = scene.secs(0.1);
+        let mut goes_on = vec![0];
+        for said in talk.chunks_exact(15 * tenth) {
+            // They begin 100 ms before a word of its, and it falls silent
+            // 200 ms after.
+            let word = next(next(goes_on[goes_on.len() - 1] + 10 * tenth, false), true);
+            scene.near[word - tenth..][..said.len()].copy_from_slice(said);
+            let silent = word + 2 * tenth..word + 17 * tenth;
+            scene.far[silent.clone()].fill(0.0);
+            goes_on.push(silent.end);
+        }
+        let mut aec = EchoCanceller::new(rate, 250);
+        let (heard, above) = heard(&mut aec, &scene);
+        let (cap, frame) = (to_f32(&scene.capture()), scene.secs(0.04));
+        let (mut louder, mut over) = (f64::MIN, f64::MIN);
+        for &at in &goes_on[1..] {
+            for at in (at..at + 9 * tenth).step_by(frame) {
+                louder = louder.max(db(power(&heard[at..at + frame]) / power(&cap[at..at + frame])));
+            }
+            over = over.max(most(&above[at / 160 + 20..at / 160 + 100]));
+        }
+        let mut t = Targets::new();
+        t.check(louder < 2.0, || format!("{louder:.1} dB louder than the microphone"));
+        t.check(over < 3.0, || format!("{over:.1} dB above the echo"));
+        (format!("{louder:.1} dB louder than the microphone; {over:.1} dB above the echo"), t.0)
+    });
+}
+
+#[test]
 fn who_talks_long_after_a_short_word_stands_out() {
     // The word is too short to learn its echo from. A few seconds later none
     // of it is left: whatever is heard then is something else.
