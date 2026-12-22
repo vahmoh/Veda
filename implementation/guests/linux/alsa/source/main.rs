@@ -223,8 +223,8 @@ fn play(card: &Card) -> String {
         Ok(session)
     };
     retry::sessions("alsa", attached, |(link, out, input): (Channel, Output, Option<Input>)| {
-        player.played = out.ring.read_pos();
-        player.played_ns = 0;
+        player.heard.played = out.ring.read_pos();
+        player.heard.played_ns = 0;
         // The recorder records on a thread of its own while the link lasts.
         let stop = Arc::new(AtomicBool::new(false));
         let taken = recorder.borrow_mut().take();

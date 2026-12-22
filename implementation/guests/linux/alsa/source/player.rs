@@ -63,24 +63,66 @@ impl Depth {
     }
 }
 
+/// What the card was given, and how much of the ring's audio was heard.
+#[derive(Default)]
+pub struct Heard {
+    /// Frames written to the card since it started, and the chunks written
+    /// (the card's position at a chunk's end, and how many of its frames
+    /// came from the ring: the rest is silence).
+    written: u64,
+    chunks: VecDeque<(u64, u32)>,
+    /// Ring frames heard, and when that count last grew.
+    pub played: u64,
+    pub played_ns: u64,
+}
+
+impl Heard {
+    /// The card took `taken` frames, the first `from_ring` of the ring's.
+    fn wrote(&mut self, taken: u64, from_ring: u32) {
+        self.written += taken;
+        self.chunks.push_back((self.written, from_ring));
+    }
+
+    /// At `now`, all but the last `delay` frames written were heard. True
+    /// if a chunk was.
+    fn until(&mut self, delay: u64, now: u64) -> bool {
+        let heard = self.written - delay.min(self.written);
+        let mut any = false;
+        while let Some(&(end, frames)) = self.chunks.front() {
+            if end > heard {
+                break;
+            }
+            self.chunks.pop_front();
+            if frames > 0 {
+                self.played += frames as u64;
+                // That many frames ago, at the card's rate.
+                self.played_ns = now.saturating_sub((heard - end) * 1_000_000_000 / RATE as u64);
+            }
+            any = true;
+        }
+        any
+    }
+
+    /// The card stopped at `now`: what it was given is over, heard or not.
+    /// (Left out of the count, it would have all the audio after it seem
+    /// to be heard so much later than it is.)
+    fn over(&mut self, now: u64) {
+        self.until(0, now);
+        self.written = 0;
+    }
+}
+
 /// The card, playing the ring.
 pub struct Player {
     pub pcm: Pcm,
     pub running: bool,
     /// Periods kept queued.
     pub depth: Depth,
-    /// Frames written to the card since it started, and the chunks written
-    /// (the card's position at a chunk's end, and how many of its frames
-    /// came from the ring: the rest is silence).
-    written: u64,
-    chunks: VecDeque<(u64, u32)>,
+    pub heard: Heard,
     /// Frames written that are not heard yet, and those of them still in
     /// the card's buffer (the rest is the card's own delay).
     queued: u64,
     filled: u64,
-    /// Ring frames heard, and when that count last grew.
-    pub played: u64,
-    pub played_ns: u64,
     underruns: u32,
     starving: bool,
     last_audio_ns: u64,
@@ -94,12 +136,9 @@ impl Player {
             pcm,
             running: false,
             depth: Depth::new(),
-            written: 0,
-            chunks: VecDeque::new(),
+            heard: Heard::default(),
             queued: 0,
             filled: 0,
-            played: 0,
-            played_ns: 0,
             underruns: 0,
             starving: false,
             last_audio_ns: 0,
@@ -155,25 +194,9 @@ impl Player {
         }
         // Ran dry (or cannot tell): all of it was heard.
         let status = self.pcm.status().unwrap_or(pcm::Status { free: self.pcm.buffer as u64, delay: 0 });
-        let delay = status.delay.min(self.written);
-        let heard = self.written - delay;
-        self.queued = delay;
-        self.filled = (self.pcm.buffer as u64).saturating_sub(status.free).min(delay);
-        let now = now_ns();
-        let mut any = false;
-        while let Some(&(end, frames)) = self.chunks.front() {
-            if end > heard {
-                break;
-            }
-            self.chunks.pop_front();
-            if frames > 0 {
-                self.played += frames as u64;
-                // That many frames ago, at the card's rate.
-                self.played_ns = now.saturating_sub((heard - end) * 1_000_000_000 / RATE as u64);
-            }
-            any = true;
-        }
-        any
+        self.queued = status.delay.min(self.heard.written);
+        self.filled = (self.pcm.buffer as u64).saturating_sub(status.free).min(self.queued);
+        self.heard.until(self.queued, now_ns())
     }
 
     /// Writes a period: up to `frames` frames of the ring, then silence.
@@ -187,10 +210,9 @@ impl Player {
         let from_ring = n.min(taken);
         ring.consume(from_ring);
         if taken > 0 {
-            self.written += taken as u64;
+            self.heard.wrote(taken as u64, from_ring as u32);
             self.queued += taken as u64;
             self.filled += taken as u64;
-            self.chunks.push_back((self.written, from_ring as u32));
         }
         if from_ring > 0 {
             self.last_audio_ns = now_ns();
@@ -201,8 +223,6 @@ impl Player {
     /// Starts the card on what the ring holds.
     fn start(&mut self, ring: &Ring) -> io::Result<()> {
         self.pcm.prepare()?;
-        (self.written, self.queued, self.filled) = (0, 0, 0);
-        self.chunks.clear();
         while self.filled_periods() < self.depth.periods && ring.filled() > 0 {
             let n = ring.filled().min(self.period());
             if self.queue(ring, n)?.is_none() {
@@ -246,7 +266,7 @@ impl Player {
         let _ = self.pcm.stop();
         self.running = false;
         (self.queued, self.filled) = (0, 0);
-        self.chunks.clear();
+        self.heard.over(now_ns());
     }
 
     /// Starts, refills or stops the card. Returns true if ring data was
@@ -314,7 +334,7 @@ impl Player {
     }
 
     pub fn publish(&self, ring: &Ring) {
-        ring.set_played(self.played, self.played_ns);
+        ring.set_played(self.heard.played, self.heard.played_ns);
         ring.set_latency(self.queued.min(u32::MAX as u64) as u32);
         ring.set_underruns(self.underruns);
         ring.set_consumer_flags(if self.running { flags::RUNNING } else { 0 });
@@ -350,5 +370,27 @@ mod tests {
         depth.deepen(now);
         assert!(!depth.recover(now + SHALLOWER_NS / 2));
         assert_eq!(depth.periods, DEPTH + 1);
+    }
+
+    #[test]
+    fn all_that_the_card_was_given_is_counted() {
+        const MS: u64 = 1_000_000;
+        let mut heard = Heard::default();
+        // Six periods of 10 ms, the last with half of it silence.
+        (0..5).for_each(|_| heard.wrote(480, 480));
+        heard.wrote(480, 240);
+        assert!(!heard.until(6 * 480 - 100, 2 * MS));
+        assert_eq!(heard.played, 0);
+        // 25 ms on: two of them, the second 5 ms ago.
+        assert!(heard.until(6 * 480 - 1_200, 25 * MS));
+        assert_eq!((heard.played, heard.played_ns), (960, 20 * MS));
+        // The card stops before the rest was seen to be heard.
+        heard.over(100 * MS);
+        assert_eq!((heard.played, heard.played_ns), (5 * 480 + 240, 100 * MS));
+        // It starts again, and counts on from there.
+        heard.wrote(480, 480);
+        assert!(!heard.until(480, 110 * MS));
+        assert!(heard.until(0, 120 * MS));
+        assert_eq!((heard.played, heard.played_ns), (6 * 480 + 240, 120 * MS));
     }
 }
