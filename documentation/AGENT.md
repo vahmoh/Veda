@@ -553,9 +553,10 @@ at all. Which voice and which listener is not a setting.
   * "Wait", "hold on": it waits, without a word, until you say more. "Go
     on" has it go on where it was.
   * Anything else is your turn, from the first words that say so. The
-    answer is dropped, and its line ends where you heard it end, marked as
-    cut. Functions that already run go on, and the model has what came of
-    them with what you said.
+    answer is dropped, and ends where you heard it end: its line, marked as
+    cut, and what the model and the memory know of it, as the model writes
+    faster than anyone speaks. Functions that already run go on, and the
+    model has what came of them with what you said.
 
   Esc in Agentic Mode ends the answer too.
 * **What you write** in Agentic Mode during such a conversation is a turn

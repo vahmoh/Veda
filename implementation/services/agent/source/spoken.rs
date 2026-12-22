@@ -342,9 +342,10 @@ impl Agent {
     /// Stops what the agent says in a conversation by voice, here and
     /// now. Whether it was saying something.
     pub(crate) fn talk_hush(&mut self) -> bool {
+        let unplayed = self.voice.as_ref().map_or(0, Voice::unplayed);
         let Some(talk) = &mut self.talk else { return false };
         let saying = talk.mouth.busy() || self.voice.as_ref().is_some_and(Voice::speaking);
-        talk.mouth.stop();
+        talk.mouth.stop(unplayed);
         if talk.ears.is_none() {
             talk.held = None;
         }
@@ -449,14 +450,24 @@ impl Agent {
         }
     }
 
-    /// The voice was stopped in an answer the model had written whole:
-    /// its line ends where it was heard, and says so.
+    /// What the user has heard of the answer that the voice says or said
+    /// last, or `None` where they read the answers.
+    pub(crate) fn talk_heard(&mut self) -> Option<String> {
+        let unplayed = self.voice.as_ref().map_or(0, Voice::unplayed);
+        let talk = self.talk.as_mut().filter(|talk| self.voice_on && !talk.mouth.mute())?;
+        Some(talk.mouth.heard(unplayed))
+    }
+
+    /// The voice was stopped in an answer the model had written whole: its
+    /// line ends where it was heard, and says so, and the model and the
+    /// memory know it as far as that.
     pub(crate) fn talk_cut(&mut self) {
-        if let Some(talk) = &mut self.talk
-            && talk.saying.take().is_some()
-        {
-            self.cut_line();
+        let Some(whole) = self.talk.as_mut().and_then(|talk| talk.saying.take()) else { return };
+        if let Some(heard) = self.talk_heard() {
+            self.chat.cut_off(&whole, &heard);
+            self.shared.lock().memory.cut_turn(&whole, &heard);
         }
+        self.cut_line();
     }
 
     /// Gives the voice the answer as far as the model has written it, or
@@ -576,7 +587,7 @@ impl Agent {
         if answering {
             let line = self.feed.growing(Speaker::Agent, &heard);
             self.tell_line(line);
-            self.chat_drop("the user talks over it");
+            self.chat_drop("the user talks over it", true);
             if !heard.is_empty() {
                 let unix = runtime::time::unix_time_ns() / 1_000_000_000;
                 self.shared.lock().memory.add_turn(Role::Assistant, &heard, unix);

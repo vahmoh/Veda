@@ -48,8 +48,9 @@
 //! * `speak N …` with sentences that the stand-in for the voice takes about
 //!   N seconds to say;
 //! * anything else with `You said: … [N messages; MODEL; it was MOMENT]`,
-//!   the moment being the computer's line before what the user wrote (the
-//!   time, and what was on the screen), where there is one.
+//!   the moment being the computer's lines before what the user wrote (the
+//!   time, what was on the screen, what else it has to say), where there are
+//!   any.
 //!
 //! A script can play the model instead ([`play`]; `agent.test=` on the
 //! kernel command line has the agent of a test ask Anthropic's stand-in).
@@ -614,17 +615,17 @@ fn played(words: &str, model: &str) -> Rule {
     }
 }
 
-/// The computer's line before what the user wrote (`[the time. what is
-/// on the screen]`), if there is one, and what they wrote, without that
-/// line and any other of the computer's after it.
-fn words(text: &str) -> (Option<&str>, &str) {
-    let (mut moment, mut text) = (None, text);
+/// The computer's lines before what the user wrote (`[the time. what is on
+/// the screen]`, and any after it), as one, if there are any, and what they
+/// wrote.
+fn words(text: &str) -> (Option<String>, &str) {
+    let (mut lines, mut text) = (Vec::new(), text);
     while let Some((line, rest)) = text.split_once('\n') {
         let Some(inner) = line.strip_prefix('[').and_then(|line| line.strip_suffix(']')) else { break };
-        moment = moment.or(Some(inner));
+        lines.push(inner);
         text = rest;
     }
-    (moment, text)
+    ((!lines.is_empty()).then(|| lines.join(" ")), text)
 }
 
 /// A status in place of an answer, as a service words it.
@@ -1280,7 +1281,8 @@ mod tests {
 
     #[test]
     fn anthropics_stand_in_answers_by_what_was_written() {
-        let request = asked(json!([user("[Sunday 20 December 2026, 18:02. Open windows: none.]\nHello there")]));
+        let request =
+            asked(json!([user("[Sunday, 18:02. Open windows: none.]\n[They cut you off there.]\nHello there")]));
         let answer = respond(ANTHROPIC, request.to_string().as_bytes());
         let events = events(&answer);
         assert_eq!(events[0]["type"], "message_start");
@@ -1288,8 +1290,8 @@ mod tests {
         let said: String = events.iter().filter_map(|e| e["delta"]["text"].as_str()).collect();
         assert_eq!(
             said,
-            "You said: Hello there [1 messages; claude-haiku-5-5; it was Sunday 20 December 2026, 18:02. Open \
-             windows: none.]"
+            "You said: Hello there [1 messages; claude-haiku-5-5; it was Sunday, 18:02. Open windows: none. They cut you \
+             off there.]"
         );
         assert!(events.iter().any(|e| e["delta"]["stop_reason"] == "end_turn"));
         // A call, its arguments as they were written, in pieces.

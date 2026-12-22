@@ -205,6 +205,8 @@ impl Reply {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct History {
     messages: Vec<Value>,
+    /// The user cut the agent off in its last answer ([`History::cut_off`]).
+    cut: bool,
 }
 
 fn chars(message: &Value) -> usize {
@@ -214,7 +216,8 @@ fn chars(message: &Value) -> usize {
     // is what some four characters take.
     let pixels = |p: &Value| p["width"].as_u64().unwrap_or(0) * p["height"].as_u64().unwrap_or(0);
     let pictures: u64 = message[PICTURES].as_array().into_iter().flatten().map(|p| pixels(p) / 188 + 16).sum();
-    text(&message["content"]) + text(&message[NOW]) + text(&message[SCREEN]) + calls + pictures as usize + 16
+    let lines = [NOW, SCREEN, RECALL].map(|line| text(&message[line])).iter().sum::<usize>();
+    text(&message["content"]) + lines + calls + pictures as usize + 16
 }
 
 /// What a turn of the agent's is kept with, and only the service that
@@ -262,6 +265,9 @@ pub enum Turn<'a> {
 /// [`History::request`] writes before the turn's words.
 const NOW: &str = "now";
 const SCREEN: &str = "screen";
+/// They cut the agent off in the answer before it.
+const CUT: &str = "cut";
+const CUT_LINE: &str = "[They cut you off there.]";
 /// And the memories that may bear on it.
 const RECALL: &str = "recall";
 /// The most of what is on the screen that a turn carries.
@@ -287,12 +293,46 @@ impl History {
 
     pub fn clear(&mut self) {
         self.messages.clear();
+        self.cut = false;
+    }
+
+    /// The user cut the agent off in the answer that reads `whole`, of which
+    /// they heard `heard`: that is its turn. A model writes in a moment what
+    /// takes a minute to say, and would go on from what nobody heard. What it
+    /// called stays called, and what it thought before it wrote the rest is
+    /// forgotten. An answer they heard none of is no turn.
+    pub fn cut_off(&mut self, whole: &str, heard: &str) {
+        let words = |text: &str| text.split_whitespace().count();
+        let last = self.messages.iter().rposition(|m| m["role"] == "assistant");
+        let Some(at) = last.filter(|&at| self.messages[at]["content"] == whole && words(heard) < words(whole)) else {
+            return;
+        };
+        if heard.is_empty() && self.messages[at].get("tool_calls").is_none() {
+            self.messages.remove(at);
+            return;
+        }
+        self.messages[at]["content"] = json!(heard);
+        if let Some(turn) = self.messages[at].as_object_mut() {
+            turn.remove(BLOCKS);
+        }
+        self.cut = !heard.is_empty();
+    }
+
+    /// What the user had of the answer on its way when it was dropped:
+    /// `text`, which is its turn then, if it is anything. `cut` if the model
+    /// is told that they cut it off.
+    pub fn broken_off(&mut self, text: &str, cut: bool) {
+        if !text.trim().is_empty() {
+            self.assistant(&Reply { text: text.trim().to_string(), ..Reply::default() });
+            self.cut = cut;
+        }
     }
 
     /// The user's turn, or a notice of the computer's, which a model
     /// reads as a turn of the user's that begins with the notices' marker
     /// (`crate::notice`).
     pub fn user(&mut self, text: &str) {
+        self.cut = false;
         self.messages.push(json!({ "role": "user", "content": text }));
     }
 
@@ -306,6 +346,9 @@ impl History {
     /// model reads on a line of its own after the moment's.
     pub fn written(&mut self, text: &str, now: &str, screen: &str, recall: &str) {
         let mut message = json!({ "role": "user", "content": text, NOW: now, SCREEN: screen });
+        if core::mem::take(&mut self.cut) {
+            message[CUT] = json!(true);
+        }
         if !recall.is_empty() {
             message[RECALL] = json!(recall);
         }
@@ -535,6 +578,10 @@ fn written(message: &Value, with_moment: bool) -> String {
     let text = message["content"].as_str().unwrap_or_default();
     let Some(now) = message[NOW].as_str().filter(|_| with_moment) else { return text.to_string() };
     let mut lines = moment(now, message[SCREEN].as_str().unwrap_or_default());
+    if message[CUT] == true {
+        lines.push('\n');
+        lines.push_str(CUT_LINE);
+    }
     if let Some(recall) = message[RECALL].as_str() {
         lines.push_str("\n[");
         lines.extend(recall.chars().map(|c| if c.is_control() { ' ' } else { c }));
@@ -708,6 +755,64 @@ mod tests {
         // A model that only converses is sent the words alone.
         let plain: Value = serde_json::from_slice(&history.request("Be brief.", &[])).unwrap_or_default();
         assert_eq!(plain["messages"][1]["content"], "Am I pregnant?");
+    }
+
+    #[test]
+    fn an_answer_that_was_cut_off_ends_where_it_was_heard() {
+        let tools = tools(&[json!({ "name": "get_status", "description": "d", "parameters": {} })]);
+        let story = "Once there was a keeper. She had a cat, and the cat had a boat.";
+        let told = || {
+            let mut history = History::default();
+            history.written("Tell me a story.", "Sunday, 18:02", "", "");
+            let blocks =
+                alloc::vec![json!({ "type": "thinking", "signature": "s" }), json!({ "type": "text", "text": story })];
+            history.assistant(&Reply { text: story.into(), blocks, ..Reply::default() });
+            history
+        };
+        let sent = |mut history: History| -> Vec<Value> {
+            history.written("And then?", "Sunday, 18:03", "", "Their cat is Tom (id 3).");
+            history.written("Go on.", "Sunday, 18:04", "", "");
+            let sent: Value = serde_json::from_slice(&history.request("Be brief.", &tools)).unwrap_or_default();
+            let content = sent["messages"].as_array().unwrap()[2..].iter().map(|m| m["content"].clone());
+            content.collect()
+        };
+        let next = |cut: &str| json!(format!("[Sunday, 18:03]\n{cut}[Their cat is Tom (id 3).]\nAnd then?"));
+        let last = json!("[Sunday, 18:04]\nGo on.");
+        // What was heard is the turn, whoever is sent it, and the next says
+        // once that it was cut off.
+        let mut history = told();
+        history.cut_off(story, "Once there was a keeper. She");
+        assert!(matches!(&history.turns()[1], Turn::Agent { text: "Once there was a keeper. She", blocks: [], .. }));
+        let cut = "[They cut you off there.]\n";
+        assert_eq!(sent(history), [json!("Once there was a keeper. She"), next(cut), last.clone()]);
+        // One that was not heard at all is none.
+        let mut history = told();
+        history.cut_off(story, "");
+        assert_eq!(sent(history), [next(""), last.clone()]);
+        // One that was heard to its end is whole, and so is another than the
+        // one that was said.
+        for (whole, heard) in [(story, story), ("Another.", "")] {
+            let mut history = told();
+            history.cut_off(whole, heard);
+            assert_eq!(sent(history), [json!(story), next(""), last.clone()]);
+        }
+        // What it called stays called.
+        let mut history = told();
+        let calls = alloc::vec![Call { id: "c1".into(), name: "get_status".into(), arguments: "{}".into() }];
+        history.assistant(&Reply { text: "One moment.".into(), calls, ..Reply::default() });
+        history.result("c1", "{}");
+        history.cut_off("One moment.", "");
+        assert!(matches!(&history.turns()[2], Turn::Agent { text: "", calls, .. } if calls.len() == 1));
+        // An answer that was still being written is as much as they had of
+        // it, whether they cut it off or it failed.
+        for (theirs, line) in [(true, cut), (false, "")] {
+            let mut history = told();
+            history.broken_off(" ", theirs);
+            assert_eq!(history, told());
+            history.written("More.", "Sunday, 18:03", "", "");
+            history.broken_off("Then ", theirs);
+            assert_eq!(sent(history)[2..], [json!("Then"), next(line), last.clone()]);
+        }
     }
 
     #[test]

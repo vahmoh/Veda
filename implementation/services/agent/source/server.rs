@@ -151,7 +151,7 @@ impl agent::Server for Client<'_> {
         // Sent to sleep in a conversation by voice, the agent says no
         // more of what it was answering.
         if self.agent.talk.is_some() {
-            self.agent.chat_drop("the user sent the agent to sleep");
+            self.agent.chat_drop("the user sent the agent to sleep", true);
         }
         self.agent.end_conversation(None);
         Ok(())

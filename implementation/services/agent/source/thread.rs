@@ -238,7 +238,7 @@ impl Agent {
         // for that has not started is not done, and the agent waits for
         // the user (`crate::chat`).
         if self.chat.answering() || self.calls_in_flight > 0 {
-            let dropped = self.chat_drop("the user stopped it");
+            let dropped = self.chat_drop("the user stopped it", true);
             self.chat_hold();
             println!("stopped by the user ({dropped} call(s) not started)");
             self.rest();

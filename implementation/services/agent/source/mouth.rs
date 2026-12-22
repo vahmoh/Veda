@@ -138,6 +138,11 @@ impl Mouth {
         self.mute || self.stopped
     }
 
+    /// The voice is not there.
+    pub(crate) fn mute(&self) -> bool {
+        self.mute
+    }
+
     /// What says that sound has come.
     pub(crate) fn handles(&self) -> Vec<(RawHandle, u32)> {
         self.asked
@@ -242,8 +247,10 @@ impl Mouth {
     }
 
     /// Says no more: what waits is dropped, and the voice is told to
-    /// leave what it was asked for (the caller stops the stream).
-    pub(crate) fn stop(&mut self) {
+    /// leave what it was asked for (the caller stops the stream, of which
+    /// `unplayed` frames have not played).
+    pub(crate) fn stop(&mut self, unplayed: usize) {
+        self.heard(unplayed);
         self.waiting.clear();
         self.asked.clear();
         self.stopped = true;
@@ -251,10 +258,12 @@ impl Mouth {
 
     /// What of this answer has been heard when `unplayed` frames of what
     /// the stream was given have not played: the words the voice has
-    /// come to (`::agent::sentences::heard`). A line of the agent's own
-    /// takes its time and is no part of it.
+    /// come to (`::agent::sentences::heard`), or had when it was stopped. A
+    /// line of the agent's own takes its time and is no part of it.
     pub(crate) fn heard(&mut self, unplayed: usize) -> String {
-        self.came = self.came.max(self.given().saturating_sub(unplayed));
+        if !self.stopped {
+            self.came = self.came.max(self.given().saturating_sub(unplayed));
+        }
         self.words(self.came, false)
     }
 

@@ -364,6 +364,18 @@ impl Memory {
         self.turns.drain(..excess);
     }
 
+    /// The user cut the agent off in its turn that reads `whole`, of which
+    /// they heard `heard`: no more of it was said.
+    pub fn cut_turn(&mut self, whole: &str, heard: &str) {
+        let (whole, heard) = (turn_text(whole), turn_text(heard));
+        let Some(at) = self.turns.iter().rposition(|t| t.role == Role::Assistant && t.text == whole) else { return };
+        if heard.is_empty() {
+            self.turns.remove(at);
+        } else {
+            self.turns[at].text = heard;
+        }
+    }
+
     /// Drops the turns older than [`TURN_AGE_S`].
     pub fn prune_turns(&mut self, now: u64) {
         self.turns.retain(|t| t.at.saturating_add(TURN_AGE_S) >= now);
@@ -430,6 +442,21 @@ mod tests {
         assert_eq!(m.forget_ids(&[1, 3]).len(), 2);
         assert!(m.forget(2));
         assert!(!m.forget(2));
+    }
+
+    #[test]
+    fn a_turn_that_was_cut_off_is_kept_as_far_as_it_was_heard() {
+        let mut m = Memory::new();
+        m.add_turn(Role::User, "Tell me a story", 1);
+        m.add_turn(Role::Assistant, "Once there was a keeper.", 2);
+        // (What the user typed over it is there already.)
+        m.add_turn(Role::User, "Stop.", 3);
+        m.cut_turn("Another answer.", "Another");
+        m.cut_turn("Once there was a keeper.", "Once there");
+        let said = |m: &Memory| m.turns.iter().map(|t| t.text.clone()).collect::<Vec<_>>();
+        assert_eq!(said(&m), ["Tell me a story", "Once there", "Stop."]);
+        m.cut_turn("Once there", "");
+        assert_eq!(said(&m), ["Tell me a story", "Stop."]);
     }
 
     #[test]

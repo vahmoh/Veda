@@ -79,6 +79,8 @@ wait-serial "agent: interrupted by the user: voice stopped" 20
 wait-serial "agent: agent (cut): You said: What time is it?" 10
 wait-serial "agent: user: Stop there." 20
 wait-serial "agent: agent: You said: Stop there. [3 messages" 30
+# The model is told so.
+expect-serial "They cut you off there."
 # (The user speaks once the agent does. Both have the same voice here: begun
 # together, one would be the other's echo.)
 wait-serial "agent: says: You said: Stop" 20

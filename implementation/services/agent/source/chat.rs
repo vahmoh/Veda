@@ -192,6 +192,12 @@ impl Chat {
         &self.reply.text
     }
 
+    /// The user cut the agent off in the answer that reads `whole`, of which
+    /// they heard `heard`.
+    pub(crate) fn cut_off(&mut self, whole: &str, heard: &str) {
+        self.history.cut_off(whole, heard);
+    }
+
     /// Whether the model declined to give the answer on its way.
     pub(crate) fn declined(&self) -> bool {
         self.reply.end == End::Refused
@@ -222,7 +228,7 @@ impl Agent {
         let now = runtime::time::now_ns();
         // What it was answering is replaced, as talking over it does.
         if self.chat.answering() {
-            self.chat_drop("the user wrote again");
+            self.chat_drop("the user wrote again", true);
         }
         // The settings changed since the instructions were written: the
         // agent's name may be another.
@@ -699,7 +705,7 @@ impl Agent {
 
     /// Ends the conversation: the next begins afresh.
     pub(crate) fn chat_end(&mut self) {
-        self.chat_drop("the conversation ended");
+        self.chat_drop("the conversation ended", false);
         self.chat.history.clear();
         self.chat.ending = false;
         self.chat.held = false;
@@ -712,20 +718,22 @@ impl Agent {
     /// is not done, and the model is told so in its place. A call that
     /// had started runs to its end, and what comes of it is the model's
     /// then, as of any call; but it asks the user nothing and ends
-    /// nothing ([`Agent::chat_stopped`]). Returns how many calls had not
-    /// started.
-    pub(crate) fn chat_drop(&mut self, why: &str) -> usize {
+    /// nothing ([`Agent::chat_stopped`]). `theirs` if the user cut the
+    /// answer off: in a conversation by voice the model is told so, as its
+    /// instructions say. Returns how many calls had not started.
+    pub(crate) fn chat_drop(&mut self, why: &str, theirs: bool) -> usize {
         if self.chat.answering() {
             println!("the answer on its way is dropped: {why}");
         }
         self.chat.asking = None;
         self.chat.answer = None;
         self.chat.asked = None;
-        // What it had said of it so far is its turn.
+        // What it had said of it so far is its turn: by voice, as much as
+        // was heard.
         let partial = core::mem::take(&mut self.chat.reply);
         if !partial.text.trim().is_empty() {
-            let partial = Reply { text: partial.text.trim().to_string(), ..Reply::default() };
-            self.chat.history.assistant(&partial);
+            let had = self.talk_heard().unwrap_or(partial.text);
+            self.chat.history.broken_off(&had, theirs && self.spoken());
             // Its line ends where it stands, and says that it was cut off.
             self.cut_line();
         }
@@ -790,7 +798,7 @@ impl Agent {
     }
 
     fn chat_failed(&mut self, said: &str) {
-        self.chat_drop("it failed");
+        self.chat_drop("it failed", false);
         self.shared.lock().save_memory();
         // A conversation by voice ends with it.
         if self.talk.is_some() {
