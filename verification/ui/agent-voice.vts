@@ -79,7 +79,9 @@ wait-serial "agent: interrupted by the user: voice stopped" 20
 wait-serial "agent: agent (cut): You said: What time is it?" 10
 wait-serial "agent: user: Stop there." 20
 wait-serial "agent: agent: You said: Stop there. [3 messages" 30
-wait-serial "state: Speaking" 20
+# (The user speaks once the agent does. Both have the same voice here: begun
+# together, one would be the other's echo.)
+wait-serial "agent: says: You said: Stop" 20
 # A nod does not: the voice waits while it is said, and goes on.
 mic-say "Say all of this sentence, please, from its start to its very end."
 wait-serial "agent: says: You said: Say" 30
@@ -123,6 +125,7 @@ mic-say "slowly now. Then count the stars for me, will you"
 wait-serial "agent: user: slowly now. Then count the stars for me, will you" 30
 wait-serial "state: Thinking" 20
 wait-serial "state: Speaking" 30
+wait-serial "agent: says: You said:" 10
 reject-serial "agent: agent: You said: slowly"
 mic-say "Never mind."
 wait-serial "agent: interrupted by the user: voice stopped" 20
