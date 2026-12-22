@@ -378,7 +378,7 @@ device that is not a display's is the audio service's output (`audiodev`),
 through ALSA's kernel interface without alsa-lib. The driver plays the
 service's mixed output a period (10 ms) at a time, a few periods ahead,
 paced by the card's interrupts; an underrun makes the queue a period
-deeper. Positions come from the card's own count, stamped with Veda's
+deeper for five minutes. Positions come from the card's own count, stamped with Veda's
 clock, and the card's mixer stays at 0 dB, as the volume is Veda's. Its
 capture device is the input (on an Intel DSP, SOF's `DMIC` device, made
 stereo). A card that cannot play 48 kHz 16-bit stereo waits for Linux's

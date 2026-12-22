@@ -20,8 +20,10 @@ use crate::{CHANNELS, RATE};
 const DEPTH: u32 = 6;
 pub const MAX_DEPTH: u32 = 12;
 /// After this long without an underrun the queue gets a period shorter,
-/// back to [`DEPTH`] in the end.
-const SHALLOWER_NS: u64 = 30_000_000_000;
+/// back to [`DEPTH`] in the end. What kept the program from the card once (a
+/// computer under load, or one that runs Veda in a machine) does so again
+/// minutes later, and a gap is heard while 10 ms are not.
+const SHALLOWER_NS: u64 = 300_000_000_000;
 /// Below this many queued periods the driver pads with silence.
 const MIN_QUEUED: u32 = 2;
 /// Periods of audio needed before (re)starting playback.
@@ -332,8 +334,8 @@ mod tests {
             depth.deepen(s * 1_000_000_000);
         }
         assert_eq!(depth.periods, MAX_DEPTH);
-        // Half a minute after the last one, a period less, and then a
-        // period less for each half minute more, down to the usual depth.
+        // A while after the last one, a period less, and then a period less
+        // for each while more, down to the usual depth.
         let last = 10 * 1_000_000_000;
         assert!(!depth.recover(last + SHALLOWER_NS - 1));
         assert!(depth.recover(last + SHALLOWER_NS));
