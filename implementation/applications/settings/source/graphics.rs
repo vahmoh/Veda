@@ -944,7 +944,7 @@ pub(crate) fn wrapped_height(ui: &Ui, text: &str, size: f32, w: i32) -> i32 {
 
 /// A round badge with `icon`: in the accent's gradient where what it
 /// stands for is in use (`on`), grey where it is not.
-pub(crate) fn badge_of(ui: &mut Ui, r: Rect, icon: Icon, on: bool) {
+fn badge_of(ui: &mut Ui, r: Rect, icon: Icon, on: bool) {
     let t = ui.theme().clone();
     let (top, bottom) = if on { (t.accent, t.accent2) } else { (Color::hex(0x6E6E7A), Color::hex(0x45454F)) };
     ui.canvas.fill_rounded_rect_gradient(r, r.w as f32 / 2.0, top, bottom);

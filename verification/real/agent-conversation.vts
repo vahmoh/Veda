@@ -28,19 +28,18 @@ requires native-speed
 web-server
 model-disk 2048
 memory 6144
-boot-cmdline "run=settings:agent models.source=http://{web}/models/ agent.think=anthropic agent.log-words"
+boot-cmdline "run=settings:models models.source=http://{web}/models/ agent.think=anthropic agent.log-words"
 fail-on "PANIC"
 fail-on "did not answer"
 wait-serial "desktop ready" 90
 wait-serial "started settings" 60
 wait-serial "agent: the screen is unlocked" 60
 wait 3
-# The key, in Settings → Agent → Intelligence → Anthropic.
+# The key, in Settings → Agent → Language model: Anthropic's "Add key".
 key meta_l-up
 wait 2
-click 0.917 0.531
-wait 2
-click 0.43 0.779
+click 0.919 0.601
+wait 1
 type-env ANTHROPIC_API_KEY
 key ret
 wait-serial "agent settings: Anthropic lists " 30

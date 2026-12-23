@@ -115,9 +115,10 @@ fn texts_of(fs: &Fs, texts: &str) -> Vec<String> {
     licences::ordered(found)
 }
 
-/// The button at the top of a part's and a text's views, which goes back
-/// to `to`; returns whether it was clicked.
-fn back_button(ui: &mut Ui, r: Rect, to: &str) -> bool {
+/// The button at the top of a view that belongs to another (a part's and a
+/// text's, and the pages of [`crate::INNER`]), which goes back to `to`;
+/// returns whether it was clicked.
+pub(crate) fn back_button(ui: &mut Ui, r: Rect, to: &str) -> bool {
     let t = ui.theme().clone();
     let to = fit(ui, to, Font::Bold, t.font_size, r.w - 60);
     let w = ui.measure(&to, Font::Bold, t.font_size) as i32 + 54;

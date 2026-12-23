@@ -31,7 +31,7 @@ use ui::agent::{self as api, Action, AppAgentInfo, Risk, Value, arg_f64, arg_opt
 
 use crate::agent::{LOCAL, LOCAL_NAME, local_choice};
 
-use crate::{SECTIONS, Section, Settings};
+use crate::{INNER, SECTIONS, Section, Settings};
 
 /// How long a call about the agent's own settings may take (the service
 /// answers it at once), and asking a service for its models (on the
@@ -325,6 +325,7 @@ impl Settings {
                 let section = SECTIONS
                     .iter()
                     .map(|s| s.0)
+                    .chain(INNER.iter().map(|(page, _)| *page))
                     .find(|&s| section_name(s) == page)
                     .ok_or_else(|| format!("Settings has no page called {page}; it has {}", PAGES.join(", ")))?;
                 self.section = section;

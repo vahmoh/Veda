@@ -1,10 +1,10 @@
 # SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 # SPDX-License-Identifier: GPL-3.0-only
 
-# The picture of Settings in the README (1280x800): the Language models
-# page, with what Veda found of the computer, the model it suggests for
-# it, which is here and is the one the agent thinks with, and the next one
-# to fetch. Regenerate it with
+# The picture of Settings in the README (1280x800): the Language model
+# page, with the model Veda suggests for the computer, which is here and is
+# the one the agent thinks with, and the others that run on it folded
+# below. Regenerate it with
 #
 #   cargo automation script documentation/models.vts --smp 8
 #
@@ -14,9 +14,9 @@
 # (documentation/MODELS.md): the model is fetched from that copy, in the
 # Terminal, and is the agent's from then on, since the agent thinks with
 # the model that is here unless it was set otherwise. The machine has
-# eight processors because the page says of each model how it suits the
-# computer it is on: with QEMU's usual four it calls this model slow and
-# suggests a smaller one, and the script stops there.
+# eight processors because the page suggests what suits the computer it is
+# on: with QEMU's usual four this model is slow and a smaller one is
+# suggested, and the script stops there.
 requires models
 requires native-speed
 web-server
@@ -43,7 +43,7 @@ type "run settings models && exit"
 key ret
 wait-serial "started settings" 30
 wait-serial "language models: 8 offered, here: qwen3.5-4b; suggested: qwen3.5-4b" 30
-wait-serial "language models: the agent thinks with local/auto" 30
+wait-serial "agent settings: the agent thinks with auto of local" 30
 wait 3
 move 0.97 0.08
 wait 8

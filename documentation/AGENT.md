@@ -303,26 +303,27 @@ needs it is held, and runs only after you click Allow.
   program and running it are asked about every time, since a program can
   do anything. That makes building and testing a project a row of
   questions. So you may name project folders in Settings → Agent →
-  Trusted folders. For a command line that only compiles and runs
-  programs given by their path (`gcc -O2 -o wc wc.c`, `./wc-test`), the
-  Terminal says where the line builds and which programs it starts; if
-  all of that is in folders you trust, the agent runs the line without
-  asking. Everything else about the line must be harmless: one that also
-  deletes or replaces something, writes outside the folder, starts a
-  program that is elsewhere, or gives the compiler an option that could
-  name another program or another file to write (`-Wl,`, a wrapper, a
-  plug-in) is asked about as before, and so is what reaches beyond the
-  computer. Know what the trust means: the agent can write a program
-  into that folder, build it and run it, and a program can do anything
-  you can, so a trusted folder lets the agent act for you there without
-  another question. Only you change the list: Settings takes a folder
-  that is there, inside your home folder (never the home folder itself),
-  sixteen at most, and nothing the language model can call adds one. Of
-  all applications only the system's Terminal is taken at its word for
-  where a call works (`agent::policy`). `verification/agent/trusted.vts`
-  checks what is asked about and what is not; `release.vts` builds, tests
-  and packs a small project in a trusted folder, five applications at
-  work at once, and nothing is asked.
+  Advanced, under *Trusted folders*. For a command line that only
+  compiles and runs programs given by their path (`gcc -O2 -o wc wc.c`,
+  `./wc-test`), the Terminal says where the line builds and which
+  programs it starts; if all of that is in folders you trust, the agent
+  runs the line without asking. Everything else about the line must be
+  harmless: one that also deletes or replaces something, writes outside
+  the folder, starts a program that is elsewhere, or gives the compiler
+  an option that could name another program or another file to write
+  (`-Wl,`, a wrapper, a plug-in) is asked about as before, and so is
+  what reaches beyond the computer. Know what the trust means: the agent
+  can write a program into that folder, build it and run it, and a
+  program can do anything you can, so a trusted folder lets the agent
+  act for you there without another question. Only you change the list:
+  Settings takes a folder that is there, inside your home folder (never
+  the home folder itself), sixteen at most, and nothing the language
+  model can call adds one. Of all applications only the system's
+  Terminal is taken at its word for where a call works
+  (`agent::policy`). `verification/agent/trusted.vts` checks what is
+  asked about and what is not; `release.vts` builds, tests and packs a
+  small project in a trusted folder, five applications at work at once,
+  and nothing is asked.
 * **Only the desktop shell may answer** approvals, and only Settings may
   change the agent's settings, both recognised by the process identity that
   init attaches to every connection (system service names cannot be taken
@@ -479,22 +480,23 @@ afresh. What each conversation's instructions carry goes, with what you
 say, to the service whose model the agent thinks with, and to that
 service alone; with a model on this computer, nothing leaves it.
 
-**Settings → Memory** shows all of it: every memory by kind, with where it
-came from (what you said, asked for or wrote there), when, until when, and
-what it said before. Search it; add, change, pin or forget any memory, or
-everything; forget the habits or the recent conversation. Three switches
-hold in every conversation: *Learn about you* (off, it keeps nothing new;
-you can also ask it to pause, which it does at once when your words ask
-it to stop, and otherwise asks you first; learning again by asking needs
-your Allow), *Use what it remembers* (off, it acts as if it knew nothing about
-you, and keeps everything) and *Note which applications you open*. What
-you change there reaches a conversation that is going on at once. The
-list comes in pages (`proto::agent`'s `memories`), each within one message.
+**Settings → Agent → Memory** shows all of it: every memory by kind,
+with where it came from (what you said, asked for or wrote there), when,
+until when, and what it said before. Search it; add, change, pin or
+forget any memory, or everything; forget the habits or the recent
+conversation. Three switches hold in every conversation: *Learn about
+you* (off, it keeps nothing new; you can also ask it to pause, which it
+does at once when your words ask it to stop, and otherwise asks you
+first; learning again by asking needs your Allow), *Use what it
+remembers* (off, it acts as if it knew nothing about you, and keeps
+everything) and *Note which applications you open*. What you change
+there reaches a conversation that is going on at once. The list comes in
+pages (`proto::agent`'s `memories`), each within one message.
 
 ## By voice on this computer
 
 A conversation is by voice once the computer's voice and its listener
-are here ([Speech](MODELS.md#speech); Settings → Language models
+are here ([Speech](MODELS.md#speech); *Voice* in Settings → Agent
 fetches them, as does `model speech fetch` in the Terminal), whichever
 language model the agent thinks with. The agent finds them by itself
 within seconds of their being fetched, and goes back to writing within
@@ -652,12 +654,17 @@ or a service that cannot answer just now.
 
 | Settings → Agent | Sets | Default |
 |------------------|------|---------|
-| Voice | Name (which it answers to); says whether the voice and the listener are on this computer | Veda |
-| Intelligence | Language model: a model on this computer ([Language models](MODELS.md)), or a model of Anthropic's or OpenAI's with your key for it ([A service's model](#a-services-model)) | A model on this computer |
-| Listening | Answering to its name; how long a quiet conversation lasts | On, 40 seconds |
-| Memory | Whether it learns, and a way to Settings → Memory ([Memory](#memory)) | Learning |
-| Always allowed | The actions always allowed, to take back | |
-| Trusted folders | The project folders where the agent builds and runs programs without asking ([Consent and safety](#consent-and-safety)) | None |
+| The switch beside the title | Whether the agent is on | On |
+| Name | What the agent is called, and answers to | Veda |
+| Voice | Fetches the voice and the listener, and says whether they are on this computer ([Speech](MODELS.md#speech)) | Not fetched |
+| Answer when someone says its name | [Waking by name](#waking-by-name) | On |
+| Language model | A page of its own: a model on this computer ([Language models](MODELS.md)), or a model of Anthropic's or OpenAI's with your key for it ([A service's model](#a-services-model)) | A model on this computer |
+| Memory | A page of its own: what the agent remembers, and whether it learns ([Memory](#memory)) | Learning |
+| Advanced | How long a quiet conversation lasts; removes the voice's files; the actions always allowed, to take back; the trusted folders, where the agent builds and runs programs without asking ([Consent and safety](#consent-and-safety)) | 40 seconds, no folders |
+
+What is folded away under *Advanced* is counted there: how many actions
+are always allowed, and how many folders are trusted. A page opened from
+this one goes back to it with Esc, or with *Agent* at its top.
 
 The agent can change its name and its language model only with your OK,
 and a key not at all. Which voice it speaks with and which listener it
@@ -816,7 +823,7 @@ Any program may register, so the agent bounds what one says about itself
 | `verification/ui/agent-anthropic.vts`, `agent-openai.vts` | The agent with a service's model (stand-ins for the services): in writing, with its tools, a call that does not fit, an answer declined or cut short, a refusal by the service, a picture shown to the model | `cargo automation test --ui` |
 | `verification/ui/agent-voice.vts` | A conversation by voice on this computer (stand-ins for the voice, the listener and the service): nothing by voice before speech is fetched, the greeting, a turn heard and answered aloud, talking over an answer, a nod, "wait" and "go on", a speaker waited for, a function called, a typed turn answered aloud, the model ending the conversation, the quiet end | `cargo automation test --ui` |
 | `verification/ui/agent-voice-name.vts` | Waking by name with the listener on this computer: talk that is not a call, the name alone, the name with a request | `cargo automation test --ui` |
-| `verification/ui/settings-agent-services.vts` | Settings → Agent: a service's key stored and removed, its models listed, one chosen and answering | `cargo automation test --ui` |
+| `verification/ui/settings-agent-services.vts` | Settings → Agent → Language model: a service's key stored and removed, its models listed, one chosen and answering | `cargo automation test --ui` |
 | `verification/real/agent-voice.vts` | The agent by voice with the computer's real voice and listener, which bill nobody: called by its name, a question heard and answered aloud, an answer talked over, the quiet end ([Language models](MODELS.md#testing)) | By hand |
 | `verification/real/agent-anthropic.vts` | The agent with a real model of Anthropic's, which bills it: four short turns in writing, one of them about a picture | By hand |
 | `verification/real/agent-conversation.vts` | A whole conversation by voice in which nothing is a stand-in: the computer's real voice and listener, and a real model of Anthropic's, which bills it. Called by its name, the agent plays a track, takes the screen, changes the wallpaper and changes it back when it is talked over, works out a sum, sets a reminder, remembers something, writes a program while it looks at the pictures, and rests when it is thanked | By hand |

@@ -1,15 +1,17 @@
 # SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 # SPDX-License-Identifier: GPL-3.0-only
 
-# Settings → Language models (1280x800 with the taskbar;
+# Settings → Agent → Language model (1280x800 with the taskbar;
 # documentation/MODELS.md), with a stand-in for the engine and its
-# catalogue ({models}): the page shows what the computer has to run models
-# with and the models offered, fetches one, has the agent think with it
-# ("Use": the agent then answers in writing, with a model on this computer),
-# and removes it after asking. The agent starts with a model of a service's
-# here (`agent.think=`), as after one was chosen on the Agent page: an
-# agent that was never set otherwise thinks with the model that is here
-# without being told to (verification/ui/models-agent.vts).
+# catalogue ({models}): the page shows the model suggested for this
+# computer, with the others behind "Other models", fetches one of those,
+# has the agent think with it ("Use": the agent then answers in writing,
+# with a model on this computer), and removes it after asking. The agent
+# starts with a model of a service's here (`agent.think=`), as after one
+# was chosen on this page: an agent that was never set otherwise thinks
+# with the model that is here without being told to
+# (verification/ui/models-agent.vts), and so does this one again once the
+# model it was told to use is removed.
 web-server
 model-disk 64
 memory 4096
@@ -24,28 +26,29 @@ wait 3
 key meta_l-up
 wait 3
 shot target/veda/settings-models-1-offered.png
-click 0.6 0.6 wheel-down
-click 0.6 0.6 wheel-down
-click 0.6 0.6 wheel-down
-click 0.6 0.6 wheel-down
-click 0.6 0.6 wheel-down
+# "Other models" unfolds: the ones that run here, and the names of those
+# too large for it.
+click 0.6 0.4225
 wait 2
-shot target/veda/settings-models-2-scrolled.png
-# The stand-in fits the model disk: "Fetch" on its card.
-click 0.902 0.812
+shot target/veda/settings-models-2-unfolded.png
+expect-different target/veda/settings-models-1-offered.png target/veda/settings-models-2-unfolded.png 0.2 0.47 0.95 0.75
+# The stand-in fits the model disk: "Fetch" in its row.
+click 0.914 0.611
 wait-serial "settings: language models: fetching stand-in" 20
 wait-serial "models: stand-in is fetched" 60
 wait-serial "offered, here: stand-in; suggested: " 30
 wait 2
 shot target/veda/settings-models-3-here.png
-# "Use": the agent thinks with it from now, and the page says so.
-click 0.902 0.812
-wait-serial "settings: language models: the agent is to think with stand-in" 20
-wait-serial "settings: language models: the agent thinks with local/stand-in" 30
+# It is with the suggested one now, above the others. "Use": the agent
+# thinks with it from now, and the page says so.
+click 0.892 0.4325
+wait-serial "settings: agent settings: the agent is to think with stand-in of local" 20
+wait-serial "settings: agent settings: the agent thinks with stand-in of local" 30
 wait 2
 shot target/veda/settings-models-4-used.png
-# Removing asks first, with the keyboard on Cancel: Enter removes nothing.
-click 0.902 0.865
+# Removing (the bin beside "In use") asks first, with the keyboard on
+# Cancel: Enter removes nothing.
+click 0.9475 0.4325
 wait-serial "settings: language models: asking whether to remove stand-in" 20
 wait 2
 shot target/veda/settings-models-5-removal.png
@@ -64,9 +67,10 @@ wait-serial "state: Asleep" 30
 key meta_l-a
 wait-serial "the shell shows the desktop mode" 20
 wait 3
-# Asked again, and removed: Tab moves the keyboard to "Remove".
+# Asked again, and removed: Tab moves the keyboard to "Remove". The agent
+# thinks with whichever model is here again.
 checkpoint
-click 0.902 0.865
+click 0.9475 0.4325
 wait-serial "settings: language models: asking whether to remove stand-in" 20
 wait 2
 key tab
@@ -75,6 +79,7 @@ key ret
 wait-serial "settings: language models: removing stand-in" 20
 wait-serial "models: stand-in is removed" 30
 wait-serial "offered, here: none; suggested: " 30
+wait-serial "settings: agent settings: the agent thinks with auto of local" 30
 wait 2
 shot target/veda/settings-models-6-removed.png
 reject-serial "language models: the models service is not available"

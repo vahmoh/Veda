@@ -688,8 +688,8 @@ pub fn plain(name: &str, now: &str) -> String {
          computer itself, as a small language model, and talk with its user in writing.\n\
          Answer briefly and plainly, in the language the user writes in. Write plain text, without Markdown.\n\
          With this model you cannot open applications, change settings, see the screen or look anything up. When \
-         asked to, say so in a sentence, and say that a larger model can be chosen in Settings, under Language \
-         models. If you do not know something, say that you do not know.\n\
+         asked to, say so in a sentence, and say that a larger model can be chosen in Settings, under Agent, then \
+         Language model. If you do not know something, say that you do not know.\n\
          It is {now}."
     )
 }

@@ -84,7 +84,7 @@ describes the workspace and how it is built.
     <td><p align="center"><b>Videos</b></p><img src="documentation/images/videos.png" alt="Videos playing an aurora timelapse, a picture from further on above its seek bar"></td>
   </tr>
   <tr>
-    <td><p align="center"><b>Settings</b></p><img src="documentation/images/settings-models.png" alt="Settings on the Language models page: the computer's processors, memory and graphics card as Veda found them, the model it suggests for this computer, which is here and is the one the agent thinks with, and the next model to fetch"></td>
+    <td><p align="center"><b>Settings</b></p><img src="documentation/images/settings-models.png" alt="Settings on the page of the agent's language model: the one Veda suggests for this computer, which is here and is the one the agent thinks with, and the others it can fetch"></td>
     <td><p align="center"><b>Paint</b></p><img src="documentation/images/paint.png" alt="Paint with a synthwave sunset open, white stars drawn in its sky and Hello, Veda! written over it"></td>
   </tr>
   <tr>
@@ -129,20 +129,20 @@ cargo automation run         # build Veda and boot it in QEMU
 ```
 
 The agent thinks, listens and speaks on the computer itself. Fetch a
-language model in **Settings → Language models** (Veda suggests the one
-that suits the computer), then press **Super+A** for Agentic Mode and
-write to it. For a conversation by voice, fetch the voice and the
-listener on the same page, then say **"Hey Veda"**, click the ring on the taskbar or press
-**Super+Space**. Try *"Play Neon Horizon"*, *"Show me the lighthouse
-photo, full screen"* or *"Delete the City Lights photo"* (it asks you
-first).
+language model in **Settings → Agent → Language model** (Veda suggests
+the one that suits the computer), then press **Super+A** for Agentic Mode
+and write to it. For a conversation by voice, fetch the voice in
+**Settings → Agent**, then say **"Hey Veda"**, click the ring on the
+taskbar or press **Super+Space**. Try *"Play Neon Horizon"*, *"Show me
+the lighthouse photo, full screen"* or *"Delete the City Lights photo"*
+(it asks you first).
 
 **With a service's model:** the agent can think with a model of
 Anthropic's or OpenAI's instead, with your own key for it, in
-**Settings → Agent**. Only the conversation's words go to the service:
-what you say is still heard, and what the agent says still spoken, on
-the computer. See [The agent](documentation/AGENT.md) and
-[Language models](documentation/MODELS.md).
+**Settings → Agent → Language model**. Only the conversation's words go
+to the service: what you say is still heard, and what the agent says
+still spoken, on the computer. See [The agent](documentation/AGENT.md)
+and [Language models](documentation/MODELS.md).
 
 **On a PC:** `cargo automation iso` writes a live system for a USB stick.
 Start it in UEFI mode, with VT-x and VT-d on and Secure Boot off, and choose

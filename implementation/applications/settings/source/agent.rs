@@ -1,23 +1,27 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The "Agent" page: the voice agent as an OS setting.
+//! The "Agent" page: the voice agent as an OS setting, and the way to the
+//! two pages that belong to it.
 //!
-//! * **Voice**: the agent's name, and whether it listens and speaks: it
-//!   does where the voice and the listener are on this computer, which are
-//!   the models service's own and not chosen here.
-//! * **Intelligence**: the language model it thinks with: one on this
-//!   computer, or one of a service's the agent asks itself (Anthropic's,
-//!   OpenAI's: the user's key for it is typed here, kept by the agent, and
-//!   never shown again; the service lists the models the key may use). With
-//!   a key for a service and nothing else to think with, the agent is set
-//!   to the service's usual model: whoever gives it a key can talk to it.
-//! * **Listening**: answering to its name, and how long a quiet
-//!   conversation lasts.
-//! * **Memory**: whether the agent learns and uses what it remembers, and a
-//!   way to the Memory page, where all of it is ([`crate::memory`]).
-//! * **Always allowed**: the actions the user allowed for good, which can
-//!   be asked about again.
+//! * **The agent**: on or off, its name, whether it has a voice on this
+//!   computer (which is fetched here: [`ModelsPage::voice`]), and whether it
+//!   answers to its name.
+//! * **Language model** and **Memory**: what it thinks with and what it
+//!   remembers, in a line each, and the way to the page of each
+//!   ([`crate::models`], [`crate::memory`]).
+//! * **Advanced**, folded away until it is wanted: how long a quiet
+//!   conversation lasts, the voice's files, the actions the user allowed for
+//!   good, which can be asked about again, and the folders the user trusts.
+//!   Folded, it says how much has been allowed.
+//!
+//! The services whose models the agent may think with (Anthropic's,
+//! OpenAI's) show on the Language model page and are looked after here
+//! ([`AgentPage::services_card`]), as the agent's settings are: the user's
+//! key for one is typed there, kept by the agent, and never shown again; the
+//! service lists the models the key may use. With a key for a service and
+//! nothing else to think with, the agent is set to the service's usual
+//! model: whoever gives it a key can talk to it.
 //!
 //! Requests go to the agent service from a background thread (a service
 //! is asked for its models over the network), so the page never freezes.
@@ -32,9 +36,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use proto::agent::{AgentConfig, AgentError, AgentStatus, ModelChoice, Permission, ThinkService, agent};
+use proto::agent::{AgentConfig, AgentError, AgentState, AgentStatus, ModelChoice, Permission, ThinkService, agent};
 use runtime::object::Event;
 use ui::{Align, ButtonKind, Color, Font, Icon, Rect, Ui};
+
+use crate::Section;
+use crate::graphics::{capitalised, wrapped_height};
+use crate::models::{Local, ModelsPage};
+use crate::rows::{self, End, Row, SIDE, WORDS};
 
 enum Request {
     Load,
@@ -225,7 +234,7 @@ fn serve(c: &agent::Client, req: Request, replies: &Sender<Reply>) -> bool {
     true
 }
 
-/// What the Memory card says of the agent's memory.
+/// What the page says of the agent's memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct MemoryState {
     total: u32,
@@ -237,58 +246,243 @@ struct MemoryState {
 /// what the user is doing with it here.
 struct Service {
     info: ThinkService,
-    /// The key being typed.
+    /// The key field is shown, whether it was only just opened, and what is
+    /// typed in it.
+    adding: bool,
+    opened: bool,
     key: String,
     reveal: bool,
-    /// The key field is shown though a key is stored: it is being replaced.
-    editing: bool,
     /// The outcome of saving the key or listing the models: (good, message).
     message: Option<(bool, String)>,
     /// The models the key may use, once the service has listed them.
     models: Vec<ModelChoice>,
     asked: bool,
     listed: bool,
+    /// All its models are shown, however many.
+    all: bool,
     /// The key was just saved here, and whether a language model was on
     /// this computer then: the service has not said yet that it takes it.
     saved: Option<bool>,
 }
 
+/// What the user does in a service's part of the page.
+enum Act {
+    /// Stores this key for it (an empty one: removes the one stored).
+    Key(String),
+    /// Has the agent think with this model of its.
+    Choose(String),
+}
+
+/// A service with more models than this shows two at first: the one the
+/// agent thinks with, and the service's usual one.
+const FEW: usize = 6;
+/// The height of a model's row in a service's list, and of the key field's.
+const MODEL_H: i32 = 36;
+const KEY_H: i32 = 44;
+/// The widths of the buttons that add a key or another one, and remove it.
+const KEY_W: i32 = 92;
+const REMOVE_W: i32 = 86;
+
 impl Service {
     fn new(info: ThinkService) -> Service {
         Service {
             info,
+            adding: false,
+            opened: false,
             key: String::new(),
             reveal: false,
-            editing: false,
             message: None,
             models: Vec::new(),
             asked: false,
             listed: false,
+            all: false,
             saved: None,
         }
     }
 
-    /// Whether the key field shows.
-    fn field(&self) -> bool {
-        !self.info.has_key || self.editing
+    /// The models it shows; `used` is the one the agent thinks with, if that
+    /// is one of its.
+    fn shown(&self, used: Option<&str>) -> Vec<ModelChoice> {
+        let every = self.all || self.models.len() <= FEW;
+        let first = |m: &&ModelChoice| every || used == Some(m.id.as_str()) || m.id == self.info.model;
+        self.models.iter().filter(first).cloned().collect()
     }
 
-    /// How many rows its models take: one that says they are on their way
-    /// until they are listed.
-    fn model_rows(&self) -> i32 {
-        match (self.info.has_key, self.models.len()) {
-            (false, _) => 0,
-            (true, 0) => i32::from(!self.listed),
-            (true, n) => n as i32,
+    /// How the key for it stands, in words; `used` is the model of its that
+    /// the agent is set to, if it is to one.
+    fn about(&self, used: Option<&str>) -> String {
+        match (self.info.has_key, used) {
+            (true, _) => format!("Your key is saved ({}).", self.info.key_hint),
+            (false, Some(_)) => String::from("The agent needs your API key to answer."),
+            (false, None) => String::from("Needs your API key."),
         }
     }
 
-    /// How tall it is in the list of models.
-    fn height(&self) -> i32 {
-        36 + if self.field() { 40 } else { 0 }
-            + if self.message.is_some() { 24 } else { 0 }
-            + self.model_rows() * 36
-            + 8
+    /// The row it begins with, with room for its buttons: its name, and
+    /// `about` ([`Service::about`]) under that.
+    fn row<'a>(&'a self, about: &'a str, used: Option<&str>) -> Row<'a> {
+        let side = match (self.adding, self.info.has_key) {
+            (true, _) => 0,
+            (false, true) => KEY_W + 8 + REMOVE_W,
+            (false, false) => KEY_W,
+        };
+        let attention = !self.info.has_key && used.is_some();
+        Row { title: &self.info.name, about, attention, end: End::Control(side), ..Row::default() }
+    }
+
+    /// How many rows its models take: with one that unfolds the rest of
+    /// many, or one that says they are on their way.
+    fn model_rows(&self, used: Option<&str>) -> i32 {
+        match (self.info.has_key, self.models.len()) {
+            (false, _) => 0,
+            (true, 0) => i32::from(!self.listed),
+            (true, n) => self.shown(used).len() as i32 + i32::from(n > FEW),
+        }
+    }
+
+    /// How high it is in a card `w` wide.
+    fn height(&self, ui: &Ui, w: i32, used: Option<&str>) -> i32 {
+        let small = ui.theme().small_size;
+        let message = self.message.as_ref().map_or(0, |(_, m)| wrapped_height(ui, m, small, w - 2 * SIDE) + 12);
+        let models = self.model_rows(used);
+        self.row(&self.about(used), used).height(ui, w)
+            + if self.adding { KEY_H } else { 0 }
+            + message
+            + if models > 0 { models * MODEL_H + 10 } else { 0 }
+    }
+
+    /// Draws it in `r`, as high as [`Service::height`] has it: its name with
+    /// how its key stands, the field a key is typed in while one is, and its
+    /// models. Returns what the user did.
+    fn draw(&mut self, ui: &mut Ui, r: Rect, used: Option<&str>) -> Option<Act> {
+        let t = ui.theme().clone();
+        let about = self.about(used);
+        let row = self.row(&about, used);
+        let row_h = row.height(ui, r.w);
+        let (place, _) = row.draw(ui, Rect::new(r.x, r.y, r.w, row_h));
+        let (x, w) = (r.x + SIDE, r.w - 2 * SIDE);
+        let mut y = r.y + row_h;
+        let mut act = None;
+        let field = format!("service-key-{}", self.info.id);
+        if self.adding {
+            act = self.key_field(ui, Rect::new(x, y, w, 34), &field);
+            y += KEY_H;
+            // It may have opened below what the window shows of the page.
+            if core::mem::take(&mut self.opened) {
+                ui.scroll_by(crate::MODELS_AREA, (y - ui.rect().bottom()).max(0));
+                ui.repaint();
+            }
+        } else {
+            // (Nothing is typed in it any more.)
+            ui.blur_text_input(&field);
+            let label = if self.info.has_key { "Replace" } else { "Add key" };
+            if ui.button(Rect { w: KEY_W, ..place }, label) {
+                (self.adding, self.opened) = (true, true);
+                self.message = None;
+                ui.focus_text_input(&field);
+                ui.repaint();
+            }
+            let remove = Rect::new(place.right() - REMOVE_W, place.y, REMOVE_W, place.h);
+            if self.info.has_key && ui.button(remove, "Remove") {
+                println!("agent settings: removing the {} key", self.info.name);
+                self.message = None;
+                act = Some(Act::Key(String::new()));
+            }
+        }
+        if let Some((good, message)) = &self.message {
+            let h = wrapped_height(ui, message, t.small_size, w);
+            let colour = if *good { t.text_dim } else { Color::rgba(255, 140, 120, 255) };
+            ui.paragraph(Rect::new(x, y, w, h), message, t.small_size, colour);
+            y += h + 12;
+        }
+        self.draw_models(ui, Rect::new(r.x, y, r.w, r.bottom() - y), used).or(act)
+    }
+
+    /// The field a key is typed in, with its buttons, in `r`.
+    fn key_field(&mut self, ui: &mut Ui, r: Rect, id_label: &str) -> Option<Act> {
+        let field = Rect::new(r.x, r.y, (r.w - 238).min(420), r.h);
+        let placeholder = format!("{} API key", self.info.name);
+        let resp = ui.password_input(field, id_label, &mut self.key, &placeholder, self.reveal);
+        if ui.button(Rect::new(field.right() + 8, r.y, 62, r.h), if self.reveal { "Hide" } else { "Show" }) {
+            self.reveal = !self.reveal;
+            ui.repaint();
+        }
+        let save = ui.button_full(Rect::new(field.right() + 78, r.y, 72, r.h), None, "Save", ButtonKind::Primary);
+        if ui.button(Rect::new(field.right() + 158, r.y, 80, r.h), "Cancel") {
+            self.close_field();
+            ui.repaint();
+            return None;
+        }
+        let key = self.key.trim().to_string();
+        if !(save || resp.submitted) || key.is_empty() {
+            return None;
+        }
+        self.message = Some((true, "Saving\u{2026}".into()));
+        // (The card has room for that line from the next frame.)
+        ui.repaint();
+        Some(Act::Key(key))
+    }
+
+    /// The key field goes, with what was typed in it.
+    fn close_field(&mut self) {
+        self.adding = false;
+        self.reveal = false;
+        self.key.clear();
+        self.message = None;
+    }
+
+    /// The models the service lists for the key, from the top of `r`: a click
+    /// has the agent think with one.
+    fn draw_models(&mut self, ui: &mut Ui, r: Rect, used: Option<&str>) -> Option<Act> {
+        if self.model_rows(used) == 0 {
+            return None;
+        }
+        let t = ui.theme().clone();
+        // The mark of the one chosen has the room before the names.
+        let row = |i: usize| Rect::new(r.x + 10, r.y + i as i32 * MODEL_H, r.w - 20, MODEL_H - 2);
+        let words = |i: usize| row(i).inset(SIDE - 10 + 26, 0, SIDE - 10, 0);
+        if self.models.is_empty() {
+            let wait = "Loading the models\u{2026}";
+            ui.label(words(0), wait, Font::Regular, t.small_size, t.text_dim, Align::Left);
+            return None;
+        }
+        let mut act = None;
+        let shown = self.shown(used);
+        for (i, m) in shown.iter().enumerate() {
+            let resp = ui.interact(ui.id(&format!("model-{}-{}", self.info.id, m.id)), row(i));
+            let selected = used == Some(m.id.as_str());
+            ui.row_background(row(i), ui::RowState { selected, hovered: resp.hovered, focused: false });
+            if selected {
+                ui.icon(Rect::new(r.x + SIDE, row(i).y, 18, row(i).h), Icon::Check, 16.0, t.success);
+            }
+            ui.label(words(i), &m.name, Font::Regular, t.font_size, t.text, Align::Left);
+            // What the service calls it, where that is not its name and
+            // there is room.
+            let name_w = ui.measure(&m.name, Font::Regular, t.font_size) as i32;
+            let id_w = ui.measure(&m.id, Font::Regular, t.small_size) as i32;
+            if m.id != m.name && name_w + 24 + id_w < words(i).w {
+                ui.label(words(i), &m.id, Font::Regular, t.small_size, t.text_faint, Align::Right);
+            }
+            if resp.clicked && !selected {
+                act = Some(Act::Choose(m.id.clone()));
+            }
+        }
+        if self.models.len() > FEW {
+            let i = shown.len();
+            let resp = ui.interact(ui.id(&format!("models-{}", self.info.id)), row(i));
+            ui.row_background(row(i), ui::RowState { selected: false, hovered: resp.hovered, focused: false });
+            let (label, arrow) = match self.all {
+                true => (String::from("Fewer models"), Icon::ChevronUp),
+                false => (format!("All {} models", self.models.len()), Icon::ChevronDown),
+            };
+            ui.label(words(i), &label, Font::Regular, t.font_size, t.text_dim, Align::Left);
+            ui.icon(Rect::new(words(i).right() - 16, row(i).y, 16, row(i).h), arrow, 16.0, t.text_dim);
+            if resp.clicked {
+                self.all = !self.all;
+                ui.repaint();
+            }
+        }
+        act
     }
 
     /// What went wrong with it, in the user's words.
@@ -388,12 +582,15 @@ pub struct AgentPage {
     /// The language model services the agent may ask itself.
     services: Vec<Service>,
     name: String,
-    /// The list of language models is unfolded.
-    open: bool,
-    /// The Memory page is to be shown.
-    open_memory: bool,
+    /// What is under "Advanced" is unfolded.
+    advanced: bool,
+    /// The page one of the rows leads to, once it was clicked.
+    next: Option<Section>,
     error: Option<String>,
     loaded: bool,
+    /// The language model the agent said last that it thinks with: its
+    /// provider, and what that calls it.
+    thinks: Option<(String, String)>,
     refresh_at: u64,
     /// Changes not sent yet (sliders send once they settle), and when the
     /// last was made.
@@ -407,6 +604,11 @@ pub struct AgentPage {
     reset_name: bool,
     now: u64,
 }
+
+/// What answering to its name means, once there is a voice and before.
+const LISTENS: &str = "What is said near the computer is recognised on the computer itself.";
+const LISTENS_LATER: &str =
+    "Once the voice is here. What is said near the computer is recognised on the computer itself.";
 
 /// How long a setting must stay unchanged before it is saved.
 const SETTLE_NS: u64 = 350_000_000;
@@ -440,10 +642,11 @@ impl AgentPage {
             trust_message: None,
             services: Vec::new(),
             name: String::new(),
-            open: false,
-            open_memory: false,
+            advanced: false,
+            next: None,
             error: None,
             loaded: false,
+            thinks: None,
             refresh_at: 0,
             edits: Edits::default(),
             dirty: None,
@@ -454,9 +657,14 @@ impl AgentPage {
         }
     }
 
-    /// Whether the Memory page is to be shown (asked for once).
-    pub fn take_open_memory(&mut self) -> bool {
-        core::mem::take(&mut self.open_memory)
+    /// The page the user went on to from this one (told once).
+    pub fn take_next(&mut self) -> Option<Section> {
+        self.next.take()
+    }
+
+    /// The agent's settings, if they are here and this account's to change.
+    pub fn config(&self) -> Option<&AgentConfig> {
+        self.config.as_ref()
     }
 
     /// Shows the agent's settings again (they were changed elsewhere).
@@ -506,15 +714,23 @@ impl AgentPage {
                                 None => self.services.push(Service::new(info)),
                             }
                         }
-                        if !self.loaded || self.reset_name {
-                            self.name = config.name.clone();
-                            self.reset_name = false;
+                        let thinks = (config.think_provider.clone(), config.think_model.clone());
+                        if self.thinks.as_ref() != Some(&thinks) {
+                            println!("agent settings: the agent thinks with {} of {}", thinks.1, thinks.0);
+                            self.thinks = Some(thinks);
                         }
                         // The agent's settings, with what the user changed
                         // and the agent has not confirmed yet over them.
                         let mut config = config;
                         self.sent.apply(&mut config);
                         self.edits.apply(&mut config);
+                        // The field shows the agent's name, whoever gave it,
+                        // unless the user is writing another there.
+                        let untouched = self.config.as_ref().is_none_or(|c| c.name == self.name);
+                        if untouched || self.reset_name {
+                            self.name = config.name.clone();
+                            self.reset_name = false;
+                        }
                         self.config = Some(config);
                         self.status = Some(status);
                         self.memory = memory;
@@ -528,9 +744,7 @@ impl AgentPage {
                             Ok(()) => {
                                 // The service says, by listing its models,
                                 // whether it takes the key.
-                                service.key.clear();
-                                service.editing = false;
-                                service.message = None;
+                                service.close_field();
                                 service.models.clear();
                                 (service.asked, service.listed) = (false, false);
                                 service.saved = Some(one_is_here);
@@ -634,10 +848,16 @@ impl AgentPage {
         if can || !service.models.iter().any(|m| m.id == usual) {
             return;
         }
-        println!("agent settings: the agent thinks with {usual} of {id}, having nothing else to think with");
+        println!("agent settings: the agent is set to {id}, having nothing else to think with");
+        self.choose(id, &usual);
+    }
+
+    /// Has the agent think with `model` of `provider`.
+    pub fn choose(&mut self, provider: &str, model: &str) {
+        println!("agent settings: the agent is to think with {model} of {provider}");
         self.change(|c| {
-            c.think_model = usual;
-            c.think_provider = id.into();
+            c.think_provider = provider.into();
+            c.think_model = model.into();
         });
     }
 
@@ -651,9 +871,31 @@ impl AgentPage {
         }
     }
 
-    /// Sends the changes not sent yet, settled or not (the page is left, or
-    /// the window closes).
-    pub fn flush(&mut self) {
+    /// The page is left, or the window closes: a name typed is the agent's, a
+    /// key typed and not saved goes, and the changes not sent yet are sent.
+    pub fn leave(&mut self) {
+        self.rename();
+        for service in &mut self.services {
+            service.close_field();
+        }
+        self.flush();
+    }
+
+    /// Gives the agent the name in the field, if it is one: otherwise the
+    /// field shows the agent's name again.
+    fn rename(&mut self) {
+        let Some(c) = &self.config else { return };
+        let typed = self.name.trim();
+        let named = if typed.is_empty() || typed.chars().count() > 24 { c.name.clone() } else { typed.to_string() };
+        if named != c.name {
+            let name = named.clone();
+            self.change(|c| c.name = name);
+        }
+        self.name = named;
+    }
+
+    /// Sends the changes not sent yet, settled or not.
+    fn flush(&mut self) {
         self.dirty = None;
         if self.edits.is_empty() || self.link.is_none() {
             return;
@@ -676,481 +918,381 @@ impl AgentPage {
         }
     }
 
-    pub fn draw(&mut self, ui: &mut Ui, r: Rect) -> i32 {
+    /// What the page says of the agent under its title: how to reach it, or
+    /// what it is missing.
+    fn summary(&self, models: &ModelsPage) -> String {
+        if !self.available {
+            return "The agent is not running.".into();
+        }
+        if self.not_ours {
+            return "The agent serves the computer's first account alone: its settings are that account's.".into();
+        }
+        let (Some(s), Some(c)) = (&self.status, &self.config) else { return "Loading\u{2026}".into() };
+        let service = self.services.iter().find(|x| x.info.id == c.think_provider);
+        match service {
+            _ if !c.enabled => format!("{} is switched off.", c.name),
+            Some(service) if !s.configured => {
+                format!("{} needs your {} API key to answer.", c.name, service.info.name)
+            }
+            None if !s.configured => format!("{} cannot answer yet.", c.name),
+            None if matches!(models.local(c), Local::Nothing | Local::Coming(_)) => {
+                format!("{} needs a language model to answer.", c.name)
+            }
+            _ if !s.detail.is_empty() && matches!(s.state, AgentState::Error) => s.detail.clone(),
+            _ if s.written => format!("{} answers what you write in Agentic Mode (Win+A).", c.name),
+            _ if c.listen_for_name => {
+                format!("Say \u{201c}{}\u{201d}, click the circle on the taskbar or press Win+Space to talk.", c.name)
+            }
+            _ => String::from("Click the circle on the taskbar or press Win+Space to talk."),
+        }
+    }
+
+    /// The model of a service's the agent is set to, as people call it, and
+    /// the service.
+    fn service_model(&self, c: &AgentConfig) -> Option<(String, &Service)> {
+        let service = self.services.iter().find(|s| s.info.id == c.think_provider)?;
+        let named = service.models.iter().find(|m| m.id == c.think_model);
+        Some((named.map_or(&c.think_model, |m| &m.name).clone(), service))
+    }
+
+    /// What the agent thinks with, for the row that leads to the Language
+    /// model page, and whether something is missing.
+    fn model_words(&self, models: &ModelsPage) -> (String, bool) {
+        let Some(c) = &self.config else { return ("Models on this computer".into(), false) };
+        match self.service_model(c) {
+            Some((model, service)) if service.info.has_key => {
+                (format!("{model} \u{00b7} {}", service.info.name), false)
+            }
+            Some((_, service)) => (format!("{} needs your API key", service.info.name), true),
+            None if c.think_provider != LOCAL => (c.think_model.clone(), false),
+            None => match models.local(c) {
+                Local::Unknown => (LOCAL_NAME.into(), false),
+                Local::Model(name) => (format!("{name} \u{00b7} on this computer"), false),
+                Local::Coming(how) => (format!("Fetching {how}"), false),
+                Local::Nothing => ("None yet: choose one for the agent to think with".into(), true),
+            },
+        }
+    }
+
+    /// What the agent thinks with and who is sent the conversation, for the
+    /// Language model page.
+    pub fn thinks_words(&self, models: &ModelsPage) -> String {
+        let here = "nothing you say or write to it leaves the computer";
+        let Some(c) = &self.config else {
+            return match (self.available, self.not_ours) {
+                (false, _) => "The agent is not running: which model it thinks with is not known.".into(),
+                (_, true) => "The agent serves the computer's first account, which chooses what it thinks with.".into(),
+                _ => "Loading\u{2026}".into(),
+            };
+        };
+        match self.service_model(c) {
+            Some((model, service)) => {
+                let its = &service.info.name;
+                match service.info.has_key {
+                    true => format!("{} thinks with {its}'s {model}: {its} is sent the conversation.", c.name),
+                    false => format!("{} is set to {its}'s {model}, and needs your {its} API key to answer.", c.name),
+                }
+            }
+            None => match models.local(c) {
+                Local::Unknown => format!("{} is set to a model on this computer: {here}.", c.name),
+                Local::Model(name) => format!("{} thinks with {name}, on this computer: {here}.", c.name),
+                Local::Coming(_) => format!("{} thinks with the model being fetched as soon as it is here.", c.name),
+                Local::Nothing => {
+                    format!("{} needs one to answer: a model on this computer, or a service's with your key.", c.name)
+                }
+            },
+        }
+    }
+
+    /// Draws the page in `r`; `models` knows what is on this computer for the
+    /// agent to think and speak with. Returns the height used.
+    pub fn draw(&mut self, ui: &mut Ui, r: Rect, models: &mut ModelsPage) -> i32 {
         let t = ui.theme().clone();
         self.now = ui.now();
-        ui.label(Rect::new(r.x, r.y, r.w, 36), "Agent", Font::Bold, t.title_size, t.text, Align::Left);
-        let summary = if !self.available {
-            String::from("The agent is not running.")
-        } else if self.not_ours {
-            String::from("The agent serves the computer's first account alone: its settings are that account's.")
-        } else {
-            match (&self.status, &self.config) {
-                (Some(_), Some(c)) if !c.enabled => format!("{} is switched off.", c.name),
-                (Some(s), Some(c)) if !s.configured => {
-                    match self.services.iter().find(|x| x.info.id == c.think_provider) {
-                        Some(service) => format!("{} needs your {} API key to answer.", c.name, service.info.name),
-                        None => format!("{} cannot answer yet.", c.name),
-                    }
-                }
-                (Some(s), _) if !s.detail.is_empty() && matches!(s.state, proto::agent::AgentState::Error) => {
-                    s.detail.clone()
-                }
-                (Some(s), Some(c)) if s.written => {
-                    format!("{} answers what you write in Agentic Mode (Win+A).", c.name)
-                }
-                (Some(_), Some(c)) if c.listen_for_name => {
-                    format!(
-                        "Say \u{201c}{}\u{201d}, click the circle on the taskbar or press Win+Space to talk.",
-                        c.name
-                    )
-                }
-                (Some(_), _) => String::from("Click the circle on the taskbar or press Win+Space to talk."),
-                _ => String::from("Loading\u{2026}"),
-            }
-        };
-        ui.label(Rect::new(r.x, r.y + 38, r.w, 22), &summary, Font::Regular, t.font_size, t.text_dim, Align::Left);
-        let mut y = r.y + 78;
-        let Some(c) = self.config.clone() else {
-            return y - r.y;
-        };
+        let c = self.config.clone();
+        let mut y = rows::header(ui, r, "Agent", &self.summary(models), if c.is_some() { 110 } else { 0 });
         // The agent itself, on or off.
-        let mut on = c.enabled;
-        let sw = Rect::new(r.right() - 46, r.y + 8, 44, 22);
-        ui.label(
-            Rect::new(sw.x - 60, r.y + 2, 50, 34),
-            if on { "On" } else { "Off" },
-            Font::Regular,
-            t.font_size,
-            t.text_dim,
-            Align::Right,
-        );
-        if ui.toggle(sw, "agent-enabled", &mut on) {
-            self.change(|c| c.enabled = on);
+        if let Some(c) = &c {
+            let mut on = c.enabled;
+            let sw = Rect::new(r.right() - 46, r.y + 8, 44, 22);
+            let words = Rect::new(sw.x - 60, r.y + 2, 50, 34);
+            let state = if on { "On" } else { "Off" };
+            ui.label(words, state, Font::Regular, t.font_size, t.text_dim, Align::Right);
+            if ui.toggle(sw, "agent-enabled", &mut on) {
+                self.change(|c| c.enabled = on);
+            }
         }
-        y = self.voice_card(ui, r.x, y, r.w);
-        y = self.intelligence_card(ui, r.x, y, r.w);
-        y = self.listening_card(ui, r.x, y, r.w);
-        y = self.memory_card(ui, r.x, y, r.w);
-        if !self.permissions.is_empty() {
-            y = self.permissions_card(ui, r.x, y, r.w);
+        if let Some(why) = models.failure() {
+            y = rows::problem(ui, r, y, why);
         }
-        y = self.trusted_card(ui, r.x, y, r.w);
+        y = self.talking_card(ui, r, y, c.as_ref(), models) + rows::GAP;
+        y = self.pages_card(ui, r, y, models) + rows::GAP;
+        y = self.advanced_cards(ui, r, y, c.as_ref(), models);
         y - r.y
     }
 
-    /// The page's dialogs (drawn after the scrolled content).
-    pub fn overlay(&mut self, ui: &mut Ui) {
-        if let Some(msg) = self.error.clone()
-            && ui.message_box("Agent", &msg, &["OK"]).is_some()
-        {
-            self.error = None;
+    /// The card, from `y`, of how one talks with the agent: its name, its
+    /// voice, and whether it answers to its name. (Without its settings,
+    /// `c`, the voice alone, which is the computer's.) Returns the y below
+    /// it.
+    fn talking_card(&mut self, ui: &mut Ui, r: Rect, y: i32, c: Option<&AgentConfig>, models: &mut ModelsPage) -> i32 {
+        let voice = models.voice();
+        let called = c.map(|c| format!("Answer when someone says \u{201c}{}\u{201d}", c.name)).unwrap_or_default();
+        let mut rows = Vec::new();
+        if c.is_some() {
+            let end = End::Control(220);
+            rows.push(Row { icon: Some(Icon::Agent), title: "Name", end, ..Row::default() });
         }
-    }
-
-    fn card_title(ui: &mut Ui, card: Rect, icon: Icon, title: &str, subtitle: &str) {
-        let t = ui.theme().clone();
-        ui.icon(Rect::new(card.x + 22, card.y + 14, 28, 44), icon, 22.0, t.accent);
-        ui.label(
-            Rect::new(card.x + 62, card.y + 14, card.w - 84, 22),
-            title,
-            Font::Bold,
-            t.font_size,
-            t.text,
-            Align::Left,
-        );
-        ui.label(
-            Rect::new(card.x + 62, card.y + 36, card.w - 84, 20),
-            subtitle,
-            Font::Regular,
-            t.small_size,
-            t.text_dim,
-            Align::Left,
-        );
-    }
-
-    fn voice_card(&mut self, ui: &mut Ui, x: i32, y: i32, w: i32) -> i32 {
-        let t = ui.theme().clone();
-        let c = self.config.clone().unwrap_or_else(default_config);
-        let h = 74 + 46 + 46 + 8;
-        let card = Rect::new(x, y, w, h);
-        ui.card(card);
-        Self::card_title(ui, card, Icon::Speaker, "Voice", "What the agent is called, and how it listens and speaks.");
-        let ix = card.x + 62;
-        let iw = w - 62 - 22;
-        let mut row = card.y + 74;
-        ui.label(Rect::new(ix, row, 140, 34), "Name", Font::Regular, t.font_size, t.text, Align::Left);
-        let field = Rect::new(ix + 150, row, 220, 34);
-        let resp = ui.text_input(field, "agent-name", &mut self.name, "Veda");
-        let trimmed = self.name.trim().to_string();
-        if (resp.submitted || (!resp.focused && trimmed != c.name))
-            && !trimmed.is_empty()
-            && trimmed.chars().count() <= 24
-            && trimmed != c.name
-        {
-            self.change(|c| c.name = trimmed.clone());
-        }
-        row += 46;
-        // The voice and the listener are the models service's own: one of
-        // each, with nothing to choose.
-        ui.label(Rect::new(ix, row, 140, 34), "Speech", Font::Regular, t.font_size, t.text, Align::Left);
-        let written = self.status.as_ref().is_none_or(|s| s.written);
-        ui.paragraph(Rect::new(ix + 150, row, iw - 150, 40), speech_words(written), t.small_size, t.text_dim);
-        y + h + 16
-    }
-
-    fn intelligence_card(&mut self, ui: &mut Ui, x: i32, y: i32, w: i32) -> i32 {
-        let t = ui.theme().clone();
-        let c = self.config.clone().unwrap_or_else(default_config);
-        // One of this computer's (its row, and a line on what it means)
-        // and those of the services, after a line on them.
-        let services_h = 40 + self.services.iter().map(Service::height).sum::<i32>();
-        let list_h = if self.open { 36 + 40 + services_h } else { 0 };
-        let h = 74 + 46 + list_h + 8;
-        let card = Rect::new(x, y, w, h);
-        ui.card(card);
-        Self::card_title(ui, card, Icon::Cpu, "Intelligence", "The language model the agent thinks with.");
-        let ix = card.x + 62;
-        let iw = w - 62 - 22;
-        let mut row = card.y + 74;
-        ui.label(Rect::new(ix, row, 140, 34), "Language model", Font::Regular, t.font_size, t.text, Align::Left);
-        let local = c.think_provider == LOCAL;
-        let label = match self.services.iter().find(|s| s.info.id == c.think_provider) {
-            _ if local => String::from(LOCAL_NAME),
-            Some(s) => {
-                let model = s.models.iter().find(|m| m.id == c.think_model).map_or(&c.think_model, |m| &m.name);
-                format!("{model} \u{00b7} {}", s.info.name)
-            }
-            None => c.think_model.clone(),
-        };
-        ui.label(
-            Rect::new(ix + 150, row, iw - 150 - 110, 34),
-            &label,
-            Font::Regular,
-            t.font_size,
-            t.text_dim,
-            Align::Left,
-        );
-        if ui.button(Rect::new(card.right() - 22 - 96, row, 96, 34), if self.open { "Done" } else { "Change" }) {
-            self.open = !self.open;
-            ui.repaint();
-        }
-        row += 46;
-        if self.open {
-            // A model on this computer: which one is chosen on the
-            // Language models page.
-            let rr = Rect::new(ix, row, iw, 34);
-            let resp = ui.interact(ui.id("model-on-this-computer"), rr);
-            ui.row_background(rr, ui::RowState { selected: local, hovered: resp.hovered, focused: false });
-            ui.label(
-                Rect::new(rr.x + 12, rr.y, rr.w - 280, 34),
-                LOCAL_NAME,
-                Font::Regular,
-                t.font_size,
-                t.text,
-                Align::Left,
-            );
-            ui.label(
-                Rect::new(rr.right() - 280, rr.y, 268, 34),
-                "Nothing leaves this computer",
-                Font::Regular,
-                t.small_size,
-                t.text_dim,
-                Align::Right,
-            );
-            if resp.clicked && !local {
-                println!("agent settings: the agent thinks with a model on this computer");
-                self.change(|c| {
-                    c.think_model = LOCAL_MODEL.into();
-                    c.think_provider = LOCAL.into();
-                });
-            }
-            row += 36;
-            ui.paragraph(
-                Rect::new(ix, row, iw, 36),
-                "With a model on this computer, nothing you say or write to the agent leaves it. Models are fetched \
-                 on the Language models page, where the one the agent thinks with is chosen.",
-                t.small_size,
-                t.text_dim,
-            );
-            row += 40;
-            self.services_rows(ui, &c, ix, row, iw);
-        }
-        y + h + 16
-    }
-
-    /// The services the agent asks itself, in the list of models: for
-    /// each, its key (typed here, kept by the agent, shown again by its
-    /// last characters alone) and, with a key, the models the service
-    /// lists for it. Returns the row after them.
-    fn services_rows(&mut self, ui: &mut Ui, c: &AgentConfig, ix: i32, row: i32, iw: i32) -> i32 {
-        let t = ui.theme().clone();
-        let mut row = row;
-        ui.paragraph(
-            Rect::new(ix, row, iw, 36),
-            "A service's model: the agent asks the service itself, with your own key for it. The key is kept on this \
-             computer and goes to that service alone. The service is sent the conversation in words, never as sound.",
-            t.small_size,
-            t.text_dim,
-        );
-        row += 40;
-        let mut services = core::mem::take(&mut self.services);
-        let mut requests = Vec::new();
-        let mut chosen = None;
-        for s in &mut services {
-            let (id, name) = (s.info.id.clone(), s.info.name.clone());
-            ui.label(Rect::new(ix + 12, row, 200, 34), &name, Font::Bold, t.font_size, t.text, Align::Left);
-            let right = ix + iw;
-            if s.field() && !s.info.has_key {
-                let needs = "Needs your API key";
-                ui.label(
-                    Rect::new(right - 252, row, 240, 34),
-                    needs,
-                    Font::Regular,
-                    t.small_size,
-                    t.text_dim,
-                    Align::Right,
-                );
-            } else if !s.field() {
-                let saved = format!("Key saved ({})", s.info.key_hint);
-                ui.label(
-                    Rect::new(right - 440, row, 240, 34),
-                    &saved,
-                    Font::Regular,
-                    t.small_size,
-                    t.text_dim,
-                    Align::Right,
-                );
-                if ui.button(Rect::new(right - 188, row, 90, 34), "Replace") {
-                    s.editing = true;
-                    s.message = None;
-                    ui.repaint();
-                }
-                if ui.button_full(Rect::new(right - 90, row, 90, 34), None, "Remove", ButtonKind::Danger) {
-                    println!("agent settings: removing the {name} key");
-                    requests.push(Request::SetServiceKey(id.clone(), String::new()));
-                    s.message = None;
-                }
-            }
-            row += 36;
-            if s.field() {
-                let field = Rect::new(ix + 12, row, (iw - 12 - 250).min(420), 34);
-                let placeholder = format!("{name} API key");
-                let resp = ui.password_input(field, &format!("service-key-{id}"), &mut s.key, &placeholder, s.reveal);
-                if ui.button(Rect::new(field.right() + 8, row, 60, 34), if s.reveal { "Hide" } else { "Show" }) {
-                    s.reveal = !s.reveal;
-                    ui.repaint();
-                }
-                let save =
-                    ui.button_full(Rect::new(field.right() + 76, row, 80, 34), None, "Save", ButtonKind::Primary);
-                if (save || resp.submitted) && !s.key.trim().is_empty() {
-                    requests.push(Request::SetServiceKey(id.clone(), s.key.trim().to_string()));
-                    s.message = Some((true, "Saving\u{2026}".into()));
-                }
-                if s.info.has_key && ui.button(Rect::new(field.right() + 164, row, 80, 34), "Cancel") {
-                    s.editing = false;
-                    s.key.clear();
-                    s.message = None;
-                    ui.repaint();
-                }
-                row += 40;
-            }
-            if let Some((good, message)) = &s.message {
-                let color = if *good { t.text_dim } else { Color::rgba(255, 140, 120, 255) };
-                ui.label(
-                    Rect::new(ix + 12, row, iw - 24, 22),
-                    message,
-                    Font::Regular,
-                    t.small_size,
-                    color,
-                    Align::Left,
-                );
-                row += 24;
-            }
-            // With a key, the service lists what the key may use.
-            if s.info.has_key && !s.asked {
-                s.asked = true;
-                requests.push(Request::ServiceModels(id.clone()));
-            }
-            if s.info.has_key && s.models.is_empty() && !s.listed {
-                let loading = "Loading the models\u{2026}";
-                ui.label(
-                    Rect::new(ix + 24, row, iw - 36, 34),
-                    loading,
-                    Font::Regular,
-                    t.small_size,
-                    t.text_dim,
-                    Align::Left,
-                );
-                row += 36;
-            }
-            for m in s.models.iter().filter(|_| s.info.has_key) {
-                let rr = Rect::new(ix, row, iw, 34);
-                let resp = ui.interact(ui.id(&format!("model-{id}-{}", m.id)), rr);
-                let selected = c.think_provider == id && c.think_model == m.id;
-                ui.row_background(rr, ui::RowState { selected, hovered: resp.hovered, focused: false });
-                ui.label(
-                    Rect::new(rr.x + 24, rr.y, rr.w - 300, 34),
-                    &m.name,
-                    Font::Regular,
-                    t.font_size,
-                    t.text,
-                    Align::Left,
-                );
-                // What the service calls it, where that is not its name.
-                if m.id != m.name {
-                    ui.label(
-                        Rect::new(rr.right() - 270, rr.y, 258, 34),
-                        &m.id,
-                        Font::Regular,
-                        t.small_size,
-                        t.text_dim,
-                        Align::Right,
-                    );
-                }
-                if resp.clicked && !selected {
-                    chosen = Some((id.clone(), m.id.clone()));
-                }
-                row += 36;
-            }
-            row += 8;
-        }
-        self.services = services;
-        for request in requests {
-            self.send(request);
-        }
-        if let Some((provider, model)) = chosen {
-            println!("agent settings: the agent thinks with {model} of {provider}");
-            self.change(|c| {
-                c.think_model = model;
-                c.think_provider = provider;
+        rows.push(Row {
+            icon: Some(Icon::Speaker),
+            title: "Voice",
+            about: &voice.about,
+            detail: &voice.detail,
+            progress: voice.progress,
+            end: End::Control(voice.side),
+            ..Row::default()
+        });
+        // An agent that cannot have a voice does not listen either.
+        if c.is_some() && voice.runs {
+            rows.push(Row {
+                icon: Some(Icon::Mic),
+                title: &called,
+                about: if voice.waits { LISTENS_LATER } else { LISTENS },
+                end: End::Control(44),
+                ..Row::default()
             });
         }
-        row
+        let card = rows::card(ui, r.x, y, r.w, &rows);
+        let mut places = card.places.into_iter();
+        if c.is_some()
+            && let Some(place) = places.next()
+        {
+            let resp = ui.text_input(place, "agent-name", &mut self.name, "Veda");
+            if resp.submitted || !resp.focused {
+                self.rename();
+            }
+        }
+        if let Some(place) = places.next() {
+            // What the agent thinks with comes first, where it has nothing to.
+            let (_, missing) = self.model_words(models);
+            models.voice_control(ui, place, !missing);
+        }
+        if let Some(c) = c
+            && let Some(place) = places.next()
+        {
+            let mut on = c.listen_for_name;
+            if ui.toggle(place, "agent-listen-name", &mut on) {
+                self.change(|c| c.listen_for_name = on);
+            }
+        }
+        card.bottom
     }
 
-    fn listening_card(&mut self, ui: &mut Ui, x: i32, y: i32, w: i32) -> i32 {
-        let t = ui.theme().clone();
-        let c = self.config.clone().unwrap_or_else(default_config);
-        let h = 74 + 46 + 46 + 40;
-        let card = Rect::new(x, y, w, h);
-        ui.card(card);
-        Self::card_title(ui, card, Icon::Mic, "Listening", "When the agent listens, and for how long.");
-        let ix = card.x + 62;
-        let iw = w - 62 - 22;
-        let mut row = card.y + 74;
-        ui.label(
-            Rect::new(ix, row, iw - 60, 34),
-            &format!("Answer when someone says \u{201c}{}\u{201d}", c.name),
-            Font::Regular,
-            t.font_size,
-            t.text,
-            Align::Left,
-        );
-        let mut on = c.listen_for_name;
-        if ui.toggle(Rect::new(card.right() - 66, row + 6, 44, 22), "agent-listen-name", &mut on) {
-            self.change(|c| c.listen_for_name = on);
+    /// The card, from `y`, of the pages that belong to this one: what the
+    /// agent thinks with, and what it remembers. Returns the y below it.
+    fn pages_card(&mut self, ui: &mut Ui, r: Rect, y: i32, models: &ModelsPage) -> i32 {
+        let (model, missing) = self.model_words(models);
+        let memory = self.memory.map(memory_words).unwrap_or_default();
+        let mut rows = vec![Row {
+            icon: Some(Icon::Cpu),
+            title: "Language model",
+            about: &model,
+            attention: missing,
+            end: End::Page,
+            ..Row::default()
+        }];
+        // (What another account's agent remembers is that account's.)
+        if self.config.is_some() {
+            let about = memory.as_str();
+            rows.push(Row { icon: Some(Icon::Heart), title: "Memory", about, end: End::Page, ..Row::default() });
         }
-        row += 46;
-        ui.label(
-            Rect::new(ix, row, 260, 34),
-            "End a quiet conversation after",
-            Font::Regular,
-            t.font_size,
-            t.text,
-            Align::Left,
-        );
+        let card = rows::card(ui, r.x, y, r.w, &rows);
+        match card.clicked {
+            Some(0) => self.next = Some(Section::Models),
+            Some(_) => self.next = Some(Section::Memory),
+            None => {}
+        }
+        card.bottom
+    }
+
+    /// What few people need, from `y`, folded away until it is wanted; what
+    /// the user has allowed for good is told even then. Returns the y below
+    /// it.
+    fn advanced_cards(
+        &mut self,
+        ui: &mut Ui,
+        r: Rect,
+        y: i32,
+        c: Option<&AgentConfig>,
+        models: &mut ModelsPage,
+    ) -> i32 {
+        let files = models.voice_files();
+        if c.is_none() && files.is_none() {
+            return y;
+        }
+        // How long it waits in a conversation is of use by voice alone.
+        let lasts = c.filter(|_| models.voice().runs);
+        let holds = [
+            (lasts.is_some(), "quiet conversations"),
+            (files.is_some(), "the voice's files"),
+            (c.is_some(), "trusted folders"),
+        ];
+        let folded = folded_words(self.permissions.len(), self.trusted.len(), &holds);
+        let fold = Row {
+            icon: Some(Icon::Settings),
+            title: "Advanced",
+            about: if self.advanced { "" } else { &folded },
+            end: End::Fold(self.advanced),
+            ..Row::default()
+        };
+        let card = rows::card(ui, r.x, y, r.w, &[fold]);
+        let mut y = card.bottom + rows::GAP;
+        if card.clicked.is_some() {
+            self.advanced = !self.advanced;
+            ui.repaint();
+        }
+        if !self.advanced {
+            return y;
+        }
+        let mut rows = Vec::new();
+        if lasts.is_some() {
+            rows.push(Row {
+                icon: Some(Icon::Clock),
+                title: "End a quiet conversation after",
+                end: End::Control(250),
+                ..Row::default()
+            });
+        }
+        if let Some((about, detail)) = &files {
+            rows.push(Row {
+                icon: Some(Icon::Speaker),
+                title: "Voice files",
+                about,
+                detail,
+                end: End::Control(96),
+                ..Row::default()
+            });
+        }
+        if !rows.is_empty() {
+            let card = rows::card(ui, r.x, y, r.w, &rows);
+            let mut places = card.places.into_iter();
+            if let Some(c) = lasts
+                && let Some(place) = places.next()
+            {
+                self.quiet_slider(ui, place, c);
+            }
+            if files.is_some()
+                && let Some(place) = places.next()
+            {
+                models.voice_removal(ui, place);
+            }
+            y = card.bottom + rows::GAP;
+        }
+        if c.is_some() {
+            if !self.permissions.is_empty() {
+                y = self.permissions_card(ui, r, y);
+            }
+            y = self.trusted_card(ui, r, y);
+        }
+        y
+    }
+
+    /// How long a quiet conversation lasts, in `place`.
+    fn quiet_slider(&mut self, ui: &mut Ui, place: Rect, c: &AgentConfig) {
+        let t = ui.theme().clone();
         let mut secs = c.idle_timeout_s as f32;
-        let sw = (iw - 270 - 70).clamp(120, 300);
-        if ui.slider(Rect::new(ix + 270, row, sw, 34), "agent-idle", &mut secs, 10.0, 300.0) {
+        let (slider, words) = place.split_left(place.w - 50);
+        if ui.slider(slider, "agent-idle", &mut secs, 10.0, 300.0) {
             let s = ((secs / 5.0).round() * 5.0) as u32;
             if s != c.idle_timeout_s {
                 self.change(|c| c.idle_timeout_s = s);
             }
         }
-        ui.label(
-            Rect::new(ix + 270 + sw + 10, row, 70, 34),
-            &format!("{} s", c.idle_timeout_s),
-            Font::Regular,
-            t.small_size,
-            t.text_dim,
-            Align::Left,
-        );
-        row += 46;
-        ui.paragraph(
-            Rect::new(ix, row, iw, 36),
-            "What is said near the computer is recognised on the computer itself, while it waits for its name and \
-             in a conversation: no sound leaves it.",
-            t.small_size,
-            t.text_faint,
-        );
-        y + h + 16
+        let shown = format!("{} s", c.idle_timeout_s);
+        ui.label(words, &shown, Font::Regular, t.small_size, t.text_dim, Align::Right);
     }
 
-    /// What the agent's memory is like, and the way to the Memory page.
-    fn memory_card(&mut self, ui: &mut Ui, x: i32, y: i32, w: i32) -> i32 {
-        let t = ui.theme().clone();
-        let h = 74 + 46;
-        let card = Rect::new(x, y, w, h);
-        ui.card(card);
-        let name = self.config.as_ref().map_or("The agent", |c| c.name.as_str()).to_string();
-        Self::card_title(
+    /// The services whose models the agent may think with, from `y`, for the
+    /// Language model page: each with its key (typed here, kept by the
+    /// agent, shown again by its last characters alone) and, with a key, the
+    /// models the service lists for it. Returns the y below them.
+    pub fn services_card(&mut self, ui: &mut Ui, r: Rect, y: i32) -> i32 {
+        let Some(c) = self.config.clone().filter(|_| !self.services.is_empty()) else { return y };
+        let y = rows::heading(
             ui,
-            card,
-            Icon::Heart,
-            "Memory",
-            &format!("What {name} remembers about you, and what it may learn."),
+            r,
+            y,
+            "With a service",
+            "The service is sent the conversation in words, never as sound. Your key for it is kept on this computer \
+             and goes to that service alone.",
         );
-        let ix = card.x + 62;
-        let iw = w - 62 - 22;
-        let state = match self.memory {
-            None => String::new(),
-            Some(m) => {
-                let known = match m.total {
-                    0 => String::from("Nothing remembered yet."),
-                    1 => String::from("One memory."),
-                    n => format!("{n} memories."),
-                };
-                match (m.learn, m.recall) {
-                    (_, false) => format!("{known} Not used now."),
-                    (false, true) => format!("{known} Learning is paused."),
-                    (true, true) => format!("{known} Learning from your conversations."),
-                }
+        let mut services = core::mem::take(&mut self.services);
+        let mut acts = Vec::new();
+        let used = |s: &Service| (s.info.id == c.think_provider).then_some(c.think_model.as_str());
+        let heights: Vec<i32> = services.iter().map(|s| s.height(ui, r.w, used(s))).collect();
+        let card = Rect::new(r.x, y, r.w, heights.iter().sum());
+        ui.card(card);
+        let mut top = y;
+        for (s, h) in services.iter_mut().zip(heights) {
+            if top > y {
+                ui.separator(r.x + SIDE, top, r.w - 2 * SIDE);
             }
-        };
-        ui.label(
-            Rect::new(ix + 4, card.y + 72, iw - 150, 34),
-            &state,
-            Font::Regular,
-            t.font_size,
-            t.text_dim,
-            Align::Left,
-        );
-        if ui.button_full(
-            Rect::new(card.right() - 22 - 140, card.y + 72, 140, 34),
-            Some(Icon::ChevronRight),
-            "Open Memory",
-            ButtonKind::Secondary,
-        ) {
-            self.open_memory = true;
-            ui.repaint();
+            if let Some(act) = s.draw(ui, Rect::new(r.x, top, r.w, h), used(s)) {
+                acts.push((s.info.id.clone(), act));
+            }
+            // With a key, the service is asked what the key may use.
+            if s.info.has_key && !s.asked {
+                s.asked = true;
+                self.send(Request::ServiceModels(s.info.id.clone()));
+            }
+            top += h;
         }
-        y + h + 16
+        self.services = services;
+        for (id, act) in acts {
+            match act {
+                Act::Key(key) => self.send(Request::SetServiceKey(id, key)),
+                Act::Choose(model) => self.choose(&id, &model),
+            }
+        }
+        card.bottom() + rows::GAP
     }
 
-    fn permissions_card(&mut self, ui: &mut Ui, x: i32, y: i32, w: i32) -> i32 {
-        let t = ui.theme().clone();
-        let h = 74 + self.permissions.len() as i32 * 40 + 8;
-        let card = Rect::new(x, y, w, h);
+    /// The page's message, if there is one (drawn after the scrolled
+    /// content); returns whether there is.
+    pub fn overlay(&mut self, ui: &mut Ui) -> bool {
+        let Some(message) = self.error.clone() else { return false };
+        if ui.message_box("Agent", &message, &["OK"]).is_some() {
+            self.error = None;
+        }
+        true
+    }
+
+    /// Draws a card from `y` that begins with `head` and has `rest` pixels
+    /// under it; returns the card, and the y below its head.
+    fn headed_card(ui: &mut Ui, r: Rect, y: i32, head: &Row, rest: i32) -> (Rect, i32) {
+        let h = head.height(ui, r.w);
+        let card = Rect::new(r.x, y, r.w, h + rest);
         ui.card(card);
-        Self::card_title(ui, card, Icon::Check, "Always allowed", "Actions the agent may do without asking each time.");
-        let ix = card.x + 62;
-        let iw = w - 62 - 22;
-        let mut row = card.y + 74;
+        head.draw(ui, Rect::new(r.x, y, r.w, h));
+        (card, y + h)
+    }
+
+    /// The actions the user allowed for good, from `y`; returns the y below
+    /// them.
+    fn permissions_card(&mut self, ui: &mut Ui, r: Rect, y: i32) -> i32 {
+        let t = ui.theme().clone();
+        let head = Row {
+            icon: Some(Icon::Check),
+            title: "Always allowed",
+            about: "Actions the agent may do without asking each time.",
+            ..Row::default()
+        };
+        let (card, mut row) = Self::headed_card(ui, r, y, &head, self.permissions.len() as i32 * 40 + 8);
+        let (x, w) = (card.x + WORDS, card.w - WORDS - SIDE);
         let mut revoke = None;
         for p in &self.permissions {
-            ui.label(Rect::new(ix + 4, row, iw - 120, 36), &p.label, Font::Regular, t.font_size, t.text, Align::Left);
-            if ui.button(Rect::new(card.right() - 22 - 100, row + 1, 100, 34), "Ask again") {
+            ui.label(Rect::new(x, row, w - 120, 36), &p.label, Font::Regular, t.font_size, t.text, Align::Left);
+            if ui.button(Rect::new(card.right() - SIDE - 100, row + 1, 100, 34), "Ask again") {
                 revoke = Some(p.key.clone());
             }
             row += 40;
@@ -1160,33 +1302,33 @@ impl AgentPage {
             self.send(Request::Revoke(k));
             ui.repaint();
         }
-        y + h + 16
+        card.bottom() + rows::GAP
     }
 
-    /// The folders the user trusts: there the agent compiles, and runs
-    /// the programs that are there, without asking. Only this card
-    /// changes them: the agent has no way to.
-    fn trusted_card(&mut self, ui: &mut Ui, x: i32, y: i32, w: i32) -> i32 {
+    /// The folders the user trusts, from `y`: there the agent compiles, and
+    /// runs the programs that are there, without asking. Only this card
+    /// changes them: the agent has no way to. Returns the y below it.
+    fn trusted_card(&mut self, ui: &mut Ui, r: Rect, y: i32) -> i32 {
         let t = ui.theme().clone();
         let message = self.trust_message.clone();
-        let h = 74 + self.trusted.len() as i32 * 40 + 40 + if message.is_some() { 24 } else { 0 } + 44 + 8;
-        let card = Rect::new(x, y, w, h);
-        ui.card(card);
-        Self::card_title(
-            ui,
-            card,
-            Icon::Folder,
-            "Trusted folders",
-            "Project folders where the agent builds and runs programs without asking.",
-        );
-        let ix = card.x + 62;
-        let iw = w - 62 - 22;
-        let mut row = card.y + 74;
+        let head = Row {
+            icon: Some(Icon::Folder),
+            title: "Trusted folders",
+            about: "Project folders where the agent builds and runs programs without asking.",
+            ..Row::default()
+        };
+        let warning = "A program built in a trusted folder can do anything a program can. Sending work to another \
+                       computer still asks every time.";
+        let w = r.w - WORDS - SIDE;
+        let warning_h = wrapped_height(ui, warning, t.small_size, w);
+        let rest = self.trusted.len() as i32 * 40 + 40 + if message.is_some() { 24 } else { 0 } + warning_h + 18;
+        let (card, mut row) = Self::headed_card(ui, r, y, &head, rest);
+        let x = card.x + WORDS;
         let mut remove = None;
         for folder in &self.trusted {
             let shown = ui::agent::show_path(folder);
-            ui.label(Rect::new(ix + 4, row, iw - 120, 36), &shown, Font::Regular, t.font_size, t.text, Align::Left);
-            if ui.button(Rect::new(card.right() - 22 - 100, row + 1, 100, 34), "Remove") {
+            ui.label(Rect::new(x, row, w - 120, 36), &shown, Font::Regular, t.font_size, t.text, Align::Left);
+            if ui.button(Rect::new(card.right() - SIDE - 100, row + 1, 100, 34), "Remove") {
                 remove = Some(folder.clone());
             }
             row += 40;
@@ -1197,7 +1339,7 @@ impl AgentPage {
             self.send(Request::Distrust(folder));
             ui.repaint();
         }
-        let field = Rect::new(ix, row, (iw - 108).min(420), 34);
+        let field = Rect::new(x, row, (w - 108).min(440), 34);
         let resp = ui.text_input(field, "trusted-folder", &mut self.trust_folder, "~/Projects/my-project");
         let add = ui.button_full(Rect::new(field.right() + 8, row, 100, 34), None, "Trust", ButtonKind::Primary);
         let folder = self.trust_folder.trim().to_string();
@@ -1208,40 +1350,45 @@ impl AgentPage {
         }
         row += 40;
         if let Some(message) = message {
-            ui.label(Rect::new(ix + 4, row, iw - 8, 20), &message, Font::Regular, t.small_size, t.danger, Align::Left);
+            ui.label(Rect::new(x, row, w, 20), &message, Font::Regular, t.small_size, t.danger, Align::Left);
             row += 24;
         }
-        ui.paragraph(
-            Rect::new(ix + 4, row + 2, iw - 8, 40),
-            "A program built in a trusted folder can do anything a program can. Sending work to another computer \
-             still asks every time.",
-            t.small_size,
-            t.text_dim,
-        );
-        y + h + 16
+        ui.paragraph(Rect::new(x, row + 2, w, warning_h), warning, t.small_size, t.text_dim);
+        card.bottom() + rows::GAP
     }
 }
 
-/// What the Voice card says of speech: `written` if the voice and the
-/// listener are not on this computer.
-fn speech_words(written: bool) -> &'static str {
-    if written {
-        "Not on this computer yet: the agent answers what you write, in writing. Fetch the voice and the listener \
-         on the Language models page."
-    } else {
-        "The agent listens and speaks with a voice and a listener on this computer."
+/// What the agent remembers and may learn, in a line.
+fn memory_words(m: MemoryState) -> String {
+    let known = match m.total {
+        0 => String::from("Nothing remembered yet."),
+        1 => String::from("One memory."),
+        n => format!("{n} memories."),
+    };
+    match (m.learn, m.recall) {
+        (_, false) => format!("{known} Not used now."),
+        (false, true) => format!("{known} Learning is paused."),
+        (true, true) => format!("{known} Learning from your conversations."),
     }
 }
 
-fn default_config() -> AgentConfig {
-    AgentConfig {
-        enabled: true,
-        name: "Veda".into(),
-        think_provider: LOCAL.into(),
-        think_model: LOCAL_MODEL.into(),
-        listen_for_name: true,
-        idle_timeout_s: 40,
+/// What is under "Advanced", in a line, while it is folded away: how much the
+/// user has allowed for good (`allowed` actions, `trusted` folders), which is
+/// theirs to notice; or else what of `holds` is there.
+fn folded_words(allowed: usize, trusted: usize, holds: &[(bool, &str)]) -> String {
+    let count = |n: usize, one: &str, many: &str| match n {
+        0 => None,
+        1 => Some(format!("1 {one}")),
+        n => Some(format!("{n} {many}")),
+    };
+    let actions = count(allowed, "action always allowed", "actions always allowed");
+    let folders = count(trusted, "trusted folder", "trusted folders");
+    let granted: Vec<String> = actions.into_iter().chain(folders).collect();
+    if !granted.is_empty() {
+        return granted.join(", ");
     }
+    let there: Vec<&str> = holds.iter().filter(|(there, _)| *there).map(|(_, what)| *what).collect();
+    capitalised(&there.join(", "))
 }
 
 /// The language-model provider that is this computer, and the model of

@@ -24,13 +24,19 @@
 //!   locks by itself: never, or 1, 5, 15 or 30 minutes (until one is chosen,
 //!   5 minutes when your account has a password and never without), through
 //!   the lock service ([`lock`]).
-//! * **Agent**: the voice agent: its name, the language model it thinks
-//!   with (and the keys for the services'), listening, and the actions it
-//!   may do unasked.
-//! * **Memory**: what the agent remembers about you, and whether it learns
-//!   and uses it: every memory, to search, add, change, pin or forget; the
-//!   applications you open most; the recent conversation it keeps
-//!   ([`memory`]).
+//! * **Agent**: the voice agent: its name and its voice, whether it
+//!   answers to its name, and folded away, what it may do unasked
+//!   ([`agent`]). Two pages belong to it and are come to from it, with the
+//!   way back at their top:
+//!   * **Language model**: what the agent thinks with: a model on this
+//!     computer, fetched and removed here through the models service (with
+//!     NVIDIA's CUDA libraries for a graphics card, fetched from NVIDIA once
+//!     the person at the computer has agreed to NVIDIA's licence), or a
+//!     service's, with your key for it ([`models`]).
+//!   * **Memory**: what the agent remembers about you, and whether it learns
+//!     and uses it: every memory, to search, add, change, pin or forget; the
+//!     applications you open most; the recent conversation it keeps
+//!     ([`memory`]).
 //! * **Network & Internet**: Wi-Fi (switch, connection, networks in range,
 //!   saved networks), interfaces and addresses, the firewall (what other
 //!   machines may reach, which applications may use the network, what was
@@ -46,12 +52,6 @@
 //!   computer has agreed to NVIDIA's licence, and removes it); and the GPU
 //!   VM, in which programs compute on the cards, through the compute
 //!   service ([`graphics`]).
-//! * **Language models**: the language models that run on this computer:
-//!   what the computer has to run them with, which model suits it best,
-//!   fetching, stopping and removing them, NVIDIA's CUDA libraries for a
-//!   graphics card (fetched from NVIDIA once the person at the computer
-//!   has agreed to NVIDIA's licence), and which model the agent thinks
-//!   with, through the models service ([`models`]).
 //! * **System**: version, processor, memory and uptime, refreshed live.
 //! * **About**: the version, and the licences of the system's parts as
 //!   `/system/licences/README` lists them, with each part's texts
@@ -74,6 +74,7 @@ mod lock;
 mod memory;
 mod models;
 mod network;
+mod rows;
 mod screensaver;
 mod users;
 
@@ -94,6 +95,11 @@ const SIDEBAR_W: i32 = 230;
 /// The space above and below a page, which scrolls when it is taller than
 /// the window's height less these.
 const PAGE_MARGIN: i32 = 30;
+/// What the way back at the top of a page that belongs to another takes.
+const BACK_H: i32 = 44;
+/// The scroll area of the Language model page, which scrolls to a field it
+/// opens.
+const MODELS_AREA: &str = "content-m";
 /// How long closing waits for the agent to take changes still on their way.
 const CLOSE_WAIT_NS: u64 = 2_000_000_000;
 
@@ -119,18 +125,33 @@ enum Section {
     About,
 }
 
-const SECTIONS: [(Section, &str, Icon, &str); 13] = [
+impl Section {
+    /// The page this one belongs to, for one that has no row of its own in
+    /// the sidebar: it is come to from there, and leads back.
+    fn parent(self) -> Option<Section> {
+        INNER.iter().find(|(page, _)| *page == self).map(|(_, parent)| *parent)
+    }
+
+    /// The page whose row in the sidebar stands for this one.
+    fn row(self) -> Section {
+        self.parent().unwrap_or(self)
+    }
+}
+
+/// The pages that belong to another, which is where they are come to from.
+const INNER: [(Section, Section); 2] = [(Section::Models, Section::Agent), (Section::Memory, Section::Agent)];
+
+/// The pages in the sidebar.
+const SECTIONS: [(Section, &str, Icon, &str); 11] = [
     (Section::Personalization, "Personalization", Icon::Palette, "Wallpaper"),
     (Section::Screensaver, "Screensaver", Icon::Moon, "Idle screen, preview"),
     (Section::Users, "Users", Icon::User, "Accounts, passwords"),
     (Section::Lock, "Lock screen", Icon::Lock, "Locking by itself"),
-    (Section::Agent, "Agent", Icon::Agent, "Name, model, permissions"),
-    (Section::Memory, "Memory", Icon::Heart, "What the agent knows"),
+    (Section::Agent, "Agent", Icon::Agent, "Voice, model, memory"),
     (Section::Network, "Network & Internet", Icon::Wifi, "Wi-Fi, Ethernet, status"),
     (Section::Bluetooth, "Bluetooth", Icon::Bluetooth, "Headphones, devices"),
     (Section::Display, "Display", Icon::Monitor, "Resolution, work area"),
     (Section::Graphics, "Graphics cards", Icon::Cube, "NVIDIA's driver, CUDA"),
-    (Section::Models, "Language models", Icon::Chart, "Models on this computer"),
     (Section::System, "System", Icon::Cpu, "Processor, memory"),
     (Section::About, "About", Icon::Info, "Version, licences"),
 ];
@@ -169,7 +190,8 @@ struct Settings {
     content_h: i32,
     net: network::NetworkPage,
     bt: bluetooth::BluetoothPage,
-    /// Started the first time the Agent page is shown.
+    /// Started the first time the Agent page or the Language model page is
+    /// shown.
     agent: Option<agent::AgentPage>,
     /// Started the first time the Memory page is shown.
     memories: Option<memory::MemoryPage>,
@@ -181,7 +203,8 @@ struct Settings {
     saver: Option<screensaver::ScreensaverPage>,
     /// Started the first time the Graphics cards page is shown.
     graphics: Option<graphics::GraphicsPage>,
-    /// Started the first time the Language models page is shown.
+    /// Started with [`Settings::agent`]: each of the two shows what the other
+    /// knows.
     models: Option<models::ModelsPage>,
     /// The agent service, for the voice agent's actions.
     link: control::AgentLink,
@@ -376,10 +399,14 @@ impl Settings {
     /// finished, and what the new one shows is read again.
     fn page_changed(&mut self, from: Section) {
         match from {
-            // Changes not sent yet go now.
-            Section::Agent => {
+            // Changes not sent yet go now, and a question about the voice, a
+            // model or NVIDIA's CUDA libraries goes unanswered.
+            Section::Agent | Section::Models => {
                 if let Some(p) = &mut self.agent {
-                    p.flush();
+                    p.leave();
+                }
+                if let Some(p) = &mut self.models {
+                    p.leave();
                 }
             }
             // A memory being written, or a question, goes.
@@ -413,12 +440,6 @@ impl Settings {
             // A question about NVIDIA's driver goes unanswered.
             Section::Graphics => {
                 if let Some(p) = &mut self.graphics {
-                    p.leave();
-                }
-            }
-            // So does one about a model or NVIDIA's CUDA libraries.
-            Section::Models => {
-                if let Some(p) = &mut self.models {
                     p.leave();
                 }
             }
@@ -524,9 +545,10 @@ impl Settings {
         let content_h = SECTIONS.len() as i32 * 58 + 10;
         // The page shown has its row in view, however it was come to:
         // Settings opened on it, the arrow keys, or the agent.
-        if self.revealed != Some(self.section) {
-            self.revealed = Some(self.section);
-            if let Some(index) = SECTIONS.iter().position(|(section, ..)| *section == self.section) {
+        let shown = self.section.row();
+        if self.revealed != Some(shown) {
+            self.revealed = Some(shown);
+            if let Some(index) = SECTIONS.iter().position(|(section, ..)| *section == shown) {
                 ui.scroll_into_view("sidebar", list.h, index as i32 * 58, 58 + 10);
             }
         }
@@ -542,7 +564,7 @@ impl Settings {
                 }
                 let id = ui.id(title) ^ 0x5ec7;
                 let resp = ui.interact(id, row);
-                let active = self.section == section;
+                let active = shown == section;
                 if active {
                     ui.canvas.fill_rounded_rect(row, t.radius_large, Color::rgba(255, 255, 255, 16));
                     ui.canvas.fill_rounded_rect(Rect::new(row.x, row.y + 15, 3, row.h - 30), 1.5, t.accent);
@@ -1007,7 +1029,7 @@ impl Settings {
         let now = ui.now();
         let n = self.choice_count();
         for k in ui.input.keys.clone() {
-            let idx = SECTIONS.iter().position(|s| s.0 == self.section).unwrap_or(0);
+            let idx = SECTIONS.iter().position(|s| s.0 == self.section.row()).unwrap_or(0);
             let ctrl = k.modifiers & modifiers::CTRL != 0;
             // The arrow keys and Page Up and Down choose the page, but on the
             // About page a part's files and a licence text have them.
@@ -1031,6 +1053,13 @@ impl Settings {
                     self.pictures = images_in(&self.fs, &pictures_dir());
                     if let Some(s) = &self.shell {
                         s.request_wallpapers();
+                    }
+                }
+                // Esc goes back to the page this one belongs to; a field that
+                // has the keyboard lets go of it first.
+                keys::ESC if self.section.parent().is_some() => {
+                    if ui.state.focus.take().is_none() {
+                        self.section = self.section.row();
                     }
                 }
                 code if self.section == Section::About => self.about.key(&self.fs, code, k.modifiers),
@@ -1078,9 +1107,10 @@ impl App for Settings {
             let next = self.bt.poll(now);
             ui.repaint_at(next);
         }
-        if self.section == Section::Agent {
-            let next = self.agent.get_or_insert_with(agent::AgentPage::new).poll(now);
-            ui.repaint_at(next);
+        if matches!(self.section, Section::Agent | Section::Models) {
+            let agent = self.agent.get_or_insert_with(agent::AgentPage::new).poll(now);
+            let models = self.models.get_or_insert_with(models::ModelsPage::new).poll(now);
+            ui.repaint_at(agent.min(models));
         }
         if self.section == Section::Memory {
             let next = self.memories.get_or_insert_with(memory::MemoryPage::new).poll(now);
@@ -1099,10 +1129,6 @@ impl App for Settings {
             let next = self.graphics.get_or_insert_with(graphics::GraphicsPage::new).poll(now);
             ui.repaint_at(next);
         }
-        if self.section == Section::Models {
-            let next = self.models.get_or_insert_with(models::ModelsPage::new).poll(now);
-            ui.repaint_at(next);
-        }
         // Keys go to the error message while it is shown.
         let error_at_start = self.error.is_some();
         if !error_at_start {
@@ -1111,7 +1137,16 @@ impl App for Settings {
         let full = ui.rect();
         let (side, content) = full.split_left(SIDEBAR_W);
         self.draw_sidebar(ui, side);
+        // Another page: what the one left was doing is finished before it is
+        // drawn, and the keyboard is on none of that one's fields.
+        if self.section != self.last_section {
+            let from = core::mem::replace(&mut self.last_section, self.section);
+            self.page_changed(from);
+            ui.state.focus = None;
+            ui.repaint();
+        }
         let section = self.section;
+        let mut next = None;
         let id = match section {
             Section::Personalization => "content-p",
             Section::Screensaver => "content-v",
@@ -1123,42 +1158,57 @@ impl App for Settings {
             Section::Bluetooth => "content-b",
             Section::Display => "content-d",
             Section::Graphics => "content-c",
-            Section::Models => "content-m",
+            Section::Models => MODELS_AREA,
             Section::System => "content-s",
             Section::About => self.about.scroll_id(),
         };
         let h = self.content_h;
         let used = ui.scroll_area(content, id, h, |ui, off| {
-            let r = Rect::new(content.x + 36, content.y + PAGE_MARGIN - off, content.w - 72, content.h);
+            let mut r = Rect::new(content.x + 36, content.y + PAGE_MARGIN - off, content.w - 72, content.h);
+            let top = r.y;
+            // A page that belongs to another begins with the way back to it.
+            if let Some(parent) = section.parent() {
+                let to = SECTIONS.iter().find(|(page, ..)| *page == parent).map_or("", |(_, title, ..)| title);
+                if about::back_button(ui, r, to) {
+                    next = Some(parent);
+                }
+                r.y += BACK_H;
+            }
             let used = match section {
                 Section::Personalization => self.personalization(ui, r, content),
                 Section::Screensaver => self.saver.as_mut().map_or(0, |p| p.draw(ui, r, content)),
                 Section::Users => self.users.as_mut().map_or(0, |p| p.draw(ui, r)),
                 Section::Lock => self.lock.as_mut().map_or(0, |p| p.draw(ui, r)),
-                Section::Agent => self.agent.as_mut().map_or(0, |p| p.draw(ui, r)),
+                Section::Agent => match (&mut self.agent, &mut self.models) {
+                    (Some(agent), Some(models)) => agent.draw(ui, r, models),
+                    _ => 0,
+                },
                 Section::Memory => self.memories.as_mut().map_or(0, |p| p.draw(ui, r)),
                 Section::Network => self.net.draw(ui, r),
                 Section::Bluetooth => self.bt.draw(ui, r),
                 Section::Display => self.display(ui, r),
                 Section::Graphics => self.graphics.as_mut().map_or(0, |p| p.draw(ui, r)),
-                Section::Models => self.models.as_mut().map_or(0, |p| p.draw(ui, r)),
+                Section::Models => match (&mut self.agent, &mut self.models) {
+                    (Some(agent), Some(models)) => models.draw(ui, r, agent),
+                    _ => 0,
+                },
                 Section::System => self.system(ui, r),
                 Section::About => self.about.draw(ui, r, content, &self.fs, &cstr(&self.info.version)),
             };
-            used + 2 * PAGE_MARGIN
+            r.y - top + used + 2 * PAGE_MARGIN
         });
         if used != self.content_h {
             self.content_h = used;
             ui.repaint();
         }
-        if section == Section::Agent
-            && let Some(p) = &mut self.agent
+        if matches!(section, Section::Agent | Section::Models)
+            && let (Some(agent), Some(models)) = (&mut self.agent, &mut self.models)
         {
-            p.overlay(ui);
-            // Its Memory card leads to the Memory page.
-            if p.take_open_memory() {
-                self.section = Section::Memory;
+            // (One dialog at a time.)
+            if !agent.overlay(ui) {
+                models.overlay(ui, agent);
             }
+            next = next.or(agent.take_next());
         }
         if section == Section::Memory
             && let Some(p) = &mut self.memories
@@ -1175,14 +1225,9 @@ impl App for Settings {
         {
             p.overlay(ui);
         }
-        if section == Section::Models
-            && let Some(p) = &mut self.models
-        {
-            p.overlay(ui);
-        }
-        if self.section != self.last_section {
-            let from = core::mem::replace(&mut self.last_section, self.section);
-            self.page_changed(from);
+        // Where the page leads, or goes back to, shows from the next frame.
+        if let Some(next) = next {
+            self.section = next;
             ui.repaint();
         }
         // A message raised this frame is shown from the next one, so the key
@@ -1200,7 +1245,7 @@ impl App for Settings {
         // Changes to the agent not sent yet go before the window does, and
         // passwords typed go.
         if let Some(p) = &mut self.agent {
-            p.flush();
+            p.leave();
             p.finish(runtime::time::now_ns() + CLOSE_WAIT_NS);
         }
         if let Some(p) = &mut self.users {

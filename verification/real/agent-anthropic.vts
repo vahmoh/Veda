@@ -3,7 +3,7 @@
 
 # The agent with a real model of Anthropic's, on the real Internet
 # (1280x800; documentation/AGENT.md): the API key is typed into Settings →
-# Agent → Intelligence, where Anthropic lists the models the key may use,
+# Agent → Language model, where Anthropic lists the models the key may use,
 # then a short conversation in writing in Agentic Mode: a sum worked out
 # in the Calculator, an application opened by a function the model calls,
 # a picture looked at, and a goodbye. `agent.think=anthropic` has the
@@ -19,20 +19,21 @@
 #
 # The key is typed with `type-env`, so it appears in neither this script
 # nor the logs, and the disk it was stored on is deleted after the run.
+# (The stand-in for the engine that runs models on the computer has the
+# page be the same whether or not the image has the real one.)
 fail-on "PANIC"
-boot-cmdline "run=settings:agent agent.think=anthropic agent.log-words"
+boot-cmdline "run=settings:models agent.think=anthropic agent.log-words"
+boot-cmdline "models.engine=/system/bin/modelstand"
 wait-serial "desktop ready" 120
 wait-serial "started settings" 60
 wait 4
-# Maximise the window (Super+Up) and unfold the models of the
-# Intelligence card.
+# Maximise the window (Super+Up).
 key meta_l-up
 wait 3
-click 0.917 0.531
-wait 2
-# The key goes in Anthropic's key field; Anthropic says whether it takes
-# it by listing its models.
-click 0.43 0.779
+# "Add key" opens Anthropic's key field; Anthropic says whether it takes
+# the key by listing its models.
+click 0.919 0.4975
+wait 1
 type-env ANTHROPIC_API_KEY
 key ret
 wait-serial "agent: Anthropic key stored" 20

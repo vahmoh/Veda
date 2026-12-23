@@ -4,15 +4,17 @@
 # Trusted folders, with the script as the agent's language model
 # (1280x800; documentation/AGENT.md). Compiling a program and running it
 # ask the user every time, since a program can do anything. A folder the
-# user names in Settings → Agent → Trusted folders is trusted: there the
-# agent compiles, and runs the programs that are there, without asking.
-# Everything else still asks: deleting what was built, writing outside
-# the folder, a program that is elsewhere. Settings takes only a folder
-# that is there, inside the home folder; once the folder is removed from
-# the list, its programs ask again. Needs GCC in the image.
+# user names in Settings → Agent → Advanced, under "Trusted folders", is
+# trusted: there the agent compiles, and runs the programs that are there,
+# without asking. Everything else still asks: deleting what was built,
+# writing outside the folder, a program that is elsewhere. Settings takes
+# only a folder that is there, inside the home folder; once the folder is
+# removed from the list, its programs ask again. Needs GCC in the image.
+# (The stand-in for the engine that runs models has the page be the same
+# whether or not the image has the real one.)
 requires native-toolchain
 fail-on "PANIC"
-boot-cmdline "run=settings:agent"
+boot-cmdline "run=settings:agent models.engine=/system/bin/modelstand"
 wait-serial "desktop ready" 120
 agent-connected 120
 wait-serial "started settings" 60
@@ -20,7 +22,9 @@ wait-serial "agent: the screen is unlocked" 60
 wait 4
 key meta_l-up
 wait 4
-# The card is the last of the page.
+# "Advanced" unfolds the card, which is the last of the page.
+click 0.6 0.706
+wait 2
 drag 0.9935 0.2 0.9935 0.95
 wait 2
 # The model writes a small project.
@@ -41,18 +45,18 @@ agent-expect declined 20
 click 0.825 0.97
 wait 2
 # Settings trusts only a folder that is there, inside the home folder.
-click 0.42 0.789
+click 0.42 0.814
 type "~/Projects/none"
 key ret
 wait-serial "agent settings: the folder is not trusted: There is no such folder." 20
-click 0.42 0.789
+click 0.42 0.814
 key ctrl-a
 type "~"
 key ret
 wait-serial "agent settings: the folder is not trusted: Only a folder inside your home folder" 20
 wait 2
 shot target/veda/agent-trusted-1-refused.png
-click 0.42 0.789
+click 0.42 0.814
 key ctrl-a
 type "~/Projects/wc"
 key ret
@@ -117,7 +121,7 @@ agent-expect declined 20
 click 0.825 0.97
 wait 2
 # The folder is removed from the list: its programs ask again.
-click 0.915 0.79
+click 0.915 0.815
 wait-serial "agent: the user no longer trusts /home/user/Projects/wc" 20
 wait 2
 shot target/veda/agent-trusted-4-removed.png

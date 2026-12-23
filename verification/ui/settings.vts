@@ -4,12 +4,14 @@
 # Settings (1280x800 with the taskbar): applying wallpapers through the
 # desktop shell with the mouse and with the keyboard, and the Screensaver,
 # Users, Lock screen, Agent, Network, Bluetooth, Display, Graphics cards,
-# Language models,
-# System and About pages.
+# System and About pages, with the two that are behind the Agent page:
+# Memory and Language model.
 # The About page lists the licences of the system's parts, as
 # /system/licences/README has them (settings-about.vts shows their texts).
-# Settings logs every wallpaper change.
-boot-cmdline "run=settings"
+# Settings logs every wallpaper change. The stand-in for the engine that
+# runs models has the Agent page be the same whether or not the image has
+# the real one.
+boot-cmdline "run=settings models.engine=/system/bin/modelstand"
 fail-on "settings: no /system/licences/README"
 wait-serial "desktop ready" 90
 wait-serial "started settings" 60
@@ -43,9 +45,23 @@ shot target/veda/settings-3-lock.png
 key down
 wait 3
 shot target/veda/settings-3-agent.png
-key down
+# A row of the Agent page opens the page behind it, and Escape or "Agent"
+# at its top goes back.
+click 0.6 0.604
 wait 2
 shot target/veda/settings-3-memory.png
+expect-different target/veda/settings-3-agent.png target/veda/settings-3-memory.png 0.2 0.06 0.4 0.18
+key esc
+wait 2
+click 0.6 0.521
+wait 2
+shot target/veda/settings-3-models.png
+expect-different target/veda/settings-3-memory.png target/veda/settings-3-models.png 0.2 0.12 0.4 0.18
+click 0.238 0.096
+wait 2
+shot target/veda/settings-3-agent-again.png
+# (Below the title, on which the pointer is now.)
+expect-same target/veda/settings-3-agent.png target/veda/settings-3-agent-again.png 0.2 0.18 0.95 0.5
 key down
 wait 3
 shot target/veda/settings-3-network.png
@@ -58,9 +74,6 @@ shot target/veda/settings-3-display.png
 key down
 wait 3
 shot target/veda/settings-3-graphics.png
-key down
-wait 3
-shot target/veda/settings-3-models.png
 key down
 wait 2
 shot target/veda/settings-4-system.png

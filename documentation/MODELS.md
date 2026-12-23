@@ -84,7 +84,7 @@ catalogue's judgement from the 4B's showing, not a measurement.
 | `implementation/ports/llama.cpp/` | The engine: llama.cpp's server, with Veda's patch, built for Veda and for the GPU VM; the voice runs in it too |
 | `implementation/ports/transcribe.cpp/` | The listener: transcribe.cpp, with Veda's patch, built for Veda by the engine's build |
 | `implementation/applications/model/` | `model`, the Terminal's command |
-| `implementation/applications/settings/source/models.rs` | Settings → Language models |
+| `implementation/applications/settings/source/models.rs` | Settings → Agent → Language model, and the voice on Settings → Agent |
 | `implementation/services/agent/source/{local,chat}.rs` | The agent's conversation with a model on this computer |
 | `implementation/services/compute/`, `implementation/guests/linux/compute/` | The GPU VM, where the engine for a card runs ([NVIDIA](NVIDIA.md)) |
 | `automation/source/models.rs`, `modeltest.rs` | Building the engines; the tests' stand-ins for a model and for the models of speech |
@@ -92,24 +92,30 @@ catalogue's judgement from the 4B's showing, not a measurement.
 
 ## For a person
 
-**Settings → Language models** shows what the computer has to run models
-with, the models Veda offers, and how each suits this computer. One is
-marked "Suggested for this computer". "Fetch" fetches a model, "Use" has
-the agent think with it, "Remove" removes it (after asking). The voice
-and the listener have a card of their own on the page, which says what
-they are and under which licences, and fetches and removes them. On a
-computer with a graphics card of NVIDIA's the page also offers NVIDIA's
-CUDA libraries, which it fetches from NVIDIA once you have said that you
-have read NVIDIA's licence and agree to it. The README's picture of
-Settings is this page, with Qwen3.5 4B fetched and chosen for the agent
-(`documentation/models.vts` makes it).
+**Settings → Agent → Language model** shows the model Veda suggests for
+this computer and those that are here. *Other models* unfolds the rest:
+those that run on this computer, and the names of those too large for
+it. "Fetch" fetches a model, "Use" has the agent think with it, and the
+bin removes it (after asking). Below them are the services whose models
+the agent can think with instead ([a service's
+model](AGENT.md#a-services-model)). On a computer with a graphics card
+of NVIDIA's that models do not run on yet, the page says what is
+missing, and offers NVIDIA's CUDA libraries, which it fetches from
+NVIDIA once you have said that you have read NVIDIA's licence and agree
+to it. *Advanced* has what the computer has to run models with, and what
+each model is and needs. The voice and the listener are on the page
+before it, **Settings → Agent**: *Voice* says what they are and under
+which licences, and fetches them; *Voice files*, under *Advanced* there,
+removes them. `documentation/models.vts` takes the README's picture of
+Settings on this page, with Qwen3.5 4B fetched and thought with by the
+agent.
 
 Once the agent thinks with a model on this computer, open Agentic Mode
 (Super+A) and write. It answers in writing, does what its tools do (opens
 applications, changes settings, plays music), asks before what needs
 asking, and stops on Esc. Nothing you write leaves the computer. To talk
-with it as well, fetch the computer's voice and its listener (their card
-on the same page, or `model speech fetch`; 964 MiB): the agent then
+with it as well, fetch the computer's voice and its listener (*Voice* in
+Settings → Agent, or `model speech fetch`; 964 MiB): the agent then
 answers aloud, hears what you say, and answers to its name, all on this
 computer. Without them the microphone and the voice are not offered.
 
@@ -328,9 +334,10 @@ GPU VM's toolchain with llama.cpp's CUDA backend
 The agent's "language model" setting starts at the provider `local`: a
 model on this computer, either one by name or whichever is ready
 (`auto`: the one loaded, else the first of those that are here). It is
-chosen in Settings → Language models ("Use") or Settings → Agent, where
-a model of a service's can be chosen instead
-([a service's model](AGENT.md#a-services-model)). The agent holds the
+chosen in Settings → Agent → Language model ("Use"), where a model of a
+service's can be chosen instead
+([a service's model](AGENT.md#a-services-model)); once the model that was
+chosen is removed there, the setting is `auto` again. The agent holds the
 conversation itself (`agent::local`, `chat.rs`). With the voice and the listener here ([Speech](#speech)) it
 is by voice, on this computer alone
 ([the agent by voice on this computer](AGENT.md#by-voice-on-this-computer));
@@ -422,7 +429,7 @@ so that every Veda sounds and hears alike and nobody has to choose.
 | The listener | Nemotron Speech Streaming 0.6B, English | 696 MiB | NVIDIA Open Model License | The listener (transcribe.cpp) |
 | The end of a turn | Smart Turn v3.2 | 10 MiB | BSD-2-Clause | The listener |
 
-They are fetched together (Settings → Language models, or
+They are fetched together (*Voice* in Settings → Agent, or
 `model speech fetch`; 964 MiB), from where
 each is published, checked against the size and SHA-256 Veda pins, kept
 where models are kept, and removed together (`models::speech`). They are
@@ -617,8 +624,8 @@ In QEMU (`cargo automation script FILE`):
 | `verification/ui/models.vts` | `model` with the stand-in engine: listing, fetching and its resuming, asking, removing |
 | `verification/ui/models-speech.vts` | The voice and the listener with stand-ins: nothing said before they are fetched, a sentence said into a file and aloud, the recording heard word by word, a refusal, a voice that ends, the idle stop, removing |
 | `verification/ui/models-agent.vts` | The agent with a model on this computer: a typed turn answered in writing, a function called and its result used, the conversation going on, Esc |
-| `verification/ui/settings-models.vts` | Settings → Language models: the computer, fetching, "Use" and the agent answering with it, removing after asking |
-| `verification/ui/settings-speech.vts` | Settings → Language models: the card of the voice and the listener, fetching them, the agent finding them, removing them after asking, the agent writing again |
+| `verification/ui/settings-models.vts` | Settings → Agent → Language model: the models offered, fetching one, "Use" and the agent answering with it, removing it after asking |
+| `verification/ui/settings-speech.vts` | Settings → Agent: the voice and the listener, fetching them, the agent finding them, removing them after asking, the agent writing again |
 | `verification/real/models.vts` | The real engine and Qwen3.5 0.8B on the processors |
 | `verification/real/models-speech.vts` | The real voice and the real listener on the processors: Kokoro says a sentence, Nemotron hears it word by word, Smart Turn judges its end |
 | `verification/real/agent-voice.vts` | The agent by voice with the real voice and the real listener (and a stand-in for the language model): called by its name, a question heard and answered aloud, an answer talked over, the quiet end. What the user says is said by the computer's own voice first, kept by the script and played into the microphone |

@@ -1,8 +1,8 @@
 # SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 # SPDX-License-Identifier: GPL-3.0-only
 
-# Settings → Language models on a computer whose models can run in the
-# GPU VM (1280x800 with the taskbar; documentation/MODELS.md), with the
+# Settings → Agent → Language model on a computer whose models can run in
+# the GPU VM (1280x800 with the taskbar; documentation/MODELS.md), with the
 # real engine and no card of NVIDIA's (`compute.without-card`): the page
 # offers NVIDIA's CUDA libraries, and its button asks for the agreement
 # to NVIDIA's licence before anything is fetched, showing where NVIDIA
@@ -26,7 +26,7 @@ key meta_l-up
 wait 3
 shot target/veda/settings-models-cuda-1-absent.png
 # "Fetch from NVIDIA…" asks; Enter is Cancel.
-click 0.359 0.584
+click 0.875 0.534
 wait-serial "settings: language models: asking for the agreement to NVIDIA's licence" 20
 wait 2
 shot target/veda/settings-models-cuda-2-agreement.png

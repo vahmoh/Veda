@@ -4,7 +4,7 @@
 # A release, with the script as the agent's language model (1280x800;
 # documentation/AGENT.md): building, testing and packing a small project
 # of the user's, a word counter in C, in a folder the user trusts
-# (Settings → Agent → Trusted folders). "It is Saturday." Five
+# (Settings → Agent → Advanced, "Trusted folders"). "It is Saturday." Five
 # applications then work at once: the Terminal builds the program, the
 # Text Editor writes the release notes, Paint draws the banner, Photos
 # has the screenshots chosen and Files shows the folder. Then the
@@ -12,10 +12,12 @@
 # writes the archive's checksums. None of that asks. Publishing it with
 # git does not either: there is no git on Veda, so the Terminal refuses
 # the command line, and the user is not asked to allow what cannot run.
-# Needs GCC in the image.
+# Needs GCC in the image. (The stand-in for the engine that runs models
+# has the page of Settings be the same whether or not the image has the
+# real one.)
 requires native-toolchain
 fail-on "PANIC"
-boot-cmdline "run=settings:agent"
+boot-cmdline "run=settings:agent models.engine=/system/bin/modelstand"
 wait-serial "desktop ready" 120
 agent-connected 120
 wait-serial "started settings" 60
@@ -23,6 +25,9 @@ wait-serial "agent: the screen is unlocked" 60
 wait 4
 key meta_l-up
 wait 4
+# "Advanced" unfolds the trusted folders, the last card of the page.
+click 0.6 0.706
+wait 2
 drag 0.9935 0.2 0.9935 0.95
 wait 2
 # The project, and the user's trust in its folder.
@@ -31,7 +36,7 @@ agent-call files '{"operation":"create_folder","path":"~/Projects/wc"}' 30
 agent-call files '{"operation":"write","path":"~/Projects/wc/wc.c","text":"#include <ctype.h>\n#include <stdio.h>\n\nint main(void) {\n    long words = 0;\n    int c, inside = 0;\n    while ((c = getchar()) != EOF) {\n        if (isspace(c)) {\n            inside = 0;\n        } else if (!inside) {\n            inside = 1;\n            words++;\n        }\n    }\n    printf(\"%ld%c\", words, 10);\n    return 0;\n}\n"}' 30
 agent-result '"saved":"~/Projects/wc/wc.c"'
 agent-done
-click 0.42 0.789
+click 0.42 0.814
 type "~/Projects/wc"
 key ret
 wait-serial "agent: the user trusts /home/user/Projects/wc" 20

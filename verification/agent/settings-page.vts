@@ -5,11 +5,15 @@
 # computer as it is first started the agent thinks with a model on this
 # computer and asks for no key: nothing leaves the computer until a
 # service is chosen. The page says whether the agent listens and speaks
-# (here it does not: the voice and the listener are not fetched), a name
-# typed on it is the agent's from then on, and "Change" unfolds the
-# language models: one on this computer, and the services with their keys.
+# (here it does not: the voice and the listener are not fetched), and a
+# name typed on it is the agent's from then on. "Language model" opens the
+# page behind it, with the models on this computer and the services with
+# their keys, and Escape goes back; "Advanced" unfolds the rest: when a
+# quiet conversation ends, and the folders the user trusts. (The stand-in
+# for the engine that runs models has the page be the same whether or not
+# the image has the real one.)
 fail-on "PANIC"
-boot-cmdline "run=settings:agent"
+boot-cmdline "run=settings:agent models.engine=/system/bin/modelstand"
 wait-serial "desktop ready" 120
 expect-serial "agent: Veda is here (thinks with auto, on this computer)"
 wait-serial "started settings" 60
@@ -17,21 +21,28 @@ wait 4
 key meta_l-up
 wait 4
 shot target/veda/agent-settings-1.png
-# The name: typed over, it is the agent's from then on.
-click 0.46 0.294
+# The name: typed over, it is the agent's from then on, and the page calls
+# it by it.
+click 0.86 0.2175
 key ctrl-a
 type "Sam"
 key ret
 wait-serial "agent: settings changed" 20
 wait 2
 shot target/veda/agent-settings-2-named.png
-expect-different target/veda/agent-settings-1.png target/veda/agent-settings-2-named.png 0.25 0.68 0.6 0.74
-# "Change" unfolds the language models.
-click 0.917 0.531
+expect-different target/veda/agent-settings-1.png target/veda/agent-settings-2-named.png 0.2 0.12 0.45 0.165
+# The page of the language model, and back.
+click 0.6 0.521
 wait 2
-shot target/veda/agent-settings-3-models.png
-expect-different target/veda/agent-settings-2-named.png target/veda/agent-settings-3-models.png 0.25 0.55 1 0.9
-# The rest of the page (dragging the scroll bar to the end).
+shot target/veda/agent-settings-3-model.png
+expect-different target/veda/agent-settings-2-named.png target/veda/agent-settings-3-model.png 0.2 0.06 0.45 0.165
+key esc
+wait 2
+# What "Advanced" unfolds, to the end of the page (dragging the scroll
+# bar).
+click 0.6 0.706
+wait 2
 drag 0.9935 0.2 0.9935 0.95
 wait 2
-shot target/veda/agent-settings-4-end.png
+shot target/veda/agent-settings-4-advanced.png
+expect-different target/veda/agent-settings-2-named.png target/veda/agent-settings-4-advanced.png 0.2 0.75 0.95 0.9

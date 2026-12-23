@@ -7,7 +7,7 @@
 # said before; a secret is refused. After the agent read a file, what it
 # would remember for the rest of the conversation waits for the user's
 # Allow, and says why, unless it is in the user's own words. Forgetting
-# removes exactly what it names: "that" names nothing. Settings → Memory
+# removes exactly what it names: "that" names nothing. Settings' Memory page
 # shows it all.
 fail-on "PANIC"
 wait-serial "desktop ready" 120
@@ -55,7 +55,7 @@ agent-call memory '{"operation":"forget","text":"that"}' 30
 agent-result "nothing matched"
 agent-call memory '{"operation":"forget","id":"3"}' 30
 agent-result '"forgot":["Partner is called Sam"]'
-# Settings → Memory shows what is kept.
+# Settings → Agent → Memory shows what is kept.
 agent-call use_app '{"app":"settings","action":"show_page","arguments":{"page":"memory"}}' 60
 agent-result '"showing":"memory"'
 wait 4
