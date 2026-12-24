@@ -399,6 +399,10 @@ union! {
         4 => PointerMove { x: i32, y: i32 },
         /// `clicks` counts rapid successive presses (2 = double click).
         5 => PointerButton { x: i32, y: i32, button: u8, pressed: bool, clicks: u8 },
+        /// The pointer left the client area: for another window, or for
+        /// this one's own title bar or edges. The window that a held button
+        /// was pressed in has the pointer wherever it goes, and hears this
+        /// at the release.
         6 => PointerLeave {},
         /// The wheel turned, the pointer being where the last `PointerMove`
         /// says.

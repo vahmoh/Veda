@@ -974,13 +974,14 @@ tested on the host.
   menu) are the compositor's. A window whose client area moves or changes
   size under a resting pointer (maximised with Super+Up, say) hears where
   the pointer is in it now, at most once a frame: what it highlights and
-  what the wheel scrolls go by the last place it heard. The volume keys
-  (Mute, Volume Down and Up) are the sound's whichever window has the
-  focus, as on Linux's desktops and Windows: the shell hears them
-  (`WindowEvent::VolumeKey`), Volume Down and Up repeating while held, and
-  no window does; while the screen is locked, the lock screen hears them
-  as it hears every key. Keys and buttons that an input driver held when
-  it went away are released.
+  what the wheel scrolls go by the last place it heard. It hears too when
+  the pointer leaves that area, for another window or for its own title
+  bar or edges. The volume keys (Mute, Volume Down and Up) are the sound's
+  whichever window has the focus, as on Linux's desktops and Windows: the
+  shell hears them (`WindowEvent::VolumeKey`), Volume Down and Up
+  repeating while held, and no window does; while the screen is locked,
+  the lock screen hears them as it hears every key. Keys and buttons that
+  an input driver held when it went away are released.
 - **The media keys** (`compositor::media`): Play/Pause, Play, Pause, Stop,
   Next and Previous are the player's, whichever window has the focus, as
   Linux's desktops (MPRIS) and Windows (its media sessions) give them to

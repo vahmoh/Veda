@@ -610,6 +610,7 @@ fn a_window_at_rest_hears_nothing_of_the_resting_pointer() {
     // Nor as it draws, or shows another cursor.
     draw(&mut wm, APP, id, 600, 400);
     wm.set_cursor(APP, id, Cursor::Hand).unwrap();
+    assert_eq!(wm.cursor(), Cursor::Hand);
     assert!(frame(&mut wm, id).is_empty());
     // Told once where the pointer is as it changes, it is at rest again.
     chord(&mut wm, keys::LEFTMETA, keys::UP, 1);
@@ -702,6 +703,170 @@ fn a_window_opened_under_the_resting_pointer_hears_of_it_under_the_screensaver_t
     let events = sent(&mut wm);
     assert!(events.contains(&(id, WindowEvent::PointerLeave {})), "{events:?}");
     assert!(events.contains(&(over, pointer_at(41, 94 - TITLE_HEIGHT))), "{events:?}");
+}
+
+// ---- the pointer leaving a window's client area ----------------------------------------------
+
+#[test]
+fn a_window_hears_the_pointer_leave_for_its_own_title_bar_and_edges() {
+    let mut wm = wm();
+    let id = resting(&mut wm);
+    let w = wm.window(id).unwrap();
+    let (c, close) = (w.client_rect, w.button_rect(Part::Close).center());
+    wm.pointer_moved(440, c.y - 1);
+    assert_eq!(wm.window_at(440, c.y - 1), Some((id, Part::Title)));
+    assert_eq!(frame(&mut wm, id), [WindowEvent::PointerLeave {}]);
+    // Along it to a caption button: it left already.
+    wm.pointer_moved(close.0, close.1);
+    assert_eq!(wm.window_at(close.0, close.1), Some((id, Part::Close)));
+    assert!(frame(&mut wm, id).is_empty());
+    // Back, and out by an edge.
+    wm.pointer_moved(440, c.y);
+    assert_eq!(frame(&mut wm, id), [pointer_at(100, 0)]);
+    wm.pointer_moved(440, c.bottom());
+    assert_eq!(wm.window_at(440, c.bottom()), Some((id, Part::Edge(0, 1))));
+    assert_eq!(frame(&mut wm, id), [WindowEvent::PointerLeave {}]);
+    // Off the window from there: it left already.
+    wm.pointer_moved(440, c.bottom() + 50);
+    assert!(frame(&mut wm, id).is_empty());
+    // Straight off it, as ever.
+    wm.pointer_moved(440, c.y);
+    frame(&mut wm, id);
+    wm.pointer_moved(10, 10);
+    assert_eq!(frame(&mut wm, id), [WindowEvent::PointerLeave {}]);
+}
+
+#[test]
+fn a_window_restored_with_its_title_bar_under_the_resting_pointer_hears_it_leave() {
+    let mut wm = wm();
+    let id = resting(&mut wm);
+    chord(&mut wm, keys::LEFTMETA, keys::UP, 1);
+    let y = 194 - TITLE_HEIGHT / 2;
+    wm.pointer_moved(440, y);
+    frame(&mut wm, id);
+    chord(&mut wm, keys::LEFTMETA, keys::DOWN, 2);
+    assert_eq!(wm.window_at(440, y), Some((id, Part::Title)));
+    assert_eq!(frame(&mut wm, id), [configure(600, 400, WindowState::Normal), WindowEvent::PointerLeave {}]);
+    assert!(frame(&mut wm, id).is_empty());
+    chord(&mut wm, keys::LEFTMETA, keys::UP, 3);
+    assert_eq!(frame(&mut wm, id), [maximised(), pointer_at(440, y - TITLE_HEIGHT)]);
+}
+
+#[test]
+fn a_window_that_holds_the_pointer_hears_it_leave_at_the_release() {
+    let mut wm = wm();
+    let id = resting(&mut wm);
+    wm.pointer_button(0, true, 1);
+    sent(&mut wm);
+    // Held over its title bar, it hears where the pointer is, as anywhere;
+    // another cursor works the hover out again.
+    wm.pointer_moved(440, 184);
+    wm.set_cursor(APP, id, Cursor::Text).unwrap();
+    assert_eq!(frame(&mut wm, id), [pointer_at(100, -10)]);
+    wm.pointer_button(0, false, 2);
+    let released = WindowEvent::PointerButton { x: 100, y: -10, button: 0, pressed: false, clicks: 1 };
+    assert_eq!(frame(&mut wm, id), [released, WindowEvent::PointerLeave {}]);
+    assert!(frame(&mut wm, id).is_empty());
+}
+
+#[test]
+fn a_held_caption_button_keeps_nothing_of_the_pointer_from_the_window() {
+    let mut wm = wm();
+    let id = resting(&mut wm);
+    let (x, y) = wm.window(id).unwrap().button_rect(Part::Close).center();
+    wm.pointer_moved(x, y);
+    wm.pointer_button(0, true, 1);
+    assert_eq!(frame(&mut wm, id), [WindowEvent::PointerLeave {}]);
+    // It passes over the client area, and back to the button.
+    wm.pointer_moved(440, 294);
+    assert_eq!(frame(&mut wm, id), [pointer_at(100, 100)]);
+    wm.pointer_moved(x, y);
+    assert_eq!(frame(&mut wm, id), [WindowEvent::PointerLeave {}]);
+    wm.pointer_button(0, false, 2);
+    assert_eq!(frame(&mut wm, id), [WindowEvent::CloseRequested {}]);
+}
+
+#[test]
+fn a_window_the_pointer_left_under_the_screensaver_hears_of_it_once_it_ends() {
+    // Nudged onto its title bar, or its client restores it under the pointer.
+    for nudged in [true, false] {
+        let mut wm = wm();
+        let id = resting(&mut wm);
+        if nudged {
+            wm.pointer_moved(440, 195);
+        } else {
+            chord(&mut wm, keys::LEFTMETA, keys::UP, 1);
+            wm.pointer_moved(440, 180);
+        }
+        let (_, t) = saver_faded_in(&mut wm, 100 * S);
+        frame(&mut wm, id);
+        if nudged {
+            wm.input(MOUSE, InputEvent::Motion { dx: 0, dy: -4 }, t);
+            assert!(frame(&mut wm, id).is_empty());
+        } else {
+            wm.set_window_state(APP, id, WindowState::Normal, t).unwrap();
+            assert_eq!(frame(&mut wm, id), [configure(600, 400, WindowState::Normal)]);
+        }
+        let (x, y) = wm.pointer();
+        assert!(wm.saver_on() && wm.window_at(x, y) == Some((id, Part::Title)));
+        assert!(frame(&mut wm, id).is_empty());
+        wm.input(MOUSE, InputEvent::Key { code: keys::A, pressed: true }, t + S);
+        assert_eq!(frame(&mut wm, id), [WindowEvent::PointerLeave {}]);
+        assert!(frame(&mut wm, id).is_empty());
+    }
+}
+
+#[test]
+fn a_window_pressed_before_a_frame_told_it_of_the_pointer_hears_it_leave_too() {
+    let mut wm = wm();
+    let id = desktop(&mut wm);
+    let other = wm.create_window(OTHER, spec_at(WindowKind::Normal, Rect::new(950, 200, 300, 300)), 0).unwrap();
+    wm.pointer_moved(1000, 300);
+    assert_eq!(frame(&mut wm, other).last(), Some(&pointer_at(50, 100 - TITLE_HEIGHT)));
+    // Maximised over the other window, it is pressed before the next frame.
+    wm.set_window_state(APP, id, WindowState::Maximized, 1).unwrap();
+    sent(&mut wm);
+    wm.pointer_button(0, true, 2);
+    let events = sent(&mut wm);
+    let pressed = WindowEvent::PointerButton { x: 1000, y: 300 - TITLE_HEIGHT, button: 0, pressed: true, clicks: 1 };
+    assert_eq!(events, [(id, pressed), (other, WindowEvent::PointerLeave {})]);
+    frame(&mut wm, id);
+    // Let go of on the taskbar.
+    wm.pointer_moved(1000, 790);
+    sent(&mut wm);
+    wm.pointer_button(0, false, 3);
+    assert_eq!(frame(&mut wm, id).last(), Some(&WindowEvent::PointerLeave {}));
+}
+
+/// Whether window `id` thinks that the pointer is in it, by the last of
+/// `events` that it heard of it.
+fn thinks(events: &[(u32, WindowEvent)], id: u32) -> bool {
+    let heard = events.iter().rev().filter(|(to, _)| *to == id).find_map(|(_, ev)| match ev {
+        WindowEvent::PointerMove { .. } | WindowEvent::PointerButton { .. } => Some(true),
+        WindowEvent::PointerLeave {} => Some(false),
+        _ => None,
+    });
+    heard.unwrap_or(false)
+}
+
+#[test]
+fn one_window_at_most_thinks_that_the_pointer_is_in_it() {
+    let mut wm = wm();
+    let id = resting(&mut wm);
+    let other = wm.create_window(OTHER, spec_at(WindowKind::Normal, Rect::new(950, 200, 300, 300)), 0).unwrap();
+    wm.pointer_button(0, true, 1);
+    // Held over the other window, it sets its cursor, which works the hover
+    // out again: it has the pointer all the same as that moves on.
+    wm.pointer_moved(1000, 300);
+    wm.set_cursor(APP, id, Cursor::Hand).unwrap();
+    wm.pointer_moved(1010, 300);
+    let mut events = sent(&mut wm);
+    assert!(thinks(&events, id) && !thinks(&events, other), "{events:?}");
+    // And until it lets go, if the pointer does not move on.
+    wm.set_cursor(APP, id, Cursor::Text).unwrap();
+    wm.pointer_button(0, false, 2);
+    events.extend(sent(&mut wm));
+    assert!(!thinks(&events, id) && thinks(&events, other), "{events:?}");
 }
 
 // ---- input drivers going away ----------------------------------------------------------------

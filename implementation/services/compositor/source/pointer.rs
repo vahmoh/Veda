@@ -10,7 +10,8 @@
 //! under the pointer hears where the pointer is in it as the pointer moves,
 //! as it comes under the pointer, and at most once a frame when its client
 //! area moved or changed size while the pointer stayed put
-//! ([`Wm::refresh_hover`]).
+//! ([`Wm::refresh_hover`]). It hears too when the pointer leaves that area,
+//! for another window or for its own title bar or edges.
 //!
 //! While a button is held the pointer is grabbed: by the window manager
 //! when the press began a move, a resize or a caption button's press, by
@@ -75,7 +76,7 @@ impl<M> Wm<M> {
             Some(Drag::Resize { id, edge, start, px, py, .. }) => self.resize(id, edge, start, (x - px, y - py)),
             Some(Drag::Client { id }) => {
                 if let Some(c) = self.windows.get(&id).map(|w| w.client_rect) {
-                    self.send(id, WindowEvent::PointerMove { x: x - c.x, y: y - c.y });
+                    self.tell_place(id, c, WindowEvent::PointerMove { x: x - c.x, y: y - c.y });
                 }
             }
             Some(Drag::Button { .. }) | None => self.update_hover(true),
@@ -140,20 +141,34 @@ impl<M> Wm<M> {
         }
     }
 
+    /// Window `id` hears `ev`, which says where the pointer is in its client
+    /// area `c`. The window that heard so last, if another, hears that it
+    /// left: one window at most thinks that the pointer is in it.
+    fn tell_place(&mut self, id: u32, c: gfx::Rect, ev: WindowEvent) {
+        if let Some((old, _)) = self.hover_client.replace((id, c))
+            && old != id
+        {
+            self.send(old, WindowEvent::PointerLeave {});
+        }
+        self.send(id, ev);
+    }
+
     /// Works out what the pointer is over: the window it is over hears
     /// where it is if it `moved` in it, or if that window (or part of it)
-    /// has just come under it, and the cursor becomes that window's.
+    /// has just come under it, and the cursor becomes that window's. The
+    /// window whose client area it was in hears that it left: for another
+    /// window at once, for its own title bar or edges if it `moved`.
     pub(crate) fn update_hover(&mut self, moved: bool) {
         let (x, y) = self.pointer;
         let hit = self.window_at(x, y);
         let entered = hit != self.hover_hit;
         self.hover_hit = hit;
-        let window = hit.map(|(id, _)| id);
-        if window != self.hover_window {
-            if let Some(old) = self.hover_window {
+        if let Some((old, _)) = self.hover_client {
+            let there = hit.is_some_and(|(id, part)| id == old && (part == Part::Client || !moved));
+            if !there {
+                self.hover_client = None;
                 self.send(old, WindowEvent::PointerLeave {});
             }
-            self.hover_window = window;
         }
         let button = hit.filter(|(_, p)| matches!(p, Part::Close | Part::Maximize | Part::Minimize));
         if button != self.decor.hover {
@@ -166,8 +181,7 @@ impl<M> Wm<M> {
             Some((id, Part::Client)) => match self.windows.get(&id).map(|w| (w.client_rect, w.cursor)) {
                 Some((c, cursor)) => {
                     if moved || entered {
-                        self.hover_rect = c;
-                        self.send(id, WindowEvent::PointerMove { x: x - c.x, y: y - c.y });
+                        self.tell_place(id, c, WindowEvent::PointerMove { x: x - c.x, y: y - c.y });
                     }
                     cursor
                 }
@@ -187,8 +201,9 @@ impl<M> Wm<M> {
     /// pointer stayed put: the hover and the cursor follow it (a game
     /// opening full screen under the pointer hides it), and a window whose
     /// client area moved or changed size hears where the pointer is in it
-    /// now. Called once a frame, after the windows have heard their sizes:
-    /// one that keeps moving hears of the last place alone.
+    /// now, or that it left. Called once a frame, after the windows have
+    /// heard their sizes: one that keeps moving hears of the last place
+    /// alone.
     ///
     /// While a button holds the pointer, all this waits for its release.
     /// The screensaver keeps the pointer's movements to itself, so a window
@@ -199,11 +214,11 @@ impl<M> Wm<M> {
         }
         let (x, y) = self.pointer;
         let hit = self.window_at(x, y);
-        let client_rect = match hit {
-            Some((id, Part::Client)) => self.windows.get(&id).map(|w| w.client_rect),
+        let client = match hit {
+            Some((id, Part::Client)) => self.windows.get(&id).map(|w| (id, w.client_rect)),
             _ => None,
         };
-        let moved = client_rect.is_some_and(|c| c != self.hover_rect) && !self.saver_on();
+        let moved = client != self.hover_client && !self.saver_on();
         if moved || hit != self.hover_hit {
             self.update_hover(moved);
         }
@@ -238,8 +253,8 @@ impl<M> Wm<M> {
         match drag {
             Drag::Client { id } => {
                 if let Some(c) = self.windows.get(&id).map(|w| w.client_rect) {
-                    let clicks = self.click_count;
-                    self.send(id, WindowEvent::PointerButton { x: x - c.x, y: y - c.y, button, pressed, clicks });
+                    let (x, y, clicks) = (x - c.x, y - c.y, self.click_count);
+                    self.tell_place(id, c, WindowEvent::PointerButton { x, y, button, pressed, clicks });
                 }
                 if self.buttons == 0 {
                     self.drag = None;
@@ -310,8 +325,8 @@ impl<M> Wm<M> {
         let (c, state, resizable, snapped) = (w.client_rect, w.state, w.resizable, w.snapped.is_some());
         match part {
             Part::Client => {
-                let clicks = self.click_count;
-                self.send(id, WindowEvent::PointerButton { x: x - c.x, y: y - c.y, button, pressed: true, clicks });
+                let (x, y, clicks) = (x - c.x, y - c.y, self.click_count);
+                self.tell_place(id, c, WindowEvent::PointerButton { x, y, button, pressed: true, clicks });
                 self.drag = Some(Drag::Client { id });
             }
             Part::Title if button == 0 => {

@@ -171,15 +171,14 @@ pub struct Wm<M> {
     pub(crate) buttons: u8,
     pub(crate) drag: Option<Drag>,
     pub(crate) decor: DecorState,
-    pub(crate) hover_window: Option<u32>,
     /// What the pointer was over when that was last worked out: windows
     /// open, close, change their state and come to the front under a
     /// pointer that stays put, and then it is worked out again.
     pub(crate) hover_hit: Option<(u32, Part)>,
-    /// The client area in which the window under the pointer last heard
-    /// where the pointer is: once it has moved or changed size, the window
-    /// hears again ([`Wm::refresh_hover`]).
-    pub(crate) hover_rect: Rect,
+    /// The window that thinks the pointer is in its client area, and that
+    /// area as it was when the window last heard where the pointer is. Once
+    /// this is out of date, the window hears again ([`Wm::refresh_hover`]).
+    pub(crate) hover_client: Option<(u32, Rect)>,
     pub(crate) last_click: Click,
     pub(crate) click_count: u8,
     clipboard: String,
@@ -281,9 +280,8 @@ impl<M> Wm<M> {
             buttons: 0,
             drag: None,
             decor: DecorState::default(),
-            hover_window: None,
             hover_hit: None,
-            hover_rect: Rect::default(),
+            hover_client: None,
             last_click: Click::default(),
             click_count: 0,
             clipboard: String::new(),
@@ -826,7 +824,7 @@ impl<M> Wm<M> {
         if let Some(w) = self.windows.get_mut(&id) {
             w.cursor = cursor;
         }
-        if self.hover_window == Some(id) {
+        if self.hover_client.is_some_and(|(h, _)| h == id) {
             // Its new cursor, nothing having moved.
             self.update_hover(false);
         }
@@ -1130,8 +1128,8 @@ impl<M> Wm<M> {
         self.players.remove(&id);
         self.desktop_shown.retain(|&x| x != id);
         self.destroyed.push(id);
-        if self.hover_window == Some(id) {
-            self.hover_window = None;
+        if self.hover_client.is_some_and(|(h, _)| h == id) {
+            self.hover_client = None;
         }
         if self.hover_hit.is_some_and(|(h, _)| h == id) {
             self.hover_hit = None;
