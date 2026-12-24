@@ -131,13 +131,16 @@ impl Input {
     }
 
     /// Returns `true` if the event must be applied in a fresh frame (so
-    /// that a press and its release are seen in different frames).
+    /// that a press and its release are seen in different frames, and a
+    /// release or a turn of the wheel with the pointer still there, however
+    /// soon it leaves the window).
     pub fn needs_flush_before(&self, ev: &WindowEvent) -> bool {
         match ev {
             WindowEvent::PointerButton { button, pressed, .. } => {
                 let b = (*button as usize).min(2);
                 if *pressed { self.released[b] || self.pressed[b] } else { self.pressed[b] }
             }
+            WindowEvent::PointerLeave {} => self.released.contains(&true) || self.scroll != (0, 0),
             _ => false,
         }
     }
@@ -824,6 +827,39 @@ pub(crate) mod tests {
             input.apply(&events[0]);
         }
         assert_eq!(input.events.len(), MAX_EVENTS);
+    }
+
+    /// Applies `events`, which wait together, and draws their frames, as a
+    /// [`crate::Host`] does; returns what `draw` returns in each.
+    fn frames<R>(events: &[WindowEvent], mut draw: impl FnMut(&mut Ui) -> R) -> Vec<R> {
+        let (mut ctx, mut state, mut input) = (context(), UiState::default(), Input::default());
+        let mut out = Vec::new();
+        for ev in events {
+            if input.needs_flush_before(ev) {
+                out.push(frame(&mut ctx, &mut state, &mut input, &mut draw));
+            }
+            input.apply(ev);
+        }
+        out.push(frame(&mut ctx, &mut state, &mut input, &mut draw));
+        out
+    }
+
+    #[test]
+    fn what_the_pointer_did_last_is_seen_before_it_leaves() {
+        let r = Rect::new(0, 0, 40, 20);
+        let there = WindowEvent::PointerMove { x: 20, y: 10 };
+        let button = |pressed| WindowEvent::PointerButton { x: 20, y: 10, button: 0, pressed, clicks: 1 };
+        let leave = WindowEvent::PointerLeave {};
+        let click = [there.clone(), button(true), button(false), leave.clone()];
+        let seen = frames(&click, |ui| {
+            let resp = ui.interact(1, r);
+            (resp.clicked, resp.hovered)
+        });
+        assert_eq!(seen, [(false, true), (true, true), (false, false)]);
+        let wheel = [there.clone(), WindowEvent::Scroll { dx: 0, dy: -1 }, leave.clone()];
+        assert_eq!(frames(&wheel, |ui| ui.scroll_area(r, "area", 500, |_, offset| offset)), [48, 48]);
+        // It did nothing: one frame, without it.
+        assert_eq!(frames(&[there, leave], |ui| ui.hovered(r)), [false]);
     }
 
     /// Adds the keys `codes` and the typed `text` to `input`.
