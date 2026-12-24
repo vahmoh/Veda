@@ -5,6 +5,13 @@
 //! windows, and the grab that holds it from a button's press to its
 //! release.
 //!
+//! A client knows only the last place it was told: what it highlights goes
+//! by it, and so does the wheel, whose turns carry no place. So the window
+//! under the pointer hears where the pointer is in it as the pointer moves,
+//! as it comes under the pointer, and at most once a frame when its client
+//! area moved or changed size while the pointer stayed put
+//! ([`Wm::refresh_hover`]).
+//!
 //! While a button is held the pointer is grabbed: by the window manager
 //! when the press began a move, a resize or a caption button's press, by
 //! the client's window it was pressed in otherwise. A client's grab hears
@@ -134,8 +141,8 @@ impl<M> Wm<M> {
     }
 
     /// Works out what the pointer is over: the window it is over hears
-    /// where it is if it `moved`, or if that window (or part of it) has
-    /// just come under it, and the cursor becomes that window's.
+    /// where it is if it `moved` in it, or if that window (or part of it)
+    /// has just come under it, and the cursor becomes that window's.
     pub(crate) fn update_hover(&mut self, moved: bool) {
         let (x, y) = self.pointer;
         let hit = self.window_at(x, y);
@@ -159,6 +166,7 @@ impl<M> Wm<M> {
             Some((id, Part::Client)) => match self.windows.get(&id).map(|w| (w.client_rect, w.cursor)) {
                 Some((c, cursor)) => {
                     if moved || entered {
+                        self.hover_rect = c;
                         self.send(id, WindowEvent::PointerMove { x: x - c.x, y: y - c.y });
                     }
                     cursor
@@ -177,11 +185,27 @@ impl<M> Wm<M> {
 
     /// A window that came or went under the pointer, or changed, while the
     /// pointer stayed put: the hover and the cursor follow it (a game
-    /// opening full screen under the pointer hides it).
+    /// opening full screen under the pointer hides it), and a window whose
+    /// client area moved or changed size hears where the pointer is in it
+    /// now. Called once a frame, after the windows have heard their sizes:
+    /// one that keeps moving hears of the last place alone.
+    ///
+    /// While a button holds the pointer, all this waits for its release.
+    /// The screensaver keeps the pointer's movements to itself, so a window
+    /// whose client area changed beneath it hears once it has ended.
     pub fn refresh_hover(&mut self) {
+        if self.drag.is_some() {
+            return;
+        }
         let (x, y) = self.pointer;
-        if self.drag.is_none() && self.window_at(x, y) != self.hover_hit {
-            self.update_hover(false);
+        let hit = self.window_at(x, y);
+        let client_rect = match hit {
+            Some((id, Part::Client)) => self.windows.get(&id).map(|w| w.client_rect),
+            _ => None,
+        };
+        let moved = client_rect.is_some_and(|c| c != self.hover_rect) && !self.saver_on();
+        if moved || hit != self.hover_hit {
+            self.update_hover(moved);
         }
     }
 

@@ -527,6 +527,183 @@ fn other_buttons_do_not_end_a_move() {
     assert_eq!(wm.window_at(t.x + 60, t.y + 30), Some((id, Part::Title)));
 }
 
+// ---- the resting pointer ---------------------------------------------------------------------
+
+/// Composes a frame as the compositor does (`Compositor::composite`): what
+/// window `id` was sent since the last one, but for keys.
+fn frame(wm: &mut Wm<()>, id: u32) -> Vec<WindowEvent> {
+    wm.flush_configures();
+    wm.refresh_hover();
+    sent_to(wm, id).into_iter().filter(|e| !matches!(e, WindowEvent::Key { .. })).collect()
+}
+
+fn pointer_at(x: i32, y: i32) -> WindowEvent {
+    WindowEvent::PointerMove { x, y }
+}
+
+/// What the application window of a [`desktop`] hears of its size as it is
+/// maximised.
+fn maximised() -> WindowEvent {
+    configure(1280, 752 - TITLE_HEIGHT, WindowState::Maximized)
+}
+
+/// A [`desktop`] whose application window has the pointer resting at
+/// (100, 100) in its client area, (440, 294) on the screen, and knows it:
+/// its id.
+fn resting(wm: &mut Wm<()>) -> u32 {
+    let id = desktop(wm);
+    assert_eq!(wm.window(id).unwrap().client_rect, Rect::new(340, 194, 600, 400));
+    wm.pointer_moved(440, 294);
+    assert_eq!(frame(wm, id), [pointer_at(100, 100)]);
+    id
+}
+
+#[test]
+fn a_window_maximised_hears_where_the_resting_pointer_is_now() {
+    let mut wm = wm();
+    let id = resting(&mut wm);
+    chord(&mut wm, keys::LEFTMETA, keys::UP, 1);
+    // After its size, by which it knows what is there.
+    assert_eq!(frame(&mut wm, id), [maximised(), pointer_at(440, 258)]);
+}
+
+#[test]
+fn a_window_restored_hears_where_the_resting_pointer_is_now() {
+    let mut wm = wm();
+    let id = resting(&mut wm);
+    chord(&mut wm, keys::LEFTMETA, keys::UP, 1);
+    frame(&mut wm, id);
+    // The pointer moves in it before it rests: it knows where.
+    wm.pointer_moved(500, 300);
+    assert_eq!(frame(&mut wm, id), [pointer_at(500, 264)]);
+    chord(&mut wm, keys::LEFTMETA, keys::DOWN, 2);
+    let restored = [configure(600, 400, WindowState::Normal), pointer_at(160, 106)];
+    assert_eq!(frame(&mut wm, id), restored);
+    // From half of the screen, as from all of it.
+    chord(&mut wm, keys::LEFTMETA, keys::LEFT, 3);
+    frame(&mut wm, id);
+    chord(&mut wm, keys::LEFTMETA, keys::DOWN, 4);
+    assert_eq!(frame(&mut wm, id), restored);
+}
+
+#[test]
+fn a_window_snapped_hears_where_the_resting_pointer_is_now() {
+    let mut wm = wm();
+    let id = resting(&mut wm);
+    let half = configure(640, 752 - TITLE_HEIGHT, WindowState::Normal);
+    chord(&mut wm, keys::LEFTMETA, keys::LEFT, 1);
+    assert_eq!(frame(&mut wm, id), [half.clone(), pointer_at(440, 258)]);
+    // Maximised from there it keeps its corner but not its size: what it
+    // has at the same place may be something else now.
+    chord(&mut wm, keys::LEFTMETA, keys::UP, 2);
+    assert_eq!(frame(&mut wm, id), [maximised(), pointer_at(440, 258)]);
+    // Snapped to the other half, it leaves the pointer behind.
+    chord(&mut wm, keys::LEFTMETA, keys::RIGHT, 3);
+    assert_eq!(frame(&mut wm, id), [half, WindowEvent::PointerLeave {}]);
+}
+
+#[test]
+fn a_window_at_rest_hears_nothing_of_the_resting_pointer() {
+    let mut wm = wm();
+    let id = resting(&mut wm);
+    assert!(frame(&mut wm, id).is_empty());
+    // Nor as it draws, or shows another cursor.
+    draw(&mut wm, APP, id, 600, 400);
+    wm.set_cursor(APP, id, Cursor::Hand).unwrap();
+    assert!(frame(&mut wm, id).is_empty());
+    // Told once where the pointer is as it changes, it is at rest again.
+    chord(&mut wm, keys::LEFTMETA, keys::UP, 1);
+    assert_eq!(frame(&mut wm, id), [maximised(), pointer_at(440, 258)]);
+    assert!(frame(&mut wm, id).is_empty());
+    // Changed and changed back between two frames, it never moved.
+    chord(&mut wm, keys::LEFTMETA, keys::DOWN, 2);
+    chord(&mut wm, keys::LEFTMETA, keys::UP, 3);
+    assert!(frame(&mut wm, id).is_empty());
+}
+
+#[test]
+fn a_window_that_keeps_moving_hears_where_the_resting_pointer_is_once_a_frame() {
+    let mut wm = wm();
+    let id = resting(&mut wm);
+    for (x, cursor) in [(310, Cursor::Hand), (320, Cursor::Text), (330, Cursor::Hand)] {
+        wm.set_position(APP, id, x, 194 - TITLE_HEIGHT).unwrap();
+        // Another cursor works the hover out again, between frames.
+        wm.set_cursor(APP, id, cursor).unwrap();
+        assert!(sent_to(&mut wm, id).is_empty());
+    }
+    assert_eq!(frame(&mut wm, id), [pointer_at(110, 100)]);
+    assert!(frame(&mut wm, id).is_empty());
+}
+
+#[test]
+fn a_window_changed_under_a_held_button_hears_where_the_pointer_is_at_its_release() {
+    let mut wm = wm();
+    let id = resting(&mut wm);
+    wm.pointer_button(0, true, 1);
+    sent(&mut wm);
+    chord(&mut wm, keys::LEFTMETA, keys::UP, 2);
+    wm.set_cursor(APP, id, Cursor::Move).unwrap();
+    assert_eq!(frame(&mut wm, id), [maximised()]);
+    assert!(frame(&mut wm, id).is_empty());
+    wm.pointer_button(0, false, 3);
+    let released = WindowEvent::PointerButton { x: 440, y: 258, button: 0, pressed: false, clicks: 1 };
+    assert_eq!(frame(&mut wm, id), [released, pointer_at(440, 258)]);
+    assert!(frame(&mut wm, id).is_empty());
+}
+
+#[test]
+fn a_window_changed_behind_the_lock_hears_where_the_pointer_is_once_it_is_back() {
+    let mut wm = wm();
+    let id = resting(&mut wm);
+    wm.lock(SHELL, 1).unwrap();
+    let lock = lock_screen(&mut wm);
+    assert_eq!(frame(&mut wm, id), [WindowEvent::Focus { focused: false }, WindowEvent::PointerLeave {}]);
+    wm.set_window_state(APP, id, WindowState::Maximized, 2).unwrap();
+    assert_eq!(frame(&mut wm, id), [maximised()]);
+    assert!(frame(&mut wm, lock).is_empty());
+    // The lock screen has the pointer until its service closes it.
+    wm.unlock(LOCK, 3).unwrap();
+    assert_eq!(frame(&mut wm, id), [WindowEvent::Focus { focused: true }]);
+    wm.destroy(LOCK, lock, 4).unwrap();
+    assert_eq!(frame(&mut wm, id), [pointer_at(440, 258)]);
+    assert!(frame(&mut wm, id).is_empty());
+}
+
+#[test]
+fn a_window_changed_under_the_screensaver_hears_where_the_pointer_is_once_it_ends() {
+    let mut wm = wm();
+    let id = resting(&mut wm);
+    // The last input moves the pointer a pixel to the right.
+    let (_, t) = saver_faded_in(&mut wm, 100 * S);
+    assert_eq!(frame(&mut wm, id), [pointer_at(101, 100)]);
+    // The pointer is nudged: nobody hears of it, nor with the next frame.
+    wm.input(MOUSE, InputEvent::Motion { dx: 2, dy: 1 }, t);
+    assert!(wm.saver_on() && frame(&mut wm, id).is_empty());
+    // Nor does the window as its client maximises it.
+    wm.set_window_state(APP, id, WindowState::Maximized, t).unwrap();
+    wm.set_cursor(APP, id, Cursor::Hand).unwrap();
+    assert_eq!(frame(&mut wm, id), [maximised()]);
+    assert!(frame(&mut wm, id).is_empty());
+    // A key ends it, the pointer still where the nudge left it.
+    wm.input(MOUSE, InputEvent::Key { code: keys::A, pressed: true }, t + S);
+    assert!(!wm.saver_on());
+    assert_eq!(frame(&mut wm, id), [pointer_at(443, 259)]);
+    assert!(frame(&mut wm, id).is_empty());
+}
+
+#[test]
+fn a_window_opened_under_the_resting_pointer_hears_of_it_under_the_screensaver_too() {
+    let mut wm = wm();
+    let id = resting(&mut wm);
+    let (_, t) = saver_faded_in(&mut wm, 100 * S);
+    frame(&mut wm, id);
+    let over = wm.create_window(OTHER, spec_at(WindowKind::Normal, Rect::new(400, 200, 300, 300)), t).unwrap();
+    wm.refresh_hover();
+    let events = sent(&mut wm);
+    assert!(events.contains(&(id, WindowEvent::PointerLeave {})), "{events:?}");
+    assert!(events.contains(&(over, pointer_at(41, 94 - TITLE_HEIGHT))), "{events:?}");
+}
+
 // ---- input drivers going away ----------------------------------------------------------------
 
 #[test]

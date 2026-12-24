@@ -176,6 +176,10 @@ pub struct Wm<M> {
     /// open, close, change their state and come to the front under a
     /// pointer that stays put, and then it is worked out again.
     pub(crate) hover_hit: Option<(u32, Part)>,
+    /// The client area in which the window under the pointer last heard
+    /// where the pointer is: once it has moved or changed size, the window
+    /// hears again ([`Wm::refresh_hover`]).
+    pub(crate) hover_rect: Rect,
     pub(crate) last_click: Click,
     pub(crate) click_count: u8,
     clipboard: String,
@@ -279,6 +283,7 @@ impl<M> Wm<M> {
             decor: DecorState::default(),
             hover_window: None,
             hover_hit: None,
+            hover_rect: Rect::default(),
             last_click: Click::default(),
             click_count: 0,
             clipboard: String::new(),

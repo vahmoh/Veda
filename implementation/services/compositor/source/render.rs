@@ -120,7 +120,7 @@ impl Compositor {
         let now = self.screen.frame_time(real);
         self.wm.advance(now);
         // Clients hear of their sizes once a frame, however often a drag
-        // changed them.
+        // changed them, and then of where a resting pointer is in them now.
         self.wm.flush_configures();
         self.wm.refresh_hover();
         self.settle();

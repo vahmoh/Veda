@@ -392,11 +392,16 @@ union! {
         /// The user asked to close the window.
         2 => CloseRequested {},
         3 => Focus { focused: bool },
-        /// Pointer moved inside the client area (window-relative pixels).
+        /// Where the pointer is in the client area (window-relative
+        /// pixels): sent as it moves there, as the window comes under it,
+        /// and at most once a frame when the client area moved or changed
+        /// size under it (after the new size's `Configure`).
         4 => PointerMove { x: i32, y: i32 },
         /// `clicks` counts rapid successive presses (2 = double click).
         5 => PointerButton { x: i32, y: i32, button: u8, pressed: bool, clicks: u8 },
         6 => PointerLeave {},
+        /// The wheel turned, the pointer being where the last `PointerMove`
+        /// says.
         7 => Scroll { dx: i32, dy: i32 },
         /// A key event. `text` is the character produced (empty if none).
         8 => Key { code: u16, pressed: bool, repeat: bool, modifiers: u32, text: String },
