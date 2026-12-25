@@ -32,14 +32,12 @@ use crate::{GIB, Guid, MIB, Span};
 pub const ALIGN: u64 = MIB;
 /// The least a system partition is.
 pub const SYSTEM_LEAST: u64 = 2 * GIB;
-/// The least and the most a home partition is, where the models have a
-/// partition too. `/home` is kept as two snapshots, each written whole, so
-/// a home partition holds half its size.
+/// The least a home partition is.
 pub const HOME_LEAST: u64 = 4 * GIB;
-pub const HOME_MOST: u64 = 64 * GIB;
-/// The least a model partition is: less would hold no model worth
-/// fetching, and goes to the home instead.
+/// The least and the most a model partition is: less would hold no model
+/// worth fetching, and the most holds every model of the catalogue.
 pub const MODELS_LEAST: u64 = 8 * GIB;
+pub const MODELS_MOST: u64 = 128 * GIB;
 /// The room a system partition has beside its files: the file system's own
 /// tables and the logs.
 const SYSTEM_SLACK: u64 = 256 * MIB;
@@ -82,17 +80,17 @@ pub struct Sizes {
 }
 
 /// How `total` bytes are divided, for a system of `payload` bytes: the
-/// system partition first, then the rest between the home and the models
-/// in halves, the home within its bounds; all of the rest to the home
-/// where the models would have too little. `None` if `total` is less than
-/// [`least`].
+/// system partition first, then a quarter of the rest to the models,
+/// within their bounds, and what remains to the home; all of the rest to
+/// the home where it would otherwise have less than the models. `None` if
+/// `total` is less than [`least`].
 pub fn split(total: u64, payload: u64) -> Option<Sizes> {
     let total = mib_down(total);
     let system = system_bytes(payload);
     let rest = total.checked_sub(system).filter(|&rest| rest >= HOME_LEAST)?;
-    let home = mib_down(rest / 2).clamp(HOME_LEAST, HOME_MOST);
-    let models = rest - home;
-    Some(if models < MODELS_LEAST { Sizes { system, home: rest, models: 0 } } else { Sizes { system, home, models } })
+    let models = mib_down(rest / 4).clamp(MODELS_LEAST, MODELS_MOST);
+    let models = if rest < 2 * models { 0 } else { models };
+    Some(Sizes { system, home: rest - models, models })
 }
 
 /// Why an installation has nowhere to go.
@@ -321,19 +319,51 @@ mod tests {
         assert_eq!(system_bytes(1500 * MIB), 3256 * MIB);
         assert_eq!(least(PAYLOAD), 6 * GIB);
         assert_eq!(split(6 * GIB - 1, PAYLOAD), None);
-        // Too little for models: all to the home.
-        assert_eq!(split(6 * GIB, PAYLOAD), Some(Sizes { system: 2 * GIB, home: 4 * GIB, models: 0 }));
-        assert_eq!(split(17 * GIB, PAYLOAD), Some(Sizes { system: 2 * GIB, home: 15 * GIB, models: 0 }));
-        // In halves from where the models have their least.
-        assert_eq!(split(18 * GIB, PAYLOAD), Some(Sizes { system: 2 * GIB, home: 8 * GIB, models: 8 * GIB }));
-        assert_eq!(split(102 * GIB, PAYLOAD), Some(Sizes { system: 2 * GIB, home: 50 * GIB, models: 50 * GIB }));
-        // The home at its most, the models the rest.
-        assert_eq!(split(1026 * GIB, PAYLOAD), Some(Sizes { system: 2 * GIB, home: 64 * GIB, models: 960 * GIB }));
-        // Every byte given is used, to the mebibyte.
-        for total in [6 * GIB + 1, 23 * GIB + 777 * MIB + 5, 500 * GIB + MIB - 1] {
+        let divided = |total| split(total, PAYLOAD).map(|s| (s.system / MIB, s.home / MIB, s.models / MIB));
+        let gib = |home: u64, models: u64| Some((2 * 1024, home * 1024, models * 1024));
+        // The home alone, until it can have as much as the least the models
+        // take.
+        assert_eq!(divided(6 * GIB), gib(4, 0));
+        assert_eq!(divided(18 * GIB - 1), Some((2 * 1024, 16 * 1024 - 1, 0)));
+        assert_eq!(divided(18 * GIB), gib(8, 8));
+        // Their least, while a quarter is less; a quarter; and their most.
+        assert_eq!(divided(33 * GIB), gib(23, 8));
+        assert_eq!(divided(34 * GIB), gib(24, 8));
+        assert_eq!(divided(102 * GIB), gib(75, 25));
+        assert_eq!(divided(514 * GIB), gib(384, 128));
+        assert_eq!(divided(1026 * GIB), gib(896, 128));
+        // Of any size: every byte given is used, to the mebibyte, and each
+        // keeps its bounds.
+        for total in (6 * GIB..700 * GIB).step_by(((GIB / 3) | 1) as usize) {
             let s = split(total, PAYLOAD).unwrap();
             assert_eq!(s.system + s.home + s.models, mib_down(total));
             assert!([s.system, s.home, s.models].iter().all(|b| b % MIB == 0));
+            assert!(s.home >= HOME_LEAST.max(s.models), "{total}: {s:?}");
+            assert!(s.models == 0 || (MODELS_LEAST..=MODELS_MOST).contains(&s.models), "{total}: {s:?}");
+        }
+    }
+
+    #[test]
+    fn a_disk_given_to_veda_whole_is_mostly_the_homes() {
+        // As disks are sold, in GB, with what the home and the models get,
+        // in GiB.
+        for (disk, home, models) in
+            [(16, 12, 0), (32, 19, 8), (64, 43, 14), (256, 177, 59), (512, 355, 118), (1000, 800, 128)]
+        {
+            let sectors = disk * 1_000_000_000 / SECTOR;
+            let (mut table, plan) = whole_disk(512, sectors, PAYLOAD, Guid::random([9; 16])).unwrap();
+            let gib = |span: Span| (span.sectors() * SECTOR + GIB / 2) / GIB;
+            assert_eq!((gib(plan.home), plan.models.map_or(0, gib)), (home, models), "{disk} GB");
+            // One after the other, none over another, and nothing left.
+            let Esp::New(esp) = plan.esp else { panic!("no new EFI system partition") };
+            let mut next = 2048;
+            for span in [Some(esp), Some(plan.system), Some(plan.home), plan.models].into_iter().flatten() {
+                assert_eq!(span.first, next, "{disk} GB");
+                assert!(span.last > span.first);
+                next = span.last + 1;
+            }
+            plan.apply(&mut table, &guids()).unwrap();
+            assert_eq!(table.free(ALIGN / SECTOR), [], "{disk} GB");
         }
     }
 

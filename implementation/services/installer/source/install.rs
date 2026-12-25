@@ -128,9 +128,11 @@ const INCOMPLETE: &str = "The Veda on the disk will not start until it is instal
                           untouched.";
 
 /// The bytes cleared at the start and in the middle of a new home or
-/// model partition: where their formats keep what says a partition is in
-/// use (`filesystem`'s snapshot slots, the model store's index).
+/// model partition, and at its end: where their formats keep what says a
+/// partition is in use (a home's superblocks, the snapshot slots of the
+/// format before that, the model store's index).
 const CLEARED: u64 = MIB;
+const CLEARED_LAST: u64 = 4096;
 
 struct Job<'a, D: Sectors> {
     disk: &'a mut D,
@@ -236,6 +238,7 @@ impl<D: Sectors> Job<'_, D> {
         let middle = span.first + span.sectors() / 2;
         let after = (span.last + 1 - middle) * sector;
         self.zero(middle, cleared.min(after))?;
+        self.zero(span.last + 1 - CLEARED_LAST / sector, CLEARED_LAST)?;
         self.disk.flush().map_err(|e| self.disk_failed(e))
     }
 

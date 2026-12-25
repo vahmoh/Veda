@@ -141,13 +141,16 @@ fn whole_veda(disk: &mut Sparse, system: &System) -> (Span, Span, Span, Option<S
     assert_eq!(text(disk, esp.span, "EFI/veda/add-to-grub.sh"), boot::grub_script());
     assert!(fat::holds(disk, esp.span, "EFI/BOOT/BOOTX64.EFI").unwrap());
 
-    // A home and a model store that are new: nothing where theirs begin.
+    // A home and a model store that are new: nothing where theirs begin,
+    // nor where a home has its second superblock.
     let mut head = vec![0xFFu8; 64 * 512];
     for span in [Some(home.span), models.as_ref().map(|m| m.span)].into_iter().flatten() {
         disk.read(span.first, &mut head).unwrap();
         assert!(head.iter().all(|&b| b == 0));
         disk.read(span.first + span.sectors() / 2, &mut head).unwrap();
         assert!(head.iter().all(|&b| b == 0));
+        disk.read(span.last + 1 - 8, &mut head[..4096]).unwrap();
+        assert!(head[..4096].iter().all(|&b| b == 0));
     }
     (esp.span, sys.span, home.span, models.map(|m| m.span))
 }
@@ -177,7 +180,7 @@ fn veda_goes_beside_windows_and_touches_nothing_of_it() {
     let outcome = run(&mut disk, &system, Mode::Beside, 40 * GIB, &mut seen).unwrap();
     assert_eq!(outcome.systems, ["Windows"]);
     assert!(outcome.first && !outcome.grub);
-    assert_eq!((outcome.home, outcome.models), (19 * GIB, 19 * GIB));
+    assert_eq!((outcome.home, outcome.models), (57 * GIB / 2, 19 * GIB / 2));
 
     let (esp, sys, home, models) = whole_veda(&mut disk, &system);
     let models = models.expect("room enough for the language models");
@@ -193,8 +196,10 @@ fn veda_goes_beside_windows_and_touches_nothing_of_it() {
     assert!(models.last <= free.last);
 
     // Not a sector was written but Veda's own, the EFI system partition
-    // and the table; the table's first sector, the MBR, not at all.
-    let mut allowed = vec![esp, sys, home, models];
+    // and the table; the table's first sector, the MBR, not at all. (What
+    // is written at the home's end goes on in the models' beginning.)
+    assert_eq!(models.first, home.last + 1);
+    let mut allowed = vec![esp, sys, Span { first: home.first, last: models.last }];
     allowed.extend(table_sectors(&disk));
     let written = disk.written();
     assert!(written.iter().all(|w| within(w, &allowed)), "{written:?}");
@@ -278,8 +283,8 @@ fn veda_takes_a_whole_disk() {
     assert_eq!(table.partitions().len(), 4, "nothing of what was there is left");
     assert_eq!((esp.first, esp.sectors()), (2048, GIB / 512));
     assert_eq!(sys.first, esp.last + 1);
-    assert_eq!(home.sectors(), 64 * GIB / 512, "a home of the most there is use for");
-    assert!(models.unwrap().sectors() > 180 * GIB / 512);
+    let gib = |span: Span| span.sectors() * 512 / GIB;
+    assert_eq!((gib(home), models.map(gib)), (189, Some(63)), "a quarter for the models, the rest for the home");
     // The loader is where firmware finds it without being told.
     let fallback = [Item { path: "EFI/BOOT/BOOTX64.EFI", data: &system.loader }];
     fat::check(&mut disk, esp, &fallback, &mut |_| true).unwrap();
@@ -305,6 +310,26 @@ fn veda_takes_a_whole_disk() {
 }
 
 #[test]
+fn a_new_home_begins_with_nothing_of_an_old_one() {
+    let system = System::new(10);
+    let mut disk = windows_pc(256, 60);
+    let (_, _, home, models) = {
+        let mut disk = disk.clone();
+        run(&mut disk, &system, Mode::Beside, 40 * GIB, &mut Seen::default()).unwrap();
+        whole_veda(&mut disk, &system)
+    };
+    // A Veda was in the same place before, and its partitions were removed:
+    // what they held is still there.
+    for span in [home, models.unwrap()] {
+        for first in [span.first, span.first + span.sectors() / 2, span.last + 1 - 64] {
+            disk.write(first, &bytes(64 * 512, 3)).unwrap();
+        }
+    }
+    run(&mut disk, &system, Mode::Beside, 40 * GIB, &mut Seen::default()).unwrap();
+    whole_veda(&mut disk, &system);
+}
+
+#[test]
 fn a_veda_is_installed_anew_and_keeps_its_files() {
     let (old, new) = (System::new(4), System::new(5));
     let mut disk = windows_pc(256, 60);
@@ -320,7 +345,7 @@ fn a_veda_is_installed_anew_and_keeps_its_files() {
     let mut seen = Seen::default();
     let outcome = run(&mut disk, &new, Mode::Renew, 0, &mut seen).unwrap();
     assert_eq!(outcome.systems, ["Windows"]);
-    assert_eq!(outcome.home, 19 * GIB);
+    assert_eq!(outcome.home, 57 * GIB / 2);
 
     // Only the system partition and the EFI system partition were
     // written: not the table, not the home, not the models.

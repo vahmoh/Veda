@@ -44,6 +44,7 @@ wait-serial "desktop ready" 180
 expect-serial "installed: the firmware starts Veda as Boot"
 expect-serial "installed: Veda was installed: starting it from the disk"
 expect-serial "of disk veda-target: Veda's home"
+expect-serial "of disk veda-target: Veda's models, 8192 MiB"
 expect-serial "home directory new, on the home disk"
 reject-serial "init: started installer"
 reject-serial "init: started install "
