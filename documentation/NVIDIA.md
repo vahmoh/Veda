@@ -62,9 +62,8 @@ An administrator fetches the driver there, and removes it. Fetching asks
 first: the page shows where NVIDIA publishes its licence, and nothing is
 fetched until the person chooses "I agree, fetch it". Where the driver
 would have no card to drive, it is not offered. The driver stays until
-the computer is restarted, which the page says: it is kept in memory
-([The driver](#the-driver)), and is fetched again after that, the same
-way.
+the computer is restarted, which the page says ([The
+driver](#the-driver)), and is fetched again after that, the same way.
 
 **The Terminal's `gpu` command** does the same, and runs programs:
 
@@ -184,16 +183,15 @@ unpacks to, that is 668 MiB on a computer with today's cards (625 MiB
 with only cards of the GeForce 16 and RTX 20 series, whose firmware is
 smaller).
 
-**Where the files are.** In memory: under `/tmp/.private/compute/driver/`,
-which is the service's alone as its private directory in `/home` is
+**Where the files are.** Under `/tmp/.private/compute/driver/`, which is
+the service's alone as its private directory in `/home` is
 ([Architecture](ARCHITECTURE.md), Private directories), with a record of
 the installer they came out of and of each file's size, by which the
-service knows that the driver is here, whole. They are not in `/home`,
-because the home disk keeps `/home` as one snapshot, written again whole
-after every change: two thirds of a gibibyte that never change would be
-written with every file a person saves, and read at every start. So the
-driver lasts until the computer is restarted, and is fetched again after
-that, on the person's word as the first time. The service fetches it only
+service knows that the driver is here, whole. `/tmp` is emptied at every
+start. So the driver lasts until the computer is restarted, and is fetched
+again after that, on the person's word as the first time. (It was put there
+when all of `/home` was written again at every save; it could be kept in
+`/home` now.) The service fetches it only
 where the computer has the memory: for a GPU VM at all (4 GiB), and free
 at the moment for the files, their unpacking and Veda's own share (1.9
 GiB for NVIDIA's installer); a computer without is told so before
@@ -279,9 +277,9 @@ back to plain ASCII, so a locale the GPU VM does not have is replaced by
 * **With the account's home, and nothing else of Veda's.** The command
   hands over a connection to the file system narrowed to the home. The
   GPU VM mounts it at the home's own path, so a path means the same file
-  on both sides; the program starts in the directory the command was
-  started in. Files are read and written through Veda's file system, with
-  its permissions.
+  on both sides, and so does a symbolic link; the program starts in the
+  directory the command was started in. Files are read and written
+  through Veda's file system, with its permissions.
 * **In a place of its own.** Each program has its own process namespace
   (it sees no other program's processes, and whatever it leaves behind
   ends with it), and its own `/tmp` and `/dev/shm`. The driver's files
@@ -356,10 +354,8 @@ The registry says who a caller is; `compute::policy` decides.
   for them (`nvidia-smi`, run in the GPU VM as a user that is no one's)
   when someone asks and what it last said is five seconds old, and when
   a program on the card has ended, as the driver says them nowhere else.
-* The driver's files are kept in memory (668 MiB of it, with today's
-  cards) and are fetched again after a restart
-  ([The driver](#the-driver)): Veda has no place on a disk yet for what
-  is large and never changes.
+* The driver's files (668 MiB, with today's cards) are fetched again
+  after a restart ([The driver](#the-driver)).
 * CUDA's libraries are kept; OptiX (ray tracing) is not, nor what shares
   a picture with OpenGL or Vulkan, nor the encryption of confidential
   computing, which needs OpenSSL.

@@ -189,8 +189,11 @@ Rust programs share the limits of C programs
   abstract names (`SocketAddr::from_abstract_name`) are not in the
   standard library for Veda, which sees a socket bound to one as unnamed
   (the C library has them, for `libc`'s calls).
-- **No links or permissions**: `fs::hard_link` (but between `/dev/shm`'s
-  shared memory objects) and `symlink` fail, and permissions are not kept.
+- **Permissions and owners are kept, not enforced**
+  (`fs::set_permissions`, `os::unix::fs::chown`): they say whether a
+  program can be run, and keep no one from a file
+  ([C on Veda](C.md#limits)). `Metadata::created` fails, and `accessed`
+  is when a file was last written.
 - **Thread names** are the standard library's alone: panics and
   `thread::current` show them, the system does not.
 
@@ -231,13 +234,14 @@ CMake (for LLVM) and Python 3 (for `x.py`) are among the toolchain's
 ## Tests
 
 - **`verification/rust/stdlib.rs`** checks the standard library, from
-  files, threads, processes and pipes to sockets (Unix domain, TCP and
-  UDP, shared with child processes, and the host's servers through QEMU),
-  names, file locks between processes, panics, backtraces and a deep
-  stack, and that `pre_exec` and `exec` fail. `cargo automation build`
-  compiles it three times into `/system/tests/rust`: position-independent
-  (`stdlib`) and at a fixed address (`stdlib-fixed`), both linked
-  statically, and linked dynamically (`stdlib-dynamic`).
+  files, links, permissions, threads, processes and pipes to sockets
+  (Unix domain, TCP and UDP, shared with child processes, and the host's
+  servers through QEMU), names, file locks between processes, panics,
+  backtraces and a deep stack, and that `pre_exec` and `exec` fail.
+  `cargo automation build` compiles it three times into
+  `/system/tests/rust`: position-independent (`stdlib`) and at a fixed
+  address (`stdlib-fixed`), both linked statically, and linked
+  dynamically (`stdlib-dynamic`).
 - **`verification/rust/loading.rs`**, built the same three ways, loads a
   Rust library (`verification/rust/shared`, a `cdylib`) and a C one at
   run time, dynamically linked, and fails to as it says, statically

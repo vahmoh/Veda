@@ -171,11 +171,11 @@ million pixels the rate drops (56 Hz at 3840x2160).
 * **Home directory.** It is kept across builds and runs on its own disk,
   `target/veda/home.img`, until `--fresh-home`; `shot`, `script` and
   `test` use a fresh one (`test-home.img` in `$VEDA_OUT`). A new disk is
-  a gigabyte (a file that takes room on this computer as it is written),
-  half of it the home directory's room: enough for a web game's data,
-  which a page keeps in the browser's storage (Vice City's is 135 MB). A
-  disk made before is kept as it was, 64 MiB (32 MiB of room, too little
-  for such a page): `--fresh-home` makes a new one.
+  a gigabyte (a file that takes room on this computer as it is written). A
+  disk made before is kept as it was, and a home on it that an older Veda
+  made is moved to today's format as Veda starts
+  ([The file system](FILESYSTEM.md#moving-an-older-home)):
+  `--fresh-home` makes a new one.
 * **Kernel command line.** `run=NAME` has `init` start `/system/bin/NAME`
   after the system services, the quickest way to try an application
   (`run=NAME:ARG1,ARG2` passes arguments). `run=nettest` checks the
@@ -203,7 +203,8 @@ passed without a key, and **Install Veda** starts it to be installed
 ([Installing Veda](INSTALLING.md)). So a script's
 `live` boot takes those 10 seconds. The menu's keys are the firmware's, so
 a script sends them with `qmp send-key`, as `key` waits for Veda's
-keyboard (`verification/ui/live-menu.vts`).
+keyboard (`verification/ui/live-menu.vts`), and types what the loader asks
+for with `loader-type`.
 
 **Installing in QEMU.** A script's `target-disk MIB [linux]` gives the
 machine an NVMe disk to install on, in place of the home disk: new and

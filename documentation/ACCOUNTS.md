@@ -299,8 +299,10 @@ A computer that ran Veda before accounts keeps everything:
   alone, and `getuid` says 1000 for every account: programs that go by
   `HOME` and `USER` (most) are right, those that look the account up in the
   database are not yet.
-* **To come:** a guest account whose home goes as it signs out; homes
-  encrypted with their account's password; other ways of signing in
+* **To come:** a guest account whose home goes as it signs out; homes each
+  encrypted with their account's password (now all are, with one, if that
+  was chosen as Veda was
+  [installed](INSTALLING.md#encrypted-files)); other ways of signing in
   (PINs, security keys) beside passwords; accounts of a directory of the
   network's; recovering a computer whose last administrator forgot their
   password; network settings and the firewall's for administrators alone.

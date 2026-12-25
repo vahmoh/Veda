@@ -52,7 +52,7 @@ A module that cannot be had says why, in the traceback of its import:
 | `tkinter`, `turtledemo`, IDLE (`idlelib`) | There is no Tk |
 | `_remote_debugging` (`python3 -m asyncio ps` and `pstree`) | It reads the memory of another process |
 
-**Virtual environments** are copies (Veda's files have no links):
+**Virtual environments** are copies (Python makes no links on Veda yet):
 `python3 -m venv ENV` makes one, with pip from the wheel the standard
 library carries, and `ENV/bin/pip install` installs packages of pure
 Python from PyPI. PyPI's wheels with C extensions are built for Linux and
@@ -209,16 +209,15 @@ Python's terms:
   overflow. Nothing stops a process (`SIGSTOP`, `SIGTSTP`), and the
   timers of processor time (`ITIMER_VIRTUAL`, `ITIMER_PROF`) count user
   and system time as one.
-- **Files have no links or permissions.** `os.link`, `os.symlink` and
-  `os.mkfifo` are not there (pathlib's raise `UnsupportedOperation`);
-  `os.chmod` changes nothing, and a file is its account's (`os.chown` to
-  another fails, `PermissionError`). A file keeps one time, its
-  modification's, which `st_atime` and `st_ctime` give too. Its blocks
-  are all there: a file seeked past its end takes the space it skips, and
-  a file holds 2 GiB at most (`OSError`, `ENOSPC`). Its locks
-  (`fcntl.flock`, `fcntl.lockf`, `fcntl.fcntl`'s) are Linux's, between
-  processes, but only files take them (`ENOLCK` on a directory, a pipe or
-  a socket).
+- **Files.** Python makes no links yet: `os.link` and `os.symlink`, like
+  `os.mkfifo`, are not there (pathlib's raise `UnsupportedOperation`).
+  It follows and reads those that other programs make. `os.chmod` and
+  `os.chown` give a file what they are told, which says whether a program
+  can be run and keeps no one from a file
+  ([C on Veda](C.md#limits)). When a file was last read is not kept:
+  `st_atime` is when it was last written. Its locks (`fcntl.flock`,
+  `fcntl.lockf`, `fcntl.fcntl`'s) are Linux's, between processes, but only
+  files take them (`ENOLCK` on a directory, a pipe or a socket).
 - **Files map as copies.** `mmap` maps a file to read (`ACCESS_READ`) or
   as a private copy (`ACCESS_COPY`); a mapping that writes the file
   (`ACCESS_WRITE`, and `ACCESS_DEFAULT`, which is that) fails (`ENODEV`).
@@ -253,9 +252,9 @@ and `build.sh` builds it. The patch:
   `x86_64-veda`, whose modules are built in, whose C library's release
   `platform.libc_ver()` gives, and which has none of the functions musl
   has but Veda does not carry out, so that Python leaves out what would
-  fail (`exec*`, links, pseudo-terminals, `if_nameindex`...). Its
-  shared libraries are linked as GNU/Linux's (`LDSHARED`, `CCSHARED`,
-  `LINKFORSHARED`). The modules that cannot be built are
+  fail (`exec*`, pseudo-terminals, `if_nameindex`...), nor yet those that
+  make links. Its shared libraries are linked as GNU/Linux's (`LDSHARED`,
+  `CCSHARED`, `LINKFORSHARED`). The modules that cannot be built are
   named, with the reasons their imports give (`MISSING_MODULES` in
   `build.sh`).
 - **Starts programs with `posix_spawn`** (`Modules/_posixsubprocess.c`):
@@ -275,15 +274,13 @@ and `build.sh` builds it. The patch:
   heap of `multiprocessing`'s shared objects in `/dev/shm`, as on Linux
   (`Lib/multiprocessing/heap.py`), and libraries found by `ctypes` where
   the dynamic linker finds them (`Lib/ctypes/util.py`).
-- **Has CPython's tests skip what Veda lacks** (`Lib/test`), by what they
-  need where it can be told: a shell (`support.requires_shell`), a
+- **Has CPython's tests skip what Veda lacks** (`Lib/test`), by what
+  they need where it can be told: a shell (`support.requires_shell`), a
   `preexec_fn` (`support.requires_preexec_fn`), a C++ compiler
-  (`test_cext`), permission bits
-  (`os_helper.skip_unless_working_chmod`), shared writable mappings,
-  symbolic links, ancillary data, a `forkserver`; and expect what Veda
-  does as it does it (UTF-8 in the C locale, names that are not UTF-8
-  refused, musl's behaviour, a forked child that ends where it would run
-  another program).
+  (`test_cext`), shared writable mappings, symbolic links, ancillary
+  data, a `forkserver`; and expect what Veda does as it does it (UTF-8
+  in the C locale, names that are not UTF-8 refused, musl's behaviour, a
+  forked child that ends where it would run another program).
 
 ## Tests
 

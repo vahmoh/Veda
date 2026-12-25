@@ -128,8 +128,8 @@ front as it is. It keeps its settings in
 `~/.config/browser`, the history, bookmarks, the session and the engine's
 cookies and storage in `~/.local/share/browser`, its cache in
 `~/.cache/browser` (a sixteenth of the free room there as it starts, and
-64 MB at most, as the user's files are kept in memory), and its temporary files (a copy of each file chosen
-for a page to upload among them) in `/tmp/browser`, which go as it closes.
+64 MB at most), and its temporary files (a copy of each file chosen for a
+page to upload among them) in `/tmp/browser`, which go as it closes.
 
 ## Building it
 

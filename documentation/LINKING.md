@@ -86,14 +86,14 @@ Hello, Veda!
   handlers (`std::set_terminate`) are the process's. A library linked
   with `-static-libstdc++ -static-libgcc` has copies of its own instead,
   whose state is its own: its exceptions must not leave it, as on Linux.
-- **Names.** Veda's files have no symbolic links, so a library's file is
-  named as programs ask for it: by its soname if it has one, as GCC's
-  runtime's are (`/system/lib/libstdc++.so.6`), otherwise by the name it
-  was linked by (`libgreet.so`). A library with a versioned soname
-  (`-Wl,-soname,libgreet.so.1`) is linked by a script of its unversioned
-  name, as `libgcc_s.so` is (`INPUT(libgreet.so.1)` in `libgreet.so`), and
-  libcurl (`/system/lib/libcurl.so.4`, which `-lcurl` links through
-  `libcurl.so`; [curl on Veda](CURL.md)).
+- **Names.** The system image has no symbolic links, so a library's file
+  there is named as programs ask for it: by its soname if it has one, as
+  GCC's runtime's are (`/system/lib/libstdc++.so.6`), otherwise by the
+  name it was linked by (`libgreet.so`). A library with a versioned
+  soname (`-Wl,-soname,libgreet.so.1`) is linked by a script of its
+  unversioned name, as `libgcc_s.so` is (`INPUT(libgreet.so.1)` in
+  `libgreet.so`), and libcurl (`/system/lib/libcurl.so.4`, which
+  `-lcurl` links through `libcurl.so`; [curl on Veda](CURL.md)).
 - **Where a library is found**, for a name without a `/`, in this order:
   the directories of `LD_LIBRARY_PATH`; those of the `RUNPATH` (or
   `RPATH`) of the object that needs it, then of the object that needed

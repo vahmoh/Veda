@@ -311,8 +311,9 @@ are read (they may answer it), nor about system services.
 * **Where saved networks are kept**: `/home/.private/wlan/networks`, in
   `wlan`'s private directory, which the file system opens to no other
   program, so no application can read the passphrases, which rejoining
-  needs, or change the list but through `wlan`. They are not encrypted on
-  the disk. A new list is written beside the old and takes its place.
+  needs, or change the list but through `wlan`. On the disk they are
+  encrypted only where the [files](INSTALLING.md#encrypted-files) are. A
+  new list is written beside the old and takes its place.
   Earlier systems kept it in `/home/user/.config/wlan/networks`, where
   every program reaches it: as `wlan` starts, that file moves to the
   private directory if that has no list yet (one there is newer, and the
@@ -493,4 +494,5 @@ its questions.
 * **IPv6** has no temporary addresses (RFC 8981) yet; the stable privacy
   addresses change when `network` starts again (its secret is not kept on
   disk).
-* **Saved passphrases** are not encrypted at rest yet.
+* **Saved passphrases** are encrypted at rest only where the
+  [files](INSTALLING.md#encrypted-files) are.

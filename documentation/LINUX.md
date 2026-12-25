@@ -83,8 +83,8 @@ user@veda:~$ VEDA_LINUX_ROOT=/home/user/alpine ./program-for-alpine
 ```
 
 A root's files are a Linux system's, as a distribution's archive has
-them, with each symbolic link replaced by what it names (Veda's files have
-no links yet: [Limits](#limits)).
+them, symbolic links and all: a link leads the program where it does on
+Linux, one with an absolute path from the root on.
 
 ## How it works
 
@@ -296,11 +296,11 @@ process's handles allow, as a program of Veda's.
 | Area | On Veda |
 |------|---------|
 | `fork` | The child's descriptions are its own copies, as a program's that another starts are: their status flags (`O_NONBLOCK`) change on one side only, and an `eventfd`, a `timerfd` or an `epoll` instance is the child's own copy, not one both share. A child that `vfork` made cannot `fork` (`ENOSYS`) |
-| Symbolic links | None in Veda's files: a Linux root has copies in their place, and `symlink` fails (`EPERM`) |
+| Symbolic links | A link into `/proc` leads nowhere. What a root's link names is looked for in Veda's own tree first, then in the root's: a `/usr` made in Veda's own would hide the root's from the links that name it |
 | Processors | x86-64 programs (`x86_64`) on AMD64, ARM64 programs (`aarch64`) on ARM64: each architecture's own, not 32-bit x86 or Arm ones |
 | ARM64's extensions | No SVE, SME, MTE, pointer authentication or BTI for programs, as `AT_HWCAP` says; nor reading the processor's ID registers, which Linux emulates (`HWCAP_CPUID`, not told): `SIGILL` |
 | Kernel interfaces | No `io_uring`, `inotify`, `signalfd`, System V IPC (`shmget`, `semget`, `msgget`), `ptrace`, `seccomp`, namespaces, `perf_event_open` or eBPF: each fails (`ENOSYS`, or `EPERM` where Linux would refuse it), said once in the system log |
-| Files and memory | What [C on Veda](C.md#limits) lists: no owners or permission bits, shared writable mappings of files refused (`ENODEV`), sockets TCP, UDP and Unix only. `mremap` of a file's mapping, of shared memory or of the vDSO only shrinks it (`ENOMEM` otherwise), and one of private anonymous memory that moves is copied, which costs for a large one |
+| Files and memory | What [C on Veda](C.md#limits) lists: permission bits and owners kept but not enforced, shared writable mappings of files refused (`ENODEV`), sockets TCP, UDP and Unix only. `mremap` of a file's mapping, of shared memory or of the vDSO only shrinks it (`ENOMEM` otherwise), and one of private anonymous memory that moves is copied, which costs for a large one |
 | `/proc` and `/sys` | The process's own, the processors, memory and uptime: no other process's, no directory listings (`/proc/self/fd` cannot be listed, though each `/proc/self/fd/N` is there), no devices |
 | `arch_prctl` | The FS base only: a GS base of a thread's own is refused (`EINVAL`) |
 | A bad pointer in a system call | Where Linux compatibility reads it, `EFAULT`; where the POSIX layer reads it, the process ends with a fault, as a C program's does ([C on Veda](C.md)) |
@@ -341,8 +341,8 @@ the vDSO, at the cost of a few dozen instructions: no system call.
   | `checks-rust` | Rust, for Linux on musl as Rust ships it | statically |
 
   The C program checks its start, its memory, files (`sendfile` and
-  `copy_file_range` among them), `/proc` (`/proc/self/fd/N` among it) and
-  `/sys`, pipes, threads,
+  `copy_file_range` among them), links, permission bits, owners and times,
+  `/proc` (`/proc/self/fd/N` among it) and `/sys`, pipes, threads,
   thread-local storage and the rounding mode a thread starts with (its
   maker's), signals (handlers and their context, masks, the
   alternate stack, `SIGSEGV` and `SIGILL`, the vector registers kept
@@ -364,8 +364,11 @@ the vDSO, at the cost of a few dozen instructions: no system call.
   shared, the handlers, memory wiped for the child (`MADV_WIPEONFORK`) and
   memory kept from it (`MADV_DONTFORK`), which its `/proc/self/maps` does
   not list, `fork` and `exec`, children made while another thread
-  allocates, `clone` with `SIGCHLD`) and, run again with `exec`, `execve` in place; the Rust program checks the standard library (threads, files,
-  time, its monotonic clock across threads, a panic unwound, memory, TCP
-  on the loopback interface, `Command`).
+  allocates, `clone` with `SIGCHLD`) and, run again with `exec`, `execve` in
+  place, and with `root`, a root whose directories and programs are
+  reached by links, as distributions have them (`/lib` leading to
+  `usr/lib`); the Rust program checks the standard library (threads, files,
+  links, time, its monotonic clock across threads, a panic unwound, memory,
+  TCP on the loopback interface, `Command`).
   Each passes on Linux too, as it does on Veda.
 - **`verification/ui/linux-programs.vts`** runs them in the Terminal.

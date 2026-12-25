@@ -309,21 +309,21 @@ needs it is held, and runs only after you click Allow.
   programs it starts; if all of that is in folders you trust, the agent
   runs the line without asking. Everything else about the line must be
   harmless: one that also deletes or replaces something, writes outside
-  the folder, starts a program that is elsewhere, or gives the compiler
-  an option that could name another program or another file to write
-  (`-Wl,`, a wrapper, a plug-in) is asked about as before, and so is
-  what reaches beyond the computer. Know what the trust means: the agent
-  can write a program into that folder, build it and run it, and a
-  program can do anything you can, so a trusted folder lets the agent
-  act for you there without another question. Only you change the list:
-  Settings takes a folder that is there, inside your home folder (never
-  the home folder itself), sixteen at most, and nothing the language
-  model can call adds one. Of all applications only the system's
-  Terminal is taken at its word for where a call works
-  (`agent::policy`). `verification/agent/trusted.vts` checks what is
-  asked about and what is not; `release.vts` builds, tests and packs a
-  small project in a trusted folder, five applications at work at once,
-  and nothing is asked.
+  the folder, starts a program that is elsewhere, goes through a
+  symbolic link, or gives the compiler an option that could name another
+  program or another file to write (`-Wl,`, a wrapper, a plug-in) is
+  asked about as before, and so is what reaches beyond the computer.
+  Know what the trust means: the agent can write a program into that
+  folder, build it and run it, and a program can do anything you can, so
+  a trusted folder lets the agent act for you there without another
+  question. Only you change the list: Settings takes a folder that is
+  there, inside your home folder (never the home folder itself), sixteen
+  at most, and nothing the language model can call adds one. Of all
+  applications only the system's Terminal is taken at its word for where
+  a call works (`agent::policy`). `verification/agent/trusted.vts`
+  checks what is asked about and what is not; `release.vts` builds,
+  tests and packs a small project in a trusted folder, five applications
+  at work at once, and nothing is asked.
 * **Only the desktop shell may answer** approvals, and only Settings may
   change the agent's settings, both recognised by the process identity that
   init attaches to every connection (system service names cannot be taken

@@ -225,11 +225,11 @@ it.
 
 ## Keeping models
 
-A model is a very large file that never changes. Veda's own files are in
-memory and `/home` is one snapshot of at most a gigabyte
-([Architecture](ARCHITECTURE.md)): neither is a place for it. Models are
-kept on **the model disk**, a disk (or partition) the models service has
-to itself: an installed Veda's model partition, which its boot
+A model is a very large file that never changes. It needs nothing of what
+a file system does for the files in `/home`, and is not one of a person's
+files. So models are kept on **the model disk**, a disk (or partition) the
+models service has to itself: an installed Veda's model partition, which
+its boot
 configuration names by its GUID (`models.disk=`,
 [Installing Veda](INSTALLING.md#what-is-on-the-disk)), or the disk whose
 serial number is `veda-models`

@@ -96,7 +96,8 @@ which calls into it.
 
 | A C program uses | On Veda it is |
 |------------------|---------------|
-| Files, directories | The VFS's open files and listings (`getdents64`, with `.` and `..`). The VFS keeps the offset, which `dup` and child processes share; a file removed while open stays readable. `stat` gives inode numbers and times |
+| Files, directories | The VFS's open files and listings (`getdents64`, with `.` and `..`). The VFS keeps the offset, which `dup` and child processes share; a file removed while open stays readable. `stat` gives inode and device numbers, how many names a file has, its permission bits, owner and times, and `statx` when it was made |
+| Links | The VFS's symbolic links and further names of a file (`link`), which calls follow, or do not, as on Linux. `..` after a link is the parent of the directory the link leads to |
 | `/dev/null`, `zero`, `full`, `random`, `urandom`; `/dev/tty`, `/dev/stdin`, `/dev/fd/N` | Devices of the VFS; the program's own descriptors |
 | Pipes, the terminal | Kernel sockets: byte streams whose endpoints several processes can share. A shared state page (`proto::tty`) marks the terminal and holds its size and modes |
 | TCP and UDP, over IPv4 and IPv6 | Sockets of the network service (`network`) |
@@ -178,8 +179,9 @@ program the Terminal runs.
 |------|---------|
 | `exec` | None (`ENOSYS`): a process runs the program it was started with. Programs start with `posix_spawn`, which most build tools and browsers already use, and to which `fork` and `exec` port directly. `fork` makes a copy of the process ([Processes and signals](#processes-and-signals)) |
 | `/bin/sh` | None yet (the Terminal's shell is part of the Terminal): `system` and `popen` fail with `ENOENT` |
-| Links | No symbolic links, and no hard links but between the shared memory objects of `/dev/shm`, as `sem_open` makes them: elsewhere `link` fails with `EPERM` (`EXDEV` from `/dev/shm` to elsewhere), as `symlink` does, and `readlink` finds none (`EINVAL`) |
-| Permissions | No owners or permission bits: a program file (ELF or `#!`) is executable, nothing else is; `chmod` changes nothing, and `chown` to another user or group is refused (`EPERM`, as for Linux's unprivileged users). Programs run as user 1000 |
+| Links | None can be made in `/system` or `/dev` (`EROFS`); a shared memory object gets further names in `/dev/shm` alone, and a file none there (`EXDEV`). The names of a program's own descriptors (`/dev/stdin`, `/dev/fd/N`) are not found at the end of a link (`ENOENT`). A link itself cannot be opened (`O_PATH` with `O_NOFOLLOW`: `ELOOP`), and its own times cannot be set (`utimensat` succeeds and does nothing) |
+| Permissions | Permission bits, owners and groups are kept (`chmod`, `chown`, the mode a file is made with, less the `umask`), and every program sees them, but they keep no one from a file: that goes by account and program ([Accounts](ACCOUNTS.md#homes)), and who can change a file can give it any of them. They decide what `access` says and what can be run: a program (ELF or `#!`) with its owner's `x` bit (`EACCES` otherwise). A program in a file made with the usual bits (0644) can be run without a `chmod`. The set-user-ID, set-group-ID and sticky bits do nothing. Programs run as user 1000 |
+| Times | When a file was last read is not kept: `st_atime` is when it was last written |
 | File locks | Advisory, as Linux has them, which the VFS arbitrates between processes: `flock`'s, held by the open file description; record locks (`F_SETLK`, `F_SETLKW`, `F_GETLK`, and `lockf`), held by the process, which go as it ends or closes any descriptor of the file; and OFD locks (`F_OFD_SETLK`, `F_OFD_SETLKW`, `F_OFD_GETLK`). `F_SETLKW` reports `EDEADLK` where Linux does, and a signal ends its wait as it ends other blocking calls ([Processes and signals](#processes-and-signals)). Only files take locks: on a directory, a pipe, a socket or a memory file a lock fails with `ENOLCK` (unlocking succeeds), as it does past 4096 locks on a file or 65536 in all. SQLite, in the web engine and in Python, locks its databases with them, as on Linux, without a write-ahead log (Shared file mappings, below) |
 | Shared libraries | For dynamically linked programs (`-pie`) alone, which a statically linked program cannot load; one loaded stays until the program ends ([Linking and loading](LINKING.md#limits)) |
 | Timers | A timer of processor time (`ITIMER_VIRTUAL`, `ITIMER_PROF`, a POSIX timer on a CPU-time clock) counts user and system time as one, and expires within 10 ms of its time |
@@ -194,7 +196,7 @@ program the Terminal runs.
 |-------|-------|
 | Descriptors a started program inherits | 62 kernel objects (files, pipes, the terminal) at most, none numbered 256 or more (`EMFILE`): open what children need not have with `O_CLOEXEC` |
 | Files open at once | Some 1000 per program, its quarter of what the VFS holds open (`EMFILE`), its children's among them: the files a child opens, and a copy of each file of the program's it has (`fork` and `posix_spawn` give it them). Copies take some 750 at most: past them `fork` and `posix_spawn` fail with `EMFILE`, and the program still opens files. A program the Terminal runs counts with the Terminal, which speaks for it. Descriptors of other kinds, 1024 in all |
-| A file | 2 GiB (`ENOSPC` past it, as on a full disk), kept in memory whole: a file seeked past its end takes the space it skips |
+| A file | The room there is (`ENOSPC` past it): on the home disk, or in memory on a live system. What a program skips by seeking past the end takes none |
 | Shared memory objects | 8192, and as many names, at once; each 2 GiB at most (`ENOSPC`) |
 | The main thread's stack | 8 MiB, or more if the executable asks (`-Wl,-z,stack-size=N`), up to 512 MiB; guard pages below |
 | Pipes and the terminal | 256 KiB each way; writes of up to 4096 bytes are never split |
@@ -392,7 +394,8 @@ licences ([Licensing](LICENSING.md)), whose texts the image carries in
   startup, standard I/O, memory, the system image's files mapped in place,
   the C library's databases, memory files, shared memory and semaphores
   between processes (named, and in memory they share, with a lock there),
-  suspending threads, files (their owner too), pipes, threads, clocks
+  suspending threads, files (their links, permission bits, owners and
+  times too, and the walk of names through links), pipes, threads, clocks
   (threads' CPU time too) and the time
   zone, signals, `posix_spawn`, `fork` (the child's memory its own but
   for shared memory, pipes, files' offsets, an `eventfd` and an `epoll`

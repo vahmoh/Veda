@@ -174,7 +174,7 @@ needs no new build of them.
 | `--xattr` | Veda's files keep no extended attributes: curl says it could not set them, and writes the file |
 | `wcurl`, `curl-config` | Shell scripts, and there is no `/bin/sh` yet: not in the image (`wcurl URL` is `curl -fLO URL`) |
 | A static libcurl | None: programs link `libcurl.so.4`, dynamically |
-| A file | 2 GiB at most, kept in memory, as every file on Veda ([C on Veda](C.md#limits)) |
+| A file | As large as there is room ([C on Veda](C.md#limits)) |
 
 ## Building it
 
@@ -200,8 +200,8 @@ is made from changed:
    unstripped files stay in the build, for `addr2line`), checked: each
    needs what `/system/lib` has and no search path, and libcurl exports
    its interface alone; libcurl by its soname, `libcurl.so.4`, and a
-   linker script of its unversioned name, which `-lcurl` links (Veda has
-   no symbolic links); its headers; and `libcurl.pc`, without what a
+   linker script of its unversioned name, which `-lcurl` links (the image
+   has no symbolic links); its headers; and `libcurl.pc`, without what a
    static link would need.
 5. **The licence texts** of curl and of the libraries in libcurl, which
    the image has in `/system/licences/curl`.

@@ -22,7 +22,7 @@ tables and where an installation goes), `implementation/libraries/bootorder`
 `implementation/bootloader` (the loader, which tells the firmware of an
 installed Veda).
 
-**Contents:** [Installing](#installing) · [Starting the computer afterwards](#starting-the-computer-afterwards) · [With GRUB](#with-grub) · [With Windows](#with-windows) · [What is on the disk](#what-is-on-the-disk) · [Removing Veda](#removing-veda) · [How it fits together](#how-it-fits-together) · [How a disk is written](#how-a-disk-is-written) · [The loader and the firmware](#the-loader-and-the-firmware) · [Security](#security) · [Limits](#limits) · [Decisions](#decisions) · [Testing](#testing) · [What comes next](#what-comes-next)
+**Contents:** [Installing](#installing) · [Starting the computer afterwards](#starting-the-computer-afterwards) · [Encrypted files](#encrypted-files) · [With GRUB](#with-grub) · [With Windows](#with-windows) · [What is on the disk](#what-is-on-the-disk) · [Removing Veda](#removing-veda) · [How it fits together](#how-it-fits-together) · [How a disk is written](#how-a-disk-is-written) · [The loader and the firmware](#the-loader-and-the-firmware) · [Security](#security) · [Limits](#limits) · [Decisions](#decisions) · [Testing](#testing) · [What comes next](#what-comes-next)
 
 ## Installing
 
@@ -62,19 +62,25 @@ disk is encrypted with BitLocker, have its recovery key at hand
    at first) makes Veda what the computer starts; without it the computer
    goes on starting what it starts now, and Veda is started from GRUB's
    menu or the firmware's ([With GRUB](#with-grub)).
-5. **Install…** asks once more, in words that say what happens to the
+5. **Encrypt my files** (off at first) keeps your files from whoever
+   takes the computer. You choose a password of at least 8 characters,
+   which Veda then asks for each time the computer starts. **If you
+   forget it, your files are lost** ([Encrypted files](#encrypted-files)).
+   Installing anew keeps the files as they are, encrypted or not.
+6. **Install…** asks once more, in words that say what happens to the
    disk. A disk that holds anything is erased only after *I know that
    this cannot be undone* is ticked. The installation takes about a
    minute on an NVMe disk. One beside other systems can be stopped until
    Veda's loader is written, and the disk is then as it was; one that
    erases the disk, or writes a Veda anew, runs to its end once begun.
-6. **Restart now**, with the stick still in: Veda's loader on the stick
+7. **Restart now**, with the stick still in: Veda's loader on the stick
    tells the computer's firmware of the installed Veda and starts it.
    Take the stick out once Veda has started.
 
 The window works from the keyboard: Up and Down choose the way, Left and
-Right the room for Veda, Tab the disk, F whether Veda starts first, Enter
-goes on, Space ticks, Esc goes back.
+Right the room for Veda, Tab the disk, F whether Veda starts first, E
+whether the files are encrypted, Enter goes on, Space ticks, Esc goes
+back.
 
 A newly installed Veda has one account without a password, as the live
 system has; [Accounts](ACCOUNTS.md) says how to give it one and add
@@ -125,6 +131,39 @@ told of Veda yet. Start the computer from the stick once more (its loader
 does the telling whenever it runs, and its menu then has **Start the Veda
 on this computer**), or choose Veda in the firmware's own boot menu, or
 add it to GRUB.
+
+## Encrypted files
+
+If you had your files encrypted as you installed Veda, its loader asks
+for their password at each start, before anything of the system runs:
+
+```
+Your files are encrypted
+
+Type your password, then press Enter.
+
+********
+
+Press Esc to start Veda without your files.
+What you save is then in memory, and gone when Veda ends.
+```
+
+After a wrong password it asks again. Esc is for whoever only wants to
+use the computer: the files on the disk stay as they are. The password of
+an [account](ACCOUNTS.md) is another one, which Veda asks for afterwards.
+
+Whoever takes the computer while it is **off**, or its disk, cannot read
+your files. Its limits:
+
+* **A forgotten password cannot be reset**, by anybody. The files are
+  then lost, but for what was saved somewhere else.
+* **A computer that is on** has the key in its memory, asleep or with its
+  screen locked too. Shut it down before you leave it alone.
+* **It does not hide** that Veda is on the disk, or how full its home is.
+  The system and the language models are not encrypted.
+* **It does not notice changes.** Whoever had the computer in their hands
+  may have damaged the files, or put another loader in the place of
+  Veda's, which keeps the password you type.
 
 ## With GRUB
 
@@ -201,8 +240,8 @@ another system's:
 | Partition | Name in the table | Type GUID | Holds |
 |-----------|-------------------|-----------|-------|
 | System | `Veda` | `EF57B965-1E27-455E-9068-216B2553EF67` | FAT32: `\VEDA\KERNEL.ELF`, `\VEDA\INITRD.IMG` (the whole system, read-only), `\VEDA\BOOT.CFG`. Room for two systems, 2 GB at least. |
-| Home | `Veda home` | `4606EA6E-27FC-401E-88D6-7CD5B30CCE85` | The home directories, as the file system service keeps them ([Architecture](ARCHITECTURE.md#storage-and-files)). 4 GB to 64 GB. |
-| Models | `Veda models` | `7CE58C75-2B09-4D19-BC29-9898E54B5137` | Language models ([Language models](MODELS.md)). The rest, where it is 8 GB or more; less goes to the home. |
+| Home | `Veda home` | `4606EA6E-27FC-401E-88D6-7CD5B30CCE85` | The home directories, as the file system service keeps them ([Architecture](ARCHITECTURE.md#storage-and-files)). What the other two leave, 4 GB at least. |
+| Models | `Veda models` | `7CE58C75-2B09-4D19-BC29-9898E54B5137` | Language models ([Language models](MODELS.md)). A quarter of what the system leaves, 8 to 128 GB; none where the home would then have less than the models. |
 
 On the **EFI system partition**, which every system on the disk shares,
 Veda has one directory, as each of them has:
@@ -289,7 +328,8 @@ partition table last:
    was to be written.
 2. The first sectors of what will be Veda's home and model partitions are
    cleared, so that nothing an older system left in that space is taken
-   for a home.
+   for a home. If the files are to be encrypted, a new home is put there,
+   and read back.
 3. A new EFI system partition, if the disk has none, also into free
    space.
 4. Veda's loader and its files, into Veda's own directory on the EFI
@@ -389,6 +429,14 @@ does it**, while the firmware's boot services are still there
   instead of loading the other loader from Veda's: the other system then
   sees the computer as the firmware starts it, with the measurements
   (TPM) and the memory map it expects.
+* **The password of encrypted files.** The loader reads the first and the
+  last block of the home that Veda's configuration names. If the key to
+  it is there, locked with a password, it asks for the password
+  (`unlock.rs`) and hands the key on: to the kernel, in a page of its own
+  that the boot information names, from there to `init`, and from `init`
+  to the file system service alone. None of them keeps a copy. The kernel
+  also wipes all memory that the firmware used, which can still hold the
+  keys that were pressed, before anything else gets it.
 * **Failing safely.** An installed loader that cannot start Veda returns
   to the firmware with an error, which makes the firmware go on with the
   next entry. The stick's loader, with nothing to go on to, says what is
@@ -429,8 +477,17 @@ build fails if they are missing.
 * **Secure Boot** is not supported yet: Veda's loader is not signed, so
   Secure Boot has to be off, for the stick and for an installed Veda
   ([Limits](#limits)).
-* **The disk is not encrypted.** Whoever has the computer can read the
-  home partition from another system.
+* **The home is encrypted only if that was chosen.** Without it, whoever
+  has the computer can read the home partition from another system. All
+  blocks of an encrypted home but the four that say what it is are
+  encrypted with AES-256 in XTS mode, with a key of random bytes made as
+  Veda is installed. On the disk that key is locked with the password:
+  ChaCha20-Poly1305, under what Argon2id makes of the password with 256 MB
+  of memory, which takes a PC about half a second for each guess
+  (`implementation/libraries/encryption`). Neither the password nor the
+  key reaches a log or the kernel's command line, and each program wipes
+  them once it is done with them. What this leaves open is under
+  [Encrypted files](#encrypted-files).
 
 ## Limits
 
@@ -445,6 +502,10 @@ build fails if they are missing.
 * **Sectors of 512 bytes.** Disks with 4096-byte sectors (few, among
   consumer disks) are refused.
 * **Free space is not made.** Veda does not shrink Windows or Linux.
+* **Encryption is chosen once**, as Veda is installed: the password cannot
+  be changed yet, nor a home encrypted that is not. Either takes a new
+  home: save the files somewhere else, and erase the disk with the
+  installer, or remove Veda and install it again.
 * **One Veda per disk** is installed anew or beside; a second Veda on the
   same disk is not offered.
 * **No updates in place yet.** A newer Veda is installed anew from a
@@ -489,6 +550,10 @@ build fails if they are missing.
 * **Veda's own partition types**, not Linux's or Microsoft's "basic
   data": no other system mounts, checks or "repairs" them, and Veda
   takes nothing for its own that is not.
+* **The loader asks for the password**, not the system: one screen, before
+  anything else, on every computer the firmware has a keyboard for. The
+  files are then there from the first moment of the system, as they are
+  without encryption.
 * **Installing needs its own start.** A Veda that is tried has no disk
   driver running at all; that is a promise a person can rely on, and
   worth the menu entry.
@@ -509,7 +574,11 @@ build fails if they are missing.
   other system's partitions and files are checked to be what they were
   and the table to be whole; a disk that refuses a write of the table
   and then takes writes again; stopping an installation; the FAT writer
-  against faulty and full file systems.
+  against faulty and full file systems; a home that is encrypted, which
+  only its password opens.
+* **`encryption`**: blocks as IEEE 1619's examples and OpenSSL have them;
+  locks with a wrong password, with every byte damaged, and with costs
+  that no computer could pay; the line the password is typed on.
 * **`install`**: what the window proposes, says and asks for
   every kind of disk.
 * **In QEMU** (`verification/ui/install-*.vts`, with OVMF, a USB stick
@@ -519,9 +588,10 @@ build fails if they are missing.
   starts GRUB, whose menu starts Veda) and GRUB first (`install-grub`);
   erasing a disk a Linux is on, with the firmware's entry of the system
   that is gone (`install-erase`); installing anew over a Veda, keeping
-  its home (`install-renew`); and stopping an installation under way,
-  which leaves the disk as it was, then installing after all
-  (`install-stop`). After each, the host checks the
+  its home (`install-renew`); encrypting the files, then starting with a
+  wrong password, the right one and none (`install-encrypted`); and
+  stopping an installation under way, which leaves the disk as it was,
+  then installing after all (`install-stop`). After each, the host checks the
   disk: `sgdisk -v` finds no fault with the partition table, `fsck.vfat`
   none with the FAT file systems, and what was Linux's is what it was:
   its partitions where they were, the data the test put at the start,
@@ -541,5 +611,6 @@ to run the scripts.
   the loader falling back to the system that last started.
 * SATA and eMMC disks, with their drivers; disks with 4096-byte sectors.
 * An `os-prober` rule for Veda, offered to the distributions.
-* Encrypting the home partition.
+* Changing the password of encrypted files, and encrypting a home that is
+  not.
 * An installation from a running, installed Veda onto another disk.

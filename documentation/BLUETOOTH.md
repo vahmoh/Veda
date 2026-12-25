@@ -241,8 +241,9 @@ says how to let QEMU open it.
   devices and LE Audio, and sending files.
 * **One adapter**, and one stream: of several headphones connected, the
   latest plays.
-* **Keys** are not encrypted at rest, as the Wi-Fi service's passphrases
-  are not yet.
+* **Keys** are encrypted at rest only where the
+  [files](INSTALLING.md#encrypted-files) are, as the Wi-Fi service's
+  passphrases.
 * **Tests in QEMU** cannot reach a controller: beyond the host tests,
   pairing and audio are tested on real adapters. Next is a virtual
   controller in the driver VM (Linux's `hci_vhci`) with a scripted

@@ -39,8 +39,10 @@ who may call what, and links to each subsystem's own document.
 2. The loader reads `\VEDA\BOOT.CFG` (an installed Veda's loader, from
    Veda's system partition, which its `LOADER.CFG` names), shows the boot
    menu if it asks for
-   one, picks a GOP mode near `BOOT.CFG`'s size in the display's own shape,
-   and clears the screen through a write-combining mapping. It reads
+   one, asks for the password of the person's files if they are
+   [encrypted](INSTALLING.md#encrypted-files), picks a GOP mode near
+   `BOOT.CFG`'s size in the display's own shape, and clears the screen
+   through a write-combining mapping. It reads
    `KERNEL.ELF` and `INITRD.IMG`, loads the kernel, builds its page tables
    (identity map, direct map at
    `0xFFFF800000000000`, kernel at `0xFFFFFFFF80000000`, each page with its
@@ -569,33 +571,34 @@ gives every other device to Linux in [the driver VM](DRIVERVM.md).
   so does the next flush, as the disk may have lost what was in its cache;
   the other requests are given to it again.
 - **The VFS** (`filesystem`) serves `/system` read-only from the initrd,
-  keeps `/home` and `/tmp` in memory, and has `null`, `zero`, `full`,
+  `/home` and `/tmp` from the home disk, and has `null`, `zero`, `full`,
   `random` and `urandom` in `/dev`, and in `/dev/shm` shared memory objects:
   memory with names (a VMO each), which its files read and write and hand
   out to map (`file::memory`), shared by every process that maps one, and
-  which alone have links (`vfs::link`), as `sem_open` gives a semaphore
-  its name. A file of `/system` is given out as the image's
-  own pages (`file::pages`, a slice of the initrd's VMO), which programs
-  run from and map read-only, shared and never copied. A file kept in
-  memory takes its size and an eighth more at most: one that outgrows its
-  room gets an eighth more than it had, so that a file written a piece at
-  a time is copied about eight times its size in all rather than whole at
-  every piece, and one cut well short gives memory back. With a home
-  partition (an installed Veda's, which its boot configuration names by
-  its GUID, `home=`) or a disk whose
-  serial is `veda-home`, `/home` is restored at boot and saved half a
-  second after changes to it stop (a change elsewhere, in `/tmp`, saves
-  nothing), into
-  whichever of two checksummed slots does not hold the newest snapshot,
-  header last, so an interrupted save never damages the previous one; boot
-  restores the newest snapshot that reads back whole. A disk that holds a
-  home which cannot be restored (the disk failed a read, the home does not
-  fit in the computer's memory, both snapshots are damaged) is left as it
-  is: the session's home is in memory, nothing of it is kept, and the log
-  says so; only a disk with no snapshot is a new one. Unchanged sample
-  files are stored as references to the system image. The file systems,
-  snapshots and access rules are the VFS's library
+  which get further names (`vfs::link`), as `sem_open` gives a semaphore
+  its name. A file of `/system` is given out as the image's own pages
+  (`file::pages`, a slice of the initrd's VMO), which programs run from and
+  map read-only, shared and never copied. A file of the home disk is given
+  out as memory whose pages the VFS reads as they are first touched (a
+  pager's), shared by all who map it.
+- **The home disk** has a format of Veda's own ([The file
+  system](FILESYSTEM.md)). It is the home partition of an installed Veda,
+  which its boot configuration names by its GUID (`home=`), or a disk whose
+  serial is `veda-home`. A file is read when a program asks for it, through
+  a cache. What changed is saved half a second after changes stop, and five
+  seconds after the first at most: only what changed is written, never over
+  what the last save wrote, so a power cut leaves that whole. While a
+  request waits for the disk, others are answered. A live system keeps
+  `/home` and `/tmp` in memory. So does a session whose home cannot be
+  opened: the disk is left as it is, and nothing is kept. The log and a
+  notice on the desktop say so (`vfs::trouble`). The file systems and the
+  access rules are the VFS's library
   (`implementation/services/filesystem/source/lib.rs`), tested on the host.
+- **Links, permission bits, owners and times** are kept as Linux's programs
+  expect them ([The file
+  system](FILESYSTEM.md#links-permissions-and-owners)). The bits decide what
+  can be run, and nothing else: who reaches a file goes by whose home it is
+  in, and a link leads nobody to what they do not reach without it.
 - **Private directories.** `/home/.private/<service>` belongs to the system
   service of that name: only it sees and changes what is inside. The VFS
   makes `/home/.private` at every start, before any service, and moves the
@@ -604,11 +607,9 @@ gives every other device to Linux in [the driver VM](DRIVERVM.md).
   (`filesystem::renamed`). A connection can give up that access for
   good (`renounce_private`), as the agent's worker does.
   `/tmp/.private/<service>` is the same service's in the same way, for
-  what it does not keep: it is in memory like all of `/tmp`, never on the
-  home disk, and gone at the next start. What is large and can be had
-  again goes there, since the home disk keeps `/home` as one snapshot,
-  written whole at every save: the compute service's copy of NVIDIA's
-  driver ([NVIDIA](NVIDIA.md#the-driver)). The root, `/home`, `/tmp`,
+  what it does not keep: like all of `/tmp` it is gone at the next start.
+  The compute service has its copy of NVIDIA's driver there
+  ([NVIDIA](NVIDIA.md#the-driver)). The root, `/home`, `/tmp`,
   `/home/.private`, `/tmp/.private` and `/home/packages` cannot be
   removed, moved or replaced.
 - **Homes.** Each account's home, `/home/<name>`, is its own
@@ -696,13 +697,14 @@ gives every other device to Linux in [the driver VM](DRIVERVM.md).
   as Linux finds that; one that waits has a channel of its own, on which
   the VFS says when it is granted.
 - **Limits.** A path is at most 4096 bytes (`MAX_PATH`), and a move that
-  would take one beyond it is refused. Files grow only while memory is
-  left for the rest of the system, and in `/home` while they fit on its
-  disk. The VFS waits on all its connections at once, so they stay within
-  the 1024 handles of one kernel wait, and a program holds at most a
-  quarter of them (`TooMany`).
+  would take one beyond it is refused. Files grow while there is room on
+  the home disk; those in memory (a live system's, shared memory objects)
+  only while memory is left for the rest of the system. The VFS waits on
+  all its connections at once, so they stay within the 1024 handles of one
+  kernel wait, and a program holds at most a quarter of them (`TooMany`).
 - **`files`** is how applications use files: paths, formatting,
-  thumbnails, tree walks of any depth, and a VFS client whose calls have
+  thumbnails, tree walks of any depth (which take a symbolic link for what
+  it is, and never go where it leads), and a VFS client whose calls have
   deadlines, so that a VFS that stops answering fails calls rather than
   freezes programs. Its table of file types is the system's only list of
   which application opens which file.
@@ -713,8 +715,9 @@ gives every other device to Linux in [the driver VM](DRIVERVM.md).
   program can write an info file and the agent restores with a system
   service's access.
 - **Archives and checksums.** `files::zip` writes ZIP archives a piece at
-  a time: files and folders under relative names, deflated, each with
-  its CRC-32, then the directory that lists them. Names are relative
+  a time: files, folders and symbolic links under relative names, with
+  their permission bits, deflated, each with its CRC-32, then the
+  directory that lists them. Names are relative
   paths with no `..` in them, so what is made here unpacks inside the
   folder it is unpacked in. An archive holds at most 10,000 entries and
   2 GiB of contents, and the same items and times make the same bytes.
@@ -1676,6 +1679,7 @@ Libraries are crates named after their directory
 | `implementation/libraries/wlan` | IEEE 802.11 (frames, RSN, handshakes, SAE, station and access point) |
 | `implementation/libraries/bluetooth` | Bluetooth above L2CAP: SDP, AVDTP, the A2DP source, the SBC encoder, the paired devices' file, and the client API ([Bluetooth](BLUETOOTH.md)) |
 | `implementation/libraries/{disks,bootorder}` | what an installed Veda shares a computer by: GUID partition tables and where an installation goes on a disk, and the firmware's boot entries and Veda's loader's configuration, as the loader and the installer read and write them ([Installing Veda](INSTALLING.md)) |
+| `implementation/libraries/encryption` | the encryption of a home: its blocks, its key locked with a password, and the line the loader has it typed on ([Installing Veda](INSTALLING.md#encrypted-files)) |
 | `implementation/libraries/packages` | packages: versions and dependencies, the package and index formats and their signatures, the resolver, and the transactions that install and remove packages and recover ([Packages](PACKAGES.md)) |
 | `implementation/services/`, `implementation/drivers/`, `implementation/applications/` | system services (the accounts among them, [Accounts](ACCOUNTS.md)), drivers and applications (the applications with their manifests, `<name>.app`, and what they share in `common`) |
 | `implementation/shell/` | the shell ([The shell](#the-shell)): the splash's picture (`components/welcome`), the desktop shell (`components/desktop`), the lock screen (`components/lock`), the screensaver (`components/screensaver`) and what they share (`libraries`) |

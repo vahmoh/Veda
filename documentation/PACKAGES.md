@@ -161,16 +161,17 @@ A package is one file, `NAME-VERSION.ARCHITECTURE.vpkg`
 It holds regular files alone, at paths under `/home/packages` that begin
 with `apps`, `bin`, `etc`, `fonts`, `include`, `lib`, `libexec`,
 `licences` or `share`: no links, devices, owners or permissions, which
-Veda has none of. A file is a program by what it holds (an ELF
-executable, a `#!` script), as everywhere on Veda. Nothing is read of a
-package beyond its header and metadata until all of it has been checked:
-the lengths add up to the file's own exactly, every path is plain
-(relative, no `.`, `..` or empty component, no control character), no file
-stands where another's directory is, and the sizes add up. Unpacking then
-streams each file out a piece at a time and checks its size and SHA-256
-as it ends; a stream that would make more than the sizes say is cut off
-where it does. The same files and manifest make the same bytes, so
-packages build reproducibly.
+packages have no need of. A file is a program by what it holds (an ELF
+executable, a `#!` script), as is any on Veda that no one gave
+permission bits. Nothing is read of a package beyond its header and
+metadata until all of it has been checked: the lengths add up to the
+file's own exactly, every path is plain (relative, no `.`, `..` or empty
+component, no control character), no file stands where another's
+directory is, and the sizes add up. Unpacking then streams each file out
+a piece at a time and checks its size and SHA-256 as it ends; a stream
+that would make more than the sizes say is cut off where it does. The
+same files and manifest make the same bytes, so packages build
+reproducibly.
 
 A package runs nothing as it installs: no scripts before or after, which
 other package managers run with all the rights of whatever installs them.
@@ -497,15 +498,15 @@ the system anyway.
 | Connections to the service | 32, 8 of one process |
 | Applications of packages in the start menu | 64; a manifest 4 KiB, its program's path 256 bytes, its name, icon and category 64, its description 256 |
 
-`/home` is kept in memory, and on the home disk where there is one: what
-packages install takes memory, and room on the disk.
+What packages install takes room on the home disk; on a live system, which
+keeps `/home` in memory, it takes memory.
 
 ## Decisions
 
 | Decision | Weighed, and why |
 |----------|------------------|
 | A system service owns the installed software, and the VFS lets no one else change it | A command that writes the files itself (dpkg, pacman, apk run by root): any application could then change what another runs, as nothing else in Veda stops it; macOS's `installd`, Windows' TrustedInstaller and Android's package manager are services for the same reason |
-| One tree of installed files, `/home/packages`, under `/home` | A directory per package with links into `bin` (Homebrew, Nix): Veda has no links. A file system of its own: only `/home` is kept on the home disk |
+| One tree of installed files, `/home/packages`, under `/home` | A directory per package with links into `bin` (Homebrew, Nix): Veda had no links then. A file system of its own: only `/home` is kept on the home disk |
 | Packages carry files alone, and run no scripts | Debian's maintainer scripts and RPM's scriptlets run with every right of the installer, and make changes impossible to roll back exactly |
 | A package format of Veda's own (`.vpkg`) | tar (Arch, Alpine, Debian's data): carries links, hard links, devices, owners and long-name extensions, each a way out of where an archive is unpacked, and the `tar` crate needs `std`; Veda's holds files, their SHA-256s and a manifest, and is checked whole before anything is unpacked |
 | Deflate (`miniz_oxide`) | Zstandard: better and quicker, but no mature encoder without `std`; the format names its compression, so another can come |
