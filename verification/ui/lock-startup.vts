@@ -3,11 +3,14 @@
 
 # With a password set, the system starts at the lock screen (1280x800): the
 # password is kept across a restart, the splash dissolves into the lock
-# screen rather than the desktop, and the password unlocks it.
+# screen rather than the desktop, and the password unlocks it. The lock
+# service, which may start a moment before the accounts service, waits for
+# it both times: asking it again would hold the start up for seconds.
 fail-on "PANIC"
 boot-cmdline "run=settings:users"
 wait-serial "desktop ready" 90
 wait-serial "started settings" 60
+reject-serial "lock: the accounts service is asked again"
 wait 4
 type "veda1234"
 key tab
@@ -21,6 +24,7 @@ wait-serial "lock: ready" 90
 wait-serial "lock: the screen is locked" 90
 wait-serial "compositor: the desktop appears" 90
 reject-serial "compositor: the screen is unlocked"
+reject-serial "lock: the accounts service is asked again"
 wait 3
 shot target/veda/lock-startup.png
 type "veda1234"

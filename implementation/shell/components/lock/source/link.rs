@@ -107,8 +107,15 @@ impl Link {
     }
 }
 
-/// Whether the accounts service has registered: a connection to a service
-/// not registered yet would wait for it.
+/// A connection to the accounts service: what is asked of one that has not
+/// registered yet waits for it.
+fn connect() -> Option<accounts::Client> {
+    let client = proto::connect(accounts::NAME).ok().map(accounts::Client::new)?;
+    client.set_timeout(TIMEOUT_NS);
+    Some(client)
+}
+
+/// Whether the accounts service has registered.
 fn registered() -> bool {
     proto::with_registry(|r| r.list())
         .ok()
@@ -142,7 +149,9 @@ fn call(c: &accounts::Client, ask: &Ask) -> Option<Answer> {
 /// The thread: asks, in order, and connects again after the service
 /// restarts.
 fn work(shared: &Shared, event: &Event) {
-    let mut client: Option<accounts::Client> = None;
+    // The service starts beside this one and may register a moment later:
+    // what is asked first waits for that, as asking again takes seconds.
+    let mut client = connect();
     loop {
         let ask = {
             let mut q = shared.asks.lock();
@@ -154,10 +163,7 @@ fn work(shared: &Shared, event: &Event) {
             }
         };
         if client.is_none() && registered() {
-            client = proto::connect(accounts::NAME).ok().map(accounts::Client::new);
-            if let Some(c) = &client {
-                c.set_timeout(TIMEOUT_NS);
-            }
+            client = connect();
         }
         let answer = match &client {
             None => ask.unanswered(LinkError::NotRunning),

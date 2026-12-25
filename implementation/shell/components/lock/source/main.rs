@@ -127,6 +127,8 @@ struct Lock {
     /// The accounts service has said who is signed in since the service
     /// started.
     heard: bool,
+    /// It has not answered since the log said that it is asked again.
+    away: bool,
     /// A session ended whose leavings the window system is still to forget
     /// (`display::end_session`); `true` if the lock screen saw it end, to
     /// say so.
@@ -410,18 +412,25 @@ impl Lock {
                 Answer::Adopted(result) => self.adopted(result, now),
                 Answer::Accounts(Ok((accounts, session))) => self.accounts_are(accounts, session, now),
                 Answer::Accounts(Err(e)) => {
-                    if self.who != For::Unknown {
-                        println!("the accounts service did not say who may sign in: {e}");
-                    }
                     self.who_is(For::Unknown, now);
-                    self.ask_again = Some(now + ASK_AGAIN_NS);
+                    self.unanswered(&e, now);
                 }
                 Answer::Watching(Ok(news)) => self.news = Some(news),
-                Answer::Watching(Err(_)) => self.ask_again = Some(now + ASK_AGAIN_NS),
+                Answer::Watching(Err(e)) => self.unanswered(&e, now),
                 Answer::SignedIn { ticket, result } => self.answered(ticket, result.map(|_| ()), now),
                 Answer::Unlocked { ticket, result } => self.answered(ticket, result, now),
             }
         }
+    }
+
+    /// The accounts service is asked again in a while, for `e` (which the
+    /// log says once, until it answers).
+    fn unanswered(&mut self, e: &LinkError, now: u64) {
+        if !self.away {
+            println!("the accounts service is asked again: {e}");
+        }
+        self.away = true;
+        self.ask_again = Some(now + ASK_AGAIN_NS);
     }
 
     /// The accounts service answered the hand-over of the password kept
@@ -433,8 +442,8 @@ impl Lock {
             Err(LinkError::Accounts(AccountError::Invalid)) => {}
             // It was not there yet, or did not answer: handed over again as
             // it is asked again.
-            Err(LinkError::NotRunning | LinkError::NotResponding) => {
-                self.ask_again = Some(now + ASK_AGAIN_NS);
+            Err(e @ (LinkError::NotRunning | LinkError::NotResponding)) => {
+                self.unanswered(&e, now);
                 return;
             }
             Err(e) => {
@@ -462,6 +471,7 @@ impl Lock {
             self.session_left = Some(replaced);
         }
         self.heard = true;
+        self.away = false;
         let wallpaper = self.session.map(|s| s.uid) != session.map(|s| s.uid);
         self.who_is(For::of(&accounts, session), now);
         self.accounts = accounts;
@@ -859,6 +869,7 @@ fn main() {
         accounts: Vec::new(),
         session: None,
         heard: false,
+        away: false,
         session_left: None,
         who: For::Unknown,
         news: None,
