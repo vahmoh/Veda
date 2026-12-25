@@ -114,30 +114,32 @@ impl TrapFrame {
 
     /// What foreign code trapped here leaves its host
     /// (`scheduler::foreign`): its registers, with its thread pointer
-    /// `tls`, and if it took an `exception`, which and where.
-    pub fn foreign_state(&self, tls: u64, exception: bool) -> abi::ForeignState {
+    /// `tls`, and if it took an exception, which, and its `fault` address
+    /// ([`TrapFrame::fault_address`]).
+    pub fn foreign_state(&self, tls: u64, fault: Option<u64>) -> abi::ForeignState {
         let mut state = abi::ForeignState { registers: self.registers(tls), ..abi::ForeignState::default() };
-        if exception {
+        if let Some(address) = fault {
             state.syndrome = self.esr;
-            state.fault_address = if self.far_is_valid() { self.far } else { 0 };
+            state.fault_address = address;
         }
         state
     }
 
-    /// Whether the fault address register holds this exception's address:
-    /// for an abort that gives one (no `FnV`), a misaligned pc and a
-    /// watchpoint. For any other it holds what an earlier exception on the
-    /// processor left there, perhaps another process's.
-    fn far_is_valid(&self) -> bool {
+    /// The address this exception is about: that of an abort that gives one
+    /// (no `FnV`), of a misaligned pc and of a watchpoint. 0 for any other,
+    /// for which the fault address register holds what an earlier exception
+    /// on the processor left there, perhaps another process's.
+    pub fn fault_address(&self) -> u64 {
         /// The syndrome's "FAR not valid" bit, of an abort.
         const FNV: u64 = 1 << 10;
-        match self.class() {
+        let valid = match self.class() {
             EC_INSTRUCTION_ABORT_LOWER | EC_INSTRUCTION_ABORT | EC_DATA_ABORT_LOWER | EC_DATA_ABORT => {
                 self.esr & FNV == 0
             }
             EC_PC_ALIGNMENT | EC_WATCHPOINT_LOWER | EC_WATCHPOINT => true,
             _ => false,
-        }
+        };
+        if valid { self.far } else { 0 }
     }
 
     /// Resumes user registers `state` (`signal_return`), but its thread

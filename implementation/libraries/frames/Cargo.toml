@@ -3,7 +3,7 @@
 
 [package]
 name = "frames"
-description = "Searches of the kernel's bitmap of physical memory frames"
+description = "The kernel's frames of physical memory: searches of their bitmap, and discardable pages"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

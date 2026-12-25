@@ -26,7 +26,7 @@ use super::{Access, Vcpu};
 use crate::architecture::iommu::Domain;
 use crate::architecture::virtualization::GuestTables;
 use crate::memory::PAGE_SIZE;
-use crate::memory::vmo::Vmo;
+use crate::memory::vmo::{Vmo, VmoKind};
 use crate::synchronization::{SpinLock, SpinLockGuard};
 
 /// A guest may have at most this many processors.
@@ -82,8 +82,12 @@ impl Guest {
         self.tables.lock()
     }
 
-    /// Maps `len` bytes of `vmo` from `offset` at `gpa`.
+    /// Maps `len` bytes of `vmo` from `offset` at `gpa`: `NotSupported` for
+    /// memory whose pages need not all be there.
     pub fn map(&self, vmo: Arc<Vmo>, offset: u64, len: u64, gpa: u64, access: Access) -> Result<(), Error> {
+        if matches!(vmo.kind(), VmoKind::Paged { .. } | VmoKind::Discardable(_)) {
+            return Err(Error::NotSupported);
+        }
         if len == 0 || !offset.is_multiple_of(PAGE_SIZE) || !gpa.is_multiple_of(PAGE_SIZE) {
             return Err(Error::InvalidArgs);
         }

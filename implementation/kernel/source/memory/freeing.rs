@@ -26,11 +26,18 @@
 //! Only frames that are one VMO's alone wait here. Those a copied process
 //! may share ([`super::cow`]) are looked up one by one as they go, which an
 //! allocation cannot do: the table that counts them allocates as well.
+//!
+//! The pages of a large discardable object ([`super::discardable`]) that is
+//! gone go in the same steps. They count as free memory all along, but no
+//! one will read them again: they go before those that are of use.
 
 use alloc::collections::{BTreeMap, VecDeque, btree_map};
+use alloc::sync::Arc;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use super::phys;
+use frames::discardable::Object;
+
+use super::{discardable, phys};
 use crate::synchronization::SpinLock;
 
 /// The frames freed in a step (1 MiB of memory): what a CPU frees before
@@ -38,28 +45,66 @@ use crate::synchronization::SpinLock;
 /// of no more frames is freed as it goes.
 pub const STEP: usize = 256;
 
-/// The pages of the objects that are gone, the oldest first.
-static QUEUE: SpinLock<VecDeque<btree_map::IntoIter<u64, u64>>> = SpinLock::new(VecDeque::new());
+/// What is left of an object that is gone.
+enum Rest {
+    /// Its pages (page index -> frame), counted in [`WAITING`].
+    Pages(btree_map::IntoIter<u64, u64>),
+    /// Its discardable pages, counted with the others
+    /// ([`discardable::held`]).
+    Discardable(Arc<Object>),
+}
+
+impl Rest {
+    /// Frees up to [`STEP`] of its frames: `true` once none is left.
+    fn step(&mut self) -> bool {
+        match self {
+            Rest::Pages(pages) => {
+                let mut freed = 0;
+                for (_, frame) in pages.by_ref().take(STEP) {
+                    phys::free(frame);
+                    freed += 1;
+                }
+                WAITING.fetch_sub(freed, Ordering::Relaxed);
+                pages.len() == 0
+            }
+            Rest::Discardable(object) => discardable::clear(object),
+        }
+    }
+
+    /// Frees a step of it, and queues the rest.
+    fn free(mut self) {
+        if self.step() {
+            return;
+        }
+        let mut queue = QUEUE.lock();
+        if queue.try_reserve(1).is_ok() {
+            queue.push_back(self);
+            drop(queue);
+            crate::scheduler::wake_idle();
+            return;
+        }
+        drop(queue);
+        // With no memory for its place in the queue, it goes at once.
+        while !self.step() {}
+    }
+}
+
+/// What is left of the objects that are gone, the oldest first.
+static QUEUE: SpinLock<VecDeque<Rest>> = SpinLock::new(VecDeque::new());
 /// How many frames wait.
 static WAITING: AtomicU64 = AtomicU64::new(0);
 
 /// Frees the frames of `pages` (page index -> frame), which no other VMO
 /// holds: at once if they are few, a step at a time otherwise ([`step`]).
 pub fn free(pages: BTreeMap<u64, u64>) {
-    if pages.len() > STEP {
-        let mut queue = QUEUE.lock();
-        // With no memory for their place in the queue, they go at once.
-        if queue.try_reserve(1).is_ok() {
-            WAITING.fetch_add(pages.len() as u64, Ordering::Relaxed);
-            queue.push_back(pages.into_iter());
-            drop(queue);
-            crate::scheduler::wake_idle();
-            return;
-        }
-    }
-    for (_, frame) in pages {
-        phys::free(frame);
-    }
+    WAITING.fetch_add(pages.len() as u64, Ordering::Relaxed);
+    Rest::Pages(pages.into_iter()).free();
+}
+
+/// Takes back the discardable pages of `object`, which is gone, in the same
+/// way.
+pub fn free_discardable(object: Arc<Object>) {
+    Rest::Discardable(object).free();
 }
 
 /// How many frames wait to be freed.
@@ -71,15 +116,9 @@ pub fn waiting() -> u64 {
 /// the BKL held, as everything that allocates or frees.
 pub fn step() -> bool {
     let mut queue = QUEUE.lock();
-    let Some(pages) = queue.front_mut() else { return false };
-    let mut freed = 0;
-    for (_, frame) in pages.by_ref().take(STEP) {
-        phys::free(frame);
-        freed += 1;
-    }
-    if pages.len() == 0 {
+    let Some(rest) = queue.front_mut() else { return false };
+    if rest.step() {
         queue.pop_front();
     }
-    WAITING.fetch_sub(freed, Ordering::Relaxed);
     true
 }

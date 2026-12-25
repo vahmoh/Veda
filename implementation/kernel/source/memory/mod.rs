@@ -2,16 +2,19 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! Memory management: physical frames, page tables, the kernel heap, kernel
-//! virtual allocations, memory objects (VMOs), user address spaces and
-//! their copies (copy-on-write), the frames of large objects that wait to
-//! be freed, and what the system ends when memory runs out.
+//! virtual allocations, memory objects (VMOs), those whose pages a program
+//! supplies (pagers) and those whose pages can be taken back, user address
+//! spaces and their copies (copy-on-write), the frames of large objects
+//! that wait to be freed, and what the system ends when memory runs out.
 
 pub mod aspace;
 pub mod cow;
+pub mod discardable;
 pub mod freeing;
 pub mod heap;
 pub mod kvirt;
 pub mod oom;
+pub mod pager;
 pub mod paging;
 pub mod phys;
 pub mod user;

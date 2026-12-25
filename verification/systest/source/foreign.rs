@@ -28,11 +28,11 @@ fn s<E: core::fmt::Display>(e: E) -> String {
 /// The thread-local storage foreign code is given, and this program's own
 /// for the test: what [`READ_TLS`] and [`tls_word`] read, 8 bytes in.
 static FOREIGN_TLS: [u64; 2] = [0, 0x5eda_f0e1_9e70_0001];
-static HOST_TLS: [u64; 2] = [0, 0x5eda_0005_7000_0002];
+pub(crate) static HOST_TLS: [u64; 2] = [0, 0x5eda_0005_7000_0002];
 
 /// A page of code holding each snippet 64 bytes apart, executable, and a
 /// page of stack: their addresses.
-struct Code {
+pub(crate) struct Code {
     at: usize,
     stack: usize,
 }
@@ -40,7 +40,7 @@ struct Code {
 const SNIPPETS: [&[u8]; 5] = [SYSCALL, READ_TLS, INVALID, FAULT, SPIN];
 
 impl Code {
-    fn new() -> Result<Code, String> {
+    pub(crate) fn new() -> Result<Code, String> {
         let at = vm::allocate(None, PAGE, 0, map_flags::READ | map_flags::WRITE).map_err(s)?;
         for (i, code) in SNIPPETS.iter().enumerate() {
             // SAFETY: our fresh page, 64 bytes for each snippet.
@@ -53,14 +53,20 @@ impl Code {
     }
 
     /// Where snippet `code` is.
-    fn of(&self, code: &[u8]) -> usize {
-        let i = SNIPPETS.iter().position(|c| c.as_ptr() == code.as_ptr()).unwrap_or(0);
+    pub(crate) fn of(&self, code: &[u8]) -> usize {
+        let i = SNIPPETS.iter().position(|&c| c == code).unwrap_or(0);
         self.at + 64 * i
     }
 
     /// Foreign code that starts at snippet `code`.
     fn start(&self, code: &[u8]) -> ForeignState {
-        start(self.of(code), self.stack + PAGE - 64, FOREIGN_TLS.as_ptr() as usize, KEPT)
+        self.start_at(self.of(code), FOREIGN_TLS.as_ptr() as usize)
+    }
+
+    /// Foreign code that starts at address `pc`, with the thread pointer
+    /// `tls`.
+    pub(crate) fn start_at(&self, pc: usize, tls: usize) -> ForeignState {
+        start(pc, self.stack + PAGE - 64, tls, KEPT)
     }
 }
 
@@ -74,7 +80,7 @@ impl Drop for Code {
 /// What a register foreign code keeps holds as it starts.
 const KEPT: u64 = 0x0123_4567_89ab_cdef;
 
-fn set_tls(at: usize) -> TestResult {
+pub(crate) fn set_tls(at: usize) -> TestResult {
     call(nr::THREAD_SET_TLS, [at, 0, 0, 0, 0, 0]).map(|_| ()).map_err(s)
 }
 

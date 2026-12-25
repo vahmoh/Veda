@@ -3,25 +3,60 @@
 
 //! Memory objects and address-space management.
 
-use abi::{Error, RawHandle, Rights, cache_policy, dma_flags, inherit_flags, map_flags, resource_kind, vmo_flags};
+use abi::{
+    Error, PagerRequest, RawHandle, Rights, cache_policy, dma_flags, inherit_flags, map_flags, resource_kind, vmo_flags,
+};
 
-use super::{SysResult, get_resource, get_vmo, handle, insert, ok, target_process};
+use super::{SysResult, current_process, get_pager, get_resource, get_vmo, handle, insert, ok, target_process};
 use crate::capability::KObject;
+use crate::memory::PAGE_SIZE;
 use crate::memory::aspace::{Inherit, Perms};
+use crate::memory::pager::Pager;
 use crate::memory::paging::Cache;
 use crate::memory::user;
-use crate::memory::vmo::Vmo;
+use crate::memory::vmo::{self, Vmo, VmoKind};
 use crate::synchronization::bkl;
 
 const VMO_RIGHTS: Rights =
     Rights(Rights::BASIC.0 | Rights::READ.0 | Rights::WRITE.0 | Rights::MAP.0 | Rights::EXECUTE.0 | Rights::GET_INFO.0);
+
+/// Discardable memory is read and written by calls, never mapped.
+const DISCARDABLE_RIGHTS: Rights = Rights(Rights::BASIC.0 | Rights::READ.0 | Rights::WRITE.0);
+
+/// A pager's memory is written by the pager alone.
+const PAGED_RIGHTS: Rights = Rights(Rights::BASIC.0 | Rights::READ.0 | Rights::MAP.0 | Rights::EXECUTE.0);
+
+/// A pager's handle never travels to another process: a call of the process
+/// that supplies the memory must not wait for it, which is the one that
+/// made the pager.
+const PAGER_RIGHTS: Rights =
+    Rights(Rights::DUPLICATE.0 | Rights::GET_INFO.0 | Rights::WAIT.0 | Rights::READ.0 | Rights::WRITE.0);
 
 /// Bytes a long operation (committing, reading or writing a VMO) handles
 /// between two moments it lets the other CPUs into the kernel
 /// ([`bkl::relax`]).
 const STEP: usize = 256 * 1024;
 
+/// Does `step` for each [`STEP`] of `len` bytes, with how many come before
+/// it and how many it has, and lets the other CPUs in between.
+fn in_steps(len: usize, mut step: impl FnMut(usize, usize) -> Result<(), Error>) -> SysResult {
+    let mut done = 0;
+    while done < len {
+        let n = (len - done).min(STEP);
+        step(done, n)?;
+        done += n;
+        if done < len {
+            bkl::relax();
+        }
+    }
+    ok(len)
+}
+
 pub fn vmo_create(size: usize, flags: usize) -> SysResult {
+    if flags == vmo_flags::DISCARDABLE {
+        let vmo = Vmo::new_discardable(size as u64).ok_or(Error::InvalidArgs)?;
+        return ok(insert(KObject::Vmo(vmo), DISCARDABLE_RIGHTS)? as usize);
+    }
     if flags & !(vmo_flags::COMMIT | vmo_flags::WRITE_COMBINING) != 0 {
         return Err(Error::InvalidArgs);
     }
@@ -42,40 +77,33 @@ pub fn vmo_create(size: usize, flags: usize) -> SysResult {
 
 pub fn vmo_read(raw: RawHandle, offset: usize, buf: usize, len: usize) -> SysResult {
     let vmo = get_vmo(raw, Rights::READ)?;
+    let at = |done: usize| offset.checked_add(done).map(|at| at as u64).ok_or(Error::OutOfRange);
+    // The VMO stays referenced, and each step's user memory is checked as
+    // it is copied.
+    if matches!(vmo.kind(), VmoKind::Paged { .. } | VmoKind::Discardable(_)) {
+        return in_steps(len, |done, n| vmo.read_to_user(at(done)?, (buf + done) as u64, n));
+    }
     let mut tmp = user::buffer(len.min(STEP))?;
-    let mut done = 0;
-    while done < len {
-        let n = (len - done).min(tmp.len());
-        if !vmo.read(offset.checked_add(done).ok_or(Error::OutOfRange)? as u64, &mut tmp[..n]) {
+    in_steps(len, |done, n| {
+        if !vmo.read(at(done)?, &mut tmp[..n]) {
             return Err(Error::OutOfRange);
         }
-        user::copy_to_user((buf + done) as u64, &tmp[..n])?;
-        done += n;
-        // The VMO stays referenced, and each step's user memory is
-        // checked as it is copied.
-        if done < len {
-            bkl::relax();
-        }
-    }
-    ok(len)
+        user::copy_to_user((buf + done) as u64, &tmp[..n])
+    })
 }
 
 pub fn vmo_write(raw: RawHandle, offset: usize, buf: usize, len: usize) -> SysResult {
     let vmo = get_vmo(raw, Rights::WRITE)?;
-    let mut tmp = user::buffer(len.min(STEP))?;
-    let mut done = 0;
-    while done < len {
-        let n = (len - done).min(tmp.len());
-        user::copy_from_user(&mut tmp[..n], (buf + done) as u64)?;
-        if !vmo.write(offset.checked_add(done).ok_or(Error::OutOfRange)? as u64, &tmp[..n]) {
-            return Err(Error::OutOfRange);
-        }
-        done += n;
-        if done < len {
-            bkl::relax();
-        }
+    let at = |done: usize| offset.checked_add(done).map(|at| at as u64).ok_or(Error::OutOfRange);
+    if matches!(vmo.kind(), VmoKind::Discardable(_)) {
+        return in_steps(len, |done, n| vmo.write_from_user(at(done)?, (buf + done) as u64, n));
     }
-    ok(len)
+    // A buffer for each step: a thread that waits for the pages of the next
+    // (a pager's) holds none.
+    in_steps(len, |done, n| {
+        let data = user::read_vec((buf + done) as u64, n, STEP)?;
+        if vmo.write(at(done)?, &data) { Ok(()) } else { Err(Error::OutOfRange) }
+    })
 }
 
 pub fn vmo_get_size(raw: RawHandle) -> SysResult {
@@ -160,6 +188,9 @@ pub fn vmo_pages(res: RawHandle, raw: RawHandle, offset: usize, count: usize, ou
     if !offset.is_multiple_of(4096) || count > MAX_PAGES {
         return Err(Error::InvalidArgs);
     }
+    if matches!(vmo.kind(), VmoKind::Discardable(_)) {
+        return Err(Error::NotSupported);
+    }
     // A device will reach these pages by their addresses: they must never
     // move, nor be copied on write.
     vmo.pin();
@@ -182,6 +213,89 @@ pub fn vmo_pages(res: RawHandle, raw: RawHandle, offset: usize, count: usize, ou
         }
     }
     ok(count)
+}
+
+pub fn pager_create(res: RawHandle) -> SysResult {
+    let r = get_resource(res, Rights::NONE)?;
+    if !r.permits(resource_kind::PAGER, 0, 0) {
+        return Err(Error::AccessDenied);
+    }
+    let pager = Pager::new(current_process()?.koid);
+    ok(insert(KObject::Pager(pager), PAGER_RIGHTS)? as usize)
+}
+
+pub fn pager_create_vmo(raw: RawHandle, size: usize, key: u64) -> SysResult {
+    let pager = get_pager(raw, Rights::WRITE)?;
+    let size = vmo::checked_size(size as u64).ok_or(Error::InvalidArgs)?;
+    let memory = pager.create_memory(key, size / PAGE_SIZE)?;
+    let h = insert(KObject::Vmo(Vmo::new_paged(memory.clone())), PAGED_RIGHTS)?;
+    pager.admit(&memory);
+    ok(h as usize)
+}
+
+pub fn pager_open_vmo(raw: RawHandle, key: u64) -> SysResult {
+    let memory = get_pager(raw, Rights::READ)?.memory(key).ok_or(Error::NotFound)?;
+    ok(insert(KObject::Vmo(Vmo::new_paged(memory)), PAGED_RIGHTS)? as usize)
+}
+
+pub fn pager_take(raw: RawHandle, out: usize, max: usize) -> SysResult {
+    let pager = get_pager(raw, Rights::READ)?;
+    if max > abi::PAGER_TAKE_MAX {
+        return Err(Error::InvalidArgs);
+    }
+    // Before any is taken, which a bad pointer would lose.
+    let out = user::UserRange::writable(out as u64, max * size_of::<PagerRequest>())?;
+    let requests = pager.take(max);
+    // SAFETY: viewing plain data as bytes.
+    let bytes =
+        unsafe { core::slice::from_raw_parts(requests.as_ptr() as *const u8, size_of_val(requests.as_slice())) };
+    out.write(0, bytes)?;
+    ok(requests.len())
+}
+
+/// The pages from `offset` to `offset + len` of the memory of `key`, the
+/// last of which may end the memory short of a whole page.
+fn paged_range(pager: &Pager, key: u64, offset: usize, len: usize) -> Result<core::ops::Range<u64>, Error> {
+    let memory = pager.memory(key).ok_or(Error::NotFound)?;
+    let end = offset.checked_add(len).ok_or(Error::OutOfRange)? as u64;
+    let pages = offset as u64 / PAGE_SIZE..end.div_ceil(PAGE_SIZE);
+    if pages.end > memory.pages() {
+        return Err(Error::OutOfRange);
+    }
+    let whole = end.is_multiple_of(PAGE_SIZE) || pages.end == memory.pages();
+    if len == 0 || !whole || !(offset as u64).is_multiple_of(PAGE_SIZE) {
+        return Err(Error::InvalidArgs);
+    }
+    Ok(pages)
+}
+
+pub fn pager_supply(raw: RawHandle, key: u64, offset: usize, buf: usize, len: usize) -> SysResult {
+    let pager = get_pager(raw, Rights::WRITE)?;
+    let first = paged_range(&pager, key, offset, len)?.start;
+    in_steps(len, |done, n| {
+        // The bytes first, whose pages may have to be waited for. The memory
+        // is looked up for each step, which so does not keep it in use.
+        let from = user::UserRange::readable((buf + done) as u64, n)?;
+        let memory = pager.memory(key).ok_or(Error::NotFound)?;
+        for at in (0..n).step_by(PAGE_SIZE as usize) {
+            memory.supply(first + (done + at) as u64 / PAGE_SIZE, |page| {
+                let (data, rest) = page.split_at_mut((n - at).min(PAGE_SIZE as usize));
+                rest.fill(0);
+                from.read(at, data)
+            })?;
+        }
+        Ok(())
+    })
+}
+
+pub fn pager_fail(raw: RawHandle, key: u64, offset: usize, len: usize) -> SysResult {
+    let pager = get_pager(raw, Rights::WRITE)?;
+    let mut pages = paged_range(&pager, key, offset, len)?;
+    while let Some(next) = pager.memory(key).and_then(|memory| memory.fail(pages.clone())) {
+        pages.start = next;
+        bkl::relax();
+    }
+    ok(0)
 }
 
 /// Refuses new executable memory to a process that gave it up.

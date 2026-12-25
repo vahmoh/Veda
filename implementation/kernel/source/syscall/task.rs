@@ -73,20 +73,9 @@ pub fn process_fork(frame: &TrapFrame, handles: usize, count: usize) -> SysResul
     if count > abi::FORK_MAX_HANDLES {
         return Err(Error::InvalidArgs);
     }
-    let parent = current_process()?;
-    // One that is being ended (with its job, say) starts none that would
-    // outlive it.
-    if parent.ending_with().is_some() {
-        return Err(Error::BadState);
-    }
-    process::may_create(parent.koid)?;
-    // A handle table and a thread's kernel stack, from the kernel's memory
-    // (the address space's copy is counted as it is made).
-    if !crate::memory::phys::user_may_use(64 * 1024) {
-        return Err(Error::NoMemory);
-    }
-    // The names to move, each once, read a step at a time; then each must
-    // be a handle of the caller's that may go to another process.
+    // The names to move, each once, read a step at a time, before anything
+    // that other threads could change is checked: they may run meanwhile
+    // (`user`).
     let mut names = alloc::collections::BTreeSet::new();
     let mut step = [0 as RawHandle; FORK_NAMES_STEP];
     for at in (0..count).step_by(FORK_NAMES_STEP) {
@@ -101,6 +90,19 @@ pub fn process_fork(frame: &TrapFrame, handles: usize, count: usize) -> SysResul
             }
         }
     }
+    let parent = current_process()?;
+    // One that is being ended (with its job, say) starts none that would
+    // outlive it.
+    if parent.ending_with().is_some() {
+        return Err(Error::BadState);
+    }
+    process::may_create(parent.koid)?;
+    // A handle table and a thread's kernel stack, from the kernel's memory
+    // (the address space's copy is counted as it is made).
+    if !crate::memory::phys::user_may_use(64 * 1024) {
+        return Err(Error::NoMemory);
+    }
+    // Each must be a handle of the caller's that may go to another process.
     let moved: alloc::vec::Vec<(RawHandle, Handle)> = {
         let table = parent.handles.lock();
         names
@@ -173,9 +175,10 @@ fn start_thread(t: &Thread, entry: usize, stack: usize, arg0: u64, arg1: u64) ->
 }
 
 /// Starts a process's first thread, moving the bootstrap handle `arg` into
-/// the process: `BadState` once the process has terminated
-/// ([`start_thread`]). The bootstrap handle is the kernel's whatever
-/// happens, as with `channel_write`: a start that fails closes it.
+/// the process, which it must be allowed to go to: `BadState` once the
+/// process has terminated ([`start_thread`]). The bootstrap handle is the
+/// kernel's whatever happens, as with `channel_write`: a start that fails
+/// closes it.
 pub fn process_start(
     proc: RawHandle,
     thread: RawHandle,
@@ -188,6 +191,9 @@ pub fn process_start(
         abi::INVALID_HANDLE => None,
         arg => Some(current_process()?.handles.lock().remove(arg)?),
     };
+    if bootstrap.as_ref().is_some_and(|h| !h.rights.contains(Rights::TRANSFER)) {
+        return Err(Error::AccessDenied);
+    }
     let p = get_process(proc, Rights::MANAGE)?;
     let t = get_thread(thread, Rights::MANAGE)?;
     if !t.process.as_ref().is_some_and(|tp| tp.koid == p.koid) {

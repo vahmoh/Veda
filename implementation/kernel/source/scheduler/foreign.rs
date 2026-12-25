@@ -41,8 +41,9 @@ pub struct Host {
 pub enum Stop {
     /// It made a system call.
     SystemCall,
-    /// It took an exception that the kernel did not resolve.
-    Exception,
+    /// It took an exception that the kernel did not resolve, about this
+    /// address ([`TrapFrame::fault_address`]).
+    Exception(u64),
     /// The thread was interrupted (`THREAD_INTERRUPT`, a signal).
     Interrupted,
 }
@@ -110,12 +111,13 @@ pub fn leave(frame: &mut TrapFrame, why: Stop) -> bool {
     let Some(host) = cur.foreign.lock().take() else { return true };
     // SAFETY: the current thread's context, under the BKL.
     let ctx = unsafe { &mut *cur.ctx_ptr() };
-    let state = frame.foreign_state(ctx.running_tls(), why == Stop::Exception);
+    let fault = if let Stop::Exception(address) = why { Some(address) } else { None };
+    let state = frame.foreign_state(ctx.running_tls(), fault);
     ctx.set_tls(host.tls);
     *frame = host.frame;
     let result = match why {
         Stop::SystemCall => foreign_exit::SYSCALL as u64,
-        Stop::Exception => foreign_exit::EXCEPTION as u64,
+        Stop::Exception(_) => foreign_exit::EXCEPTION as u64,
         Stop::Interrupted => Error::Interrupted.as_return() as u64,
     };
     frame.set_syscall_result(result, None);

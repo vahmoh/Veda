@@ -94,12 +94,29 @@ fn init_resource(init: &Init, kind: usize, base: u64, size: u64) -> Option<Handl
     init.root.create(kind, base, size).ok().map(|r| r.into_handle())
 }
 
+/// What allows a program to supply memory a page at a time. Whoever touches
+/// such memory, a service that a program hands it to as well, waits for that
+/// program: it is for those that always answer.
+fn pager_resource(init: &Init) -> Option<(u32, Handle)> {
+    init_resource(init, resource_kind::PAGER, 0, 0).map(|h| (role::PAGER_RESOURCE, h))
+}
+
+/// The capabilities a program that the kernel command line asks for is
+/// started with: none, but for the system's tests, which test pagers.
+fn handles_for_requested(init: &Init, name: &str) -> Vec<(u32, Handle)> {
+    (name == "systest").then(|| pager_resource(init)).flatten().into_iter().collect()
+}
+
 /// The capabilities a system service is started with.
 fn handles_for(init: &Init, name: &str) -> Vec<(u32, Handle)> {
     let mut out = Vec::new();
     match name {
-        // The file system serves the system image.
-        "filesystem" => out.extend(init.initrd_vmo.0.duplicate(None).ok().map(|h| (role::INITRD, h))),
+        // The file system serves the system image, and supplies the files
+        // that programs map a page at a time.
+        "filesystem" => {
+            out.extend(init.initrd_vmo.0.duplicate(None).ok().map(|h| (role::INITRD, h)));
+            out.extend(pager_resource(init));
+        }
         // The installer writes it to the disk it installs on: a program on
         // the standard library, which takes it in a role of its own.
         "installer" => {
@@ -253,7 +270,8 @@ pub fn start_requested(init: &mut Init) {
                 None => (spec, Vec::new()),
             };
             let path = alloc::format!("bin/{name}");
-            match init.spawn(name, &path, &args, Vec::new(), Origin::Requested, runs.clone()) {
+            let handles = handles_for_requested(init, name);
+            match init.spawn(name, &path, &args, handles, Origin::Requested, runs.clone()) {
                 Ok(_) => {}
                 Err(e) => println!("cannot start {}: {:?}", name, e),
             }
@@ -269,7 +287,8 @@ pub fn start_requested(init: &mut Init) {
         }
     }
     if cmdline.split_whitespace().any(|a| a == "systest") {
-        match init.spawn("systest", "bin/systest", &[], Vec::new(), Origin::Requested, runs) {
+        let handles = handles_for_requested(init, "systest");
+        match init.spawn("systest", "bin/systest", &[], handles, Origin::Requested, runs) {
             Ok(_) => {}
             Err(e) => println!("systest: FAIL (cannot start: {:?})", e),
         }

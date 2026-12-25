@@ -342,16 +342,19 @@ pub fn channel_create(out: usize, flags: u32) -> SysResult {
     ok(0)
 }
 
-/// Queues a message on a channel. Its handles are the kernel's as soon as
-/// their list has been read, whatever happens next: a write that fails
-/// closes them (as Zircon's does, and as `runtime`'s `Channel::write`
-/// expects), so no failure leaves them in the caller's table without an
-/// owner. Neither endpoint of the channel may travel on it, nor any
-/// channel or socket that could reach it through what is queued
-/// ([`crate::ipc::would_cycle`]): `NotSupported`.
+/// Queues a message on a channel. Its handles are the kernel's once their
+/// list can be read, whatever else happens: a write that fails closes them
+/// (as Zircon's does, and as `runtime`'s `Channel::write` expects), so no
+/// failure leaves them in the caller's table without an owner. Neither
+/// endpoint of the channel may travel on it, nor any channel or socket that
+/// could reach it through what is queued ([`crate::ipc::would_cycle`]):
+/// `NotSupported`.
 pub fn channel_write(raw: RawHandle, bytes: usize, n_bytes: usize, handles_ptr: usize, n_handles: usize) -> SysResult {
-    let ch = get_channel(raw, Rights::WRITE);
+    // Before anything is taken or checked: other threads may run as the
+    // caller's memory is read (`user`).
     let raws = user::read_u32s(handles_ptr as u64, n_handles, abi::CHANNEL_MAX_HANDLES)?;
+    let data = user::read_vec(bytes as u64, n_bytes, abi::CHANNEL_MAX_BYTES);
+    let ch = get_channel(raw, Rights::WRITE);
     let taken = take_handles(&raws)?;
     // From here on, returning drops what was taken: the handles are closed.
     let ch = ch?;
@@ -359,8 +362,7 @@ pub fn channel_write(raw: RawHandle, bytes: usize, n_bytes: usize, handles_ptr: 
     if crate::ipc::would_cycle(ch.queues(), &moved) {
         return Err(Error::NotSupported);
     }
-    let data = user::read_vec(bytes as u64, n_bytes, abi::CHANNEL_MAX_BYTES)?;
-    match ch.write(Message { data, handles: moved }) {
+    match ch.write(Message { data: data?, handles: moved }) {
         Ok(()) => ok(0),
         Err((e, msg)) => {
             drop(msg);
@@ -384,9 +386,8 @@ pub fn channel_read(
     let aspace = p.aspace().ok_or(Error::BadState)?;
     let check = |ptr: usize, len: usize| aspace.ensure_range(ptr as u64, len as u64, true);
     let out = user::UserRange::writable(bytes as u64, bytes_cap.min(abi::CHANNEL_MAX_BYTES))?;
-    if !check(actual, 8) || !check(handles_ptr, handles_cap * 4) {
-        return Err(Error::Fault);
-    }
+    check(actual, 8)?;
+    check(handles_ptr, handles_cap * 4)?;
     let msg = match ch.read(bytes_cap, handles_cap) {
         Ok(m) => m,
         Err(e) => {
@@ -468,8 +469,11 @@ fn transferable(raws: &[RawHandle], taken: Vec<Option<Handle>>) -> Result<Vec<Ha
 /// closed if no byte goes). None of them may reach the socket through what
 /// is queued ([`crate::ipc::would_cycle`]): `NotSupported`.
 pub fn socket_write(raw: RawHandle, buf: usize, len: usize, handles_ptr: usize, n_handles: usize) -> SysResult {
-    let s = get_socket(raw, Rights::WRITE);
+    // First, as in `channel_write`.
     let raws = user::read_u32s(handles_ptr as u64, n_handles, abi::CHANNEL_MAX_HANDLES)?;
+    let n = len.min(SOCKET_CHUNK);
+    let from = user::UserRange::readable(buf as u64, n);
+    let s = get_socket(raw, Rights::WRITE);
     let taken = take_handles(&raws)?;
     // From here on, returning drops what was taken: the handles are closed.
     let s = s?;
@@ -477,8 +481,7 @@ pub fn socket_write(raw: RawHandle, buf: usize, len: usize, handles_ptr: usize, 
     if crate::ipc::would_cycle(s.queues(), &moved) {
         return Err(Error::NotSupported);
     }
-    let n = len.min(SOCKET_CHUNK);
-    let from = user::UserRange::readable(buf as u64, n)?;
+    let from = from?;
     ok(s.write_with(n, moved, |at, to| from.read(at, to))?)
 }
 
@@ -500,12 +503,11 @@ pub fn socket_read(
     // never lost to a bad pointer.
     let p = current_process()?;
     let aspace = p.aspace().ok_or(Error::BadState)?;
-    let check = |ptr: usize, len: usize| len == 0 || aspace.ensure_range(ptr as u64, len as u64, true);
+    let check = |ptr: usize, len: usize| aspace.ensure_range(ptr as u64, len as u64, true);
     let handles_cap = handles_cap.min(abi::CHANNEL_MAX_HANDLES);
     let out = user::UserRange::writable(buf as u64, n)?;
-    if !check(handles_ptr, handles_cap * 4) || !check(actual, if actual == 0 { 0 } else { 8 }) {
-        return Err(Error::Fault);
-    }
+    check(handles_ptr, handles_cap * 4)?;
+    check(actual, if actual == 0 { 0 } else { 8 })?;
     let (got, mut handles) = s.read_with(n, |at, bytes| out.write(at, bytes))?;
     let closed = handles.split_off(handles_cap.min(handles.len()));
     let mut values = Vec::with_capacity(handles.len());

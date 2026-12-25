@@ -11,8 +11,8 @@
 //!
 //! Each kind of object is its subsystem's: channels, sockets, events and
 //! ports are [`crate::ipc`]'s, interrupts [`crate::interrupt`]'s, processes
-//! and threads [`crate::scheduler`]'s, VMOs [`crate::memory`]'s, resources
-//! and I/O ports [`crate::hardware`]'s, and guests
+//! and threads [`crate::scheduler`]'s, VMOs and pagers [`crate::memory`]'s,
+//! resources and I/O ports [`crate::hardware`]'s, and guests
 //! [`crate::virtualization`]'s.
 
 pub mod handle;
@@ -26,7 +26,7 @@ use abi::ObjectType;
 use crate::hardware::{ioport, resource};
 use crate::interrupt;
 use crate::ipc::{channel, event, port, socket};
-use crate::memory::vmo::Vmo;
+use crate::memory::{pager, vmo::Vmo};
 use crate::scheduler::{self, Thread, WakeReason, process};
 use crate::synchronization::SpinLock;
 
@@ -150,6 +150,7 @@ pub enum KObject {
     Guest(Arc<crate::virtualization::Guest>),
     Vcpu(Arc<crate::virtualization::Vcpu>),
     Port(Arc<port::Port>),
+    Pager(Arc<pager::Pager>),
 }
 
 impl KObject {
@@ -167,6 +168,7 @@ impl KObject {
             KObject::Guest(_) => ObjectType::Guest,
             KObject::Vcpu(_) => ObjectType::Vcpu,
             KObject::Port(_) => ObjectType::Port,
+            KObject::Pager(_) => ObjectType::Pager,
         }
     }
 
@@ -184,6 +186,7 @@ impl KObject {
             KObject::Guest(o) => o.koid,
             KObject::Vcpu(o) => o.koid,
             KObject::Port(o) => o.koid,
+            KObject::Pager(o) => o.koid,
         }
     }
 
@@ -218,6 +221,7 @@ impl KObject {
             KObject::Event(o) => Some(&o.signals),
             KObject::Interrupt(o) => Some(&o.signals),
             KObject::Port(o) => Some(&o.signals),
+            KObject::Pager(o) => Some(&o.signals),
             KObject::Vmo(_) | KObject::IoPorts(_) | KObject::Resource(_) | KObject::Guest(_) | KObject::Vcpu(_) => None,
         }
     }

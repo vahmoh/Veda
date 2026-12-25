@@ -111,7 +111,7 @@ computer's other systems, where it is the first the firmware starts.
 | Module | Responsibility |
 |--------|----------------|
 | `architecture` | the processor architecture and its platform, behind one interface (`source/architectures/mod.rs`, each architecture in a directory beside it); on AMD64 the GDT, TSS, IDT and entry paths, APICs, timers, SMP bring-up, TLB shootdowns, page tables, the context switch, VMX and EPT, and the IOMMU (VT-d) |
-| `memory` | frame allocator, page tables, kernel heap, kernel stacks and MMIO windows, VMOs, the frames of large ones that wait to be freed (`freeing`), address spaces and their copies (copy-on-write, `cow`), user copies |
+| `memory` | frame allocator, page tables, kernel heap, kernel stacks and MMIO windows, VMOs, those whose pages a program supplies (`pager`) or the kernel can take back (`discardable`), the frames of large ones that wait to be freed (`freeing`), address spaces and their copies (copy-on-write, `cow`), user copies |
 | `scheduler` | processes and threads, priority round-robin scheduling, blocking with timeouts, idle loop, what the kernel keeps for each CPU (`percpu`), and foreign code (`foreign`) |
 | `capability` | handles, through which user space reaches kernel objects, and the objects' signals |
 | `ipc` | channels, sockets, events, ports |
@@ -189,6 +189,26 @@ computer's other systems, where it is the first the firmware starts.
   memory back by the time it is seen to have terminated. The
   kernel keeps a reserve of memory (1/64 of it, 8 to 64 MiB) for itself;
   `system_info` counts as free only what programs may still take.
+- **Memory a program supplies.** Through a *pager* (`pager_create`) a
+  program supplies a VMO's pages one by one, as they are first needed, as
+  a file system does those of the files that programs map. The first
+  thread to touch a page that is not there has the kernel ask the program
+  for it, and whoever needs the page waits until it is supplied. If the
+  program says that the page cannot be had, or ends, the access is a fault.
+  A system call that reads such memory waits for it too, but in the
+  program's own process, where it could be waiting for itself, it fails.
+  Everyone else can read or run the memory, never write it, and all who
+  have it share its pages, which stay until the last of them lets it go:
+  the program is told of that. Whoever is handed such memory, a service
+  too, depends on the program to answer, so making a pager needs a
+  resource, which `init` gives the file system service alone (and the
+  system's tests).
+- **Memory that can be taken back.** A cache is best as large as the
+  memory nothing else needs. *Discardable* VMOs (`vmo_flags::DISCARDABLE`)
+  let it be: their pages count as free memory and as no process's, and as
+  soon as anything needs the memory, the kernel takes them back, those
+  written longest ago first. They are read and written by system calls
+  alone, and reading a page that is gone says so.
 - **Copies of processes.** A process can make a copy of itself
   (`process_fork`), as Unix's `fork` does, for POSIX programs' `fork`
   ([C on Veda](C.md#processes-and-signals), [Linux programs on
@@ -225,9 +245,10 @@ computer's other systems, where it is the first the firmware starts.
   memory of each process that has it, as Linux's resident sizes count
   it.
 - **When memory runs out.** Memory is committed as it is touched, so it
-  runs out at a page fault, which no call can return an error from. The
-  kernel then ends a process to make room (`memory::oom`), by its *memory
-  class* (`abi::memory_class`): never one of the system's (`init` and the
+  runs out at a page fault, which no call can return an error from. Once
+  no discardable page is left to take back, the kernel ends a process to
+  make room (`memory::oom`), by its *memory class*
+  (`abi::memory_class`): never one of the system's (`init` and the
   services it starts), but, of the applications (what the launcher starts,
   the programs the kernel command line asks for, and what they start) and
   the *expendable* processes (a process may move itself, or one it
@@ -1545,7 +1566,9 @@ the actions every `ui` application offers over the `agentapp` protocol
   an access point, two TCP/IP stacks over a simulated cable, and TLS
   against a rustls server and real certificate chains.
 - **`systest`** runs inside Veda: kernel objects, threads, memory (pages
-  a process unmaps gone at once for its threads on every processor),
+  a process unmaps gone at once for its threads on every processor; pages
+  a program supplies as others need them; discardable pages taken back,
+  the oldest first, before any process is ended),
   copies of processes (copy-on-write: each side's writes its own, shared
   memory shared, a copy costing memory only as it is written, the handles
   that move to it, memory kept from it or wiped for it), the
@@ -1631,7 +1654,7 @@ Libraries are crates named after their directory
 | `implementation/kernel/` | microkernel (`kernel`) |
 | `implementation/libraries/{abi,bootinfo,initrd,elf}` | shared formats and the kernel ABI |
 | `implementation/libraries/{runtime,heap,build}` | user runtime, allocator, build helper |
-| `implementation/libraries/frames` | the searches of the kernel's bitmap of physical memory frames, a word at a time |
+| `implementation/libraries/frames` | the searches of the kernel's bitmap of physical memory frames, a word at a time, and its record of discardable pages, which is kept in frames of theirs |
 | `implementation/libraries/entropy` | the ChaCha20 random number generator and BLAKE2s entropy pool |
 | `implementation/libraries/posix` | the POSIX layer under the C library, and under Linux compatibility |
 | `implementation/compatibility/linux` | Linux compatibility (`linux-compatibility`): Linux programs, as they were built, run in foreign mode ([Linux programs on Veda](LINUX.md)) |

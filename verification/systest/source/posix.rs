@@ -21,7 +21,7 @@ use abi::startup::role;
 use abi::{Error, Rights, map_flags, nr};
 use ipc::Bytes;
 use proto::fs::{FsError, device, file, open_flags, seek, vfs};
-use runtime::object::{Channel, Process, Socket, Vmo};
+use runtime::object::{Channel, Handle, Process, Socket, Vmo};
 use runtime::process::Spawn;
 use runtime::sys::call;
 use runtime::vm;
@@ -363,6 +363,11 @@ fn start_copy(what: &str) -> Result<Process, String> {
 
 /// Starts a copy of systest with `args`, which say what it is to do.
 pub(crate) fn start_copy_with(args: &[&str]) -> Result<Process, String> {
+    start_copy_given(args, Vec::new())
+}
+
+/// The same, with more `handles` than its registry channel, by their roles.
+pub(crate) fn start_copy_given(args: &[&str], handles: Vec<(u32, Handle)>) -> Result<Process, String> {
     let fs = vfs_client()?;
     let path = "/system/bin/systest";
     let (vmo, size) = fs.read_file(path.into()).map_err(s)?.map_err(|e| format!("{path}: {e}"))?;
@@ -372,6 +377,9 @@ pub(crate) fn start_copy_with(args: &[&str]) -> Result<Process, String> {
         .map_err(s)?
         .map_err(|e| format!("{e:?}"))?;
     let mut spawn = Spawn::new("systest").path(path).handle(role::REGISTRY, registry.into_handle());
+    for (role, handle) in handles {
+        spawn = spawn.handle(role, handle);
+    }
     for a in args {
         spawn = spawn.arg(a);
     }

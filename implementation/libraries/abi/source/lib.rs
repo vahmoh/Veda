@@ -230,8 +230,9 @@ pub mod nr {
     /// (rounded up to pages) of a physical VMO's memory from `offset`
     /// (page-aligned), with the handle's rights: the same memory, which
     /// neither VMO owns, as a program shares the pages of the system image
-    /// it runs from. Needs `DUPLICATE`; `NotSupported` for a VMO that owns
-    /// its pages, `OutOfRange` past its end.
+    /// it runs from; or of a pager's memory ([`PAGER_CREATE_VMO`]), which
+    /// either keeps in use. Needs `DUPLICATE`; `NotSupported` for a VMO that
+    /// owns its pages, `OutOfRange` past its end.
     pub const VMO_CREATE_SLICE: usize = 49;
 
     // --- address spaces -----------------------------------------------
@@ -278,8 +279,8 @@ pub mod nr {
     pub const PROCESS_CREATE: usize = 60;
     /// `process_start(process, thread, entry, stack, arg_handle, arg1)`:
     /// `BadState` once the process has terminated (killed before it
-    /// started, say). The bootstrap handle `arg_handle` is consumed, closed
-    /// if the start fails.
+    /// started, say). The bootstrap handle `arg_handle`, which needs
+    /// `TRANSFER`, is consumed, closed if the start fails.
     pub const PROCESS_START: usize = 61;
     /// `process_exit(code) -> !`.
     pub const PROCESS_EXIT: usize = 62;
@@ -443,7 +444,8 @@ pub mod nr {
     /// bytes of a VMO the guest's memory at guest-physical address `gpa`
     /// (page-aligned), with the access `flags` give (READ, WRITE,
     /// EXECUTE of [`map_flags`](crate::map_flags)), cached as the VMO is.
-    /// Every page is committed and stays so while it is mapped.
+    /// Every page is committed and stays so while it is mapped;
+    /// `NotSupported` for a pager's memory.
     pub const GUEST_MAP: usize = 91;
     /// `guest_unmap(guest, gpa, len)`: removes the guest's memory in
     /// `[gpa, gpa+len)`; no processor or device reaches it afterwards.
@@ -501,6 +503,50 @@ pub mod nr {
     /// `max` (at most [`super::PORT_WAIT_MAX`]), oldest first. The port
     /// needs `READ`.
     pub const PORT_WAIT: usize = 102;
+
+    // --- pagers (making one requires a resource) ----------------------
+    /// `pager_create(resource) -> h`: a pager, through which the calling
+    /// process supplies memory a page at a time, as each is first touched
+    /// (a file system the files that programs map). Whoever touches that
+    /// memory waits for the process, so not every program may: `AccessDenied`
+    /// if `resource` is for something else than
+    /// [`PAGER`](super::resource_kind::PAGER). `READABLE` while requests
+    /// wait for it ([`PAGER_TAKE`]). Its handle cannot be transferred:
+    /// requests are taken and memory opened with `READ`, the rest done with
+    /// `WRITE`. As its last handle closes, whoever waits for a page of its
+    /// memory, or touches one that is not there, faults.
+    pub const PAGER_CREATE: usize = 112;
+    /// `pager_create_vmo(pager, size, key) -> h`: a VMO of `size` bytes
+    /// (rounded up to pages) whose pages the pager supplies: none is there
+    /// at first. Its handle reads and maps, to read or to execute, and
+    /// writes nothing; a slice of it (`vmo_create_slice`) is the same
+    /// memory. A thread that touches a page that is not there waits until
+    /// it is supplied; a call that reads one waits so too, but in the
+    /// pager's own process, which would wait for itself, it fails with
+    /// `ShouldWait`. `key` names the memory in the pager's requests:
+    /// `AlreadyExists` if memory of it is still used, `LimitReached` if the
+    /// pager has [`super::PAGER_MAX_MEMORIES`] keys.
+    pub const PAGER_CREATE_VMO: usize = 113;
+    /// `pager_open_vmo(pager, key) -> h`: another handle to the memory of
+    /// `key`, as `pager_create_vmo` gave it; `NotFound` once no handle to
+    /// it and no mapping of it is left.
+    pub const PAGER_OPEN_VMO: usize = 114;
+    /// `pager_take(pager, requests: *mut PagerRequest, max) -> count`:
+    /// takes up to `max` (at most [`super::PAGER_TAKE_MAX`]) of the
+    /// requests that wait, oldest first, without waiting for one
+    /// ([`super::PagerRequest`]).
+    pub const PAGER_TAKE: usize = 115;
+    /// `pager_supply(pager, key, offset, buf, len)`: the bytes at `buf` are
+    /// those of the memory of `key` from `offset` (page-aligned), whole
+    /// pages, but for the last page of the memory, whose rest is zeros. A
+    /// page that is there already stays as it is, and more may be supplied
+    /// than was asked for. `NotFound` if the memory is no longer used.
+    pub const PAGER_SUPPLY: usize = 116;
+    /// `pager_fail(pager, key, offset, len)`: the pages cannot be had: the
+    /// threads that wait for one of them fault, the calls that do fail with
+    /// `Io`. Whoever touches one later asks for it again. `NotFound` if the
+    /// memory is no longer used.
+    pub const PAGER_FAIL: usize = 117;
 
     // --- signals ------------------------------------------------------
     /// `signal_entry_set(entry)`: where the calling process's threads go
@@ -806,6 +852,27 @@ pub struct PortPacket {
     pub _reserved: u32,
 }
 
+/// The most requests `pager_take` takes at once.
+pub const PAGER_TAKE_MAX: usize = 64;
+
+/// The most keys a pager has at once: of memory that is used, or whose end
+/// it has not taken the request that says so of.
+pub const PAGER_MAX_MEMORIES: usize = 1 << 16;
+
+/// What a pager is asked for (`pager_take`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PagerRequest {
+    /// The key of the memory, as `pager_create_vmo` was given it.
+    pub key: u64,
+    /// The first byte and the bytes of the pages that someone waits for,
+    /// both of whole pages. No bytes: no handle to the memory is left and
+    /// no mapping of it, and its key is free again. (New memory with the key
+    /// takes back such a request that waits: it always tells of the last.)
+    pub offset: u64,
+    pub len: u64,
+}
+
 /// One entry of an `object_wait_many` call.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
@@ -867,6 +934,7 @@ pub enum ObjectType {
     Guest = 10,
     Vcpu = 11,
     Port = 12,
+    Pager = 13,
 }
 
 /// Topics for `object_info`.
@@ -1139,6 +1207,14 @@ pub mod vmo_flags {
     /// what the CPU writes goes to memory, not into its caches. Reading the
     /// memory from the CPU is slow.
     pub const WRITE_COMBINING: usize = 1 << 1;
+    /// Memory that can be done without, for a cache: the kernel takes its
+    /// pages back when memory is short, those written longest ago first,
+    /// and counts them as free. It is read and written by `vmo_read` and
+    /// `vmo_write` alone, and never mapped. Reading a page that was taken,
+    /// or never written, fails with `NotFound`; writing one that is not
+    /// there needs memory that is free otherwise (`NoMemory`). No other flag
+    /// goes with it.
+    pub const DISCARDABLE: usize = 1 << 2;
 }
 
 /// Flags for `vmo_create_contiguous`.
@@ -1228,8 +1304,11 @@ pub mod resource_kind {
     /// PCI functions of segment 0, by requester id (bus << 8 | device << 3
     /// | function): making their MSIs, and giving them to virtual machines.
     pub const PCI: usize = 8;
+    /// Supplying memory a page at a time (`pager_create`): whoever touches it
+    /// waits for the program that has this.
+    pub const PAGER: usize = 9;
     /// The last kind.
-    pub const LAST: usize = PCI;
+    pub const LAST: usize = PAGER;
 }
 
 /// Flags for `irq_create`.

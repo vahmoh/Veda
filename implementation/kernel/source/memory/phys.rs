@@ -24,14 +24,24 @@
 //! what is reported and in what it is given: an allocation for it that
 //! finds too few frames free frees some of those first. The kernel's own
 //! allocations take what is free already: the reserve is there for them.
+//!
+//! So are the frames of discardable pages ([`super::discardable`]), which
+//! are taken back next, the oldest first, for user space's allocations and
+//! to keep the reserve whole for the kernel's. They leave few frames free,
+//! and those apart from each other: where no run of free frames is long
+//! enough, the pages that keep the lowest from being one are taken back,
+//! whatever their age.
 
 use bootinfo::{MemoryKind, MemoryRegion};
 
-use super::{PAGE_SIZE, freeing, phys_to_virt};
+use super::{PAGE_SIZE, discardable, freeing, phys_to_virt};
 use crate::synchronization::SpinLock;
 
 struct Bitmap {
     words: &'static mut [u64],
+    /// Of the frames in use, those with a discardable page: a bit for each
+    /// frame, as in `words`.
+    discardable: &'static mut [u64],
     frames: u64,
     free: u64,
     total_usable: u64,
@@ -105,6 +115,7 @@ impl Bitmap {
             self.free -= 1;
         } else if !used && was {
             self.words[w] &= !(1 << b);
+            self.discardable[w] &= !(1 << b);
             self.free += 1;
         }
     }
@@ -132,12 +143,18 @@ impl Bitmap {
     }
 
     fn alloc_run(&mut self, count: u64, align: u64, max_frame: u64) -> Option<u64> {
-        let limit = self.frames.min(max_frame);
-        let start = frames::find_run(self.words, count, align, limit)?;
+        let start = frames::find_run(|w| self.words[w], count, align, self.frames.min(max_frame))?;
         for f in start..start + count {
             self.set(f, true);
         }
         Some(start)
+    }
+
+    /// The first frame of the lowest such run once the discardable pages in
+    /// it are taken back.
+    fn run_to_clear(&self, count: u64, align: u64, max_frame: u64) -> Option<u64> {
+        let word = |w: usize| self.words[w] & !self.discardable[w];
+        frames::find_run(word, count, align, self.frames.min(max_frame))
     }
 }
 
@@ -158,20 +175,23 @@ pub fn init(map: &[MemoryRegion]) {
         .unwrap_or(0);
     let frames = top / PAGE_SIZE;
     let words = frames.div_ceil(64) as usize;
-    let bytes = (words * 8) as u64;
+    let bytes = (2 * words * 8) as u64;
 
-    // Place the bitmap in the first usable region large enough to hold it.
+    // Place the two bitmaps in the first usable region large enough to hold
+    // them.
     let region = map
         .iter()
         .find(|r| r.kind == MemoryKind::Usable && r.base >= LOW_RESERVED && r.pages * PAGE_SIZE >= bytes)
-        .expect("no usable memory region can hold the frame bitmap");
+        .expect("no usable memory region can hold the frame bitmaps");
     let bitmap_phys = region.base;
     // SAFETY: the region is usable RAM, mapped by the direct map, and not yet
     // handed out to anyone.
-    let words_slice = unsafe { core::slice::from_raw_parts_mut(phys_to_virt(bitmap_phys) as *mut u64, words) };
-    words_slice.fill(u64::MAX);
+    let bitmaps = unsafe { core::slice::from_raw_parts_mut(phys_to_virt(bitmap_phys) as *mut u64, 2 * words) };
+    let (words, discardable) = bitmaps.split_at_mut(words);
+    words.fill(u64::MAX);
+    discardable.fill(0);
 
-    let mut bm = Bitmap { words: words_slice, frames, free: 0, total_usable: 0, hint: 0 };
+    let mut bm = Bitmap { words, discardable, frames, free: 0, total_usable: 0, hint: 0 };
     for r in map.iter().filter(|r| r.kind == MemoryKind::Usable) {
         for f in r.base / PAGE_SIZE..r.end() / PAGE_SIZE {
             if f * PAGE_SIZE >= LOW_RESERVED {
@@ -216,24 +236,46 @@ impl Bitmap {
         self.free.saturating_sub(frames) >= self.reserve()
     }
 
-    /// Whether user space might have `frames` more frames, were those that
-    /// wait to be freed free.
+    /// The frames that are free, and those that would be if they were
+    /// wanted: those that wait to be freed, and the discardable pages'.
+    fn free_if_wanted(&self) -> u64 {
+        self.free + freeing::waiting() + discardable::held()
+    }
+
+    /// Whether user space might have `frames` more frames, were all of those
+    /// free.
     fn user_might_take(&self, frames: u64) -> bool {
-        (self.free + freeing::waiting()).saturating_sub(frames) >= self.reserve()
+        self.free_if_wanted().saturating_sub(frames) >= self.reserve()
     }
 }
 
-/// Allocates one frame (contents undefined).
+/// Allocates one frame (contents undefined), for the kernel itself: its
+/// heap may be asking, so nothing here touches that.
 pub fn alloc() -> Option<u64> {
+    {
+        let mut guard = ALLOCATOR.lock();
+        let bm = guard.as_mut()?;
+        if bm.free > bm.reserve() || discardable::held() == 0 {
+            return bm.alloc_one().map(|f| f * PAGE_SIZE);
+        }
+    }
+    // The reserve stays whole while there are pages to take back.
+    discardable::take_back(freeing::STEP as u64);
     ALLOCATOR.lock().as_mut()?.alloc_one().map(|f| f * PAGE_SIZE)
+}
+
+/// Frees some of the frames that are free if they are wanted, for user
+/// space: `false` if there are none left.
+fn free_some() -> bool {
+    freeing::step() || discardable::take_back(freeing::STEP as u64)
 }
 
 /// Whether user space may still have `bytes` of memory: false once that
 /// would reach into the kernel's reserve. For memory taken on user space's
 /// behalf from the kernel's heap (buffers for its data, the stacks of its
 /// threads), which has no tier of its own. The heap takes frames that are
-/// free already, so as many of those that wait are freed first as it
-/// takes, if they are enough.
+/// free already, so as many of those that wait or can be taken back are
+/// freed first as it takes, if they are enough.
 pub fn user_may_use(bytes: u64) -> bool {
     let frames = bytes.div_ceil(PAGE_SIZE);
     loop {
@@ -241,7 +283,7 @@ pub fn user_may_use(bytes: u64) -> bool {
             Some(bm) => (bm.user_may_take(frames), bm.user_might_take(frames)),
             None => (false, false),
         };
-        if may || !might || !freeing::step() {
+        if may || !might || !free_some() {
             return may;
         }
     }
@@ -266,10 +308,21 @@ pub fn alloc_user() -> Option<u64> {
                 return Some(bm.alloc_one()? * PAGE_SIZE);
             }
         }
-        // Too few frames are free: some of those that wait are freed.
-        if !freeing::step() {
+        // Too few frames are free: some that wait are freed, or discardable
+        // pages are taken back.
+        if !free_some() {
             return None;
         }
+    }
+}
+
+/// `frame`, which was allocated for user space's memory, holds a
+/// discardable page until it is freed.
+pub fn mark_discardable(frame: u64) {
+    if let Some(bm) = ALLOCATOR.lock().as_mut() {
+        let f = frame / PAGE_SIZE;
+        debug_assert!(bm.is_used(f));
+        bm.discardable[(f / 64) as usize] |= 1 << (f % 64);
     }
 }
 
@@ -309,22 +362,39 @@ pub fn alloc_user_contiguous(count: u64, align: u64, max_addr: u64) -> Option<u6
 }
 
 fn contiguous(count: u64, align: u64, max_addr: u64, user: bool) -> Option<u64> {
+    let (align, limit) = ((align / PAGE_SIZE).max(1), max_addr / PAGE_SIZE);
+    // How many of the oldest discardable pages go before the next search:
+    // twice as many each time, so that the searches stay few.
+    let mut oldest = freeing::STEP as u64;
     loop {
-        {
+        let run = {
             let mut guard = ALLOCATOR.lock();
             let bm = guard.as_mut()?;
-            if (!user || bm.user_may_take(count))
-                && let Some(f) = bm.alloc_run(count, (align / PAGE_SIZE).max(1), max_addr / PAGE_SIZE)
-            {
+            let enough = !user || bm.user_may_take(count);
+            if enough && let Some(f) = bm.alloc_run(count, align, limit) {
                 return Some(f * PAGE_SIZE);
             }
-            if !user || !bm.user_might_take(count) {
+            if user && !bm.user_might_take(count) {
                 return None;
             }
-        }
+            if enough { bm.run_to_clear(count, align, limit) } else { None }
+        };
         // No such run, or too few frames, for user space: there may be once
         // some of the frames that wait are freed.
-        if !freeing::step() {
+        if user && freeing::step() {
+            continue;
+        }
+        // Then once discardable pages go: those in the way of a run, or the
+        // oldest, with which goes what is kept of them, where that is in
+        // the way of every run.
+        let taken = match run {
+            Some(first) => discardable::take_run(first, count),
+            None => {
+                oldest *= 2;
+                discardable::take_back(oldest / 2)
+            }
+        };
+        if !taken {
             return None;
         }
     }
@@ -348,17 +418,18 @@ pub fn zero_frames(phys: u64, count: u64) {
     crate::architecture::memory::zero(phys_to_virt(phys), count * PAGE_SIZE);
 }
 
-/// (total usable bytes, free bytes): the frames that wait to be freed are
-/// free.
+/// (total usable bytes, free bytes): the frames that wait to be freed and
+/// those of discardable pages are free.
 pub fn stats() -> (u64, u64) {
     match ALLOCATOR.lock().as_ref() {
-        Some(bm) => (bm.total_usable * PAGE_SIZE, (bm.free + freeing::waiting()) * PAGE_SIZE),
+        Some(bm) => (bm.total_usable * PAGE_SIZE, bm.free_if_wanted() * PAGE_SIZE),
         None => (0, 0),
     }
 }
 
-/// Bytes of memory user space may still take: what is free, or waits to be
-/// freed, beyond the kernel's reserve, which no process is given.
+/// Bytes of memory user space may still take: what is free, waits to be
+/// freed or can be taken back, beyond the kernel's reserve, which no process
+/// is given.
 pub fn available_to_user() -> u64 {
-    ALLOCATOR.lock().as_ref().map_or(0, |bm| (bm.free + freeing::waiting()).saturating_sub(bm.reserve()) * PAGE_SIZE)
+    ALLOCATOR.lock().as_ref().map_or(0, |bm| bm.free_if_wanted().saturating_sub(bm.reserve()) * PAGE_SIZE)
 }

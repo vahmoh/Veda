@@ -135,6 +135,11 @@ wrapper!(
     Vmo
 );
 wrapper!(
+    /// Supplies memory a page at a time, as it is first touched
+    /// (`abi::nr::PAGER_CREATE`).
+    Pager
+);
+wrapper!(
     /// An event (signal word).
     Event
 );
@@ -499,6 +504,46 @@ impl Vmo {
     /// Maps the VMO into the current process; see [`crate::vm::map`].
     pub fn map(&self, offset: usize, len: usize, flags: usize) -> Result<usize, Error> {
         crate::vm::map(None, self, offset, len, 0, flags)
+    }
+}
+
+impl Pager {
+    /// A pager of this process's (`res` is a pager resource).
+    pub fn create(res: &Resource) -> Result<Pager, Error> {
+        call(nr::PAGER_CREATE, [res.raw() as usize, 0, 0, 0, 0, 0]).map(|h| Pager(Handle(h as RawHandle)))
+    }
+
+    /// Memory of `size` bytes whose pages this pager supplies, and which
+    /// `key` names in its requests (`pager_create_vmo`).
+    pub fn create_vmo(&self, size: usize, key: u64) -> Result<Vmo, Error> {
+        call(nr::PAGER_CREATE_VMO, [self.raw() as usize, size, key as usize, 0, 0, 0])
+            .map(|h| Vmo(Handle(h as RawHandle)))
+    }
+
+    /// Another handle to the memory of `key`; `NotFound` once nobody uses
+    /// it (`pager_open_vmo`).
+    pub fn open_vmo(&self, key: u64) -> Result<Vmo, Error> {
+        call(nr::PAGER_OPEN_VMO, [self.raw() as usize, key as usize, 0, 0, 0, 0]).map(|h| Vmo(Handle(h as RawHandle)))
+    }
+
+    /// Takes the requests that wait, as many as `out` holds (at most
+    /// `abi::PAGER_TAKE_MAX`), oldest first: how many (`pager_take`).
+    pub fn take(&self, out: &mut [abi::PagerRequest]) -> Result<usize, Error> {
+        let max = out.len().min(abi::PAGER_TAKE_MAX);
+        call(nr::PAGER_TAKE, [self.raw() as usize, out.as_mut_ptr() as usize, max, 0, 0, 0])
+    }
+
+    /// Gives the memory of `key` its pages from `offset` on, whose bytes
+    /// are `data` (`pager_supply`).
+    pub fn supply(&self, key: u64, offset: u64, data: &[u8]) -> Result<(), Error> {
+        let args = [self.raw() as usize, key as usize, offset as usize, data.as_ptr() as usize, data.len(), 0];
+        call(nr::PAGER_SUPPLY, args).map(|_| ())
+    }
+
+    /// The `len` bytes of pages of the memory of `key` from `offset` on
+    /// cannot be had (`pager_fail`).
+    pub fn fail(&self, key: u64, offset: u64, len: u64) -> Result<(), Error> {
+        call(nr::PAGER_FAIL, [self.raw() as usize, key as usize, offset as usize, len as usize, 0, 0]).map(|_| ())
     }
 }
 

@@ -51,6 +51,9 @@ pub mod role {
     /// read, as the loader read them (in `bootinfo::variables`' layout);
     /// only given if there are some.
     pub const FIRMWARE_VARIABLES: u32 = 5;
+    /// The resource to make pagers with (only given to the file system
+    /// service, and to the system's tests).
+    pub const PAGER_RESOURCE: u32 = 7;
     /// Channel to the service registry (`init`).
     pub const REGISTRY: u32 = 16;
     /// Channel on which a service receives incoming client connections.

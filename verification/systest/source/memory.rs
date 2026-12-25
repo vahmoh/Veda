@@ -4,14 +4,17 @@
 //! When memory runs out ([`abi::memory_class`]): the kernel ends the most
 //! expendable process, of its class the one that holds the most, rather
 //! than the process whose access found no page, which carries on; and a
-//! process moves only towards the most expendable class. And a large
-//! object's memory is free as soon as the object is gone.
+//! process moves only towards the most expendable class. Before it ends
+//! any, it takes back discardable memory (`vmo_flags::DISCARDABLE`), the
+//! oldest first, which until then counts as free. And a large object's
+//! memory is free as soon as the object is gone.
 
 use alloc::format;
 use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 
-use abi::{Error, map_flags, memory_class, process_state};
-use runtime::object::{Process, Vmo};
+use abi::{Error, map_flags, memory_class, process_state, vmo_flags};
+use runtime::object::{Channel, Process, Vmo};
 use runtime::time::Duration;
 use runtime::vm;
 
@@ -31,7 +34,7 @@ fn s<E: core::fmt::Display>(e: E) -> String {
 }
 
 /// Memory programs may still take, beyond the kernel's reserve.
-fn left() -> usize {
+pub(crate) fn left() -> usize {
     runtime::object::system_info().map_or(0, |i| i.free_memory as usize)
 }
 
@@ -55,7 +58,7 @@ fn intact(at: usize, len: usize, seed: u8) -> bool {
 }
 
 /// Waits until `done`, looking every 50 ms, for `secs` at most.
-fn until(secs: u64, what: &str, mut done: impl FnMut() -> bool) -> TestResult {
+pub(crate) fn until(secs: u64, what: &str, mut done: impl FnMut() -> bool) -> TestResult {
     let deadline = runtime::time::deadline_after(Duration::from_secs(secs));
     while !done() {
         if runtime::time::now_ns() >= deadline {
@@ -108,6 +111,194 @@ pub fn test_large_object_goes() -> TestResult {
         }
     }
     Ok(())
+}
+
+/// What a page of discardable memory holds that was written as its page
+/// `page`, for the `time`th time.
+fn block(page: usize, time: usize) -> [u8; PAGE] {
+    let mut bytes = [0; PAGE];
+    for (i, word) in bytes.as_chunks_mut().0.iter_mut().enumerate() {
+        *word = (page << 20 | time << 10 | i).to_le_bytes();
+    }
+    bytes
+}
+
+/// Discardable memory is read and written by calls alone. A page that was
+/// never written is not there. What a call writes of a page that is not
+/// there is all the page holds.
+pub fn test_discardable() -> TestResult {
+    let vmo = Vmo::create_with(8 * PAGE, vmo_flags::DISCARDABLE).map_err(s)?;
+    let mut page = [0xff; PAGE];
+    check(vmo.read(0, &mut page) == Err(Error::NotFound), "a page never written is not there")?;
+    vmo.write(PAGE, &block(1, 0)).map_err(s)?;
+    vmo.read(PAGE, &mut page).map_err(s)?;
+    check(page == block(1, 0), "a page that was written reads back")?;
+    // The end of a page that is not there, then the start of one that is.
+    vmo.write(PAGE - 2, b"over").map_err(s)?;
+    let mut both = [0xff; 2 * PAGE];
+    vmo.read(0, &mut both).map_err(s)?;
+    check(both[..PAGE - 2].iter().all(|&b| b == 0), "the rest of a page written in part is zeros")?;
+    check(both[PAGE - 2..PAGE + 2] == *b"over", "what was written across two pages")?;
+    check(both[PAGE + 2..] == block(1, 0)[2..], "the rest of a page that was there stays")?;
+    check(vmo.read(PAGE, &mut both) == Err(Error::NotFound), "a page that is there, then one that is not")?;
+
+    let discardable = |size: usize, flags: usize| Vmo::create_with(size, vmo_flags::DISCARDABLE | flags).err();
+    let refused = [
+        (vmo.map(0, PAGE, map_flags::READ).err(), Error::AccessDenied, "a mapping"),
+        (vmo.slice(0, PAGE).err(), Error::NotSupported, "a slice"),
+        (vmo.phys_addr(0).err(), Error::NotSupported, "the address of a page"),
+        (vmo.set_size(16 * PAGE).err(), Error::InvalidArgs, "growing it"),
+        (vmo.write(8 * PAGE - 1, b"no").err(), Error::OutOfRange, "writing past the end"),
+        (vmo.read(8 * PAGE, &mut page[..1]).err(), Error::OutOfRange, "reading past the end"),
+        (discardable(PAGE, vmo_flags::COMMIT), Error::InvalidArgs, "pages from the start"),
+        (discardable(PAGE, vmo_flags::WRITE_COMBINING), Error::InvalidArgs, "write-combining memory"),
+        (discardable(0, 0), Error::InvalidArgs, "no size"),
+    ];
+    for (got, expected, what) in refused {
+        check(got == Some(expected), &format!("discardable memory: {what} is refused: {got:?}"))?;
+    }
+    Ok(())
+}
+
+/// Discardable pages count as free memory, and as no one's. Where memory is
+/// short they are taken back, those written longest ago first, and no more
+/// than it takes; what stays reads back. No process is ended for memory
+/// while there are any. They never keep the kernel from the large buffers
+/// it needs.
+pub fn test_taken_back() -> TestResult {
+    let before = left();
+    if before < 512 * MIB {
+        return Err(format!("only {} MiB left for programs to start with", before / MIB));
+    }
+    let held = start_copy_with(&["hold", "16", "expendable"])?;
+    let result = until(20, "the expendable copy holding its memory", || {
+        held.info().is_ok_and(|i| i.memory_bytes as usize >= 16 * MIB)
+    })
+    .and_then(|()| oldest_first(&held))
+    .and_then(|()| more_than_memory(&held));
+    let _ = held.kill();
+    result?;
+    until(20, "the memory free again", || left() + 16 * MIB >= before)
+}
+
+/// Whether page `page` of `vmo` is there, as it was written the `time`th
+/// time: an error if it is there otherwise.
+fn there(vmo: &Vmo, page: usize, time: usize) -> Result<bool, String> {
+    let mut bytes = [0; PAGE];
+    match vmo.read(page * PAGE, &mut bytes) {
+        Ok(()) if bytes == block(page, time) => Ok(true),
+        Ok(()) => Err(format!("discardable page {page} is not what was written")),
+        Err(Error::NotFound) => Ok(false),
+        Err(e) => Err(format!("reading discardable page {page}: {e}")),
+    }
+}
+
+/// Memory taken until half of the discardable pages have to go.
+fn oldest_first(expendable: &Process) -> TestResult {
+    const PAGES: usize = 256 * MIB / PAGE;
+    /// The first pages, which are written twice, and so are the newest.
+    const TWICE: usize = PAGES / 4;
+    /// What the system's other programs may take or give back meanwhile.
+    const SLACK: usize = 16 * MIB;
+    let mine = || runtime::object::process_self_info().map(|i| i.memory_bytes as usize).map_err(s);
+    let (before, counted) = (left(), mine()?);
+    let vmo = Vmo::create_with(PAGES * PAGE, vmo_flags::DISCARDABLE).map_err(s)?;
+    for (page, time) in (0..PAGES).map(|page| (page, 0)).chain((0..TWICE).map(|page| (page, 1))) {
+        vmo.write(page * PAGE, &block(page, time)).map_err(|e| format!("writing page {page}: {e}"))?;
+    }
+    check(left() + SLACK >= before, "discardable pages count as free memory")?;
+    check(mine()? < counted + MIB, "discardable pages are not counted as the writer's")?;
+    // Newer ones, whose memory goes: they are free, and are taken first.
+    let other = Vmo::create_with(PAGES / 2 * PAGE, vmo_flags::DISCARDABLE).map_err(s)?;
+    for page in 0..PAGES / 2 {
+        other.write(page * PAGE, &block(page, 0)).map_err(|e| format!("writing another page {page}: {e}"))?;
+    }
+    drop(other);
+    let size = (left() - PAGES * PAGE / 2) & !(PAGE - 1);
+    let flags = map_flags::READ | map_flags::WRITE | map_flags::COMMIT;
+    let at = vm::allocate(None, size, 0, flags).map_err(|e| format!("{} MiB with pages to take: {e}", size / MIB))?;
+    // What the kernel keeps of the memory it gave takes some too.
+    let room = left();
+    // As they were written, the oldest first.
+    let pages = (TWICE..PAGES).map(|page| (page, 0)).chain((0..TWICE).map(|page| (page, 1)));
+    let kept = pages.map(|(page, time)| there(&vmo, page, time)).collect::<Result<Vec<bool>, _>>();
+    vm::unmap(None, at, size).map_err(s)?;
+    let kept = kept?;
+    let count = kept.iter().filter(|&&kept| kept).count();
+    let what = format!("{count} of {PAGES} discardable pages are there with {} MiB free", room / MIB);
+    check(count < PAGES * 3 / 4 && (count * PAGE).abs_diff(room) < SLACK, &what)?;
+    // One in the way of the kernel's large buffers may go at any age.
+    let younger = kept[PAGES - count..].iter().filter(|&&kept| !kept).count();
+    check(younger < PAGES / 64, &format!("{younger} discardable pages went before older ones"))?;
+    check(state(expendable) == process_state::RUNNING, "a process is ended with discardable pages to take back")
+}
+
+/// New memory shows nothing of what its frames held before: what no one
+/// wrote of it is zeros.
+fn nothing_shows() -> TestResult {
+    let vmo = Vmo::create_with(PAGE, vmo_flags::DISCARDABLE).map_err(s)?;
+    vmo.write(100, b"x").map_err(s)?;
+    let mut page = [0xff; PAGE];
+    vmo.read(0, &mut page).map_err(s)?;
+    let written = page[100] == b'x' && page.iter().filter(|&&b| b != 0).count() == 1;
+    check(written, "a discardable page written in part holds something else")?;
+    crate::pagers::last_page()
+}
+
+/// More discardable pages than there is memory, then buffers of the
+/// kernel's that need frames in a row.
+fn more_than_memory(expendable: &Process) -> TestResult {
+    /// The pages a call writes.
+    const STEP: usize = 64;
+    /// The kernel's buffers: messages, as many as a channel holds.
+    const CHANNELS: usize = 24;
+    const MESSAGES: usize = 64;
+    let total = runtime::object::system_info().map_err(s)?.total_memory as usize;
+    let pages = (total + 64 * MIB) / PAGE / STEP * STEP;
+    let vmo = Vmo::create_with(pages * PAGE, vmo_flags::DISCARDABLE).map_err(s)?;
+    let mut bytes = Vec::with_capacity(STEP * PAGE);
+    for first in (0..pages).step_by(STEP) {
+        bytes.clear();
+        (first..first + STEP).for_each(|page| bytes.extend_from_slice(&block(page, 0)));
+        vmo.write(first * PAGE, &bytes).map_err(|e| format!("writing page {first}: {e}"))?;
+    }
+    check(!there(&vmo, 0, 0)?, "the oldest page is there still, of more than there is memory")?;
+    check(there(&vmo, pages - 1, 0)?, "the newest page has gone, of more than there is memory")?;
+    check(state(expendable) == process_state::RUNNING, "a process is ended for discardable pages")?;
+    // Every frame that is free held one of them.
+    nothing_shows()?;
+
+    // Every other page of the oldest is made new: the next to go are apart
+    // from each other.
+    let mut oldest = 0;
+    while !there(&vmo, oldest, 0)? {
+        oldest += STEP;
+    }
+    let renewed = oldest..(oldest + 256 * MIB / PAGE).min(pages);
+    for page in renewed.clone().step_by(2) {
+        vmo.write(page * PAGE, &block(page, 1)).map_err(|e| format!("writing page {page} again: {e}"))?;
+    }
+    let message: Vec<u8> = (0..abi::CHANNEL_MAX_BYTES).map(|i| (i % 253) as u8).collect();
+    let mut channels = Vec::new();
+    for _ in 0..CHANNELS {
+        let (ours, theirs) = Channel::create().map_err(s)?;
+        for n in 0..MESSAGES {
+            ours.write(&message, Vec::new()).map_err(|e| format!("message {n} with pages to take back: {e}"))?;
+        }
+        channels.push((ours, theirs));
+    }
+    for page in renewed.end..pages {
+        there(&vmo, page, 0)?;
+    }
+    for page in renewed {
+        there(&vmo, page, usize::from((page - oldest).is_multiple_of(2)))?;
+    }
+    for (_, theirs) in &channels {
+        for _ in 0..MESSAGES {
+            check(theirs.read().map_err(s)?.bytes == message, "a message among pages that were taken back")?;
+        }
+    }
+    check(state(expendable) == process_state::RUNNING, "a process is ended for the kernel's buffers")
 }
 
 /// An application that takes all but a little of the memory, and a smaller

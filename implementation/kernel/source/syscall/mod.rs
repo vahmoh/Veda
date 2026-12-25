@@ -125,6 +125,13 @@ fn dispatch(n: usize, a: [usize; 6]) -> SysResult {
         nr::VM_BARRIER => vm::vm_barrier(),
         nr::VM_INHERIT => vm::vm_inherit(a[0] as RawHandle, a[1], a[2], a[3], a[4]),
 
+        nr::PAGER_CREATE => vm::pager_create(a[0] as RawHandle),
+        nr::PAGER_CREATE_VMO => vm::pager_create_vmo(a[0] as RawHandle, a[1], a[2] as u64),
+        nr::PAGER_OPEN_VMO => vm::pager_open_vmo(a[0] as RawHandle, a[1] as u64),
+        nr::PAGER_TAKE => vm::pager_take(a[0] as RawHandle, a[1], a[2]),
+        nr::PAGER_SUPPLY => vm::pager_supply(a[0] as RawHandle, a[1] as u64, a[2], a[3], a[4]),
+        nr::PAGER_FAIL => vm::pager_fail(a[0] as RawHandle, a[1] as u64, a[2], a[3]),
+
         nr::PROCESS_CREATE => task::process_create(a[0], a[1], a[2]),
         nr::PROCESS_START => {
             task::process_start(a[0] as RawHandle, a[1] as RawHandle, a[2], a[3], a[4] as RawHandle, a[5])
@@ -240,6 +247,7 @@ typed_getter!(get_ioports, IoPorts, crate::hardware::ioport::IoPorts);
 typed_getter!(get_interrupt, Interrupt, crate::interrupt::Interrupt);
 typed_getter!(get_event, Event, crate::ipc::event::Event);
 typed_getter!(get_port, Port, crate::ipc::port::Port);
+typed_getter!(get_pager, Pager, crate::memory::pager::Pager);
 
 /// A process handle argument where 0 means "the calling process".
 fn target_process(raw: RawHandle) -> Result<Arc<Process>, Error> {

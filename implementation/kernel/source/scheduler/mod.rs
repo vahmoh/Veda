@@ -899,13 +899,32 @@ pub fn user_exception(frame: &mut TrapFrame) {
         None => Ok(()),
     });
     let mut code = abi::EXIT_CODE_CRASHED;
+    let exception = foreign::Stop::Exception(frame.fault_address());
     if let Some(fault) = frame.page_fault() {
-        let outcome =
-            cur.aspace.as_ref().map_or(Fault::Invalid, |a| a.handle_fault(fault.address, fault.write, fault.execute));
-        if outcome == Fault::Resolved {
+        let mut what = if fault.present { "protection violation" } else { "not mapped" };
+        // A page a pager has yet to supply is waited for, and looked for
+        // again then.
+        let outcome = loop {
+            let handled = cur
+                .aspace
+                .as_ref()
+                .map_or(Fault::Invalid, |a| a.handle_fault(fault.address, fault.write, fault.execute));
+            let Fault::Absent(absent) = handled else { break handled };
+            match absent.wait() {
+                Ok(()) => {}
+                Err(abi::Error::NoMemory) => break Fault::OutOfMemory,
+                // Killed: it ends as it returns to its code.
+                Err(abi::Error::Canceled) => return,
+                Err(_) => {
+                    what = "its pager cannot supply the page";
+                    break Fault::Invalid;
+                }
+            }
+        };
+        if matches!(outcome, Fault::Resolved) {
             return;
         }
-        if outcome == Fault::OutOfMemory {
+        if matches!(outcome, Fault::OutOfMemory) {
             // A valid access the system has no page for: a more expendable
             // process is ended to make room, and the access is made again.
             if crate::memory::oom::make_room(&cur) {
@@ -944,7 +963,7 @@ pub fn user_exception(frame: &mut TrapFrame) {
         } else if foreign::active(&cur) {
             // Foreign code's faults are its host's to make something of
             // (a Linux program's, a signal).
-            if !foreign::leave(frame, foreign::Stop::Exception) {
+            if !foreign::leave(frame, exception) {
                 drop(cur);
                 exit_current();
             }
@@ -962,13 +981,13 @@ pub fn user_exception(frame: &mut TrapFrame) {
                 } else {
                     "read"
                 },
-                if fault.present { "protection violation" } else { "not mapped" },
+                what,
                 frame.location(),
                 in_image
             );
         }
     } else if foreign::active(&cur) {
-        if !foreign::leave(frame, foreign::Stop::Exception) {
+        if !foreign::leave(frame, exception) {
             drop(cur);
             exit_current();
         }

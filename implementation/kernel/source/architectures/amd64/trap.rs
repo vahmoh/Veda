@@ -136,13 +136,14 @@ impl TrapFrame {
 
     /// What foreign code trapped here leaves its host
     /// (`scheduler::foreign`): its registers, with its thread pointer
-    /// `tls`, and if it took an `exception`, which and where.
-    pub fn foreign_state(&self, tls: u64, exception: bool) -> abi::ForeignState {
+    /// `tls`, and if it took an exception, which, and its `fault` address
+    /// ([`TrapFrame::fault_address`]).
+    pub fn foreign_state(&self, tls: u64, fault: Option<u64>) -> abi::ForeignState {
         let mut state = abi::ForeignState { registers: self.registers(tls), ..abi::ForeignState::default() };
-        if exception {
+        if let Some(address) = fault {
             state.vector = self.vector;
             state.error_code = self.error_code;
-            state.fault_address = self.page_fault().map_or(0, |f| f.address);
+            state.fault_address = address;
         }
         state
     }
@@ -175,6 +176,14 @@ impl TrapFrame {
         self.rip = state.rip;
         self.rflags = abi::architecture::resumed_flags(state.rflags);
         Ok(())
+    }
+
+    /// The address this exception is about, a page fault's (0 for another).
+    /// To be asked for before another thread runs, as [`page_fault`]
+    /// (TrapFrame::page_fault): the processor keeps the address only until
+    /// its next page fault.
+    pub fn fault_address(&self) -> u64 {
+        self.page_fault().map_or(0, |f| f.address)
     }
 
     /// The page fault this trap is, if it is one.

@@ -41,6 +41,7 @@ mod linux;
 mod media;
 mod memory;
 mod packages;
+mod pagers;
 mod policy;
 mod ports;
 mod posix;
@@ -814,7 +815,7 @@ fn test_write_combining_memory() -> TestResult {
     committed.read(0, &mut zeros).map_err(err)?;
     check(zeros.iter().all(|&b| b == 0), "committed at once, they read as zeros")?;
     // (No flag of `vmo_flags`.)
-    check(Vmo::create_with(PAGE, 1 << 2).err() == Some(abi::Error::InvalidArgs), "flags it does not know are refused")
+    check(Vmo::create_with(PAGE, 1 << 3).err() == Some(abi::Error::InvalidArgs), "flags it does not know are refused")
 }
 
 /// Interrupts a program raises: an edge signals each time; a
@@ -861,6 +862,7 @@ fn main() -> i32 {
         Some("restricted") => return posix::restricted(),
         Some("unmapped") => return posix::unmapped(),
         Some("foreign") => return foreign::interrupted(),
+        Some("paged") => return pagers::interrupted(),
         Some("wait") => {
             posix::wait();
             return 0;
@@ -868,7 +870,7 @@ fn main() -> i32 {
         _ => {}
     }
     println!("starting");
-    let tests: [Test; 64] = [
+    let tests: [Test; 77] = [
         ("starved threads run", test_starved_threads_run),
         ("ipc primitives", test_ipc_primitives),
         ("short sleeps", test_short_sleeps),
@@ -920,6 +922,17 @@ fn main() -> i32 {
         ("registers of threads not started", posix::test_unstarted_thread_state),
         ("interruptions", posix::test_interruptions),
         ("foreign code", foreign::test_foreign_code),
+        ("memory a program supplies", pagers::test_pages),
+        ("requests for pages", pagers::test_requests),
+        ("pages that cannot be had", pagers::test_failed_pages),
+        ("the end of the process that supplies pages", pagers::test_supplier_ends),
+        ("code a program supplies", pagers::test_code),
+        ("calls that wait for pages", pagers::test_calls),
+        ("memory unmapped as a call waits", pagers::test_unmapped_meanwhile),
+        ("the last use of a pager's memory", pagers::test_last_use),
+        ("what pagers refuse", pagers::test_refusals),
+        ("waits for pages that end", pagers::test_waits_end),
+        ("pages needed on every processor", pagers::test_many_at_once),
         ("giving abilities up", posix::test_process_restrict),
         ("launcher", test_launcher),
         ("packages", packages::test_packages),
@@ -931,8 +944,10 @@ fn main() -> i32 {
         ("private directories", policy::test_private_directories),
         ("crash report", test_crash_report),
         ("service restart", test_service_restart),
+        ("discardable memory", memory::test_discardable),
         ("a large object's memory", memory::test_large_object_goes),
-        // Last: it fills the memory, which the others need not see.
+        // Last: they fill the memory, which the others need not see.
+        ("memory taken back", memory::test_taken_back),
         ("memory running out", memory::test_memory_runs_out),
     ];
     let mut failed = 0;

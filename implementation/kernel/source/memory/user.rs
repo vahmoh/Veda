@@ -15,6 +15,12 @@
 //! kernel buffer in between, and no second look at the page tables. The
 //! range stays as it was validated until the call returns, as long as it
 //! does not block in between.
+//!
+//! To validate a range the kernel reads is to wait for those of its pages
+//! that a pager has yet to supply ([`super::pager`]), and other threads run
+//! meanwhile. So a call reads what it is given before it takes anything, or
+//! checks what they could change. A range the kernel writes has no such
+//! pages.
 
 use alloc::vec::Vec;
 
@@ -89,7 +95,7 @@ fn validate(addr: u64, len: usize, write: bool) -> Result<(), Error> {
     }
     let thread = scheduler::current();
     let aspace = thread.aspace.as_ref().ok_or(Error::Fault)?;
-    if aspace.ensure_range(addr, len as u64, write) { Ok(()) } else { Err(Error::Fault) }
+    aspace.ensure_range(addr, len as u64, write)
 }
 
 /// Copies `out.len()` bytes from user address `src`.

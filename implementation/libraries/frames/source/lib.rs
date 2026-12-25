@@ -1,12 +1,17 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! `frames` — searches of the kernel's bitmap of physical memory frames,
-//! which has a bit for each 4 KiB frame, set while the frame is in use:
-//! frame `f` is bit `f % 64` of word `f / 64`.
+//! `frames` — what the kernel's allocator of physical memory frames (4 KiB
+//! each) is made of that does not depend on the kernel: searches of its
+//! bitmap, which has a bit for each frame, set while the frame is in use,
+//! and the pages it can take back when memory is short ([`discardable`]).
 //!
-//! The searches look at a word at a time, so 64 frames in use cost one test.
-//! The kernel looks for runs of free frames from the bottom of memory (DMA
+//! In the bitmap, frame `f` is bit `f % 64` of word `f / 64`. The searches
+//! ask for each word they look at, so that the kernel may have them take
+//! frames it can take back for free ones.
+//!
+//! They look at a word at a time, so 64 frames in use cost one test. The
+//! kernel looks for runs of free frames from the bottom of memory (DMA
 //! buffers, and its heap's large allocations: among them the buffer of every
 //! system call that carries more than 2 KiB), and what is in use below the
 //! first run can be most of memory. Looked at a frame at a time, as they
@@ -18,13 +23,16 @@
 #[cfg(test)]
 extern crate std;
 
-/// The first free frame of `from..frames`.
-pub fn next_free(words: &[u64], from: u64, frames: u64) -> Option<u64> {
+pub mod discardable;
+
+/// The first free frame of `from..frames`, `word(w)` being word `w` of the
+/// bitmap.
+pub fn next_free(word: impl Fn(usize) -> u64, from: u64, frames: u64) -> Option<u64> {
     let mut f = from;
     while f < frames {
         let w = (f / 64) as usize;
         // The word's frames below `f` count as in use.
-        let used = words[w] | ((1u64 << (f % 64)) - 1);
+        let used = word(w) | ((1u64 << (f % 64)) - 1);
         if used != u64::MAX {
             let free = w as u64 * 64 + (!used).trailing_zeros() as u64;
             return (free < frames).then_some(free);
@@ -34,14 +42,15 @@ pub fn next_free(words: &[u64], from: u64, frames: u64) -> Option<u64> {
     None
 }
 
-/// The first frame in use of `from..to`.
-pub fn first_used(words: &[u64], from: u64, to: u64) -> Option<u64> {
+/// The first frame in use of `from..to`, `word(w)` being word `w` of the
+/// bitmap.
+pub fn first_used(word: impl Fn(usize) -> u64, from: u64, to: u64) -> Option<u64> {
     let mut f = from;
     while f < to {
         let w = (f / 64) as usize;
         let end = (w as u64 + 1) * 64;
         // The word's frames from `f` on, and before `to`.
-        let mut used = words[w] & !((1u64 << (f % 64)) - 1);
+        let mut used = word(w) & !((1u64 << (f % 64)) - 1);
         if to < end {
             used &= (1u64 << (to % 64)) - 1;
         }
@@ -54,17 +63,18 @@ pub fn first_used(words: &[u64], from: u64, to: u64) -> Option<u64> {
 }
 
 /// The lowest run of `count` free frames (at least one) that starts at a
-/// multiple of `align` and ends by frame `limit`: its first frame.
-pub fn find_run(words: &[u64], count: u64, align: u64, limit: u64) -> Option<u64> {
+/// multiple of `align` and ends by frame `limit`, `word(w)` being word `w`
+/// of the bitmap: its first frame.
+pub fn find_run(word: impl Fn(usize) -> u64, count: u64, align: u64, limit: u64) -> Option<u64> {
     let align = align.max(1);
     let mut start = 0;
     loop {
-        start = next_free(words, start, limit)?.next_multiple_of(align);
+        start = next_free(&word, start, limit)?.next_multiple_of(align);
         let end = start.checked_add(count)?;
         if end > limit {
             return None;
         }
-        match first_used(words, start, end) {
+        match first_used(&word, start, end) {
             // No run starting before the frame in use holds it.
             Some(used) => start = used + 1,
             None => return Some(start),
@@ -118,23 +128,23 @@ mod tests {
 
     #[test]
     fn single_frames_are_found_across_words() {
-        let mut words = vec![u64::MAX; 4];
+        let mut words = [u64::MAX; 4];
         words[2] = !(1 << 5);
-        assert_eq!(next_free(&words, 0, 256), Some(133));
-        assert_eq!(next_free(&words, 133, 256), Some(133));
-        assert_eq!(next_free(&words, 134, 256), None);
+        assert_eq!(next_free(|w| words[w], 0, 256), Some(133));
+        assert_eq!(next_free(|w| words[w], 133, 256), Some(133));
+        assert_eq!(next_free(|w| words[w], 134, 256), None);
         // Not past the end of memory, whatever the bitmap's last word says.
         words[3] = 0;
-        assert_eq!(next_free(&words, 134, 200), Some(192));
-        assert_eq!(next_free(&words, 134, 192), None);
-        let mut words = vec![0u64; 4];
+        assert_eq!(next_free(|w| words[w], 134, 200), Some(192));
+        assert_eq!(next_free(|w| words[w], 134, 192), None);
+        let mut words = [0u64; 4];
         words[1] = 1 << 63;
         words[3] = 1;
-        assert_eq!(first_used(&words, 0, 256), Some(127));
-        assert_eq!(first_used(&words, 0, 127), None);
-        assert_eq!(first_used(&words, 128, 192), None);
-        assert_eq!(first_used(&words, 128, 193), Some(192));
-        assert_eq!(first_used(&words, 127, 128), Some(127));
+        assert_eq!(first_used(|w| words[w], 0, 256), Some(127));
+        assert_eq!(first_used(|w| words[w], 0, 127), None);
+        assert_eq!(first_used(|w| words[w], 128, 192), None);
+        assert_eq!(first_used(|w| words[w], 128, 193), Some(192));
+        assert_eq!(first_used(|w| words[w], 127, 128), Some(127));
     }
 
     #[test]
@@ -146,7 +156,7 @@ mod tests {
                 for align in [1, 2, 16, 64, 512] {
                     for limit in [frames, frames - 1, 2048, 64, 0] {
                         assert_eq!(
-                            find_run(&words, count, align, limit),
+                            find_run(|w| words[w], count, align, limit),
                             find_run_slowly(&words, count, align, limit),
                             "{percent}% in use, {count} frames aligned to {align} below {limit}"
                         );
@@ -168,9 +178,27 @@ mod tests {
         for f in frames - 256..frames {
             words[(f / 64) as usize] &= !(1 << (f % 64));
         }
-        assert_eq!(find_run(&words, 16, 1, frames), Some(frames - 256));
-        assert_eq!(find_run(&words, 1, 1, frames), Some(1000));
-        assert_eq!(find_run(&words, 257, 1, frames), None);
-        assert_eq!(find_run(&words, 16, 1, frames - 256), None);
+        assert_eq!(find_run(|w| words[w], 16, 1, frames), Some(frames - 256));
+        assert_eq!(find_run(|w| words[w], 1, 1, frames), Some(1000));
+        assert_eq!(find_run(|w| words[w], 257, 1, frames), None);
+        assert_eq!(find_run(|w| words[w], 16, 1, frames - 256), None);
+    }
+
+    #[test]
+    fn frames_that_can_be_taken_back_make_runs() {
+        // All in use but frames 300 to 303, and 40 frames from 100 on can
+        // be taken back, but for one among them.
+        let mut used = [u64::MAX; 8];
+        let mut back = [0u64; 8];
+        let set = |words: &mut [u64], f: u64, bit: bool| {
+            let (w, b) = ((f / 64) as usize, 1 << (f % 64));
+            words[w] = if bit { words[w] | b } else { words[w] & !b };
+        };
+        (300..304).for_each(|f| set(&mut used, f, false));
+        (100..140).filter(|&f| f != 110).for_each(|f| set(&mut back, f, true));
+        assert_eq!(find_run(|w| used[w], 4, 1, 512), Some(300));
+        assert_eq!(find_run(|w| used[w] & !back[w], 4, 1, 512), Some(100));
+        assert_eq!(find_run(|w| used[w] & !back[w], 11, 1, 512), Some(111));
+        assert_eq!(find_run(|w| used[w] & !back[w], 30, 1, 512), None);
     }
 }

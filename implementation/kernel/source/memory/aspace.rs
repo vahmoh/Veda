@@ -18,6 +18,7 @@ use alloc::vec::Vec;
 
 use abi::Error;
 
+use super::pager::Absent;
 use super::paging::{self, Cache, Flags};
 use super::vmo::{Frames, Vmo, VmoKind};
 use super::{PAGE_SIZE, page_align_down};
@@ -34,6 +35,10 @@ const DYNAMIC_SPAN: u64 = 1 << 40;
 /// Bytes of memory committed between two moments the other CPUs are let
 /// into the kernel (`bkl::relax`).
 const COMMIT_STEP: u64 = 256 * 1024;
+/// A fault on a page of a pager's memory maps those of the pages around it
+/// that are there too, so many with it at most: the thread is likely to
+/// touch them next.
+const FAULT_AROUND: u64 = 16 * PAGE_SIZE;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Perms {
@@ -69,7 +74,6 @@ impl Perms {
 }
 
 /// What became of a page fault ([`AddressSpace::handle_fault`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
     /// The page is mapped now: the access can be made again.
     Resolved,
@@ -78,6 +82,9 @@ pub enum Fault {
     /// The access is allowed, but there is no memory left to give it a
     /// page (or a page table for it).
     OutOfMemory,
+    /// The access is allowed, but a pager has yet to supply the page, which
+    /// is to be waited for: then the fault can be handled again.
+    Absent(Absent),
 }
 
 /// The end of `[addr, addr+len)` with `len` rounded up to whole pages (both
@@ -280,14 +287,18 @@ impl AddressSpace {
         if !m.perms.within(m.max) {
             return Err(Error::AccessDenied);
         }
-        // Physical memory is always mapped eagerly; anonymous memory on
-        // request (otherwise on first touch). Inaccessible pages never are.
-        let eager = (commit || !matches!(m.vmo.kind(), VmoKind::Anonymous)) && !m.perms.none();
-        // Anonymous pages are committed (allocated and zeroed) first, before
-        // the mappings are locked, letting the other CPUs into the kernel
-        // between steps: their number is the caller's to choose.
-        if eager && m.vmo.kind() == VmoKind::Anonymous {
+        // Physical memory is always mapped eagerly; anonymous memory and a
+        // pager's on request (otherwise on first touch). Inaccessible pages
+        // never are.
+        let on_touch = matches!(m.vmo.kind(), VmoKind::Anonymous | VmoKind::Paged { .. });
+        let eager = (commit || !on_touch) && !m.perms.none();
+        // Anonymous pages are committed (allocated and zeroed) first, and a
+        // pager's waited for, before the mappings are locked, letting the
+        // other CPUs into the kernel between steps: their number is the
+        // caller's to choose.
+        if eager && on_touch {
             for off in (0..m.len).step_by(PAGE_SIZE as usize) {
+                m.vmo.wait_for_page(m.vmo_offset + off, m.vmo_offset + m.len)?;
                 m.vmo.page(m.vmo_offset + off, true).ok_or(Error::NoMemory)?;
                 if (off + PAGE_SIZE).is_multiple_of(COMMIT_STEP) {
                     crate::synchronization::bkl::relax();
@@ -507,15 +518,15 @@ impl AddressSpace {
         (addr < m.end()).then(|| m.vmo_offset + (addr - m.start))
     }
 
-    /// The VMO the byte at `addr` is in and its offset there, by the VMO's
-    /// kernel object id: where every mapping of the VMO, in any address
-    /// space, reaches the same byte (what a shared futex is known by).
-    /// `None` where nothing is mapped, and for private memory
+    /// The object the byte at `addr` belongs to and its offset there
+    /// ([`Vmo::location`]): where every mapping of the memory, in any
+    /// address space, reaches the same byte (what a shared futex is known
+    /// by). `None` where nothing is mapped, and for private memory
     /// ([`Mapping::private`]), which no other mapping reaches.
     pub fn shared_location(&self, addr: u64) -> Option<(u64, u64)> {
         let map = self.mappings.lock();
         let (_, m) = map.range(..=addr).next_back()?;
-        (addr < m.end() && !m.private).then(|| (m.vmo.koid, m.vmo_offset + (addr - m.start)))
+        (addr < m.end() && !m.private).then(|| m.vmo.location(m.vmo_offset + (addr - m.start)))
     }
 
     /// Resolves a user page fault.
@@ -532,9 +543,10 @@ impl AddressSpace {
         let offset = m.vmo_offset + (va - m.start);
         let mut flags = m.pte_flags();
         // The page is inside the VMO (mappings never reach past their VMO,
-        // which never shrinks): only memory can be missing. A write makes
-        // the page the VMO's own (a copy of a frame another VMO holds too);
-        // a read maps such a frame read-only, until it is written.
+        // which never shrinks): only memory can be missing, or what a pager
+        // is to put in it. A write makes the page the VMO's own (a copy of a
+        // frame another VMO holds too); a read maps such a frame read-only,
+        // until it is written.
         // The frame the VMO had for the page, where a write copies it.
         let mut copied = None;
         let frame = if write && flags.writable {
@@ -549,7 +561,9 @@ impl AddressSpace {
             }
             frame
         };
-        let Some(frame) = frame else { return Fault::OutOfMemory };
+        let Some(frame) = frame else {
+            return m.vmo.absent(offset, m.vmo_offset + m.len).map_or(Fault::OutOfMemory, Fault::Absent);
+        };
         // The VMO's other mappings here that lead to the frame a copy
         // replaced lose it, and fault the copy in as this one did: else
         // they would not see what is written here, and would still read
@@ -583,6 +597,7 @@ impl AddressSpace {
         if paging::map(self.root, va, frame, flags, true).is_err() {
             return Fault::OutOfMemory;
         }
+        self.map_around(m, va);
         drop(map);
         if stale {
             crate::architecture::tlb::shootdown_space(self.root, va, PAGE_SIZE);
@@ -593,44 +608,69 @@ impl AddressSpace {
         Fault::Resolved
     }
 
+    /// Maps the pages around the one at `va` in `m` that a pager has
+    /// supplied already ([`FAULT_AROUND`]). One there is no page table for
+    /// is left to its own fault.
+    fn map_around(&self, m: &Mapping, va: u64) {
+        let VmoKind::Paged { memory, first } = m.vmo.kind() else { return };
+        // The page of the memory that is at an address, and back.
+        let origin = first + m.vmo_offset / PAGE_SIZE;
+        let page = |at: u64| origin + (at - m.start) / PAGE_SIZE;
+        let start = va - va % FAULT_AROUND;
+        let (from, to) = (start.max(m.start), (start + FAULT_AROUND).min(m.end()));
+        memory.each_page(page(from)..page(to), |page, frame| {
+            let at = m.start + (page - origin) * PAGE_SIZE;
+            paging::translate(self.root, at).is_some() || paging::map(self.root, at, frame, m.pte_flags(), true).is_ok()
+        });
+    }
+
     /// Ensures every page of `[addr, addr+len)` is mapped with the required
-    /// access, faulting pages in as needed.
-    pub fn ensure_range(&self, addr: u64, len: u64, write: bool) -> bool {
+    /// access, faulting pages in as needed (`Fault` if one cannot be). Those
+    /// a pager has yet to supply are waited for
+    /// ([`Absent::wait_in_call`]): the caller holds no lock, and what it
+    /// looked up before may have changed. No memory that can be written has
+    /// such pages.
+    pub fn ensure_range(&self, addr: u64, len: u64, write: bool) -> Result<(), Error> {
         if len == 0 {
-            return true;
+            return Ok(());
         }
-        let Some(end) = addr.checked_add(len) else { return false };
-        if addr < USER_START || end > USER_END {
-            return false;
-        }
+        let end = addr.checked_add(len).filter(|&end| addr >= USER_START && end <= USER_END).ok_or(Error::Fault)?;
         let mut va = page_align_down(addr);
         while va < end {
             let mut mapped = paging::translate(self.root, va);
             if !mapped.is_some_and(|(_, flags)| flags.user && (!write || flags.writable)) {
-                if self.handle_fault(va, write, false) != Fault::Resolved {
-                    return false;
+                match self.handle_fault(va, write, false) {
+                    Fault::Resolved => mapped = paging::translate(self.root, va),
+                    Fault::Absent(absent) => {
+                        absent.wait_in_call((end - va).div_ceil(PAGE_SIZE))?;
+                        // Other threads ran, which may have unmapped the
+                        // pages before this one.
+                        va = page_align_down(addr);
+                        continue;
+                    }
+                    Fault::Invalid | Fault::OutOfMemory => return Err(Error::Fault),
                 }
-                mapped = paging::translate(self.root, va);
             }
             // A device's registers are for its driver, in the accesses it
             // chooses: not every architecture lets the kernel's copies touch
             // them.
             if mapped.is_none_or(|(_, flags)| !paging::kernel_copies(&flags)) {
-                return false;
+                return Err(Error::Fault);
             }
             va += PAGE_SIZE;
         }
-        true
+        Ok(())
     }
 
     /// Bytes of memory committed by the VMOs mapped here (shared VMOs are
-    /// counted in every address space that maps them).
+    /// counted in every address space that maps them, a pager's memory once
+    /// in each).
     pub fn committed_bytes(&self) -> u64 {
         let map = self.mappings.lock();
         let mut seen = BTreeSet::new();
         let mut total = 0;
         for m in map.values() {
-            if matches!(m.vmo.kind(), VmoKind::Physical { .. }) || !seen.insert(m.vmo.koid) {
+            if matches!(m.vmo.kind(), VmoKind::Physical { .. }) || !seen.insert(m.vmo.location(0).0) {
                 continue;
             }
             total += m.vmo.committed_bytes();
@@ -653,7 +693,8 @@ impl AddressSpace {
     ///   gets one of its own ([`Vmo::fork_copy`]): the writable pages here
     ///   that lead to them are made read-only until then;
     /// * other memory is the same VMO, if the handle it was mapped with may
-    ///   be transferred, as the process could have given it the VMO;
+    ///   be transferred, as the process could have given it the VMO: a
+    ///   pager's among it, of which both see each page as it is supplied;
     /// * the rest is not there.
     ///
     /// The copy's pages are mapped as they are first touched. `NoMemory` if

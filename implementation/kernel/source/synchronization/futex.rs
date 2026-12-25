@@ -41,8 +41,10 @@ fn key(addr: u64) -> Result<(u64, u64), Error> {
 
 pub fn wait(addr: u64, expected: u32, deadline: Option<u64>, flags: usize) -> Result<(), Error> {
     let how = scheduler::Interruptible::from_flags(flags, 0)?;
-    let k = key(addr)?;
+    // The word is read before it is known by its place: other threads may
+    // run meanwhile (`user`), and map something else there.
     let value: u32 = user::read(addr)?;
+    let k = key(addr)?;
     if value != expected {
         return Err(Error::ShouldWait);
     }
