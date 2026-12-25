@@ -136,12 +136,19 @@ pub fn check(home: &mut Home, disk: &dyn Disk) -> Result<usize, String> {
     let mut links: BTreeMap<u64, u32> = [(ROOT, 1)].into();
     let mut sizes: BTreeMap<u64, u64> = BTreeMap::new();
     for (directory, length, object, kind) in names {
-        let above = objects.get(&directory).filter(|details| details.kind == Kind::Directory);
-        let above = above.ok_or_else(|| format!("{directory} is no directory, and has names"))?;
         let details = objects.get(&object).ok_or_else(|| format!("a name leads to {object}, which is not there"))?;
         ensure!(details.kind as u8 == kind, "a name gives {object} another kind");
-        ensure!(details.parent == directory, "{object} says it is in {}, not in {directory}", details.parent);
-        ensure!(details.kind == Kind::File || details.name == length, "directory {object} has another name's length");
+        if to_clear.contains(&directory) {
+            // It may have no details any more. Its names count to the last.
+            *links.entry(object).or_default() += 1;
+            continue;
+        }
+        let above = objects.get(&directory).filter(|details| details.kind == Kind::Directory);
+        let above = above.ok_or_else(|| format!("{directory} is no directory, and has names"))?;
+        if details.kind == Kind::Directory {
+            ensure!(details.parent == directory, "{object} says it is in {}, not in {directory}", details.parent);
+            ensure!(details.name == length, "directory {object} has another name's length");
+        }
         ensure!(above.below > length + details.below, "{directory} does not know how long the paths in it are");
         *links.entry(object).or_default() += 1;
         *sizes.entry(directory).or_default() += 1;
@@ -153,11 +160,11 @@ pub fn check(home: &mut Home, disk: &dyn Disk) -> Result<usize, String> {
         ensure!((links == 0) == to_clear.contains(&object), "{object} has {links} names, and is to be cleared or not");
         if details.kind == Kind::Directory {
             let size = sizes.get(&object).copied().unwrap_or(0);
-            ensure!(details.size == size, "directory {object} has {size} names, not {}", details.size);
+            ensure!(details.size == size || links == 0, "directory {object} has {size} names, not {}", details.size);
             ensure!(details.contents == HOME, "directory {object} has contents");
             // Every directory is below the root.
             let (mut at, mut steps) = (object, 0);
-            while links > 0 && at != ROOT {
+            while links > 0 && at != ROOT && !to_clear.contains(&at) {
                 at = objects.get(&at).ok_or("a directory's own is not there")?.parent;
                 steps += 1;
                 ensure!(steps < 1000, "directory {object} is below itself");

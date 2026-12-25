@@ -29,7 +29,7 @@ const HEIGHT: i32 = 88;
 /// says).
 const APPROVAL_HEIGHT: i32 = 136;
 const GAP: i32 = 10;
-const LIFETIME_NS: u64 = 6_000_000_000;
+pub const LIFETIME_NS: u64 = 6_000_000_000;
 const MAX_SHOWN: usize = 4;
 /// Firewall questions shown at once.
 const MAX_QUESTIONS_SHOWN: usize = 2;
@@ -254,8 +254,8 @@ impl Notifications {
         }
     }
 
-    /// Shows a notification from `sender`.
-    pub fn post(&mut self, display: &Display, m: &Model, title: &str, body: &str, sender: Sender) {
+    /// Shows a notification from `sender`, for so long (in nanoseconds).
+    pub fn post(&mut self, display: &Display, m: &Model, (title, body): (&str, &str), sender: Sender, lifetime: u64) {
         if self.notes.len() >= MAX_SHOWN
             && let Some(i) = self.notes.iter().position(Note::passing)
         {
@@ -283,7 +283,7 @@ impl Notifications {
                     approval: None,
                     question: None,
                 };
-                self.notes.push(Note { host, view, expires: runtime::time::now_ns() + LIFETIME_NS, height: HEIGHT });
+                self.notes.push(Note { host, view, expires: runtime::time::now_ns() + lifetime, height: HEIGHT });
             }
             Err(e) => println!("cannot show a notification: {:?}", e),
         }

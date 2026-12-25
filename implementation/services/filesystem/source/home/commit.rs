@@ -35,9 +35,21 @@ impl Home {
         self.changed
     }
 
+    /// The number of the save that will have what changed since the last
+    /// one was begun.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// Blocks of contents that wait to be written.
     pub fn unwritten(&self) -> usize {
         self.unwritten.len()
+    }
+
+    /// Blocks that cannot leave memory yet: those, the nodes made since the
+    /// last save, and what is on its way to the disk.
+    pub fn stuck(&self) -> usize {
+        self.cache.count_unwritten()
     }
 
     /// Up to `most` blocks of contents to write before their commit, for
@@ -68,6 +80,12 @@ impl Home {
         }
     }
 
+    /// Has the blocks leave memory that need not stay, after some were
+    /// [written](Self::wrote).
+    pub fn trim_cache(&mut self) {
+        self.cache.trim();
+    }
+
     /// Ends the generation being made: the steps that put it on the disk.
     /// `None` while the commit before it is under way, or if the home is
     /// not to be written.
@@ -94,6 +112,7 @@ impl Home {
             generation: self.generation,
             blocks: self.blocks,
             id: self.id,
+            lock: self.lock,
             time: now,
             next_object: self.next_object,
             root: self.root,
@@ -116,14 +135,26 @@ impl Home {
         Some(steps)
     }
 
-    /// The commit under way is on the disk.
-    pub fn durable(&mut self) {
-        let Some(blocks) = self.sealed.take() else { return };
+    /// The commit under way is on the disk. If the drive is to be told what
+    /// is free ([`set_trim`](Self::set_trim)), the runs of blocks that are
+    /// now: no one takes them until it knows ([`trimmed`](Self::trimmed)).
+    pub fn durable(&mut self) -> Vec<(u64, u64)> {
+        let Some(blocks) = self.sealed.take() else { return Vec::new() };
         blocks.into_iter().for_each(|block| self.cache.wrote(block));
         self.cache.trim();
         // This commit was the generation before the one being made. What
         // the commit before it let go, neither of the two uses.
-        self.space.release(self.generation - 2);
+        self.space.release(self.generation - 2, self.trim)
+    }
+
+    /// Has the drive told of runs of so many free blocks and more.
+    pub fn set_trim(&mut self, least: u64) {
+        self.trim = least;
+    }
+
+    /// The drive knows that these blocks are free: they can be taken.
+    pub fn trimmed(&mut self, start: u64, count: u64) {
+        self.space.allow(start, count);
     }
 
     /// Gives every node this generation made its checksum, from `pointer`

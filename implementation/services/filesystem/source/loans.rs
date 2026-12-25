@@ -38,8 +38,10 @@ pub const MAX_UNTAKEN: usize = 16;
 /// A loan not taken yet.
 struct Loan {
     secret: [u8; LOAN_SIZE],
-    /// The place's path, as its components.
+    /// The place's path, as its components, and the path that symbolic
+    /// links lead to from there, if they did as it was lent.
     comps: Vec<String>,
+    led: Option<Vec<String>>,
     /// The connection that lent it.
     lender: u64,
     /// When it lapses.
@@ -51,6 +53,7 @@ struct Loan {
 pub struct Taken {
     secret: [u8; LOAN_SIZE],
     comps: Vec<String>,
+    led: Option<Vec<String>>,
     lender: u64,
     /// Its number, which the place it adds to a view is known by.
     id: u64,
@@ -61,6 +64,11 @@ impl Taken {
     /// the taker's view is known by it (`View::borrow`).
     pub fn id(&self) -> u64 {
         self.id
+    }
+
+    /// Where links at its place lead, if they did as it was lent.
+    pub fn led(&self) -> Option<Vec<&str>> {
+        self.led.as_ref().map(|comps| comps.iter().map(String::as_str).collect())
     }
 }
 
@@ -108,16 +116,24 @@ impl Loans {
         Loans { loans: Vec::new(), held: Vec::new(), next: 0 }
     }
 
-    /// Makes a loan of the place `comps` by connection `lender` at `now`,
-    /// whose secret is `secret` (random bytes the caller drew): `TooMany`
-    /// if the lender holds as many untaken loans as it may.
-    pub fn lend(&mut self, lender: u64, comps: &[&str], secret: [u8; LOAN_SIZE], now: u64) -> Result<(), FsError> {
+    /// Makes a loan of the place `comps`, from which links lead to `led` if
+    /// they do, by connection `lender` at `now`, whose secret is `secret`
+    /// (random bytes the caller drew): `TooMany` if the lender holds as many
+    /// untaken loans as it may.
+    pub fn lend(
+        &mut self,
+        lender: u64,
+        (comps, led): (&[&str], Option<&[&str]>),
+        secret: [u8; LOAN_SIZE],
+        now: u64,
+    ) -> Result<(), FsError> {
         self.loans.retain(|l| l.until > now);
         if self.loans.iter().filter(|l| l.lender == lender).count() >= MAX_UNTAKEN {
             return Err(FsError::TooMany);
         }
-        let comps = comps.iter().map(|c| c.to_string()).collect();
-        self.loans.push(Loan { secret, comps, lender, until: now.saturating_add(LAPSE_NS) });
+        let owned = |comps: &[&str]| comps.iter().map(|c| c.to_string()).collect();
+        let (comps, led) = (owned(comps), led.map(owned));
+        self.loans.push(Loan { secret, comps, led, lender, until: now.saturating_add(LAPSE_NS) });
         Ok(())
     }
 
@@ -129,10 +145,10 @@ impl Loans {
             let place = l.comps.len() == comps.len() && l.comps.iter().zip(comps).all(|(a, b)| a == b);
             same(&l.secret, secret) && l.until > now && place
         })?;
-        let Loan { secret, comps, lender, .. } = self.loans.swap_remove(found);
+        let Loan { secret, comps, led, lender, .. } = self.loans.swap_remove(found);
         let id = self.next;
         self.next += 1;
-        Some(Taken { secret, comps, lender, id })
+        Some(Taken { secret, comps, led, lender, id })
     }
 
     /// Holds `taken`, whose place joined the view of connection `borrower`:
@@ -166,10 +182,10 @@ impl Loans {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tree;
+    use crate::paths;
 
     fn comps(path: &str) -> Vec<&str> {
-        tree::components(path).unwrap()
+        paths::components(path).unwrap()
     }
 
     const SECRET: [u8; LOAN_SIZE] = [7; LOAN_SIZE];
@@ -177,7 +193,7 @@ mod tests {
     #[test]
     fn a_loan_is_taken_once_for_its_place() {
         let mut loans = Loans::new();
-        loans.lend(1, &comps("/home/user/Documents"), SECRET, 0).unwrap();
+        loans.lend(1, (&comps("/home/user/Documents"), None), SECRET, 0).unwrap();
         // Another place, or another secret: no loan, and it stays.
         assert!(loans.take(&SECRET, &comps("/home/user/Pictures"), 1).is_none());
         assert!(loans.take(&SECRET, &comps("/home/user"), 1).is_none());
@@ -195,13 +211,13 @@ mod tests {
     #[test]
     fn a_loan_lapses() {
         let mut loans = Loans::new();
-        loans.lend(1, &comps("/a"), SECRET, 100).unwrap();
+        loans.lend(1, (&comps("/a"), None), SECRET, 100).unwrap();
         assert!(loans.take(&SECRET, &comps("/a"), 100 + LAPSE_NS - 1).is_some());
-        loans.lend(1, &comps("/a"), [8; LOAN_SIZE], 100).unwrap();
+        loans.lend(1, (&comps("/a"), None), [8; LOAN_SIZE], 100).unwrap();
         assert!(loans.take(&[8; LOAN_SIZE], &comps("/a"), 100 + LAPSE_NS).is_none());
         // And as its lender's connection closes.
-        loans.lend(1, &comps("/a"), SECRET, 0).unwrap();
-        loans.lend(2, &comps("/b"), [9; LOAN_SIZE], 0).unwrap();
+        loans.lend(1, (&comps("/a"), None), SECRET, 0).unwrap();
+        loans.lend(2, (&comps("/b"), None), [9; LOAN_SIZE], 0).unwrap();
         assert!(loans.forget(1).is_empty());
         assert!(loans.take(&SECRET, &comps("/a"), 1).is_none());
         assert!(loans.take(&[9; LOAN_SIZE], &comps("/b"), 1).is_some());
@@ -211,24 +227,24 @@ mod tests {
     fn a_lender_holds_a_few_untaken_loans() {
         let mut loans = Loans::new();
         for i in 0..MAX_UNTAKEN {
-            loans.lend(1, &comps("/a"), [i as u8; LOAN_SIZE], 0).unwrap();
+            loans.lend(1, (&comps("/a"), None), [i as u8; LOAN_SIZE], 0).unwrap();
         }
-        assert_eq!(loans.lend(1, &comps("/a"), [99; LOAN_SIZE], 0), Err(FsError::TooMany));
+        assert_eq!(loans.lend(1, (&comps("/a"), None), [99; LOAN_SIZE], 0), Err(FsError::TooMany));
         // Others lend as before; and one taken, lapsed or taken back makes
         // room.
-        loans.lend(2, &comps("/a"), [99; LOAN_SIZE], 0).unwrap();
+        loans.lend(2, (&comps("/a"), None), [99; LOAN_SIZE], 0).unwrap();
         assert!(loans.take(&[0; LOAN_SIZE], &comps("/a"), 1).is_some());
-        loans.lend(1, &comps("/a"), [100; LOAN_SIZE], 1).unwrap();
-        assert_eq!(loans.lend(1, &comps("/a"), [101; LOAN_SIZE], 1), Err(FsError::TooMany));
+        loans.lend(1, (&comps("/a"), None), [100; LOAN_SIZE], 1).unwrap();
+        assert_eq!(loans.lend(1, (&comps("/a"), None), [101; LOAN_SIZE], 1), Err(FsError::TooMany));
         assert_eq!(loans.take_back(1, &[1; LOAN_SIZE]), None);
-        loans.lend(1, &comps("/a"), [101; LOAN_SIZE], 1).unwrap();
-        assert_eq!(loans.lend(1, &comps("/a"), [102; LOAN_SIZE], 1), Err(FsError::TooMany));
-        loans.lend(1, &comps("/a"), [102; LOAN_SIZE], LAPSE_NS).unwrap();
+        loans.lend(1, (&comps("/a"), None), [101; LOAN_SIZE], 1).unwrap();
+        assert_eq!(loans.lend(1, (&comps("/a"), None), [102; LOAN_SIZE], 1), Err(FsError::TooMany));
+        loans.lend(1, (&comps("/a"), None), [102; LOAN_SIZE], LAPSE_NS).unwrap();
     }
 
     /// A loan of `path` from connection 1, taken and held by connection 2.
     fn held(loans: &mut Loans, path: &str, secret: [u8; LOAN_SIZE]) -> u64 {
-        loans.lend(1, &comps(path), secret, 0).unwrap();
+        loans.lend(1, (&comps(path), None), secret, 0).unwrap();
         let taken = loans.take(&secret, &comps(path), 1).unwrap();
         let id = taken.id();
         loans.hold(taken, 2);
@@ -260,8 +276,8 @@ mod tests {
     #[test]
     fn a_loan_not_taken_yet_is_taken_back() {
         let mut loans = Loans::new();
-        loans.lend(1, &comps("/a"), SECRET, 0).unwrap();
-        loans.lend(1, &comps("/b"), [8; LOAN_SIZE], 0).unwrap();
+        loans.lend(1, (&comps("/a"), None), SECRET, 0).unwrap();
+        loans.lend(1, (&comps("/b"), None), [8; LOAN_SIZE], 0).unwrap();
         // By another connection: it stays.
         assert_eq!(loans.take_back(2, &SECRET), None);
         assert!(loans.take(&[8; LOAN_SIZE], &comps("/b"), 1).is_some());
@@ -275,7 +291,7 @@ mod tests {
     fn a_taken_loan_not_held_has_nothing_to_take_back() {
         // Its place did not join a view (the taker reached it already).
         let mut loans = Loans::new();
-        loans.lend(1, &comps("/a"), SECRET, 0).unwrap();
+        loans.lend(1, (&comps("/a"), None), SECRET, 0).unwrap();
         assert!(loans.take(&SECRET, &comps("/a"), 1).is_some());
         assert_eq!(loans.take_back(1, &SECRET), None);
         assert!(loans.forget(1).is_empty());
@@ -287,11 +303,11 @@ mod tests {
         let documents = held(&mut loans, "/home/user/Documents", SECRET);
         let page = held(&mut loans, "/home/user/page.html", [8; LOAN_SIZE]);
         // Another lender's, held by another borrower.
-        loans.lend(3, &comps("/tmp/x"), [9; LOAN_SIZE], 0).unwrap();
+        loans.lend(3, (&comps("/tmp/x"), None), [9; LOAN_SIZE], 0).unwrap();
         let other = loans.take(&[9; LOAN_SIZE], &comps("/tmp/x"), 1).unwrap();
         let x = other.id();
         loans.hold(other, 4);
-        loans.lend(1, &comps("/tmp/untaken"), [10; LOAN_SIZE], 0).unwrap();
+        loans.lend(1, (&comps("/tmp/untaken"), None), [10; LOAN_SIZE], 0).unwrap();
         // As the lender's connection closes, its places are taken back, and
         // what it did not lend stays.
         let mut back = loans.forget(1);
@@ -305,5 +321,17 @@ mod tests {
         assert_eq!(loans.take_back(3, &[9; LOAN_SIZE]), None);
         assert!(loans.forget(3).is_empty());
         assert_ne!(x, documents);
+    }
+
+    #[test]
+    fn a_loan_knows_where_links_led() {
+        let mut loans = Loans::new();
+        loans.lend(1, (&comps("/a/link"), Some(&comps("/b"))), SECRET, 0).unwrap();
+        // It is for the place that was named.
+        assert!(loans.take(&SECRET, &comps("/b"), 1).is_none());
+        let taken = loans.take(&SECRET, &comps("/a/link"), 1).unwrap();
+        assert_eq!(taken.led(), Some(comps("/b")));
+        loans.hold(taken, 2);
+        assert_eq!(loans.take_back(1, &SECRET).unwrap().path, "/a/link");
     }
 }

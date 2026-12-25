@@ -884,6 +884,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "encryption"
+version = "0.2.0"
+dependencies = [
+ "aes",
+ "argon2",
+ "chacha20poly1305",
+ "sha2",
+ "zeroize",
+]
+
+[[package]]
 name = "entropy"
 version = "0.2.0"
 dependencies = [
@@ -1028,6 +1039,7 @@ dependencies = [
  "abi",
  "build",
  "crc32fast",
+ "encryption",
  "initrd",
  "ipc",
  "proto",

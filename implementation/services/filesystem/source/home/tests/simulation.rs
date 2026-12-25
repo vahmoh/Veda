@@ -91,6 +91,30 @@ impl SimulatedDisk {
         Ok(())
     }
 
+    /// What a flush that begins now is about: what the cache holds already.
+    pub fn begin_flush(&self) -> BTreeMap<u64, Rc<Page>> {
+        self.cached.clone()
+    }
+
+    /// The end of a flush: what it was about is on the disk for good, or if
+    /// it failed, may be lost.
+    pub fn end_flush(&mut self, about: BTreeMap<u64, Rc<Page>>, is_lost: impl Fn(u64) -> bool) {
+        for (block, page) in about {
+            if self.cached.get(&block).is_some_and(|cached| Rc::ptr_eq(cached, &page)) {
+                self.cached.remove(&block);
+            }
+            if !is_lost(block) {
+                self.kept.insert(block, page);
+            }
+        }
+    }
+
+    /// Blocks that hold nothing any more, which the disk was told: it gives
+    /// anything at all for them.
+    pub fn discard(&mut self, first: u64, count: u64) {
+        (first..first + count).for_each(|block| self.lose(block, [0xDD; BLOCK]));
+    }
+
     /// What it holds if its power goes now, and of its cache it had written
     /// all but this block.
     pub fn cut_without(&self, block: u64) -> SimulatedDisk {
@@ -149,7 +173,7 @@ impl Disk for SimulatedDisk {
 
 /// A new home of so many blocks on a disk of its own, already saved.
 pub fn new_home(blocks: u64) -> (Home, SimulatedDisk) {
-    let (mut home, steps) = Home::format_in_groups(blocks, 256, [1; 16], 0).unwrap();
+    let (mut home, steps) = Home::format_beside(0..0, blocks, 256, [1; 16], 0).unwrap();
     let mut disk = SimulatedDisk::default();
     steps.iter().for_each(|step| disk.apply(step).unwrap());
     save(&mut home, &mut disk);

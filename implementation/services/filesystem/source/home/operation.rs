@@ -18,7 +18,7 @@ use core::ops::Bound;
 
 use proto::fs::FsError;
 
-use super::items::{Item, LEVELS, key, split};
+use super::items::{CLEAR, HOME, Item, LEVELS, key, split};
 use super::{Attempt, Home, Page, Stop, Wanted, node, read_block};
 use crate::slots::Disk;
 
@@ -33,6 +33,9 @@ pub struct Waiting {
     /// What the disk did not give, or gave wrong. Another request tries
     /// again.
     bad: Vec<Wanted>,
+    /// What came for it. If it leaves memory before the rest is there, it
+    /// need not be read again, and again.
+    came: BTreeMap<u64, (Wanted, Rc<Page>)>,
 }
 
 impl Waiting {
@@ -102,7 +105,10 @@ impl Home {
     pub fn arrived(&mut self, waiting: &mut Waiting, wanted: Wanted, page: Option<Rc<Page>>) {
         match page.filter(|page| wanted.is(page)) {
             // What is not on the disk yet is newer than what was read.
-            Some(page) if !self.cache.is_unwritten(wanted.block()) => self.cache.add_read(&wanted, page),
+            Some(page) if !self.cache.is_unwritten(wanted.block()) => {
+                waiting.came.insert(wanted.block(), (wanted, page.clone()));
+                self.cache.add_read(&wanted, page);
+            }
             Some(_) => {}
             None => waiting.bad.push(wanted),
         }
@@ -141,6 +147,10 @@ impl Home {
         if is_other || waiting.bad.contains(&wanted) || !self.is_usable(wanted.block(), 1) {
             return Err(FsError::Io.into());
         }
+        if let Some((_, page)) = waiting.came.get(&wanted.block()).filter(|(came, _)| *came == wanted) {
+            self.cache.add_read(&wanted, page.clone());
+            return Ok(page.clone());
+        }
         if !waiting.wanted.contains(&wanted) {
             waiting.wanted.push(wanted);
         }
@@ -149,6 +159,12 @@ impl Home {
 }
 
 impl Operation<'_> {
+    /// Lets the request use room that is kept for removals: it takes little,
+    /// and has to be made even if the disk is full.
+    pub fn may_use_reserve(&mut self) {
+        self.leaves = self.home.reserve() / 2;
+    }
+
     /// Makes the changes, all of them, if that is possible now.
     fn make(&mut self) -> Attempt<()> {
         if self.changes.is_empty() {
@@ -177,6 +193,8 @@ impl Operation<'_> {
         self.home.next_object = self.next_object;
         self.home.contents_at = self.contents_at;
         self.home.changed = true;
+        let list = key(HOME, CLEAR, &[])..key(HOME, CLEAR + 1, &[]);
+        self.home.has_to_clear |= self.changes.range(list).any(|(_, value)| value.is_some());
         Ok(())
     }
 

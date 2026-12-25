@@ -851,7 +851,8 @@ pub fn test_vfs_shared_memory() -> TestResult {
     let (a, b) = (fs.stat(path.into()).map_err(s)?.map_err(s)?, fs.stat(other.into()).map_err(s)?.map_err(s)?);
     check(a.inode == b.inode && b.size == 5000, "a link names the same object")?;
     check(fs.link(path.into(), other.into()).map_err(s)? == Err(FsError::Exists), "a name taken is not given")?;
-    check(fs.link("/tmp/x".into(), other.into()).map_err(s)? == Err(FsError::Invalid), "nothing else has links")?;
+    let elsewhere = fs.link("/system/etc/version".into(), "/dev/shm/systest-new".into()).map_err(s)?;
+    check(elsewhere == Err(FsError::CrossDevice), "only objects are linked there")?;
     let names: Vec<String> =
         fs.read_dir("/dev/shm".into()).map_err(s)?.map_err(s)?.into_iter().map(|e| e.name).collect();
     check(names.iter().any(|n| n == "systest") && names.iter().any(|n| n == "systest-link"), "listed")?;

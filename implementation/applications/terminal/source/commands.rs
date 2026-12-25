@@ -794,6 +794,7 @@ fn cmd_ls(sh: &mut Shell, io: &mut Io, args: &[String]) -> i32 {
                 inode: st.inode,
                 executable: st.executable,
                 socket: st.socket,
+                ..DirEntry::default()
             };
             print_entry_long(io, &e);
             continue;

@@ -58,13 +58,12 @@ impl Dev {
             // Its devices, and the shared memory objects' directory.
             size: if dev.is_none() { ALL.len() as u64 + 1 } else { 0 },
             is_dir: dev.is_none(),
-            read_only: false,
-            modified: 0,
             inode: dev.map_or(DIR_INODE, Dev::inode),
             device: device::DEV,
-            executable: false,
             char_device: dev.is_some(),
-            socket: false,
+            mode: if dev.is_none() { 0o755 } else { 0o666 },
+            links: 1,
+            ..Stat::default()
         }
     }
 
@@ -72,12 +71,10 @@ impl Dev {
         ALL.iter()
             .map(|&(name, d)| DirEntry {
                 name: name.into(),
-                is_dir: false,
-                size: 0,
-                modified: 0,
                 inode: d.inode(),
-                executable: false,
-                socket: false,
+                mode: 0o666,
+                links: 1,
+                ..DirEntry::default()
             })
             .collect()
     }

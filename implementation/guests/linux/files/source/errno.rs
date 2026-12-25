@@ -46,6 +46,8 @@ impl From<FsError> for Failure {
 /// | `WrongType` | `EPROTOTYPE` | |
 /// | `Busy` | `EAGAIN` | |
 /// | `Deadlock` | `EDEADLK` | |
+/// | `Loop` | `ELOOP` | |
+/// | `CrossDevice` | `EXDEV` | |
 pub fn of(e: FsError) -> Errno {
     match e {
         FsError::NotFound => Errno::NOENT,
@@ -65,6 +67,8 @@ pub fn of(e: FsError) -> Errno {
         FsError::WrongType => Errno::PROTOTYPE,
         FsError::Busy => Errno::AGAIN,
         FsError::Deadlock => Errno::DEADLK,
+        FsError::Loop => Errno::LOOP,
+        FsError::CrossDevice => Errno::XDEV,
     }
 }
 
@@ -111,6 +115,8 @@ mod tests {
             (FsError::WrongType, 91),
             (FsError::Busy, 11),
             (FsError::Deadlock, 35),
+            (FsError::Loop, 40),
+            (FsError::CrossDevice, 18),
         ];
         for (error, number) in table {
             assert_eq!(of(error).raw_os_error(), number, "{error:?}");

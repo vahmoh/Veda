@@ -9,6 +9,11 @@
 //! last two commits uses, and if the disk lost the last one after all, the
 //! one before it is whole. Only a block that no commit has, taken since the
 //! last one and not written to yet, is free again at once.
+//!
+//! Others are held back for as long as someone says ([`Space::keep`],
+//! [`Space::release`]): blocks that the drive is being told are free, which
+//! would lose what is written to them meanwhile, and those of an old home
+//! while its files are moved to a new one beside it.
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;
@@ -36,8 +41,24 @@ struct Group {
     fresh: Option<Bits>,
     /// Those held back, by the generation that let them go.
     held: Vec<(u64, Bits)>,
+    /// Those held back until someone allows that they are taken.
+    kept: Option<Bits>,
     /// Its bitmap on the disk is out of date.
     is_changed: bool,
+}
+
+impl Group {
+    /// Those of word `word` that are held back, for one reason or the other.
+    fn held(&self, word: usize) -> u64 {
+        let kept = self.kept.as_ref().map_or(0, |kept| kept[word]);
+        self.held.iter().fold(kept, |all, (_, held)| all | held[word])
+    }
+
+    /// The word of those kept until they are allowed.
+    fn kept_mut(&mut self, word: usize) -> &mut u64 {
+        let none = || vec![0; self.busy.len()].into_boxed_slice();
+        &mut self.kept.get_or_insert_with(none)[word]
+    }
 }
 
 /// Which blocks are in use.
@@ -62,7 +83,7 @@ impl Space {
             for (_, word, bits) in words(size, count, size - count) {
                 busy[word] |= bits;
             }
-            Group { busy, free: count as u32, fresh: None, held: Vec::new(), is_changed: false }
+            Group { busy, free: count as u32, fresh: None, held: Vec::new(), kept: None, is_changed: false }
         };
         Space { blocks, size, groups: (0..blocks.div_ceil(size)).map(group).collect(), free: blocks, held: 0 }
     }
@@ -116,7 +137,7 @@ impl Space {
                 continue;
             }
             let mut from = if i == 0 { near % self.size } else { 0 };
-            while let Some((start, count)) = run(&group.busy, from, most) {
+            while let Some((start, count)) = run(&group.busy, from, most, false) {
                 if found.is_none_or(|(_, longest)| count > longest) {
                     found = Some((g as u64 * self.size + start, count));
                 }
@@ -157,8 +178,7 @@ impl Space {
     pub fn give(&mut self, start: u64, count: u64, generation: u64) -> bool {
         for (group, word, bits) in words(self.size, start, count) {
             let Some(group) = self.groups.get_mut(group) else { return false };
-            let held = group.held.iter().fold(0, |all, (_, held)| all | held[word]);
-            if group.busy[word] & !held & bits != bits {
+            if group.busy[word] & !group.held(word) & bits != bits {
                 return false;
             }
             group.is_changed = true;
@@ -185,23 +205,68 @@ impl Space {
         true
     }
 
-    /// What was let go in `generation` or before can be taken again.
-    pub fn release(&mut self, generation: u64) {
-        for group in &mut self.groups {
-            let mut count = 0;
+    /// What was let go in `generation` or before can be taken again, but for
+    /// runs of `least` blocks or more: these are kept back until they are
+    /// [allowed](Self::allow).
+    pub fn release(&mut self, generation: u64, least: u64) -> Vec<(u64, u64)> {
+        let mut long = Vec::new();
+        for (g, group) in self.groups.iter_mut().enumerate() {
+            let mut gone: Option<Bits> = None;
             group.held.retain(|(held_in, held)| {
                 if *held_in > generation {
                     return true;
                 }
-                for (busy, held) in group.busy.iter_mut().zip(held) {
-                    *busy &= !held;
-                    count += held.count_ones();
+                match &mut gone {
+                    Some(gone) => gone.iter_mut().zip(held).for_each(|(gone, held)| *gone |= held),
+                    None => gone = Some(held.clone()),
                 }
                 false
             });
+            let Some(mut gone) = gone else { continue };
+            let mut at = 0;
+            while let Some((start, count)) = run(&gone, at, u64::MAX, true) {
+                at = start + count;
+                if count >= least {
+                    long.push((g as u64 * self.size + start, count));
+                    for (_, word, bits) in words(self.size, start, count) {
+                        gone[word] &= !bits;
+                        *group.kept_mut(word) |= bits;
+                    }
+                }
+            }
+            let count: u32 = gone.iter().map(|gone| gone.count_ones()).sum();
+            group.busy.iter_mut().zip(&gone).for_each(|(busy, gone)| *busy &= !gone);
             group.free += count;
             self.free += u64::from(count);
             self.held -= u64::from(count);
+        }
+        long
+    }
+
+    /// Keeps blocks back that are free, until they are
+    /// [allowed](Self::allow). On the disk they are free.
+    pub fn keep(&mut self, start: u64, count: u64) {
+        for (group, word, bits) in words(self.size, start, count) {
+            let Some(group) = self.groups.get_mut(group) else { return };
+            let new = bits & !group.busy[word];
+            group.busy[word] |= new;
+            *group.kept_mut(word) |= new;
+            group.free -= new.count_ones();
+            self.free -= u64::from(new.count_ones());
+            self.held += u64::from(new.count_ones());
+        }
+    }
+
+    /// Blocks that were kept back can be taken.
+    pub fn allow(&mut self, start: u64, count: u64) {
+        for (group, word, bits) in words(self.size, start, count) {
+            let Some(group) = self.groups.get_mut(group) else { return };
+            let freed = group.kept.as_ref().map_or(0, |kept| kept[word] & bits);
+            *group.kept_mut(word) &= !freed;
+            group.busy[word] &= !freed;
+            group.free += freed.count_ones();
+            self.free += u64::from(freed.count_ones());
+            self.held -= u64::from(freed.count_ones());
         }
     }
 
@@ -217,7 +282,7 @@ impl Space {
         let bytes = Rc::make_mut(&mut page);
         let mut free = 0;
         for (word, busy) in self.groups[g].busy.iter().enumerate() {
-            let held = self.groups[g].held.iter().fold(0, |all, (_, held)| all | held[word]);
+            let held = self.groups[g].held(word);
             free += (!busy | held).count_ones();
             set(bytes, 8 * word, &(busy & !held).to_le_bytes());
         }
@@ -271,12 +336,12 @@ fn words(size: u64, start: u64, count: u64) -> impl Iterator<Item = (usize, usiz
     })
 }
 
-/// The first zeros in a row from bit `from` on, up to `most` of them:
-/// where, and how many.
-fn run(bits: &[u64], from: u64, most: u64) -> Option<(u64, u64)> {
-    let start = find(bits, from, false)?;
-    let end = (start + most).min(64 * bits.len() as u64);
-    let next = find(&bits[..end.div_ceil(64) as usize], start, true);
+/// The first bits in a row from bit `from` on that are set, or that are not,
+/// up to `most` of them: where, and how many.
+fn run(bits: &[u64], from: u64, most: u64, set: bool) -> Option<(u64, u64)> {
+    let start = find(bits, from, set)?;
+    let end = start.saturating_add(most).min(64 * bits.len() as u64);
+    let next = find(&bits[..end.div_ceil(64) as usize], start, !set);
     Some((start, next.unwrap_or(end).min(end) - start))
 }
 
@@ -320,9 +385,11 @@ mod tests {
             // Blocks in use, and those held back with their generation.
             let mut used: BTreeMap<u64, bool> = BTreeMap::new();
             let mut held: BTreeMap<u64, u64> = BTreeMap::new();
+            // Runs of these that are kept until they are allowed.
+            let mut kept: Vec<(u64, u64)> = Vec::new();
             let mut generation = 1;
             for _ in 0..2_000 {
-                match rng.below(10) {
+                match rng.below(12) {
                     0..=4 => {
                         let most = 1 + rng.below(40);
                         let Some((start, count)) = space.take(rng.below(BLOCKS + 10), most) else {
@@ -352,6 +419,22 @@ mod tests {
                         space.settle(block, 1);
                         used.entry(block).and_modify(|fresh| *fresh = false);
                     }
+                    9 => {
+                        let Some((start, count)) = kept.pop() else { continue };
+                        space.allow(start, count);
+                        (start..start + count).for_each(|block| _ = held.remove(&block));
+                    }
+                    10 => {
+                        // Of blocks in use none are kept back.
+                        let (start, count) = (rng.below(BLOCKS - 20), 1 + rng.below(20));
+                        space.keep(start, count);
+                        for block in (start..start + count).filter(|block| !used.contains_key(block)) {
+                            if let std::collections::btree_map::Entry::Vacant(entry) = held.entry(block) {
+                                entry.insert(u64::MAX);
+                                kept.push((block, 1));
+                            }
+                        }
+                    }
                     _ => {
                         for g in 0..space.groups.len() {
                             let (page, free) = space.bitmap(g);
@@ -364,8 +447,25 @@ mod tests {
                         space.seal();
                         assert_eq!(space.changed().count(), 0);
                         used.values_mut().for_each(|fresh| *fresh = false);
-                        space.release(generation - 1);
-                        held.retain(|_, held_in| *held_in >= generation);
+                        let least = 1 + rng.below(10);
+                        let long = space.release(generation - 1, least);
+                        let mut gone: BTreeSet<u64> = held
+                            .iter()
+                            .filter(|(_, held_in)| **held_in < generation)
+                            .map(|(&block, _)| block)
+                            .collect();
+                        for &(start, count) in &long {
+                            assert!(count >= least);
+                            for block in start..start + count {
+                                assert!(gone.remove(&block));
+                                held.insert(block, u64::MAX);
+                            }
+                        }
+                        kept.extend(long);
+                        // No run that is as long was left out.
+                        let is_start = |block: &&u64| !(0..least).all(|i| gone.contains(&(**block + i)));
+                        assert!(gone.iter().all(|block| is_start(&block) || block % 128 + least > 128));
+                        held.retain(|block, _| !gone.contains(block));
                         generation += 1;
                     }
                 }
@@ -403,7 +503,7 @@ mod tests {
         for &block in single.iter().chain(&[210, 211]).chain(&(5010..5042).collect::<Vec<_>>()) {
             assert!(space.give(block, 1, 1));
         }
-        space.release(1);
+        assert_eq!(space.release(1, 33), []);
         assert_eq!(space.take(130, 32), Some((210, 2)));
         assert_eq!(space.take(130, 32), Some((135, 1)));
         assert_eq!(space.take(4900, 32), Some((5010, 32)));

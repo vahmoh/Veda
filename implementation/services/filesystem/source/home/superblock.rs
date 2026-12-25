@@ -14,15 +14,17 @@
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 
+use encryption::Lock;
+use encryption::superblock::{ENCRYPTED, LOCK, MAGIC, TO_READ};
+
 use super::items::LEVELS;
 use super::maps::{Maps, Place};
 use super::space::GROUP;
 use super::{BLOCK, Page, Pointer, array, checksum, set, u16_at, u32_at, u64_at, zeros};
 
-const MAGIC: [u8; 8] = *b"VHOMEFS2";
-/// Where its numbers are.
+/// Where its numbers are, but for those that whoever looks for the lock has
+/// to know too ([`encryption::superblock`]).
 const SUM: usize = 8;
-const TO_READ: usize = 12;
 const TO_WRITE: usize = 14;
 const GENERATION: usize = 16;
 const BLOCKS: usize = 24;
@@ -52,6 +54,8 @@ pub struct Superblock {
     /// Blocks of the home, which may be fewer than the disk has now.
     pub blocks: u64,
     pub id: [u8; 16],
+    /// What the home's key is locked in, if it is encrypted.
+    pub lock: Option<Lock>,
     /// When what it leads to was saved, in nanoseconds of UTC since 1970.
     pub time: i64,
     pub next_object: u64,
@@ -65,7 +69,7 @@ pub struct Superblock {
 }
 
 /// What this version can do with a home, by the features its superblock
-/// says have to be known. It has none yet, so any is a newer version's.
+/// says have to be known. Encryption is the one that this version knows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Known {
     All,
@@ -90,6 +94,10 @@ impl Superblock {
         set(bytes, GENERATION, &self.generation.to_le_bytes());
         set(bytes, BLOCKS, &self.blocks.to_le_bytes());
         set(bytes, ID, &self.id);
+        if let Some(lock) = &self.lock {
+            set(bytes, TO_READ, &ENCRYPTED.to_le_bytes());
+            set(bytes, LOCK, lock.bytes());
+        }
         set(bytes, TIME, &self.time.to_le_bytes());
         set(bytes, NEXT_OBJECT, &self.next_object.to_le_bytes());
         set(bytes, ROOT, &self.root.bytes());
@@ -117,7 +125,7 @@ impl Superblock {
         if checksum(&summed) != u32_at(page, SUM) {
             return None;
         }
-        let known = match (u16_at(page, TO_READ), u16_at(page, TO_WRITE)) {
+        let known = match (u16_at(page, TO_READ) & !ENCRYPTED, u16_at(page, TO_WRITE)) {
             (0, 0) => Known::All,
             (0, _) => Known::ToRead,
             _ => Known::None,
@@ -133,6 +141,7 @@ impl Superblock {
             generation: u64_at(page, GENERATION),
             blocks: own,
             id: array(page, ID),
+            lock: encryption::lock_in(page),
             time: u64_at(page, TIME) as i64,
             next_object: u64_at(page, NEXT_OBJECT),
             root: Pointer::read(&page[ROOT..]),
@@ -190,6 +199,7 @@ mod tests {
             generation: 9,
             blocks: DISK - 100,
             id: [7; 16],
+            lock: None,
             time: -5,
             next_object: 44,
             root: Pointer { block: 500, generation: 8, sum: 6 },
@@ -198,6 +208,15 @@ mod tests {
             group: GROUP,
             tables: [Place { sum: 3, place: 2 }].into(),
         }
+    }
+
+    /// One of a home that is encrypted says so, and has its lock.
+    #[test]
+    fn a_lock_reads_back() {
+        let locked = Superblock { lock: Some(Lock::from_bytes(&[0xAB; encryption::LOCK])), ..superblock() };
+        let page = locked.page();
+        assert_eq!(encryption::lock_in(&page[..]), locked.lock);
+        assert_eq!(Superblock::read(&page, DISK), Some((locked, Known::All)));
     }
 
     /// `page` with other bytes at `at`, and a checksum that is right.

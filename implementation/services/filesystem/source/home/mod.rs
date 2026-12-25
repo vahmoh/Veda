@@ -2,9 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! A home kept on its disk (`documentation/FILESYSTEM.md`): a file is read
-//! when it is asked for, and a save writes only what changed. **Nothing
-//! uses it yet.** `/home` is still kept in memory and saved whole
-//! ([`crate::slots`]).
+//! when it is asked for, and a save writes only what changed. Without a
+//! disk it is the same in memory, and is never saved.
 //!
 //! The disk is blocks of 4 KiB. One tree of items in the order of their
 //! keys holds everything but larger files' contents, and what points to a
@@ -46,6 +45,7 @@ use crate::slots::{Disk, SECTOR};
 mod cache;
 mod commit;
 mod contents;
+mod cover;
 mod files;
 mod items;
 mod maps;
@@ -56,15 +56,18 @@ mod start;
 mod superblock;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
-pub use cache::Wanted;
+pub use cache::{Left, Wanted};
 pub use commit::Step;
+pub use cover::{Cover, Covered};
 pub use files::{Details, Entry, Kind, ROOT};
 pub use operation::{Operation, Waiting};
+pub(crate) use space::GROUP;
 pub use start::{Opened, Unopened};
 
 use cache::Cache;
+use encryption::Lock;
 use maps::Maps;
 use space::Space;
 
@@ -77,7 +80,7 @@ const SECTORS: usize = BLOCK / SECTOR;
 /// how many files use it.
 const FEW: usize = 8;
 /// Blocks in a transfer.
-const TRANSFER: usize = proto::block::MAX_TRANSFER as usize / BLOCK;
+const TRANSFER: usize = proto::block::MAX_BUFFERED as usize / BLOCK;
 
 /// The bytes of a block.
 pub type Page = [u8; BLOCK];
@@ -108,6 +111,8 @@ pub struct Home {
     blocks: u64,
     /// The home's number, which tells it from others.
     id: [u8; 16],
+    /// What its key is locked in, if it is encrypted.
+    lock: Option<Lock>,
     /// The generation being made. The one before is on the disk, or on its
     /// way there.
     generation: u64,
@@ -137,6 +142,10 @@ pub struct Home {
     guarded: bool,
     /// It can be read, and no more ([`is_read_only`](Self::is_read_only)).
     read_only: bool,
+    /// Something may be on the list to clear that was not there before.
+    has_to_clear: bool,
+    /// The drive is told of runs of so many free blocks and more.
+    trim: u64,
 }
 
 /// What leads to a node.
@@ -171,6 +180,34 @@ impl Home {
     /// changed: then it has to be opened again to be as of the last commit.
     pub fn is_read_only(&self) -> bool {
         self.read_only
+    }
+
+    /// Has it read from now on, and no more.
+    pub fn only_read(&mut self) {
+        self.read_only = true;
+    }
+
+    /// What the home's key is locked in, if it is encrypted ([`Cover`]).
+    pub fn lock(&self) -> Option<&Lock> {
+        self.lock.as_ref()
+    }
+
+    /// Has the home's key locked in `lock` from the next commit on, which is
+    /// to be the first, but for a home that is encrypted already.
+    pub fn set_lock(&mut self, lock: Lock) {
+        self.lock = Some(lock);
+        self.changed = true;
+    }
+
+    /// How many blocks it has, the home's own among them.
+    pub fn blocks(&self) -> u64 {
+        self.blocks
+    }
+
+    /// Whether something was put on the list to clear since this was last
+    /// asked, or, the first time, may be left on it.
+    pub fn take_to_clear(&mut self) -> bool {
+        core::mem::take(&mut self.has_to_clear)
     }
 
     /// Blocks that can be taken, besides the room kept for removals.
@@ -208,6 +245,13 @@ impl Home {
         is_on_disk && self.fixed().into_iter().all(|(own, len)| end <= own || own + len <= start)
     }
 
+    /// Whether block `block` of a home of `blocks` blocks is one that is
+    /// never encrypted: the superblocks, the guard, and the block that stays
+    /// zeros.
+    fn is_plain(block: u64, blocks: u64) -> bool {
+        block < 2 || block == blocks / 2 || block + 1 >= blocks
+    }
+
     /// The runs of blocks that are the home's own, whatever is stored: the
     /// superblocks and the guard, the block that stays zeros, and the maps.
     fn fixed(&self) -> [(u64, u64); 4] {
@@ -223,7 +267,7 @@ impl Home {
 }
 
 /// A block's bytes in memory of their own; `None` if they are not a block's.
-fn page(bytes: &[u8]) -> Option<Rc<Page>> {
+pub(crate) fn page(bytes: &[u8]) -> Option<Rc<Page>> {
     Rc::<[u8]>::from(bytes).try_into().ok()
 }
 

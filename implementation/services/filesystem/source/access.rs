@@ -19,10 +19,9 @@
 //! private directory but its own. A service may give that up for a
 //! connection (`vfs::renounce_private`), which is then treated as an
 //! application's. `/tmp/.private/<service>` is the same service's in the
-//! same way, for what it does not keep: like all of `/tmp` it is in memory
-//! and never on the home disk, and is gone at the next start. What is
-//! large and can be had again belongs there (the compute service's copy of
-//! NVIDIA's driver), as the home disk keeps `/home` whole at every save.
+//! same way, for what it does not keep: like all of `/tmp` it is empty
+//! after the next start. What can be had again belongs there (the compute
+//! service's copy of NVIDIA's driver).
 //!
 //! **Installed packages.** `/home/packages` holds the files of the packages
 //! installed: every program reads them (and runs the programs among them),
@@ -30,11 +29,17 @@
 //! has not renounced its private access) changes what is there, so that no
 //! application can change what another runs, nor what the user installed.
 //!
+//! **Links.** A symbolic link leads an application no further than it could
+//! go by itself. A system service could go further, and acts on what it
+//! finds in people's homes and in `/tmp`. So a link leads it where whoever
+//! may have made the link could go, and no further ([`Leader`]): one in a
+//! home as that account's programs, one in `/tmp` to no home at all.
+//!
 //! **Places that stay.** The root, `/home`, `/tmp`, `/home/.private`,
 //! `/tmp/.private` and `/home/packages` stay where they are: nothing
-//! removes, moves or replaces them. Everything counts on them, and the private directories are private
-//! only where the guard looks for them, so moving `/home` would take them
-//! out from under it (and would leave the home disk nothing to keep). Nor
+//! removes, moves or replaces them. Everything counts on them, and the
+//! private directories are private only where the guard looks for them, so
+//! moving `/home` would take them out from under it. Nor
 //! does anything but the accounts service (`accounts`) remove, move or
 //! replace a home, or anything else directly in `/home`: it makes them as
 //! accounts are made, and takes them away as they go ([`Client::keeps`]).
@@ -54,6 +59,7 @@
 //! whatever its children hold, it opens files still.
 
 use alloc::collections::BTreeMap;
+use alloc::string::{String, ToString};
 
 use proto::fs::FsError;
 
@@ -153,6 +159,43 @@ impl<'a> Client<'a> {
             [HOME, _] => !(self.service && self.name == ACCOUNTS),
             _ => false,
         }
+    }
+}
+
+/// Who may have made the symbolic links that led on the way somewhere.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Leader {
+    /// The service itself, in its private directory.
+    Itself,
+    /// The programs of the account whose home has this name.
+    Account(String),
+    /// Anyone.
+    Anyone,
+}
+
+impl Leader {
+    /// Who led there, once the link at `comps` was followed too.
+    pub fn after(leader: Option<Leader>, comps: &[&str]) -> Leader {
+        match (leader, comps) {
+            (Some(Leader::Anyone), _) => Leader::Anyone,
+            (leader, [HOME | TMP, PRIVATE, ..]) => leader.unwrap_or(Leader::Itself),
+            (_, [HOME, name, ..]) if *name != PACKAGES => Leader::Account(name.to_string()),
+            _ => Leader::Anyone,
+        }
+    }
+}
+
+impl<'a> Client<'a> {
+    /// The client as far as links lead it that `leader` may have made.
+    pub fn led_by(self, leader: &'a Leader) -> Client<'a> {
+        let home = match leader {
+            // An application goes where it could go by itself.
+            _ if self.home.is_some() => return self,
+            Leader::Itself => return self,
+            Leader::Account(name) => name,
+            Leader::Anyone => "",
+        };
+        Client { service: false, home: Some(home), ..self }
     }
 }
 
@@ -292,6 +335,42 @@ mod tests {
         assert!(AGENT.sees(&[HOME, PRIVATE], "agent") && !AGENT.sees(&[HOME, PRIVATE], "shell"));
         assert!(!APP.sees(&[HOME, PRIVATE], "agent"));
         assert!(APP.sees(&[HOME, USER], PRIVATE));
+    }
+
+    /// Links lead a service as far as whoever may have made them could go,
+    /// and an application as far as it could go by itself.
+    #[test]
+    fn links_lead_no_one_too_far() {
+        let led = |client: Client<'static>, links: &[&[&str]], to: &[&str]| {
+            let leader = links.iter().fold(None, |leader, link| Some(Leader::after(leader, link))).unwrap();
+            client.led_by(&leader).may_reach(to)
+        };
+        let (mine, tmp, packages) = ([HOME, "alice", "link"], [TMP, "link"], [HOME, PACKAGES, "link"]);
+        let secret = [HOME, PRIVATE, "agent", "key"];
+        let bobs = [HOME, "bob", "diary"];
+        // From a home: what that account's programs reach.
+        assert!(led(AGENT, &[&mine], &[HOME, "alice", "notes"]));
+        assert!(led(AGENT, &[&mine], &[TMP, "x"]) && led(AGENT, &[&mine], &packages));
+        assert!(!led(AGENT, &[&mine], &bobs) && !led(AGENT, &[&mine], &secret));
+        // From where anyone may have made it: no home.
+        for link in [&tmp[..], &packages, &["link"]] {
+            assert!(!led(AGENT, &[link], &bobs) && !led(AGENT, &[link], &secret));
+            assert!(led(AGENT, &[link], &[TMP, "x"]));
+            // Nor does one that follows lead on from there.
+            assert!(!led(AGENT, &[link, &mine], &[HOME, "alice", "notes"]));
+        }
+        assert!(!led(AGENT, &[&mine, &tmp], &[HOME, "alice", "notes"]));
+        // Its own lead it anywhere, and take nothing back.
+        assert!(led(AGENT, &[&secret], &bobs) && led(AGENT, &[&secret], &secret));
+        assert!(!led(AGENT, &[&mine, &secret], &bobs));
+        // What only one service changes, no link changes for it.
+        const PACKAGER: Client = Client { service: true, name: INSTALLER, home: None };
+        let leader = Leader::after(None, &tmp);
+        assert!(PACKAGER.may_change(&packages) && !PACKAGER.led_by(&leader).may_change(&packages));
+        // An application.
+        for link in [&mine[..], &tmp, &packages] {
+            assert!(led(ALICE, &[link], &[HOME, "alice", "notes"]) && !led(ALICE, &[link], &bobs));
+        }
     }
 
     /// What a service does not keep is its own as what it keeps is.

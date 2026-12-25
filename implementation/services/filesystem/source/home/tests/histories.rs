@@ -10,7 +10,7 @@
 //! tests notice.
 
 use alloc::collections::BTreeMap;
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::format;
@@ -18,6 +18,7 @@ use std::format;
 use proto::fs::FsError;
 
 use super::check::check;
+use super::model::{self, Data, NodeId, Tree};
 use super::requests::{
     self, Contents, Request, State, difference, new_tree, read_whole, replace_in_tree, resize_in_tree, set_time,
     state_of_home, state_of_tree, tree_of, write_in_tree,
@@ -26,7 +27,7 @@ use super::simulation::SimulatedDisk;
 use super::{Rng, each_seed};
 use crate::home::superblock::{Superblock, read_guard};
 use crate::home::{BLOCK, Home, Operation, ROOT, Step, Stop, Unopened};
-use crate::tree::{self, Data, MAX_NAME, NodeId, Tree, components};
+use crate::paths::components;
 
 /// Blocks in a group, so that small homes have several.
 const GROUP: u32 = 256;
@@ -141,7 +142,7 @@ impl History<'_> {
         let mut rng = Rng::new(seed);
         // One in four has little room.
         let blocks = if seed.is_multiple_of(4) { 420 } else { 2400 };
-        let (mut home, steps) = Home::format_in_groups(blocks, GROUP, [seed as u8; 16], 0).unwrap();
+        let (mut home, steps) = Home::format_beside(0..0, blocks, GROUP, [seed as u8; 16], 0).unwrap();
         home.set_cache(if rng.chance(50) { 30 } else { 100_000 });
         let mut disk = SimulatedDisk::default();
         steps.iter().for_each(|step| disk.apply(step).unwrap());
@@ -156,7 +157,7 @@ impl History<'_> {
         set_time(self.now);
         let done = self.home.run(&self.disk, self.now, work);
         if self.broken == Broken::ReusesAtOnce {
-            self.home.space.release(u64::MAX);
+            self.home.space.release(u64::MAX, u64::MAX);
         }
         done
     }
@@ -180,70 +181,21 @@ impl History<'_> {
 
     /// A path of the state, at random: a file's, or a directory's.
     fn path(&mut self, state: &State, is_directory: bool) -> Option<String> {
-        let paths: Vec<_> = state.iter().filter(|(_, (_, contents))| contents.is_none() == is_directory).collect();
-        (!paths.is_empty()).then(|| paths[self.rng.below(paths.len() as u64) as usize].0.clone())
+        requests::any_path(&mut self.rng, state, is_directory)
     }
 
     /// A path in a directory that is there, for a name that may be too.
     fn new_path(&mut self, state: &State) -> String {
-        let directory = self.path(state, true).unwrap_or_default();
-        // The longest have 255 bytes, with the number.
-        let room = (MAX_NAME - self.names.len() - 2) / 4;
-        let name = match self.rng.below(20) {
-            0 => "long".repeat(self.rng.below(room as u64 + 1) as usize),
-            1 => "é\u{1F33F}".to_string(),
-            _ => String::new(),
-        };
-        format!("{directory}/{}{}{name}", self.names, self.rng.below(40))
+        requests::new_path(&mut self.rng, &self.names, state)
     }
 
     fn contents(&mut self) -> Contents {
-        let size = match self.rng.below(20) {
-            0..=7 => self.rng.below(1_200),
-            8..=14 => self.rng.below(20_000),
-            15..=17 => self.rng.below(200_000),
-            18 => 4096 * self.rng.below(5),
-            _ => 0,
-        };
-        Contents { seed: self.rng.next(), size: size as usize }
+        requests::any_contents(&mut self.rng)
     }
 
     /// A request at random, about what a home that holds this has.
     pub fn any_request(&mut self, state: &State) -> Request {
-        let any = |history: &mut Self, state: &State| match history.rng.below(10) {
-            0 => history.new_path(state),
-            1 => history.path(state, true).unwrap_or_default() + "/none/n1",
-            2 => history.path(state, false).unwrap_or_default() + "/n1",
-            3 | 4 => history.path(state, true).unwrap_or_default(),
-            _ => history.path(state, false).unwrap_or_default(),
-        };
-        let path = any(self, state);
-        let new = self.new_path(state);
-        let size = state.get(&path).and_then(|(_, contents)| contents.as_ref()).map_or(0, |bytes| bytes.len() as u64);
-        match self.rng.below(100) {
-            0..=19 => Request::Replace(new, self.contents()),
-            20..=39 => {
-                let at = if self.rng.chance(40) { size } else { self.rng.below(size + 9_000) };
-                Request::Write(path, at, self.contents())
-            }
-            40..=47 => {
-                let size = match self.rng.below(4) {
-                    0 => 0,
-                    1 => size + self.rng.below(20_000),
-                    _ => self.rng.below(size + 1),
-                };
-                Request::Resize(path, size)
-            }
-            48..=61 if !path.is_empty() => Request::Remove(path),
-            62..=69 if new.matches('/').count() < 6 => Request::Create(new, true),
-            70..=72 => Request::Create(new, false),
-            73..=83 if !path.is_empty() => Request::Rename(path, new, self.rng.chance(70)),
-            84..=90 => Request::Copy(path, new),
-            91 => Request::SetModified(path, self.rng.next() as i64 >> 2),
-            92..=94 => Request::Read(path, self.rng.below(size + 100), self.rng.below(60_000) as usize),
-            95..=97 => Request::Scatter(path, self.rng.below(9_000)),
-            _ => Request::List(path, format!("{}{}", self.names, self.rng.below(40)), self.rng.below(30) as usize),
-        }
+        requests::any_request(&mut self.rng, &self.names, state)
     }
 
     /// One step of what goes on: a request, or a piece of something longer.
@@ -307,7 +259,7 @@ impl History<'_> {
             let size = told("an open file", self.run(|operation| operation.details(object)))?.size;
             let bytes = told("reading an open file", read_whole(&mut self.home, &self.disk, object, size))?;
             let node_ = self.tree.node(node).ok_or("an open file is gone from the tree")?;
-            ensure!(matches!(&node_.kind, tree::Kind::File(data) if data.bytes() == bytes), "an open file changed");
+            ensure!(matches!(&node_.kind, model::Kind::File(data) if data.bytes() == bytes), "an open file changed");
             self.open.remove(i);
             // The tree would now forget it, if it has no name: it is not
             // told, as nothing leads to it there.
@@ -373,10 +325,10 @@ impl History<'_> {
                 match next {
                     Ok(Some(at)) => Some(Work::Copy { from: (from, node), copy, at, to }),
                     Ok(None) => {
-                        let tree::Kind::File(data) = &self.tree.node(node).ok_or("a copied file is gone")?.kind else {
+                        let model::Kind::File(data) = &self.tree.node(node).ok_or("a copied file is gone")?.kind else {
                             return Err("a copied file is a directory".into());
                         };
-                        let contents = tree::Kind::File(data.share());
+                        let contents = model::Kind::File(data.clone());
                         let names = told("a copy's name", components(&to))?;
                         told("a copy in the tree", self.tree.create(&names, contents))?;
                         count(&self.counts.done_in_pieces);
@@ -494,7 +446,7 @@ impl History<'_> {
     pub fn durable(&mut self) {
         self.home.durable();
         if self.broken == Broken::KeepsOneSave {
-            self.home.space.release(self.home.generation - 1);
+            self.home.space.release(self.home.generation - 1, u64::MAX);
         }
     }
 

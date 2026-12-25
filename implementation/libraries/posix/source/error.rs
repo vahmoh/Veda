@@ -34,6 +34,8 @@ pub fn fs(e: FsError) -> isize {
         FsError::WrongType => EPROTOTYPE,
         FsError::Busy => EAGAIN,
         FsError::Deadlock => EDEADLK,
+        FsError::Loop => ELOOP,
+        FsError::CrossDevice => EXDEV,
     }
 }
 

@@ -94,7 +94,7 @@ mod tests {
     use super::*;
 
     fn entry(name: &str) -> DirEntry {
-        DirEntry { name: name.into(), is_dir: false, size: 0, modified: 0, inode: 1, executable: false, socket: false }
+        DirEntry { name: name.into(), inode: 1, ..DirEntry::default() }
     }
 
     /// A directory of `names` (sorted), listed `per_page` entries a page.

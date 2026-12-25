@@ -79,6 +79,7 @@ use gfx::Rect;
 use ipc::{Decode, Encode};
 use proto::audio::{AudioStatus, audio};
 use proto::display::{WindowEvent, WindowInfo, WindowKind, WindowSpec, WindowState};
+use proto::fs::Trouble;
 use proto::init::{AppInfo, ClientIdentity, TaskEvent, launcher};
 use proto::shell::{Mode, ShellError, shell as protocol};
 use proto::vfs;
@@ -93,6 +94,10 @@ use ui::{Host, Icon, Ui};
 
 /// How often the desktop looks whether `~/Desktop` or the Trash changed.
 const DESKTOP_POLL_NS: u64 = 1_500_000_000;
+/// How often it asks whether something is wrong with everyone's files, and
+/// how long it shows what is.
+const TROUBLE_POLL_NS: u64 = 10_000_000_000;
+const TROUBLE_SHOWN_NS: u64 = 60_000_000_000;
 /// How long the agent's window stays after a conversation it opened for
 /// is over.
 const AGENT_LINGERS_NS: u64 = 3_000_000_000;
@@ -368,6 +373,10 @@ struct Shell {
     desktop: desktop::Desktop,
     /// When to next look whether the desktop's icons are out of date.
     next_desktop_poll: u64,
+    /// What is wrong with everyone's files, as the person was told, and when
+    /// to next ask.
+    trouble: Option<Trouble>,
+    next_trouble_poll: u64,
     /// The taskbar, in Desktop Mode; Agentic Mode's workspace takes its
     /// place.
     taskbar_host: Option<Host>,
@@ -682,7 +691,7 @@ impl Shell {
     fn post_notification(&mut self, title: &str, body: &str, icon: &str) {
         let glyph = self.model.app(icon).map(apps::icon_for).or_else(|| Icon::by_name(icon)).unwrap_or(Icon::Info);
         let sender = notify::Sender { tile: (icon, glyph), name: None };
-        self.notes.post(&self.display, &self.model, title, body, sender);
+        self.notes.post(&self.display, &self.model, (title, body), sender, notify::LIFETIME_NS);
     }
 
     /// Whether process `koid` may post another notification now (and
@@ -1514,6 +1523,41 @@ impl Shell {
         }
     }
 
+    /// Tells whoever is signed in what is wrong with everyone's files, once
+    /// it is, for long enough to be seen.
+    fn poll_trouble(&mut self) {
+        let now = runtime::time::now_ns();
+        if self.model.account.is_none() || self.startup.is_some() || now < self.next_trouble_poll {
+            return;
+        }
+        self.next_trouble_poll = now + TROUBLE_POLL_NS;
+        let found = self.vfs.as_ref().and_then(|vfs| vfs.trouble().ok()).flatten();
+        if core::mem::replace(&mut self.trouble, found) == found {
+            return;
+        }
+        let said = match found {
+            None => return,
+            Some(Trouble::Locked) => {
+                ("Your files are locked", "Nothing you do now is kept. Restart to give the password.")
+            }
+            Some(Trouble::NotOpened) => {
+                ("Your files could not be opened", "The disk is left as it is. Nothing you do now is kept.")
+            }
+            Some(Trouble::ReadOnly) => {
+                ("Your files can only be read", "The disk is damaged or full: they cannot be changed.")
+            }
+            Some(Trouble::NotSaved) => {
+                ("Your files are not being saved", "The disk does not take them. Veda keeps trying.")
+            }
+            Some(Trouble::Older) => {
+                ("The last changes were lost", "The disk lost them as the computer went off. The rest is there.")
+            }
+        };
+        println!("told the person: {}", said.0);
+        let sender = notify::Sender { tile: ("warning", Icon::Warning), name: None };
+        self.notes.post(&self.display, &self.model, said, sender, TROUBLE_SHOWN_NS);
+    }
+
     /// Accepts connections (as many as allowed) and answers the `shell`
     /// protocol requests of the clients that sent any.
     fn serve(&mut self) {
@@ -1685,6 +1729,8 @@ impl Shell {
             Some(a) => println!("the desktop is {}'s (user {})", a.full_name, a.uid),
             None => println!("no one is signed in: the desktop is the system's"),
         }
+        // Whoever signs in is told too what is wrong.
+        (self.trouble, self.next_trouble_poll) = (None, 0);
         self.model.previews = match (&self.vfs, &home) {
             (Some(v), Some(h)) => read_small(v, &background::config(h)).is_none_or(|t| background::previews_from(&t)),
             _ => true,
@@ -1880,6 +1926,9 @@ impl Shell {
             deadline = deadline.min(self.agent_closes_at);
         }
         deadline = deadline.min(self.next_net_poll).min(self.next_desktop_poll).min(self.next_audio_poll);
+        if self.model.account.is_some() && self.startup.is_none() {
+            deadline = deadline.min(self.next_trouble_poll);
+        }
         if let Some(s) = &self.startup {
             deadline = deadline.min(s.deadline());
         }
@@ -1918,6 +1967,7 @@ impl Shell {
             self.check_tasks();
             self.poll_network();
             self.poll_desktop();
+            self.poll_trouble();
             self.poll_audio();
             self.check_wifi();
             self.check_firewall();
@@ -1996,7 +2046,7 @@ impl protocol::Server for Shell {
             }
         };
         let sender = notify::Sender { tile: (&key, glyph), name: Some(&name) };
-        self.notes.post(&self.display, &self.model, &title, &body, sender);
+        self.notes.post(&self.display, &self.model, (&title, &body), sender, notify::LIFETIME_NS);
     }
 
     fn wallpapers(&mut self) -> Vec<String> {
@@ -2056,9 +2106,9 @@ fn run() -> i32 {
             return 1;
         }
     };
-    // A window system, launcher or file system that hangs must not freeze
-    // the desktop: calls to them give up after a while.
-    display.set_timeout(SERVICE_TIMEOUT_NS);
+    // The window system answers once the file system has given it its fonts,
+    // and that may take minutes to start: it moves a home that an older Veda
+    // made. So this first question may take as long as it needs.
     let screen = match display.screen_info() {
         Ok(s) => Rect::new(0, 0, s.width as i32, s.height as i32),
         Err(e) => {
@@ -2066,6 +2116,9 @@ fn run() -> i32 {
             return 1;
         }
     };
+    // From here on a window system, launcher or file system that hangs must
+    // not freeze the desktop: calls to them give up after a while.
+    display.set_timeout(SERVICE_TIMEOUT_NS);
     let vfs = proto::connect(vfs::NAME).ok().map(vfs::Client::new);
     let launcher = proto::connect(launcher::NAME).ok().map(launcher::Client::new);
     if let Some(c) = &vfs {
@@ -2155,6 +2208,8 @@ fn run() -> i32 {
         desktop_host,
         desktop,
         next_desktop_poll: 0,
+        trouble: None,
+        next_trouble_poll: 0,
         taskbar_host: None,
         taskbar: taskbar::Taskbar::new(),
         workspace: None,

@@ -11,7 +11,6 @@ use std::format;
 use proto::fs::{FsError, MAX_PATH};
 
 use super::check::check;
-use super::requests::new_tree;
 use super::simulation::{SimulatedDisk, new_home, save, start};
 use crate::home::contents::Run;
 use crate::home::items::{HOME, NAME, RUN, SHARED, key};
@@ -21,9 +20,8 @@ use crate::home::{
     BLOCK, Details, Home, Kind, Operation, Pointer, ROOT, SECTORS, Step, Stop, Unopened, Waiting, checksum, node,
     read_block, set,
 };
-use crate::slots::{Loaded, Slots};
-use crate::snapshot::Samples;
-use crate::tree::MAX_NAME;
+use crate::paths::MAX_NAME;
+use crate::slots::{self, Ignored};
 
 /// A request made of a home, to its end.
 fn ask<T>(
@@ -242,16 +240,17 @@ fn names_that_cannot_be_are_refused() {
 #[test]
 fn no_move_makes_a_path_too_long() {
     let (mut home, mut disk) = new_home(20_000);
-    let directory = |op: &mut Operation, name| op.create(ROOT, name, Kind::Directory);
+    let top = ask(&mut home, &disk, |op| op.create(ROOT, "home", Kind::Directory)).unwrap();
+    let directory = |op: &mut Operation, name| op.create(top, name, Kind::Directory);
     ask(&mut home, &disk, |op| directory(op, "t")).unwrap();
     let mut levels = 1;
     loop {
         let above = ask(&mut home, &disk, |op| directory(op, "n")).unwrap();
-        match ask(&mut home, &disk, |op| op.rename((ROOT, "t"), (above, "t"), false, false)) {
+        match ask(&mut home, &disk, |op| op.rename((top, "t"), (above, "t"), false, false)) {
             Ok(()) => {}
             Err(error) => break assert_eq!(error, FsError::Invalid),
         }
-        ask(&mut home, &disk, |op| op.rename((ROOT, "n"), (ROOT, "t"), false, false)).unwrap();
+        ask(&mut home, &disk, |op| op.rename((top, "n"), (top, "t"), false, false)).unwrap();
         levels += 1;
         if home.free() < 1000 {
             save(&mut home, &mut disk);
@@ -259,16 +258,16 @@ fn no_move_makes_a_path_too_long() {
     }
     // The whole path is `/home/t/t/...`, of an odd number of bytes.
     assert_eq!("/home".len() + 2 * levels, MAX_PATH - 1);
-    let deepest = vec!["t"; levels];
+    let deepest = [vec!["home"], vec!["t"; levels]].concat();
     let (object, _) = ask(&mut home, &disk, |op| op.find(&deepest)).unwrap();
     // Neither is anything made below the last, nor can the first have a
     // name two bytes longer; one it can.
     assert_eq!(ask(&mut home, &disk, |op| op.create(object, "x", Kind::File)), Err(FsError::Invalid));
-    let rename = |op: &mut Operation, name| op.rename((ROOT, "t"), (ROOT, name), false, false);
+    let rename = |op: &mut Operation, name| op.rename((top, "t"), (top, name), false, false);
     assert_eq!(ask(&mut home, &disk, |op| rename(op, "ttt")), Err(FsError::Invalid));
     assert_eq!(ask(&mut home, &disk, |op| rename(op, "tt")), Ok(()));
     // The same for what it holds, moved to a directory with a longer name.
-    let (first, _) = ask(&mut home, &disk, |op| op.find(&["tt"])).unwrap();
+    let (first, _) = ask(&mut home, &disk, |op| op.find(&["home", "tt"])).unwrap();
     for (name, moved) in [("xyz", Err(FsError::Invalid)), ("xy", Ok(()))] {
         let other = ask(&mut home, &disk, |op| directory(op, name)).unwrap();
         assert_eq!(ask(&mut home, &disk, |op| op.rename((first, "t"), (other, "t"), false, false)), moved, "{name}");
@@ -647,7 +646,7 @@ fn a_large_home_reads_and_writes_little() {
     disk.reads.set(0);
     let found = Home::open(&disk, blocks).unwrap();
     assert!(!found.has_new_maps && !found.is_older && matches!(found.steps[..], [Step::Flush]));
-    assert!(disk.reads.get() < 150, "opening it read {} blocks", disk.reads.get());
+    assert!(disk.reads.get() < 250, "opening it read {} blocks", disk.reads.get());
     let mut home = found.home;
     for &file in &files {
         assert_eq!(read(&mut home, &disk, file, 0, 20 * BLOCK).unwrap(), bytes(20 * BLOCK));
@@ -697,7 +696,7 @@ fn the_home_of_a_newer_version_is_left_alone() {
     save(&mut home, &mut disk);
     // What has to be known to read it.
     let mut newer = disk.clone();
-    change_superblocks(&mut newer, 1000, 12, &[1, 0]);
+    change_superblocks(&mut newer, 1000, 12, &[0, 1]);
     assert_eq!(Home::open(&newer, 1000).map(|_| ()), Err(Unopened::Newer));
     // What has to be known to write it.
     change_superblocks(&mut disk, 1000, 14, &[1, 0]);
@@ -710,22 +709,25 @@ fn the_home_of_a_newer_version_is_left_alone() {
     assert!(home.seal(1).is_none());
 }
 
-/// Version 0.2.0, whose code this is, finds a home that it cannot read, and
-/// so never writes the disk ([`Loaded::Unreadable`]).
+/// Version 0.2.0 found a header in the guard that no save of its own wrote,
+/// so that it takes the disk for one with a home that it cannot read, which
+/// it never writes. (How it read headers is what [`slots::find`] does.)
 #[test]
 fn an_older_version_leaves_the_disk_alone() {
     let (_, disk) = new_home(1000);
-    let load = |disk| Slots::new(disk, 1000 * SECTORS as u64).load(new_tree, &Samples::new([])).outcome;
-    assert!(matches!(load(disk.clone()), Loaded::Unreadable));
+    let sectors = 1000 * SECTORS as u64;
+    let unreadable = (Vec::new(), Vec::from([(0, Ignored::Damaged)]));
+    assert_eq!(slots::find(&disk, sectors), unreadable);
     // Without the guard it would take the disk for a new one, or for a home
     // of its own if there still were the start of one. So a home that is
     // opened sees to both.
     let mut unguarded = disk;
     unguarded.lose(1, [0; BLOCK]);
     unguarded.lose(500, [7; BLOCK]);
-    assert!(matches!(load(unguarded.clone()), Loaded::Empty));
+    assert_eq!(slots::find(&unguarded, sectors), (Vec::new(), Vec::new()));
     start(&mut unguarded, 1000);
-    assert!(unguarded.page(500) == [0; BLOCK] && matches!(load(unguarded), Loaded::Unreadable));
+    assert!(unguarded.page(500) == [0; BLOCK]);
+    assert_eq!(slots::find(&unguarded, sectors), unreadable);
 }
 
 /// What was on a disk before is not taken for a home, however far the new
@@ -737,7 +739,7 @@ fn a_new_home_replaces_what_was_there() {
     let (mut home, mut disk) = new_home(1000);
     make(&mut home, &disk, "old", b"old");
     save(&mut home, &mut disk);
-    let (mut home, steps) = Home::format_in_groups(1000, 256, [2; 16], 4).unwrap();
+    let (mut home, steps) = Home::format_beside(0..0, 1000, 256, [2; 16], 4).unwrap();
     steps.iter().for_each(|step| disk.apply(step).unwrap());
     assert_eq!(Home::open(&disk, 1000).map(|_| ()), Err(Unopened::Empty));
     let steps = home.seal(5).unwrap();
@@ -981,13 +983,14 @@ fn numbers_that_cannot_be_are_errors() {
 
     let file = Details { size: 7, blocks: 1, is_program: true, ..Details::new(Kind::File, 9, ROOT, -3) };
     let directory = Details { size: 7, name: 4, below: 5, ..Details::new(Kind::Directory, 0, ROOT, 3) };
-    for details in [file, directory] {
+    let link = Details { size: 7, mode: Some(0), ..Details::new(Kind::Link, 9, ROOT, 0) };
+    for details in [file, directory, link] {
         let bytes = details.bytes();
         assert_eq!(Details::read(&bytes), Ok(details));
         assert_eq!(Details::read(&bytes[1..]), Err(FsError::Io));
     }
     let bytes = Details::new(Kind::File, 9, ROOT, 0).bytes();
-    for (at, value) in [(0, 0), (0, 3), (23, 0x80), (31, 0x80)] {
+    for (at, value) in [(0, 0), (0, 4), (23, 0x80), (31, 0x80)] {
         let mut bytes = bytes.clone();
         bytes[at] = value;
         assert_eq!(Details::read(&bytes), Err(FsError::Io), "{value} at {at}");

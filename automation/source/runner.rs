@@ -56,6 +56,7 @@ const HOST_TESTED: &[(&str, &[&str])] = &[
     ("text", &[]),
     ("files", &["thumbnails"]),
     ("entropy", &[]),
+    ("encryption", &[]),
     ("netstack", &[]),
     ("tls", &[]),
     ("web", &[]),

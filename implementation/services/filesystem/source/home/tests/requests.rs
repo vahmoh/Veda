@@ -14,9 +14,11 @@ use std::format;
 use proto::fs::FsError;
 
 use super::Rng;
+use super::model::{self, Data, NodeId, Tree};
 use crate::home::{Attempt, BLOCK, Home, Kind, Operation, ROOT, Stop};
+use crate::is_program;
+use crate::paths::{MAX_NAME, components};
 use crate::slots::Disk;
-use crate::tree::{self, Data, NodeId, Tree, components, is_program};
 
 std::thread_local! {
     /// The time that the tree of this thread has.
@@ -70,6 +72,74 @@ pub enum Request {
     List(String, String, usize),
 }
 
+/// A path of the state, at random: a file's, or a directory's.
+pub fn any_path(rng: &mut Rng, state: &State, is_directory: bool) -> Option<String> {
+    let paths: Vec<_> = state.iter().filter(|(_, (_, contents))| contents.is_none() == is_directory).collect();
+    (!paths.is_empty()).then(|| paths[rng.below(paths.len() as u64) as usize].0.clone())
+}
+
+/// A path in a directory that is there, for a name that may be too. What
+/// every name begins with is `names`.
+pub fn new_path(rng: &mut Rng, names: &str, state: &State) -> String {
+    let directory = any_path(rng, state, true).unwrap_or_default();
+    // The longest have 255 bytes, with the number.
+    let room = (MAX_NAME - names.len() - 2) / 4;
+    let name = match rng.below(20) {
+        0 => "long".repeat(rng.below(room as u64 + 1) as usize),
+        1 => "é\u{1F33F}".into(),
+        _ => String::new(),
+    };
+    format!("{directory}/{names}{}{name}", rng.below(40))
+}
+
+pub fn any_contents(rng: &mut Rng) -> Contents {
+    let size = match rng.below(20) {
+        0..=7 => rng.below(1_200),
+        8..=14 => rng.below(20_000),
+        15..=17 => rng.below(200_000),
+        18 => 4096 * rng.below(5),
+        _ => 0,
+    };
+    Contents { seed: rng.next(), size: size as usize }
+}
+
+/// A request at random, about what a home that holds this has.
+pub fn any_request(rng: &mut Rng, names: &str, state: &State) -> Request {
+    let path = match rng.below(10) {
+        0 => new_path(rng, names, state),
+        1 => any_path(rng, state, true).unwrap_or_default() + "/none/n1",
+        2 => any_path(rng, state, false).unwrap_or_default() + "/n1",
+        3 | 4 => any_path(rng, state, true).unwrap_or_default(),
+        _ => any_path(rng, state, false).unwrap_or_default(),
+    };
+    let new = new_path(rng, names, state);
+    let size = state.get(&path).and_then(|(_, contents)| contents.as_ref()).map_or(0, |bytes| bytes.len() as u64);
+    match rng.below(100) {
+        0..=19 => Request::Replace(new, any_contents(rng)),
+        20..=39 => {
+            let at = if rng.chance(40) { size } else { rng.below(size + 9_000) };
+            Request::Write(path, at, any_contents(rng))
+        }
+        40..=47 => {
+            let size = match rng.below(4) {
+                0 => 0,
+                1 => size + rng.below(20_000),
+                _ => rng.below(size + 1),
+            };
+            Request::Resize(path, size)
+        }
+        48..=61 if !path.is_empty() => Request::Remove(path),
+        62..=69 if new.matches('/').count() < 6 => Request::Create(new, true),
+        70..=72 => Request::Create(new, false),
+        73..=83 if !path.is_empty() => Request::Rename(path, new, rng.chance(70)),
+        84..=90 => Request::Copy(path, new),
+        91 => Request::SetModified(path, rng.next() as i64 >> 2),
+        92..=94 => Request::Read(path, rng.below(size + 100), rng.below(60_000) as usize),
+        95..=97 => Request::Scatter(path, rng.below(9_000)),
+        _ => Request::List(path, format!("{names}{}", rng.below(40)), rng.below(30) as usize),
+    }
+}
+
 /// What a listing says of a name: whether it is a directory's, its size,
 /// whether it is a program's, and when it changed.
 type Listed = (String, bool, u64, bool, i64);
@@ -105,7 +175,7 @@ pub fn there(operation: &mut Operation, directory: u64, name: &str) -> Attempt<O
 /// The contents of a file of the tree, to change.
 fn data(tree: &mut Tree, id: NodeId) -> Result<&mut Data, FsError> {
     match tree.node_mut(id).map(|node| &mut node.kind) {
-        Some(tree::Kind::File(data)) => Ok(data),
+        Some(model::Kind::File(data)) => Ok(data),
         Some(_) => Err(FsError::IsDir),
         None => Err(FsError::NotFound),
     }
@@ -113,7 +183,7 @@ fn data(tree: &mut Tree, id: NodeId) -> Result<&mut Data, FsError> {
 
 /// Makes a file of the tree as long as this.
 pub fn resize_in_tree(tree: &mut Tree, id: NodeId, size: usize) -> Result<(), FsError> {
-    data(tree, id)?.resize(size)?;
+    data(tree, id)?.resize(size);
     tree.touch(id);
     Ok(())
 }
@@ -123,7 +193,7 @@ pub fn write_in_tree(tree: &mut Tree, id: NodeId, at: usize, bytes: &[u8]) -> Re
     let data = data(tree, id)?;
     if !bytes.is_empty() {
         let size = data.bytes().len().max(at + bytes.len());
-        data.resize(size)?[at..at + bytes.len()].copy_from_slice(bytes);
+        data.resize(size)[at..at + bytes.len()].copy_from_slice(bytes);
     }
     tree.touch(id);
     Ok(())
@@ -137,7 +207,7 @@ pub fn replace_in_tree(tree: &mut Tree, path: &str, contents: Data) -> Result<()
             *data(tree, id)? = contents;
             tree.touch(id);
         }
-        Err(FsError::NotFound) => _ = tree.create(&names, tree::Kind::File(contents))?,
+        Err(FsError::NotFound) => _ = tree.create(&names, model::Kind::File(contents))?,
         Err(error) => return Err(error),
     }
     Ok(())
@@ -231,7 +301,7 @@ impl Request {
     pub fn of_tree(&self, tree: &mut Tree, open: &[NodeId]) -> Result<Answer, FsError> {
         match self {
             Request::Create(path, is_directory) => {
-                let kind = if *is_directory { tree::Kind::dir() } else { tree::Kind::file() };
+                let kind = if *is_directory { model::Kind::dir() } else { model::Kind::file() };
                 tree.create(&components(path)?, kind)?;
             }
             Request::Replace(path, contents) => replace_in_tree(tree, path, Data::owned(contents.bytes()))?,
@@ -249,8 +319,8 @@ impl Request {
             }
             Request::Copy(from, to) => {
                 let from = tree.lookup(&components(from)?)?;
-                let contents = data(tree, from)?.share();
-                tree.create(&components(to)?, tree::Kind::File(contents))?;
+                let contents = data(tree, from)?.clone();
+                tree.create(&components(to)?, model::Kind::File(contents))?;
             }
             Request::Remove(path) => {
                 let id = tree.unlink(&components(path)?)?;
@@ -273,9 +343,12 @@ impl Request {
             }
             Request::List(path, after, most) => {
                 let id = tree.lookup(&components(path)?)?;
-                let entries = tree.entries_after(id, after)?.take(*most);
-                let entries = entries.map(|e| (e.name, e.is_dir, e.size, e.executable, e.modified as i64));
-                return Ok(Answer::Entries(entries.collect()));
+                let mut entries = Vec::new();
+                for (name, id) in tree.children(id)?.iter().filter(|(name, _)| *name > after).take(*most) {
+                    let stat = tree.stat(*id)?;
+                    entries.push((name.clone(), stat.is_dir, stat.size, stat.executable, stat.modified as i64));
+                }
+                return Ok(Answer::Entries(entries));
             }
         }
         Ok(Answer::Done)
@@ -357,17 +430,15 @@ pub fn read_whole(home: &mut Home, disk: &dyn Disk, object: u64, size: u64) -> R
 /// What the tree holds.
 pub fn state_of_tree(tree: &Tree) -> State {
     let mut state = State::new();
-    let mut nodes = Vec::from([(tree::ROOT, String::new())]);
+    let mut nodes = Vec::from([(model::ROOT, String::new())]);
     while let Some((id, path)) = nodes.pop() {
         let Some(node) = tree.node(id) else { continue };
         let contents = match &node.kind {
-            tree::Kind::File(Data::Owned(bytes)) => Some(bytes.clone()),
-            tree::Kind::File(data) => Some(Rc::new(data.bytes().to_vec())),
-            tree::Kind::Dir(children) => {
+            model::Kind::File(Data(bytes)) => Some(bytes.clone()),
+            model::Kind::Dir(children) => {
                 nodes.extend(children.iter().map(|(name, id)| (*id, format!("{path}/{name}"))));
                 None
             }
-            tree::Kind::Socket(_) => continue,
         };
         state.insert(path, (node.modified as i64, contents));
     }
@@ -379,7 +450,7 @@ pub fn tree_of(state: &State) -> Tree {
     let mut tree = new_tree();
     // A directory comes before what is in it.
     for (path, (_, contents)) in state.iter().filter(|(path, _)| !path.is_empty()) {
-        let kind = contents.as_ref().map_or_else(tree::Kind::dir, |bytes| tree::Kind::File(Data::Owned(bytes.clone())));
+        let kind = contents.as_ref().map_or_else(model::Kind::dir, |bytes| model::Kind::File(Data(bytes.clone())));
         tree.create(&components(path).unwrap(), kind).unwrap();
     }
     for (path, (modified, _)) in state {

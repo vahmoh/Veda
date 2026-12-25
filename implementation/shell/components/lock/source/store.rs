@@ -32,7 +32,8 @@ const IDLE: &str = "/home/.private/lock/idle";
 const MAX_PASSWORD: u64 = 4096;
 const MAX_THROTTLE: u64 = 64;
 const MAX_IDLE: u64 = 16;
-/// How long the store waits for the file system before it gives up.
+/// How long the store waits for the file system, once that has started,
+/// before it gives up.
 const VFS_TIMEOUT_NS: u64 = 10_000_000_000;
 
 /// What the lock screen kept before Veda had accounts.
@@ -61,8 +62,8 @@ impl Store {
     pub fn open() -> Store {
         let vfs = proto::connect(vfs::NAME).ok().map(vfs::Client::new);
         if let Some(v) = &vfs {
-            v.set_timeout(VFS_TIMEOUT_NS);
             let _ = v.mkdir(DIR.into());
+            v.set_timeout(VFS_TIMEOUT_NS);
         } else {
             println!("no file system: the time the screen locks after cannot be kept");
         }

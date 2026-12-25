@@ -19,7 +19,8 @@ use screensaver::choice;
 /// The service's private directory, and the record in it.
 const DIR: &str = "/home/.private/screensaver";
 const CHOICE: &str = "/home/.private/screensaver/choice";
-/// How long the store waits for the file system before it gives up.
+/// How long the store waits for the file system, once that has started,
+/// before it gives up.
 const VFS_TIMEOUT_NS: u64 = 10_000_000_000;
 
 /// The private directory.
@@ -37,8 +38,8 @@ impl Store {
         let vfs = proto::connect(vfs::NAME).ok().map(vfs::Client::new);
         match &vfs {
             Some(v) => {
-                v.set_timeout(VFS_TIMEOUT_NS);
                 let _ = v.mkdir(DIR.into());
+                v.set_timeout(VFS_TIMEOUT_NS);
             }
             None => println!("no file system: the screensaver keeps no choice"),
         }

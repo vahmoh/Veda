@@ -90,6 +90,13 @@ enumeration! {
         /// waits, directly or through others, for a lock the one asking
         /// holds ([`file::Client::lock`]).
         Deadlock = 17,
+        /// Symbolic links lead round and round, or through more of them
+        /// than [`MAX_LINKS`]; or one is there that was not to be followed
+        /// (`open_flags::NO_FOLLOW`).
+        Loop = 18,
+        /// The two paths are in different file systems: a file is copied
+        /// from one to the other, not moved or linked.
+        CrossDevice = 19,
     }
 }
 
@@ -113,6 +120,8 @@ impl core::fmt::Display for FsError {
             FsError::WrongType => "wrong type of socket",
             FsError::Busy => "busy, try again",
             FsError::Deadlock => "waiting for the lock would wait for ever",
+            FsError::Loop => "too many symbolic links",
+            FsError::CrossDevice => "on another file system",
         })
     }
 }
@@ -134,19 +143,48 @@ message! {
         pub inode: u64,
         /// Identifies the file system the file is in (see [`device`]).
         pub device: u64,
-        /// A program: an ELF executable, or a `#!` script. (Veda keeps no
-        /// permission bits; this is what makes a file executable.)
+        /// A program that can be run: an ELF executable, or a `#!` script,
+        /// whose permission bits ([`Stat::mode`]) let someone run it. Nobody
+        /// has to set them: a program that is given none has them.
         pub executable: bool,
         /// A device such as `/dev/null` rather than a regular file.
         pub char_device: bool,
         /// A Unix domain socket ([`vfs::Client::bind_socket`]).
         pub socket: bool,
+        /// A symbolic link itself ([`vfs::Client::stat_link`]), whose size
+        /// is that of the path it holds.
+        pub symlink: bool,
+        /// Its permission bits, as POSIX has them (`0o7777` at most). The
+        /// VFS keeps them for the programs that go by them: who reaches a
+        /// file is decided by account and program instead, and a file the
+        /// VFS lets nobody change says so in `read_only` (and has no bits
+        /// to write it).
+        pub mode: u32,
+        /// How many names lead to it.
+        pub links: u32,
+        /// Its owner and group, by their numbers.
+        pub owner: u32,
+        pub group: u32,
+        /// When it, or what is known of it, was last changed, and when it
+        /// was made: as `modified`.
+        pub changed: u64,
+        pub created: u64,
+    }
+}
+
+impl Stat {
+    /// The permission bits of a file or a directory that nobody gave any:
+    /// its owner changes it and everyone reads it; a program is run and a
+    /// directory searched by everyone; nobody writes what is read-only.
+    pub fn usual_mode(is_dir: bool, executable: bool, read_only: bool) -> u32 {
+        let mode = if is_dir || executable { 0o755 } else { 0o644 };
+        if read_only { mode & !0o222 } else { mode }
     }
 }
 
 /// The file systems of [`Stat::device`].
 pub mod device {
-    /// The writable file system: `/home`, `/tmp` and the root.
+    /// The files that can be changed: `/home`, `/tmp` and the root.
     pub const RAM: u64 = 1;
     /// `/system`, the read-only system image.
     pub const SYSTEM: u64 = 2;
@@ -154,10 +192,13 @@ pub mod device {
     pub const DEV: u64 = 3;
     /// `/dev/shm`, the shared memory objects.
     pub const SHM: u64 = 4;
+    /// `/home`, where it is apart from the root and `/tmp`: on a disk whose
+    /// home can only be read.
+    pub const HOME: u64 = 5;
 }
 
 message! {
-    #[derive(Debug, Clone, PartialEq, Eq)]
+    #[derive(Debug, Clone, PartialEq, Eq, Default)]
     pub struct DirEntry {
         pub name: String,
         pub is_dir: bool,
@@ -170,15 +211,59 @@ message! {
         pub executable: bool,
         /// As [`Stat::socket`].
         pub socket: bool,
+        /// The entry is a symbolic link: the rest is said of the link
+        /// itself, as [`vfs::Client::stat_link`] says it.
+        pub symlink: bool,
+        /// As [`Stat::mode`], [`Stat::links`], [`Stat::owner`],
+        /// [`Stat::group`] and [`Stat::changed`].
+        pub mode: u32,
+        pub links: u32,
+        pub owner: u32,
+        pub group: u32,
+        pub changed: u64,
     }
 }
 
 impl DirEntry {
     /// The bytes the entry takes in a message.
     pub fn encoded_len(&self) -> usize {
-        // The name (its length and bytes), `is_dir`, `size`, `modified`,
-        // `inode`, `executable` and `socket`.
-        4 + self.name.len() + 1 + 8 + 8 + 8 + 1 + 1
+        // The name (its length and bytes); `is_dir`, `executable`, `socket`
+        // and `symlink`; `size`, `modified`, `inode` and `changed`; `mode`,
+        // `links`, `owner` and `group`.
+        4 + self.name.len() + 4 + 4 * 8 + 4 * 4
+    }
+
+    /// The entry of a symbolic link that leads to `to`, shown as that. It
+    /// still says that it is a link.
+    pub fn shown_as(self, to: &Stat) -> DirEntry {
+        DirEntry {
+            name: self.name,
+            is_dir: to.is_dir,
+            size: to.size,
+            modified: to.modified,
+            inode: to.inode,
+            executable: to.executable,
+            socket: to.socket,
+            symlink: true,
+            mode: to.mode,
+            links: to.links,
+            owner: to.owner,
+            group: to.group,
+            changed: to.changed,
+        }
+    }
+}
+
+message! {
+    /// What of a file is to be changed ([`vfs::Client::set_attributes`],
+    /// [`file::Client::set_attributes`]): each is left as it is if there is
+    /// none.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+    pub struct Attributes {
+        /// As [`Stat::mode`].
+        pub mode: Option<u32>,
+        pub owner: Option<u32>,
+        pub group: Option<u32>,
     }
 }
 
@@ -204,6 +289,9 @@ pub const DIR_PAGE_BYTES: usize = 32 * 1024;
 /// named, and walked to, by its path.
 pub const MAX_PATH: usize = 4096;
 
+/// How many symbolic links one path may lead through, as on Linux.
+pub const MAX_LINKS: usize = 40;
+
 message! {
     /// How full the file system holding a path is (see `vfs::space`).
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -218,6 +306,29 @@ message! {
     }
 }
 
+enumeration! {
+    /// What is wrong with everyone's files that a person should know (see
+    /// `vfs::trouble`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Trouble {
+        /// The disk has them encrypted, and they were not unlocked as the
+        /// computer started. `/home` is a new one in memory: nothing in it
+        /// is kept.
+        Locked = 1,
+        /// They could not be opened. The disk is left as it is, and `/home`
+        /// is a new one in memory: nothing in it is kept.
+        NotOpened = 2,
+        /// They can be read, and not changed: something is damaged, or the
+        /// disk has no room.
+        ReadOnly = 3,
+        /// The disk does not take what changed. It is tried again.
+        NotSaved = 4,
+        /// The disk had lost the last changes as the computer started: they
+        /// are as they were a few seconds before it went off.
+        Older = 5,
+    }
+}
+
 /// Flags for `open`.
 pub mod open_flags {
     pub const READ: u32 = 1;
@@ -228,6 +339,8 @@ pub mod open_flags {
     pub const APPEND: u32 = 16;
     /// With `CREATE`: fail with `Exists` if the file is already there.
     pub const EXCLUSIVE: u32 = 32;
+    /// Fail with `Loop` if the path's last name is a symbolic link's.
+    pub const NO_FOLLOW: u32 = 64;
 }
 
 /// `whence` of [`file::Client::seek`].
@@ -591,13 +704,35 @@ protocol! {
         /// kernel object id, as it says, which [`file::Client::test_lock`]
         /// tells others of its locks (the first given stays).
         28 => fn lock_owner(koid: u64) -> Result<Bytes, FsError>;
-        /// Gives the shared memory object at `from` the name `to` as well,
-        /// both in `/dev/shm` (as `link` does on Linux): `Exists` if `to`
-        /// is taken. Nothing else has links (`Invalid`). A program
-        /// publishes an object so that no other sees it before it is ready,
-        /// as the C library's `sem_open` does with a semaphore: made under
-        /// a name of its own, then linked to the one it is opened by.
+        /// Gives the file at `from` the name `to` as well (as `link` does
+        /// on Linux): `Exists` if `to` is taken, `IsDir` for a directory,
+        /// which has one name alone, `CrossDevice` for a name in another
+        /// file system. A symbolic link at `from` is linked itself, not
+        /// followed. A program publishes a shared memory object so that no
+        /// other sees it before it is ready, as the C library's `sem_open`
+        /// does with a semaphore: made under a name of its own, then linked
+        /// to the one it is opened by.
         29 => fn link(from: String, to: String) -> Result<(), FsError>;
+        /// Makes a symbolic link at `path` that holds `target`: the path,
+        /// absolute or from the link's own directory, that whoever comes to
+        /// the link goes on to. Nothing need be there. Every request
+        /// follows the links in a path, to at most [`MAX_LINKS`] of them,
+        /// and one that the path ends in too, but for those that say
+        /// otherwise and those that are about the name: `remove`, `rename`,
+        /// `replace` and `mkdir`. What a connection may reach is asked of
+        /// where a path leads, so that a link opens no place to it.
+        30 => fn symlink(target: String, path: String) -> Result<(), FsError>;
+        /// The path the symbolic link at `path` holds; `Invalid` if it is
+        /// none.
+        31 => fn read_link(path: String) -> Result<String, FsError>;
+        /// As `stat`, but of a symbolic link itself if `path` ends in one.
+        32 => fn stat_link(path: String) -> Result<Stat, FsError>;
+        /// Changes the permission bits, the owner and the group of what is
+        /// at `path`: of a symbolic link itself unless `follow`.
+        33 => fn set_attributes(path: String, follow: bool, changes: Attributes) -> Result<(), FsError>;
+        /// What is wrong with everyone's files at the moment, if anything
+        /// is. The desktop asks from time to time, and tells the person.
+        34 => fn trouble() -> Option<Trouble>;
     }
 }
 
@@ -626,6 +761,25 @@ pub fn read_all_pages<E>(
     }
 }
 
+/// Shows the symbolic links among `entries` as what they lead to, which
+/// `stat` says of each by its name: what [`vfs::Client::read_dir_followed`]
+/// does, apart from the connection.
+pub fn follow_entries<E>(
+    entries: Vec<DirEntry>,
+    mut stat: impl FnMut(&str) -> Result<Result<Stat, FsError>, E>,
+) -> Result<Vec<DirEntry>, E> {
+    let mut shown = |entry: DirEntry| {
+        if !entry.symlink {
+            return Ok(entry);
+        }
+        Ok(match stat(&entry.name)? {
+            Ok(to) => entry.shown_as(&to),
+            Err(_) => entry,
+        })
+    };
+    entries.into_iter().map(&mut shown).collect()
+}
+
 impl vfs::Client {
     /// The whole listing of directory `path`, its entries in the order of
     /// their names' bytes, asked for a page at a time
@@ -634,6 +788,21 @@ impl vfs::Client {
     /// may or may not.
     pub fn read_dir(&self, path: String) -> Result<Result<Vec<DirEntry>, FsError>, IpcError> {
         read_all_pages(|after| self.read_dir_page(path.clone(), after.into(), 0))
+    }
+
+    /// As [`read_dir`](vfs::Client::read_dir), but with each symbolic link
+    /// shown as what it leads to, at the cost of a request for each: for
+    /// showing a directory to people. One that leads nowhere stays what it
+    /// is, a file. What goes through a whole tree wants the links
+    /// themselves: led by them it would leave the tree, or go round in it
+    /// for ever.
+    pub fn read_dir_followed(&self, path: String) -> Result<Result<Vec<DirEntry>, FsError>, IpcError> {
+        let entries = match self.read_dir(path.clone())? {
+            Ok(entries) => entries,
+            Err(e) => return Ok(Err(e)),
+        };
+        let directory = path.trim_end_matches('/');
+        follow_entries(entries, |name| self.stat(alloc::format!("{directory}/{name}"))).map(Ok)
     }
 }
 
@@ -667,11 +836,13 @@ protocol! {
         /// now).
         11 => fn set_modified(modified: u64) -> Result<(), FsError>;
         /// The file's pages from `offset` (page-aligned), `len` bytes
-        /// (rounded up to pages), if they are the system image's: to map as
-        /// they are, read-only and shared with everyone who maps them, past
-        /// the file's end zeros to the end of its last page. `Invalid` for
-        /// a file whose bytes are the file system's own, which a mapping
-        /// copies, and for a range past its last page.
+        /// (rounded up to pages), to map as they are, read-only and shared
+        /// with everyone who maps them, past the file's end zeros to the
+        /// end of its last page. The system image's are its own; those of a
+        /// file on the disk are read as each is first touched, and show the
+        /// file as it is then. `Invalid` for a file whose pages cannot be
+        /// had so, which a mapping copies, and for a range past its last
+        /// page.
         12 => fn pages(offset: u64, len: u64) -> Result<Vmo, FsError>;
         /// Locks bytes of the file, or unlocks them (`lock.kind` of
         /// `lock_kind::NONE`), as Linux's advisory locks are, for one of
@@ -719,6 +890,8 @@ protocol! {
         /// memory that reads as zeros). `Invalid` for other files, whose
         /// bytes are the file system's own.
         15 => fn memory(len: u64) -> Result<Vmo, FsError>;
+        /// Changes the file's permission bits, owner and group.
+        16 => fn set_attributes(changes: Attributes) -> Result<(), FsError>;
     }
 }
 
@@ -731,7 +904,7 @@ mod tests {
     use ipc::{Encode, Encoder};
 
     fn entry(name: &str) -> DirEntry {
-        DirEntry { name: name.into(), is_dir: false, size: 1, modified: 2, inode: 3, executable: false, socket: false }
+        DirEntry { name: name.into(), size: 1, modified: 2, inode: 3, mode: 0o644, links: 1, ..Default::default() }
     }
 
     #[test]
@@ -796,6 +969,28 @@ mod tests {
         // Errors of either layer end it.
         assert_eq!(read_all_pages(|_| Ok::<_, ()>(Err(FsError::NotDir))), Ok(Err(FsError::NotDir)));
         assert_eq!(read_all_pages(|_| Err::<Result<DirPage, FsError>, _>(7)), Err(7));
+    }
+
+    #[test]
+    fn links_are_shown_as_what_they_lead_to() {
+        let link = |name: &str| DirEntry { symlink: true, size: 9, ..entry(name) };
+        let folder = Stat { is_dir: true, size: 3, mode: 0o700, links: 1, inode: 8, ..Default::default() };
+        let mut asked = Vec::new();
+        let shown = follow_entries(vec![entry("file"), link("folder"), link("nowhere"), link("round")], |name| {
+            asked.push(name.to_string());
+            Ok::<_, ()>(match name {
+                "folder" => Ok(folder),
+                "nowhere" => Err(FsError::NotFound),
+                _ => Err(FsError::Loop),
+            })
+        })
+        .unwrap();
+        // Only links are asked about, and those that lead nowhere stay.
+        assert_eq!(asked, ["folder", "nowhere", "round"]);
+        let led = DirEntry { is_dir: true, size: 3, mode: 0o700, inode: 8, modified: 0, ..link("folder") };
+        assert_eq!(shown, [entry("file"), led, link("nowhere"), link("round")]);
+        // A connection that broke is no link that leads nowhere.
+        assert_eq!(follow_entries(vec![link("a")], |_| Err(7)), Err(7));
     }
 
     #[test]

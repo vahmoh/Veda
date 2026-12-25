@@ -103,6 +103,7 @@ pub fn stat_of_entry(entry: &DirEntry, of: &Stat) -> Stat {
         executable: entry.executable,
         char_device: false,
         socket: entry.socket,
+        ..Stat::default()
     }
 }
 
@@ -184,6 +185,7 @@ mod tests {
             inode: 17,
             executable: true,
             socket: false,
+            ..DirEntry::default()
         };
         let stat = stat_of_entry(&entry, &directory);
         let expected = Stat {

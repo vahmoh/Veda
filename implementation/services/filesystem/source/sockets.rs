@@ -38,8 +38,6 @@ use ipc::{Bytes, IpcError};
 use proto::fs::{FsError, SocketConnection, SocketDatagram, SocketPeer, socket_event, socket_kind};
 use runtime::object::{Channel, Handle};
 
-use filesystem::tree::NodeId;
-
 /// Sockets one program may have bound and open at once: each holds a
 /// handle of the VFS's.
 pub const MAX_PER_PROGRAM: usize = 1024;
@@ -49,8 +47,8 @@ pub const MAX_SOCKETS: usize = 8192;
 /// Where a socket is bound.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Place {
-    /// A node of the file system, while it is there.
-    Node(Option<NodeId>),
+    /// A path, and whether it still has that name.
+    Path(bool),
     /// An abstract name, of its type's.
     Abstract(Vec<u8>),
 }
@@ -82,7 +80,7 @@ impl Bound {
     /// let go either way.
     fn named(&mut self) -> bool {
         let open = self.alive();
-        open || matches!(self.place, Place::Node(Some(_)))
+        open || self.place == Place::Path(true)
     }
 
     /// Whether its program still has it: once it is closed, its inbox is
@@ -167,8 +165,8 @@ impl Sockets {
 
     /// Records socket [`reserve`](Self::reserve)d, now that its node is
     /// made: `owner`'s, bound by its process `koid`.
-    pub fn bind(&mut self, owner: u64, koid: u64, kind: u32, name: Vec<u8>, inbox: Channel, node: NodeId) -> u64 {
-        self.insert(owner, koid, kind, name, inbox, Place::Node(Some(node)))
+    pub fn bind(&mut self, owner: u64, koid: u64, kind: u32, name: Vec<u8>, inbox: Channel) -> u64 {
+        self.insert(owner, koid, kind, name, inbox, Place::Path(true))
     }
 
     /// Binds a socket of `owner`'s, of process `koid`, to abstract name
@@ -216,7 +214,7 @@ impl Sockets {
     /// forgotten if its program closed it too.
     pub fn unlinked(&mut self, id: u64) {
         let Some(b) = self.bound.get_mut(&id) else { return };
-        b.place = Place::Node(None);
+        b.place = Place::Path(false);
         self.forget_if_gone(id);
     }
 

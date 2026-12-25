@@ -29,6 +29,7 @@ members = [
     "implementation/libraries/files",
     "implementation/libraries/audio",
     "implementation/libraries/entropy",
+    "implementation/libraries/encryption",
     "implementation/libraries/netstack",
     "implementation/libraries/net",
     "implementation/libraries/tls",
@@ -159,6 +160,7 @@ text = { path = "implementation/libraries/text" }
 files = { path = "implementation/libraries/files" }
 audio = { path = "implementation/libraries/audio" }
 entropy = { path = "implementation/libraries/entropy" }
+encryption = { path = "implementation/libraries/encryption" }
 netstack = { path = "implementation/libraries/netstack" }
 net = { path = "implementation/libraries/net" }
 tls = { path = "implementation/libraries/tls" }
@@ -196,7 +198,8 @@ zeroize = { version = "1.9", default-features = false }
 # The accounts' passwords (implementation/services/accounts): Argon2id,
 # the memory-hard hash OWASP recommends for passwords, in the PHC string
 # format, which records its salt and parameters (same RustCrypto generation
-# as above).
+# as above). And the password of an encrypted home
+# (implementation/libraries/encryption).
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "password-hash", "zeroize"] }
 # The kernel's random number generator (implementation/libraries/entropy):
 # ChaCha20 (RFC 8439) and BLAKE2s, which wipe their state when dropped. On

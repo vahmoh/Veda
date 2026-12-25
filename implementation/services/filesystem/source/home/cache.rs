@@ -6,6 +6,7 @@
 
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
+use alloc::vec::Vec;
 
 use super::{Page, Pointer, checksum, node};
 
@@ -33,8 +34,13 @@ impl Wanted {
         self.block
     }
 
+    /// The checksum of what is to be there.
+    pub fn sum(&self) -> u32 {
+        self.sum
+    }
+
     /// Whether this is what was read.
-    pub(super) fn is(&self, page: &Page) -> bool {
+    pub fn is(&self, page: &Page) -> bool {
         checksum(page) == self.sum && self.is_shaped(page)
     }
 
@@ -66,11 +72,31 @@ pub struct Cache {
     /// Blocks leave as on a clock: a hand goes round, and takes those not
     /// used since it last came by. It goes on from this block.
     hand: u64,
+    /// Those that left, with their checksums, if someone wants them.
+    left: Option<Vec<Left>>,
 }
+
+/// A block that left memory, its bytes and their checksum.
+pub type Left = (u64, u32, Rc<Page>);
 
 impl Cache {
     pub fn new(limit: usize) -> Cache {
-        Cache { entries: BTreeMap::new(), clean: 0, limit, hand: 0 }
+        Cache { entries: BTreeMap::new(), clean: 0, limit, hand: 0, left: None }
+    }
+
+    /// Has the blocks that leave kept, for [`take_left`](Self::take_left).
+    pub fn keep_left(&mut self) {
+        self.left = Some(Vec::new());
+    }
+
+    /// The blocks that left since this was last asked.
+    pub fn take_left(&mut self) -> Vec<Left> {
+        self.left.as_mut().map(core::mem::take).unwrap_or_default()
+    }
+
+    /// How many blocks the disk does not have yet.
+    pub fn count_unwritten(&self) -> usize {
+        self.entries.len() - self.clean
     }
 
     pub fn set_limit(&mut self, limit: usize) {
@@ -185,6 +211,9 @@ impl Cache {
                 entry.is_used = false;
                 continue;
             }
+            if let (Some(left), Some(sum)) = (&mut self.left, entry.sum) {
+                left.push((block, sum, entry.page.clone()));
+            }
             self.remove(block);
         }
     }
@@ -218,9 +247,16 @@ mod tests {
         // Written, they are as the others.
         (0..10).for_each(|block| cache.wrote(block));
         cache.wrote(0);
-        assert_eq!(cache.clean, 13);
+        assert_eq!((cache.clean, cache.count_unwritten()), (13, 0));
+        cache.keep_left();
         cache.trim();
         assert_eq!((here(&mut cache), cache.clean), (3, 3));
+        // Those that left are given to who asked for them, once.
+        let left = cache.take_left();
+        assert_eq!((left.len(), cache.take_left().len()), (10, 0));
+        assert!(
+            left.iter().all(|(block, sum, page)| *sum == contents(*block as u8).1.sum && checksum(&page[..]) == *sum)
+        );
     }
 
     /// A block that is used again and again seldom has to be read again, as

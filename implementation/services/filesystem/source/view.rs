@@ -14,8 +14,14 @@
 //! for good; a borrowed one stays the lender's, which confining again
 //! neither keeps nor drops.
 //!
-//! Paths are their components, as `tree::components` makes them: absolute
+//! Paths are their components, as `paths::components` makes them: absolute
 //! and without `.` or `..`, so that no path names a place it is not in.
+//!
+//! What is asked of a view is the path that a request gives, and if symbolic
+//! links lead on from it, the path that they lead to as well. So a place
+//! that links lead on from comes with the one they led to when the view got
+//! it ([`View::lead`]), as with `unveil`. A link that is changed later leads
+//! nowhere that the view does not reach.
 //!
 //! `/dev/shm`, where programs keep the memory they share
 //! ([`crate::shared_memory`]), is reached by places at or inside it alone:
@@ -23,6 +29,7 @@
 //! `/`) reaches the rest, so that no confined program reaches the memory of
 //! others by being given what holds it.
 
+use alloc::collections::BTreeSet;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -51,6 +58,8 @@ struct Place {
     /// The number of the loan that added it ([`View::borrow`]), which takes
     /// it back; none for the view's own places.
     loan: Option<u64>,
+    /// No one named it: links at a place that someone named lead there.
+    is_led: bool,
 }
 
 impl Place {
@@ -81,8 +90,19 @@ impl View {
             comps: comps.iter().map(|c| c.to_string()).collect(),
             write,
             loan: None,
+            is_led: false,
         });
         View { places: places.collect() }
+    }
+
+    /// Adds where the links at one of the view's places lead.
+    pub fn lead(&mut self, comps: &[&str], write: bool) {
+        self.push(comps, write, None, true);
+    }
+
+    fn push(&mut self, comps: &[&str], write: bool, loan: Option<u64>, is_led: bool) {
+        let comps = comps.iter().map(|c| c.to_string()).collect();
+        self.places.push(Place { comps, write, loan, is_led });
     }
 
     /// How the view reaches the path of `comps`.
@@ -90,9 +110,10 @@ impl View {
         reach(self.places.iter(), comps)
     }
 
-    /// How many places the view has, borrowed or its own.
+    /// How many places the view has, borrowed or its own, that someone
+    /// named.
     pub fn len(&self) -> usize {
-        self.places.len()
+        self.places.iter().filter(|p| !p.is_led).count()
     }
 
     /// Whether the view has no places, and so reaches nothing.
@@ -100,9 +121,9 @@ impl View {
         self.places.is_empty()
     }
 
-    /// How many of its places the view borrowed.
+    /// How many of those the view borrowed.
     pub fn borrowed(&self) -> usize {
-        self.places.iter().filter(|p| p.loan.is_some()).count()
+        self.places.iter().filter(|p| !p.is_led && p.loan.is_some()).count()
     }
 
     /// The view's own places, without what it borrowed.
@@ -118,31 +139,34 @@ impl View {
 
     /// Adds `comps` as a place to read, as taking loan number `loan` does
     /// (`vfs::borrow`), unless one of the view's own places holds it already
-    /// (it reaches it for good): whether it was added. A place borrowed
+    /// (it reaches it for good), and where links at it lead (`led`), if they
+    /// do, in the same way: whether either was added. A place borrowed
     /// before that holds it does not keep it out: each loan adds a place of
     /// its own, which it alone takes back ([`View::take_back`]). So no own
     /// place holds a borrowed one, and the view reaches nothing less after:
     /// what is inside the new place is reached as the innermost place there
     /// says (one of the view's inside it, or the new one, read as a
     /// borrowed place around it was), and what is not, as before.
-    pub fn borrow(&mut self, comps: &[&str], loan: u64) -> bool {
-        if !self.would_borrow(comps) {
-            return false;
+    pub fn borrow(&mut self, comps: &[&str], led: Option<&[&str]>, loan: u64) -> bool {
+        let (count, places) = (self.places.len(), [(Some(comps), false), (led, true)]);
+        for (comps, is_led) in places {
+            if let Some(comps) = comps.filter(|comps| self.would_borrow(comps)) {
+                self.push(comps, false, Some(loan), is_led);
+            }
         }
-        let comps = comps.iter().map(|c| c.to_string()).collect();
-        self.places.push(Place { comps, write: false, loan: Some(loan) });
-        true
+        self.places.len() > count
     }
 
-    /// Takes back the place that loan number `loan` added, as its lender
-    /// does (`vfs::take_back`): whether there was one. Nothing else leaves
+    /// Takes back what loan number `loan` added, as its lender does
+    /// (`vfs::take_back`): whether there was anything. Nothing else leaves
     /// the view, and it reaches nothing more after: what was inside the
     /// place is reached as the innermost place left there says (one inside
     /// it, as before, or a borrowed one around it, read as it was: no own
     /// place holds a borrowed one), or not at all.
     pub fn take_back(&mut self, loan: u64) -> bool {
-        let found = self.places.iter().position(|p| p.loan == Some(loan));
-        found.map(|i| self.places.remove(i)).is_some()
+        let count = self.places.len();
+        self.places.retain(|p| p.loan != Some(loan));
+        self.places.len() < count
     }
 
     /// Confines the view again, to `narrower`'s places, as confining a
@@ -162,13 +186,11 @@ impl View {
         true
     }
 
-    /// Whether a listing of directory `dir` shows the view its entry
-    /// `name`: anything inside a place, and on the way to places, what
-    /// leads on to them.
-    pub fn shows(&self, dir: &[&str], name: &str) -> bool {
-        let mut entry = dir.to_vec();
-        entry.push(name);
-        self.reach(&entry) != Reach::None
+    /// The names in directory `dir`, which is on the way to places, that
+    /// lead on to them: all that a listing of it shows.
+    pub fn leading_on(&self, dir: &[&str]) -> BTreeSet<&str> {
+        let beyond = self.places.iter().filter(|place| place.beyond(dir));
+        beyond.map(|place| place.comps[dir.len()].as_str()).collect()
     }
 
     /// Whether `narrower` reaches nothing this view does not, and nothing
@@ -216,7 +238,7 @@ fn strs(comps: &[String]) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tree;
+    use crate::paths;
 
     /// A view of `places` written as paths, `+` before the ones that may
     /// be changed.
@@ -226,12 +248,21 @@ mod tests {
                 Some(path) => (path, true),
                 None => (*p, false),
             };
-            (tree::components(path).unwrap(), write)
+            (paths::components(path).unwrap(), write)
         }))
     }
 
     fn reach(v: &View, path: &str) -> Reach {
-        v.reach(&tree::components(path).unwrap())
+        v.reach(&paths::components(path).unwrap())
+    }
+
+    /// Whether a listing of a directory shows the view this name.
+    fn shows(v: &View, dir: &[&str], name: &str) -> bool {
+        let shows = v.reach(&[dir, &[name]].concat()) != Reach::None;
+        if v.reach(dir) == Reach::Through {
+            assert_eq!(v.leading_on(dir).contains(name), shows, "{dir:?}, {name}");
+        }
+        shows
     }
 
     /// What a page's process reaches (the browser's web processes).
@@ -246,7 +277,7 @@ mod tests {
         let v = page();
         assert_eq!(reach(&v, "/dev/shm"), Reach::None);
         assert_eq!(reach(&v, "/dev/shm/psm_1234"), Reach::None);
-        assert!(!v.shows(&["dev"], "shm") && v.shows(&["dev"], "zero"));
+        assert!(!shows(&v, &["dev"], "shm") && shows(&v, &["dev"], "zero"));
         assert_eq!(reach(&view(&["+/"]), "/dev/shm/psm_1234"), Reach::None);
         assert_eq!(reach(&view(&["+/"]), "/dev/null"), Reach::Write);
         // A place inside it does.
@@ -282,9 +313,9 @@ mod tests {
             assert_eq!(reach(&v, outside), Reach::None, "{outside}");
         }
         // Listings show what leads on to places, and inside them all.
-        assert!(v.shows(&[], "system") && v.shows(&[], "tmp") && v.shows(&[], "dev"));
-        assert!(!v.shows(&[], "home") && !v.shows(&["tmp"], "other"));
-        assert!(v.shows(&["tmp"], "fontconfig") && v.shows(&["system", "fonts"], "Inter.ttf"));
+        assert!(shows(&v, &[], "system") && shows(&v, &[], "tmp") && shows(&v, &[], "dev"));
+        assert!(!shows(&v, &[], "home") && !shows(&v, &["tmp"], "other"));
+        assert!(shows(&v, &["tmp"], "fontconfig") && shows(&v, &["system", "fonts"], "Inter.ttf"));
         // A path that climbs out of a place is where it ends up.
         assert_eq!(reach(&v, "/system/../home/user"), Reach::None);
         assert_eq!(reach(&v, "/tmp/fontconfig/../../system/x"), Reach::Read);
@@ -364,7 +395,7 @@ mod tests {
     fn a_borrowed_place_is_read() {
         let mut v = network();
         let places = v.len();
-        assert!(v.borrow(&tree::components("/home/user/Documents").unwrap(), 1));
+        assert!(v.borrow(&paths::components("/home/user/Documents").unwrap(), None, 1));
         assert_eq!((v.len(), v.borrowed()), (places + 1, 1));
         assert_eq!(reach(&v, "/home/user/Documents"), Reach::Read);
         assert_eq!(reach(&v, "/home/user/Documents/Pictures/a.png"), Reach::Read);
@@ -372,9 +403,9 @@ mod tests {
         assert_eq!(reach(&v, "/home/user/Documents2"), Reach::None);
         assert_eq!(reach(&v, "/home/user/Pictures/a.png"), Reach::None);
         assert_eq!(reach(&v, "/home/user"), Reach::Through);
-        assert!(v.shows(&["home", "user"], "Documents") && !v.shows(&["home", "user"], "Pictures"));
+        assert!(shows(&v, &["home", "user"], "Documents") && !shows(&v, &["home", "user"], "Pictures"));
         // A file alone.
-        assert!(v.borrow(&tree::components("/home/user/page.html").unwrap(), 2));
+        assert!(v.borrow(&paths::components("/home/user/page.html").unwrap(), None, 2));
         assert_eq!(reach(&v, "/home/user/page.html"), Reach::Read);
         assert_eq!(reach(&v, "/home/user/page.htm"), Reach::None);
     }
@@ -385,8 +416,8 @@ mod tests {
         for path in
             ["/system/share", "/home/user/.cache/browser", "/home/user/.cache/browser/x", "/dev/null", "/tmp/browser"]
         {
-            let comps = tree::components(path).unwrap();
-            assert!(!v.would_borrow(&comps) && !v.borrow(&comps, 1), "{path}");
+            let comps = paths::components(path).unwrap();
+            assert!(!v.would_borrow(&comps) && !v.borrow(&comps, None, 1), "{path}");
         }
         assert_eq!(v, network());
         // Nor taken back: it is the view's for good.
@@ -399,10 +430,10 @@ mod tests {
         // One inside a borrowed place, and the same place again, are
         // borrowed too, each loan's own.
         let mut v = network();
-        let documents = tree::components("/home/user/Documents").unwrap();
-        let pictures = tree::components("/home/user/Documents/Pictures").unwrap();
-        assert!(v.borrow(&documents, 1) && v.would_borrow(&pictures) && v.borrow(&pictures, 2));
-        assert!(v.borrow(&documents, 3));
+        let documents = paths::components("/home/user/Documents").unwrap();
+        let pictures = paths::components("/home/user/Documents/Pictures").unwrap();
+        assert!(v.borrow(&documents, None, 1) && v.would_borrow(&pictures) && v.borrow(&pictures, None, 2));
+        assert!(v.borrow(&documents, None, 3));
         assert_eq!(v.borrowed(), 3);
         // Each takes back its own, and what another lent stays.
         assert!(v.take_back(1));
@@ -418,13 +449,13 @@ mod tests {
     #[test]
     fn a_borrowed_place_is_taken_back() {
         let mut v = network();
-        assert!(v.borrow(&tree::components("/home/user/Documents").unwrap(), 7));
-        assert!(v.borrow(&tree::components("/home/user/page.html").unwrap(), 8));
+        assert!(v.borrow(&paths::components("/home/user/Documents").unwrap(), None, 7));
+        assert!(v.borrow(&paths::components("/home/user/page.html").unwrap(), None, 8));
         // Another loan's number takes back nothing.
         assert!(!v.take_back(9));
         assert!(v.take_back(7));
         assert_eq!(reach(&v, "/home/user/Documents/Pictures/a.png"), Reach::None);
-        assert!(!v.shows(&["home", "user"], "Documents"));
+        assert!(!shows(&v, &["home", "user"], "Documents"));
         // The other stays; and once taken back, a place is gone.
         assert_eq!(reach(&v, "/home/user/page.html"), Reach::Read);
         assert!(!v.take_back(7));
@@ -444,9 +475,9 @@ mod tests {
             for second in places {
                 let mut v = network();
                 let mut steps = Vec::from([v.clone()]);
-                assert!(v.borrow(&tree::components(first).unwrap(), 1), "{first}");
+                assert!(v.borrow(&paths::components(first).unwrap(), None, 1), "{first}");
                 steps.push(v.clone());
-                assert!(v.borrow(&tree::components(second).unwrap(), 2), "{second}");
+                assert!(v.borrow(&paths::components(second).unwrap(), None, 2), "{second}");
                 steps.push(v.clone());
                 assert!(v.take_back(if i % 2 == 0 { 1 } else { 2 }));
                 steps.push(v.clone());
@@ -471,7 +502,7 @@ mod tests {
     #[test]
     fn confining_again_keeps_what_was_borrowed() {
         let mut v = network();
-        assert!(v.borrow(&tree::components("/home/user/Documents").unwrap(), 1));
+        assert!(v.borrow(&paths::components("/home/user/Documents").unwrap(), None, 1));
         // Narrower than its own places: what it borrowed stays, borrowed.
         assert!(v.confine(view(&["/system", "/dev", "+/home/user/.cache/browser"])));
         assert_eq!(reach(&v, "/home/user/Documents/page.html"), Reach::Read);
@@ -488,5 +519,33 @@ mod tests {
         // And taken back, it is gone, the view as it was confined.
         assert!(v.take_back(1));
         assert_eq!(v, view(&["/system", "/dev", "+/home/user/.cache/browser"]));
+    }
+
+    /// A place that links lead on from comes with where they lead, counts
+    /// once, and goes with it.
+    #[test]
+    fn links_lead_to_places_of_their_own() {
+        let comps = |path| paths::components(path).unwrap();
+        let mut v = view(&["+/home/user/link"]);
+        v.lead(&comps("/home/user/files"), true);
+        assert_eq!((v.len(), v.borrowed()), (1, 0));
+        assert_eq!(reach(&v, "/home/user/files/a"), Reach::Write);
+        assert!(v.borrow(&comps("/home/user/page"), Some(&comps("/tmp/page")), 1));
+        assert_eq!((v.len(), v.borrowed()), (2, 1));
+        assert_eq!((reach(&v, "/home/user/page"), reach(&v, "/tmp/page/a")), (Reach::Read, Reach::Read));
+        // One that the view reaches already may lead where it does not.
+        assert!(v.borrow(&comps("/home/user/files/out"), Some(&comps("/tmp/out")), 2));
+        assert_eq!((v.len(), reach(&v, "/tmp/out")), (2, Reach::Read));
+        assert!(!v.borrow(&comps("/home/user/files/a"), Some(&comps("/home/user/files/b")), 3));
+        assert!(v.take_back(1) && v.take_back(2) && !v.take_back(3));
+        assert_eq!((reach(&v, "/home/user/page"), reach(&v, "/tmp/page")), (Reach::None, Reach::None));
+        assert_eq!((v.len(), reach(&v, "/tmp/out"), reach(&v, "/home/user/files")), (1, Reach::None, Reach::Write));
+        // Confined again, it is not led where it could not go.
+        let mut narrower = view(&["/home/user/link/x"]);
+        narrower.lead(&comps("/home/user/files/x"), false);
+        assert!(v.confine(narrower));
+        let mut wider = view(&["/home/user/link/x"]);
+        wider.lead(&comps("/home/alice"), false);
+        assert!(!v.confine(wider));
     }
 }

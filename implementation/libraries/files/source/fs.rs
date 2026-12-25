@@ -237,12 +237,17 @@ pub struct Fs {
 }
 
 impl Fs {
-    /// Connects to the VFS service. A call fails with [`Error::Ipc`] when
+    /// Connects to the VFS service, and waits for it if the system is just
+    /// starting: that takes minutes when it moves a large home that an older
+    /// Veda made, and a service that did not wait would take what it keeps
+    /// there for missing. From then on a call fails with [`Error::Ipc`] when
     /// the VFS has not answered it within a minute, plus, for whole-file
     /// reads and writes, time for their size.
     pub fn connect() -> Fs {
         let client = proto::connect(vfs::NAME).ok().map(vfs::Client::new);
         if let Some(c) = &client {
+            // Any answer will do: this is the question that takes least.
+            let _ = c.trouble();
             c.set_timeout(TIMEOUT_NS);
         }
         Fs { client }
@@ -962,10 +967,7 @@ mod tests {
                     name: name.clone(),
                     is_dir: size.is_none(),
                     size: size.unwrap_or(0),
-                    modified: 0,
-                    inode: 0,
-                    executable: false,
-                    socket: false,
+                    ..Default::default()
                 })
                 .collect();
             Ok(DirPage { entries, more: rest.next().is_some() })

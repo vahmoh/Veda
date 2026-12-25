@@ -4,14 +4,20 @@
 //! The file systems of the VFS apart from the service around them (the
 //! program, `main.rs`), so that they can be tested on the host.
 //!
-//! * [`tree`]: an in-memory file system, as the read-only system image and
-//!   the writable file system (`/home` and `/tmp`) both are, and the pages
-//!   its directories are listed in.
-//! * [`snapshot`]: how `/home` is written to the home disk and read back.
-//! * [`slots`]: the two slots of the home disk that hold its snapshots,
-//!   and when a disk is restored from, started anew or left as it is.
-//! * [`home`]: `/home` kept on its disk, read as it is asked for and saved
-//!   a change at a time. Nothing uses it yet.
+//! * [`image`]: the files of the read-only system image.
+//! * [`files`]: the files that can be changed, `/home` and `/tmp`, as
+//!   requests ask for them.
+//! * [`volume`]: the volume they are in at work, for many requests at once.
+//! * [`home`]: that volume on its disk, read as it is asked for and saved a
+//!   change at a time.
+//! * [`moving`]: the home that a disk holds as a start finds it, moved to
+//!   this format if an older version of Veda made it, whose two
+//!   [`slots`] held a [`snapshot`] of `/home` each.
+//! * [`setup`]: what every start makes ready in it, and the [`samples`]
+//!   that a new home gets.
+//! * [`paths`]: the names of a path, and [`walk`]: where it leads in them,
+//!   through symbolic links.
+//! * [`listing`]: the entries of directories, in pages.
 //! * [`access`]: who may reach each account's home and the system services'
 //!   private directories, which places of the namespace stay where they
 //!   are, and how many connections a program may hold.
@@ -33,24 +39,41 @@ extern crate alloc;
 extern crate std;
 
 pub mod access;
+pub mod files;
 pub mod home;
+pub mod image;
+pub mod listing;
 pub mod loans;
 pub mod locks;
+pub mod moving;
+pub mod paths;
 pub mod renamed;
+pub mod samples;
+pub mod setup;
 pub mod shared_memory;
 pub mod slots;
 pub mod snapshot;
-pub mod tree;
 pub mod view;
+pub mod volume;
+pub mod walk;
 
-/// The directory of the writable file system that the home disk keeps:
-/// `/home`.
+/// The system image, `/system`, which only a new version changes.
+pub const SYSTEM: &str = "system";
+/// The devices, `/dev`.
+pub const DEV: &str = "dev";
+/// Everyone's files, `/home`.
 pub const HOME: &str = "home";
 /// The first account's home in it, `/home/user`: Veda's one user's before
 /// it had accounts, which a new home starts with, with the samples.
 pub const USER: &str = "user";
-/// Scratch space: `/tmp`.
+/// Scratch space, which every start empties: `/tmp`.
 pub const TMP: &str = "tmp";
+
+/// Whether the contents of a file are a program: an ELF executable, or a
+/// script that names its interpreter.
+pub fn is_program(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\x7fELF") || bytes.starts_with(b"#!")
+}
 
 /// Whether `a` and `b` are the same bytes, compared in a time that does not
 /// depend on where they differ: no answer about a secret tells how near a

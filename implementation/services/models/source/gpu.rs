@@ -41,7 +41,10 @@ use models::fit::{Layers, Plan};
 use models::kept::{self, Folder, Refused};
 use proto::compute::stream::{self, Ended, Signal};
 use proto::compute::{ENGINE_HOME, Program, STREAM_BYTES, compute};
-use proto::fs::{DirEntry, DirPage, FsError, MAX_IO, Place, SocketAddress, SocketPeer, Space, Stat, open_flags, vfs};
+use proto::fs::{
+    Attributes, DirEntry, DirPage, FsError, MAX_IO, Place, SocketAddress, SocketPeer, Space, Stat, Trouble, open_flags,
+    vfs,
+};
 use proto::models::{Failure, ModelsError};
 use runtime::object::{Channel, Handle, Vmo};
 use runtime::println;
@@ -153,13 +156,12 @@ fn kept_stat(about: kept::About) -> Stat {
     Stat {
         size: about.size,
         is_dir: about.folder,
-        read_only: false,
         modified: about.modified,
         inode: KEPT_NUMBERS + about.number,
         device: DEVICE,
-        executable: false,
-        char_device: false,
-        socket: false,
+        mode: Stat::usual_mode(about.folder, false, false),
+        links: 1,
+        ..Stat::default()
     }
 }
 
@@ -414,14 +416,13 @@ impl Files {
         let file = &self.shown[index];
         Stat {
             size: file.size,
-            is_dir: false,
             read_only: true,
-            modified: 0,
             inode: 16 + index as u64,
             device: DEVICE,
             executable: file.executable,
-            char_device: false,
-            socket: false,
+            mode: Stat::usual_mode(false, file.executable, true),
+            links: 1,
+            ..Stat::default()
         }
     }
 
@@ -431,10 +432,11 @@ impl Files {
             name: name.into(),
             is_dir,
             size,
-            modified: 0,
             inode,
             executable,
-            socket: false,
+            mode: Stat::usual_mode(is_dir, executable, name != KEPT),
+            links: 1,
+            ..DirEntry::default()
         };
         if directory.is_empty() {
             let size = |d: &str| self.shown.iter().filter(|f| f.directory == d).count() as u64;
@@ -539,12 +541,11 @@ impl vfs::Server for Files {
                 size: self.entries(directory).len() as u64,
                 is_dir: true,
                 read_only: true,
-                modified: 0,
                 inode: directory_inode(directory),
                 device: DEVICE,
-                executable: false,
-                char_device: false,
-                socket: false,
+                mode: Stat::usual_mode(true, false, true),
+                links: 1,
+                ..Stat::default()
             }),
         }
     }
@@ -561,8 +562,9 @@ impl vfs::Server for Files {
                     size: about.size,
                     modified: about.modified,
                     inode: KEPT_NUMBERS + about.number,
-                    executable: false,
-                    socket: false,
+                    mode: Stat::usual_mode(about.folder, false, false),
+                    links: 1,
+                    ..DirEntry::default()
                 };
                 listed.into_iter().map(entry).collect()
             }
@@ -622,6 +624,10 @@ impl vfs::Server for Files {
         }
         let total = self.shown.iter().map(|f| f.size).sum();
         Ok(Space { total, used: total, persistent: false })
+    }
+
+    fn trouble(&mut self) -> Option<Trouble> {
+        None
     }
 
     fn open_file(&mut self, _path: String, _flags: u32) -> Result<(Channel, Stat), FsError> {
@@ -706,6 +712,24 @@ impl vfs::Server for Files {
     }
 
     fn link(&mut self, _from: String, _to: String) -> Result<(), FsError> {
+        Err(FsError::ReadOnly)
+    }
+
+    fn symlink(&mut self, _target: String, _path: String) -> Result<(), FsError> {
+        Err(FsError::ReadOnly)
+    }
+
+    /// Nothing here is a symbolic link.
+    fn read_link(&mut self, path: String) -> Result<String, FsError> {
+        vfs::Server::stat(self, path)?;
+        Err(FsError::Invalid)
+    }
+
+    fn stat_link(&mut self, path: String) -> Result<Stat, FsError> {
+        vfs::Server::stat(self, path)
+    }
+
+    fn set_attributes(&mut self, _path: String, _follow: bool, _changes: Attributes) -> Result<(), FsError> {
         Err(FsError::ReadOnly)
     }
 }

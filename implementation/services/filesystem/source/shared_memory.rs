@@ -128,7 +128,9 @@ impl<M: Memory> Shm<M> {
                 (o.size, o.modified, id)
             }
         };
-        Ok(Stat { size, is_dir: id.is_none(), modified, inode, device: device::SHM, ..Stat::default() })
+        let is_dir = id.is_none();
+        let (mode, links) = (Stat::usual_mode(is_dir, false, false), 1);
+        Ok(Stat { size, is_dir, modified, inode, device: device::SHM, mode, links, ..Stat::default() })
     }
 
     /// The directory's entries whose names come after `after` in the order
@@ -139,12 +141,12 @@ impl<M: Memory> Shm<M> {
             let o = self.objects.get(&id)?;
             Some(DirEntry {
                 name: name.clone(),
-                is_dir: false,
                 size: o.size,
                 modified: o.modified,
                 inode: id,
-                executable: false,
-                socket: false,
+                mode: Stat::usual_mode(false, false, false),
+                links: 1,
+                ..DirEntry::default()
             })
         })
     }

@@ -12,11 +12,14 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
 
 mod cases;
-mod check;
+pub mod check;
 mod forged;
 mod histories;
-mod requests;
-mod simulation;
+mod links;
+pub mod model;
+mod recorded;
+pub mod requests;
+pub mod simulation;
 mod trees;
 mod waiting;
 
@@ -24,7 +27,7 @@ pub use simulation::{Rng, SimulatedDisk};
 
 /// Runs a test for each of these seeds, several at once, until one fails:
 /// what failed.
-fn each_seed(seeds: Range<u64>, test: impl Fn(u64) -> Result<(), String> + Sync) -> Vec<String> {
+pub fn each_seed(seeds: Range<u64>, test: impl Fn(u64) -> Result<(), String> + Sync) -> Vec<String> {
     let (next, failures) = (AtomicU64::new(seeds.start), Mutex::new(Vec::new()));
     let work = || {
         loop {

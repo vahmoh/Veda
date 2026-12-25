@@ -21,7 +21,8 @@ use proto::fs::FsError;
 
 use crate::HOME;
 use crate::access::PRIVATE;
-use crate::tree::{Kind, Tree};
+use crate::home::{Kind, Stop};
+use crate::setup::Setup;
 
 /// The services renamed: each one's old name, and its new one.
 pub const RENAMED: [(&str, &str); 2] = [("netd", "network"), ("packages", "package-manager")];
@@ -38,33 +39,22 @@ pub struct Moved {
     pub result: Result<(), FsError>,
 }
 
-/// Moves the old private directories that `home` (the writable file
-/// system) has to their services' new names, in [`RENAMED`]'s order: each
-/// that was there, moved or not.
-pub fn move_private(home: &mut Tree) -> Vec<Moved> {
+/// Moves the old private directories that a home has to their services' new
+/// names, in [`RENAMED`]'s order: each that was there, moved or not.
+pub fn move_private(home: &mut Setup) -> Vec<Moved> {
     let mut found = Vec::new();
+    let Ok(Some((private, Kind::Directory))) = home.find(&[HOME, PRIVATE]) else { return found };
     for (from, to) in RENAMED {
-        let (old, new) = ([HOME, PRIVATE, from], [HOME, PRIVATE, to]);
-        if home.lookup(&old).is_err() {
-            continue;
+        if let Ok(Some(_)) = home.find(&[HOME, PRIVATE, from]) {
+            // An empty directory with the new name gives way; anything else
+            // with it stays, and so does the old directory. (No service has
+            // started yet, so nothing has it open.)
+            let result = home.run(|operation| match operation.rename((private, from), (private, to), true, false) {
+                Err(Stop::Failed(FsError::NotEmpty | FsError::NotDir | FsError::IsDir)) => Err(FsError::Exists.into()),
+                result => result,
+            });
+            found.push(Moved { from, to, result });
         }
-        // An empty directory with the new name gives way; anything else
-        // with it stays, and so does the old directory.
-        let empty = home
-            .lookup(&new)
-            .ok()
-            .and_then(|id| home.node(id))
-            .map(|n| matches!(&n.kind, Kind::Dir(entries) if entries.is_empty()));
-        let result = match empty {
-            Some(false) => Err(FsError::Exists),
-            _ => home.rename(&old, &new, empty == Some(true)).map(|replaced| {
-                // No service has started yet, so nothing has it open.
-                if let Some(id) = replaced {
-                    home.forget(id);
-                }
-            }),
-        };
-        found.push(Moved { from, to, result });
     }
     found
 }
@@ -73,31 +63,17 @@ pub fn move_private(home: &mut Tree) -> Vec<Moved> {
 mod tests {
     use super::*;
     use alloc::vec;
-    use core::sync::atomic::{AtomicU64, Ordering};
 
-    use crate::snapshot::{self, Samples};
-    use crate::tree::Data;
+    use crate::home::Home;
+    use crate::setup::NoDisk;
 
-    fn clock() -> u64 {
-        static NOW: AtomicU64 = AtomicU64::new(1_000);
-        NOW.fetch_add(1, Ordering::Relaxed)
-    }
-
-    /// A writable file system as the file system starts with: `/tmp` and
-    /// the user's home.
-    fn fresh() -> Tree {
-        let mut t = Tree::new(false, 1, clock);
-        t.mkdir_all(&["tmp"]).unwrap();
-        t.mkdir_all(&["home", "user"]).unwrap();
-        t
-    }
-
-    /// A home as a system before the renaming left it: the firewall's
-    /// settings, what is installed (and its files in `/home/packages`, the
-    /// other `packages`), and the agent's directory, whose service kept its
-    /// name.
-    fn home_before() -> Tree {
-        let mut t = fresh();
+    /// Calls `test` with a home as a system before the renaming left it: the
+    /// firewall's settings, what is installed (and its files in
+    /// `/home/packages`, the other `packages`), and the agent's directory,
+    /// whose service kept its name.
+    fn with_home_before(test: impl Fn(&mut Setup)) {
+        let mut home = Home::format(1000, [1; 16], 0).unwrap().0;
+        let mut home = Setup::new(&mut home, &NoDisk, 0);
         for (path, bytes) in [
             (&["home", ".private", "netd", "firewall"][..], &b"settings"[..]),
             (&["home", ".private", "packages", "installed.json"], b"{}"),
@@ -105,18 +81,9 @@ mod tests {
             (&["home", ".private", "agent", "memory.json"], b"[]"),
             (&["home", "packages", "bin", "hello"], b"program"),
         ] {
-            t.mkdir_all(&path[..path.len() - 1]).unwrap();
-            t.add_file(path, Data::owned(bytes.to_vec())).unwrap();
+            home.write(path, bytes).unwrap();
         }
-        t
-    }
-
-    /// What the file at `path` holds, if there is one.
-    fn file(t: &Tree, path: &[&str]) -> Option<Vec<u8>> {
-        match &t.node(t.lookup(path).ok()?)?.kind {
-            Kind::File(d) => Some(d.bytes().to_vec()),
-            _ => None,
-        }
+        test(&mut home);
     }
 
     fn moved(from: &'static str, to: &'static str) -> Moved {
@@ -125,68 +92,48 @@ mod tests {
 
     #[test]
     fn old_directories_take_their_services_new_names() {
-        let mut t = home_before();
-        assert_eq!(move_private(&mut t), [moved("netd", "network"), moved("packages", "package-manager")]);
-        assert_eq!(file(&t, &["home", ".private", "network", "firewall"]), Some(b"settings".to_vec()));
-        assert_eq!(file(&t, &["home", ".private", "package-manager", "installed.json"]), Some(b"{}".to_vec()));
-        assert_eq!(file(&t, &["home", ".private", "package-manager", "indexes", "system"]), Some(b"index".to_vec()));
-        assert!(t.lookup(&["home", ".private", "netd"]).is_err());
-        assert!(t.lookup(&["home", ".private", "packages"]).is_err());
-        // What is not a renamed service's stays where it is.
-        assert_eq!(file(&t, &["home", ".private", "agent", "memory.json"]), Some(b"[]".to_vec()));
-        assert_eq!(file(&t, &["home", "packages", "bin", "hello"]), Some(b"program".to_vec()));
-        // Moved once, they stay moved.
-        assert!(move_private(&mut t).is_empty());
-    }
-
-    #[test]
-    fn a_home_without_old_names_is_left_alone() {
-        let mut t = fresh();
-        t.mkdir_all(&["home", ".private", "network"]).unwrap();
-        assert!(move_private(&mut t).is_empty());
-        assert!(t.lookup(&["home", ".private", "network"]).is_ok());
+        with_home_before(|home| {
+            assert_eq!(move_private(home), [moved("netd", "network"), moved("packages", "package-manager")]);
+            for (path, bytes) in [
+                (&["home", ".private", "network", "firewall"][..], &b"settings"[..]),
+                (&["home", ".private", "package-manager", "installed.json"], b"{}"),
+                (&["home", ".private", "package-manager", "indexes", "system"], b"index"),
+                // What is not a renamed service's stays where it is.
+                (&["home", ".private", "agent", "memory.json"], b"[]"),
+                (&["home", "packages", "bin", "hello"], b"program"),
+            ] {
+                assert_eq!(home.read(path).unwrap(), bytes);
+            }
+            assert_eq!(home.find(&["home", ".private", "netd"]), Ok(None));
+            assert_eq!(home.find(&["home", ".private", "packages"]), Ok(None));
+            // Moved once, they stay moved.
+            assert_eq!(move_private(home), []);
+        });
     }
 
     #[test]
     fn nothing_with_a_new_name_already_is_lost() {
-        let mut t = home_before();
-        // The network service saved settings of its own on a start before
-        // the move; the package manager only made its directory.
-        t.mkdir_all(&["home", ".private", "network"]).unwrap();
-        t.add_file(&["home", ".private", "network", "firewall"], Data::owned(b"newer".to_vec())).unwrap();
-        t.mkdir_all(&["home", ".private", "package-manager"]).unwrap();
-        assert_eq!(
-            move_private(&mut t),
-            [Moved { from: "netd", to: "network", result: Err(FsError::Exists) }, moved("packages", "package-manager")]
-        );
-        assert_eq!(file(&t, &["home", ".private", "network", "firewall"]), Some(b"newer".to_vec()));
-        assert_eq!(file(&t, &["home", ".private", "netd", "firewall"]), Some(b"settings".to_vec()));
-        assert_eq!(file(&t, &["home", ".private", "package-manager", "installed.json"]), Some(b"{}".to_vec()));
-        assert!(t.lookup(&["home", ".private", "packages"]).is_err());
+        with_home_before(|home| {
+            // The network service saved settings of its own on a start before
+            // the move; the package manager only made its directory.
+            home.write(&["home", ".private", "network", "firewall"], b"newer").unwrap();
+            home.make_directory(&["home", ".private", "package-manager"]).unwrap();
+            assert_eq!(
+                move_private(home),
+                [
+                    Moved { from: "netd", to: "network", result: Err(FsError::Exists) },
+                    moved("packages", "package-manager")
+                ]
+            );
+            assert_eq!(home.read(&["home", ".private", "network", "firewall"]).unwrap(), b"newer");
+            assert_eq!(home.read(&["home", ".private", "netd", "firewall"]).unwrap(), b"settings");
+            assert_eq!(home.read(&["home", ".private", "package-manager", "installed.json"]).unwrap(), b"{}");
+        });
         // A file with a new name is something too.
-        let mut t = home_before();
-        t.add_file(&["home", ".private", "network"], Data::owned(vec![1])).unwrap();
-        assert_eq!(move_private(&mut t)[0].result, Err(FsError::Exists));
-        assert_eq!(file(&t, &["home", ".private", "network"]), Some(vec![1]));
-    }
-
-    #[test]
-    fn a_home_disk_written_before_is_moved_once_read() {
-        // What a system before the renaming wrote to the home disk, read
-        // back as the file system starts.
-        let samples = Samples::new([]);
-        let mut bytes = Vec::new();
-        snapshot::write(&home_before(), &samples, &mut bytes);
-        let mut t = fresh();
-        snapshot::read(&mut &bytes[..], bytes.len() as u64, &mut t, &samples).unwrap();
-        assert_eq!(move_private(&mut t), [moved("netd", "network"), moved("packages", "package-manager")]);
-        // The home disk keeps the new names from the next save on.
-        let mut saved = Vec::new();
-        snapshot::write(&t, &samples, &mut saved);
-        let mut next = fresh();
-        snapshot::read(&mut &saved[..], saved.len() as u64, &mut next, &samples).unwrap();
-        assert!(move_private(&mut next).is_empty());
-        assert_eq!(file(&next, &["home", ".private", "network", "firewall"]), Some(b"settings".to_vec()));
-        assert_eq!(file(&next, &["home", ".private", "package-manager", "installed.json"]), Some(b"{}".to_vec()));
+        with_home_before(|home| {
+            home.write(&["home", ".private", "network"], &[1]).unwrap();
+            assert_eq!(move_private(home)[0].result, Err(FsError::Exists));
+            assert_eq!(home.read(&["home", ".private", "network"]), Ok(vec![1]));
+        });
     }
 }

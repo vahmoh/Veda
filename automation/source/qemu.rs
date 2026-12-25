@@ -416,11 +416,9 @@ fn iommu(cfg: &VmConfig) -> Result<Iommu> {
     Ok(Iommu::Shadowed { bits })
 }
 
-/// Size of a new home disk: the VFS keeps two snapshots of `/home` on it,
-/// so half of it is the home directory's room, enough for a web game's
-/// data (a page keeps it in the browser's storage: Vice City's 135 MB),
-/// where 64 MiB left 32. The file takes room on this computer only as
-/// Veda writes it.
+/// Size of a new home disk: enough for a web game's data (a page keeps it in
+/// the browser's storage: Vice City's 135 MB). The file takes room on this
+/// computer only as Veda writes it.
 const HOME_DISK_BYTES: u64 = 1 << 30;
 
 /// Creates an empty home disk at `path` (replacing any existing one when

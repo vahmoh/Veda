@@ -15,16 +15,21 @@ use alloc::collections::BTreeSet;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::fmt;
+use core::ops::Range;
 
-use super::cache::Cache;
+use encryption::{Key, Lock};
+use proto::fs::FsError;
+
+use super::cache::{Cache, Left};
 use super::commit::Step;
 use super::contents::Run;
+use super::cover::{Cover, Covered};
 use super::files::{Details, Kind, ROOT};
 use super::items::{DETAILS, HOME, RUN, key, split};
 use super::maps::Maps;
 use super::space::{GROUP, Space};
 use super::superblock::{Known, Superblock, groups, guard, read_guard};
-use super::{BLOCK, Home, Page, Pointer, Wanted, node, read_block, zeros};
+use super::{BLOCK, Home, Page, Pointer, SECTORS, TRANSFER, Wanted, node, read_block, zeros};
 use crate::slots::Disk;
 
 /// Blocks in memory besides those not written yet, unless told otherwise
@@ -34,6 +39,8 @@ const CACHE: usize = (32 << 20) / BLOCK;
 /// A home that was opened.
 pub struct Opened {
     pub home: Home,
+    /// What its blocks have to be encrypted with, if it is encrypted.
+    pub cover: Option<Cover>,
     /// When the commit was made that it is as of, in nanoseconds of UTC
     /// since 1970.
     pub time: i64,
@@ -58,6 +65,9 @@ pub enum Unopened {
     /// There is one that only a newer version of Veda can read. The disk is
     /// not to be written.
     Newer,
+    /// There is one that is encrypted, and no key was given. The disk is not
+    /// to be written.
+    Locked,
 }
 
 impl fmt::Display for Unopened {
@@ -66,6 +76,7 @@ impl fmt::Display for Unopened {
             Unopened::Empty => "holds no home",
             Unopened::Unreadable => "holds a home that cannot be read",
             Unopened::Newer => "holds a home of a newer version of Veda",
+            Unopened::Locked => "holds a home that is encrypted",
         })
     }
 }
@@ -94,20 +105,41 @@ impl Home {
     /// (`id`, at random), and what is to be done before its first commit.
     /// `None` if the disk is too small or too large.
     pub fn format(blocks: u64, id: [u8; 16], now: i64) -> Option<(Home, Vec<Step>)> {
-        Home::format_in_groups(blocks, GROUP, id, now)
+        Home::format_beside(0..0, blocks, GROUP, id, now)
     }
 
-    /// The same, with a bitmap for each `group` blocks.
-    pub(super) fn format_in_groups(blocks: u64, group: u32, id: [u8; 16], now: i64) -> Option<(Home, Vec<Step>)> {
-        let maps = Maps::new(2, groups(blocks, group)?);
+    /// The same, with a bitmap for each `group` blocks, beside a home of the
+    /// format before this one in the blocks `old`, which are left as they
+    /// are. It counts once it [takes over](Self::take_over). `None` also if
+    /// `old` has a place that is this one's.
+    pub(crate) fn format_beside(
+        old: Range<u64>,
+        blocks: u64,
+        group: u32,
+        id: [u8; 16],
+        now: i64,
+    ) -> Option<(Home, Vec<Step>)> {
+        let len = Maps::new(0, groups(blocks, group)?).len();
+        let middle = blocks / 2;
+        // Its maps come first, or where the old home leaves room for them.
+        let is_free = |own: &Range<u64>| own.end <= old.start || old.end <= own.start;
+        let places = [2..2 + len, old.end..old.end + len, middle + 1..middle + 1 + len];
+        let mut places = places.into_iter().filter(|place| place.start >= 2 && place.end < blocks && is_free(place));
+        let maps = Maps::new(places.find(|place| !place.contains(&middle))?.start, groups(blocks, group)?);
+        // The first header of the old format is in the guard's place, and
+        // the second in the middle block.
+        let is_beside = is_free(&(0..1))
+            && is_free(&(blocks - 1..blocks))
+            && (old.start == middle || is_free(&(middle..middle + 1)));
         let first = maps.at() + maps.len();
-        if first > blocks / 2 {
+        if !is_beside || old.is_empty() && first > middle {
             return None;
         }
         let nowhere = Pointer { block: 0, generation: 0, sum: 0 };
         let mut home = Home {
             blocks,
             id,
+            lock: None,
             generation: 1,
             root: nowhere,
             level: 0,
@@ -122,24 +154,88 @@ impl Home {
             sealed: None,
             last_is_next: false,
             changed: false,
-            guarded: false,
+            guarded: !old.is_empty(),
             read_only: false,
+            has_to_clear: true,
+            trim: u64::MAX,
         };
         home.fixed().into_iter().for_each(|(start, count)| home.space.mark(start, count));
+        home.space.keep(old.start, old.end - old.start);
         home.root = home.make_node(0).ok()?;
         home.put(&key(ROOT, DETAILS, &[]), &Details::new(Kind::Directory, HOME, ROOT, now).bytes()).ok()?;
         home.changed = true;
-        // Nothing is left that could be taken for a home: neither the
-        // superblocks of one before, nor a header of the old format, which
-        // are in the second block and the middle one.
-        let mut steps: Vec<Step> =
-            [0, 1, blocks / 2, blocks - 1].into_iter().map(|block| Step::Write(block, zeros())).collect();
+        // Nothing is left that could be taken for a home, but the old one:
+        // neither the superblocks of one before, nor a header of the old
+        // format.
+        let to_clear = [0, 1, middle, blocks - 1].into_iter().filter(|block| !old.contains(block));
+        let mut steps: Vec<Step> = to_clear.map(|block| Step::Write(block, zeros())).collect();
         steps.push(Step::Flush);
         Some((home, steps))
     }
 
+    /// What is to be done once the first commit of a home beside an old one
+    /// (`old`) is on the disk: from the guard on this one counts, and the
+    /// old one's blocks are its own.
+    pub(crate) fn take_over(&mut self, old: Range<u64>) -> Vec<Step> {
+        self.space.allow(old.start, old.end - old.start);
+        let middle = self.blocks / 2;
+        Vec::from([Step::Write(1, guard(self.blocks)), Step::Flush, Step::Write(middle, zeros()), Step::Flush])
+    }
+
+    /// Whether the guard is on a disk, which says that it has a home of this
+    /// format and no other; `None` if the disk does not say.
+    pub fn is_guarded(disk: &dyn Disk) -> Option<bool> {
+        Some(read_guard(&*read_block(disk, 1)?).is_some())
+    }
+
+    /// Does the steps of a commit on a disk, one after the other.
+    pub(crate) fn put_steps(disk: &dyn Disk, steps: &[Step]) -> Result<(), FsError> {
+        let mut at = 0;
+        while let Some(step) = steps.get(at) {
+            let Step::Write(first, _) = step else {
+                disk.flush()?;
+                at += 1;
+                continue;
+            };
+            let mut bytes = Vec::new();
+            while bytes.len() < TRANSFER * BLOCK
+                && let Some(Step::Write(block, page)) = steps.get(at)
+                && *block == first + (bytes.len() / BLOCK) as u64
+            {
+                bytes.extend_from_slice(&page[..]);
+                at += 1;
+            }
+            disk.write(first * SECTORS as u64, bytes)?;
+        }
+        Ok(())
+    }
+
+    /// Puts a new home on a disk of `blocks` blocks, whatever it held. It is
+    /// encrypted if it is given a key, and the lock that the key is in.
+    pub fn make(
+        disk: &dyn Disk,
+        blocks: u64,
+        id: [u8; 16],
+        now: i64,
+        locked: Option<(&Key, &Lock)>,
+    ) -> Result<(), FsError> {
+        let (mut home, mut steps) = Home::format(blocks, id, now).ok_or(FsError::NoSpace)?;
+        if let Some((_, lock)) = locked {
+            home.set_lock(*lock);
+        }
+        steps.extend(home.seal(now).ok_or(FsError::Io)?);
+        let cover = locked.map(|(key, _)| Cover::new(key, blocks));
+        Home::put_steps(&Covered { disk, cover: cover.as_ref() }, &steps)
+    }
+
     /// Opens the home on a disk of `blocks` blocks.
     pub fn open(disk: &dyn Disk, blocks: u64) -> Result<Opened, Unopened> {
+        Home::open_with(disk, blocks, None)
+    }
+
+    /// Opens the home on a disk of `blocks` blocks, with its key if it is
+    /// encrypted.
+    pub fn open_with(disk: &dyn Disk, blocks: u64, key: Option<&Key>) -> Result<Opened, Unopened> {
         let (first, second) = (read_block(disk, 0), read_block(disk, 1));
         let guard_says = second.as_ref().and_then(|page| read_guard(page));
         // The guard comes last in the first commit: where it would be there
@@ -161,6 +257,12 @@ impl Home {
         }
         let (generation, newest_known) = (newest.superblock.generation, newest.known);
         let is_older = |opened: &Found| opened.superblock.generation != generation || first.is_none() || last.is_none();
+        let cover = match (newest.superblock.lock, key) {
+            (None, _) => None,
+            (Some(_), Some(key)) => Some(Cover::new(key, own)),
+            (Some(_), None) => return Err(Unopened::Locked),
+        };
+        let disk: &dyn Disk = &Covered { disk, cover: cover.as_ref() };
         // One of a home of another size has no business here.
         found.retain(|found| found.known != Known::None && found.superblock.blocks == own);
         let whole = found.iter().find_map(|found| {
@@ -173,7 +275,7 @@ impl Home {
             let damaged = found.iter().find_map(|found| Some((found, Home::load_damaged(disk, &found.superblock)?)));
             let (opened, home) = damaged.ok_or(Unopened::Unreadable)?;
             let (time, is_older) = (opened.superblock.time, is_older(opened));
-            return Ok(Opened { home, time, steps: Vec::new(), is_older, has_new_maps: false });
+            return Ok(Opened { home, cover, time, steps: Vec::new(), is_older, has_new_maps: false });
         };
         let time = opened.superblock.time;
         home.generation = generation + 1;
@@ -204,12 +306,24 @@ impl Home {
                 home.durable();
             }
         }
-        Ok(Opened { home, time, steps, is_older: is_older(opened), has_new_maps })
+        let is_older = is_older(opened);
+        Ok(Opened { home, cover, time, steps, is_older, has_new_maps })
     }
 
     /// How many blocks may stay in memory besides those not written yet.
     pub fn set_cache(&mut self, blocks: usize) {
         self.cache.set_limit(blocks);
+    }
+
+    /// Has blocks that leave memory kept for [`take_left`](Self::take_left),
+    /// to be put where they can be had again sooner than from the disk.
+    pub fn keep_left(&mut self) {
+        self.cache.keep_left();
+    }
+
+    /// The blocks that left memory since this was last asked.
+    pub fn take_left(&mut self) -> Vec<Left> {
+        self.cache.take_left()
     }
 
     /// The home that a superblock leads to, of which nothing is read yet.
@@ -218,6 +332,7 @@ impl Home {
         Some(Home {
             blocks: superblock.blocks,
             id: superblock.id,
+            lock: superblock.lock,
             generation: superblock.generation,
             root: superblock.root,
             level: superblock.level,
@@ -234,6 +349,8 @@ impl Home {
             changed: false,
             guarded: false,
             read_only: false,
+            has_to_clear: true,
+            trim: u64::MAX,
         })
     }
 

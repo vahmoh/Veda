@@ -1299,6 +1299,7 @@ pub(crate) mod tests {
                 executable: object.data.starts_with(b"#!") || object.data.starts_with(b"\x7fELF"),
                 char_device: false,
                 socket: false,
+                ..Stat::default()
             }
         }
 
@@ -1402,6 +1403,7 @@ pub(crate) mod tests {
                     inode: stat.inode,
                     executable: stat.executable,
                     socket: false,
+                    ..DirEntry::default()
                 }
             };
             Ok(DirPage {

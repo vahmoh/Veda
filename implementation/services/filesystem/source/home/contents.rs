@@ -26,7 +26,7 @@ use super::files::Details;
 use super::items::{CLEAR, DETAILS, HOME, RUN, SHARED, SMALL, key};
 use super::operation::Operation;
 use super::{Attempt, BLOCK, Home, Page, Stop, array, checksum, page, u32_at, u64_at, zeros};
-use crate::tree::is_program;
+use crate::is_program;
 
 /// The most bytes of contents that are kept in the tree.
 const MOST_SMALL: u64 = 1000;
@@ -290,13 +290,23 @@ impl Operation<'_> {
 
     // What is asked for.
 
+    /// Whether contents of so many blocks have room.
+    pub fn has_room(&self, blocks: u64) -> Attempt<()> {
+        if blocks > self.home.free() { Err(FsError::NoSpace.into()) } else { Ok(()) }
+    }
+
     /// Up to `count` bytes of a file from `offset` on; fewer at its end.
     pub fn read(&mut self, object: u64, offset: u64, count: usize) -> Attempt<Vec<u8>> {
         let details = self.file(object)?;
+        self.read_from(&details, offset, count)
+    }
+
+    /// The same of what these are the details of.
+    pub(super) fn read_from(&mut self, details: &Details, offset: u64, count: usize) -> Attempt<Vec<u8>> {
         let start = offset.min(details.size);
         let end = offset.saturating_add(count as u64).min(details.size);
         if details.is_small {
-            return Ok(self.small(&details)?[start as usize..end as usize].to_vec());
+            return Ok(self.small(details)?[start as usize..end as usize].to_vec());
         }
         let mut bytes = vec![0; (end - start) as usize];
         let mut is_waiting = false;
@@ -326,19 +336,26 @@ impl Operation<'_> {
     /// longer.
     pub fn write(&mut self, object: u64, offset: u64, bytes: &[u8]) -> Attempt<()> {
         let mut details = self.file(object)?;
+        self.write_into(&mut details, offset, bytes)?;
+        self.set_details(object, &details);
+        Ok(())
+    }
+
+    /// The same to what these are the details of, which change with it.
+    pub(super) fn write_into(&mut self, details: &mut Details, offset: u64, bytes: &[u8]) -> Attempt<()> {
         let end = offset.checked_add(bytes.len() as u64).filter(|&end| end <= MOST_BYTES).ok_or(FsError::NoSpace)?;
         (details.modified, details.changed) = (self.now, self.now);
         let size = details.size.max(end);
         if bytes.is_empty() {
             // Nothing is written, so the file is no longer either.
         } else if details.is_small && size <= MOST_SMALL {
-            let mut all = self.small(&details)?;
+            let mut all = self.small(details)?;
             all.resize(size as usize, 0);
             all[offset as usize..end as usize].copy_from_slice(bytes);
-            self.set_small(&mut details, all);
+            self.set_small(details, all);
         } else {
             if details.is_small {
-                self.move_out(&mut details)?;
+                self.move_out(details)?;
             }
             let first = offset / BYTES;
             let pages = self.pages_with(details.contents, offset, bytes)?;
@@ -350,7 +367,6 @@ impl Operation<'_> {
             details.blocks = details.blocks.saturating_sub(gone) + pages.len() as u64;
             details.size = size;
         }
-        self.set_details(object, &details);
         Ok(())
     }
 
@@ -428,7 +444,7 @@ impl Operation<'_> {
     fn wipe_after(&mut self, details: &mut Details, block: u64, kept: usize) -> Attempt<()> {
         let Some(run) = self.run_at(details.contents, block)?.filter(|run| block < run.end()) else { return Ok(()) };
         // It takes a block, and gives none back while a copy has the old.
-        self.leaves = self.home.reserve() / 2;
+        self.may_use_reserve();
         let mut page = self.page(&run, block)?;
         Rc::make_mut(&mut page)[kept..].fill(0);
         if block == 0 {
@@ -485,7 +501,7 @@ impl Operation<'_> {
         if at == 0 {
             // No one looks at these before it has a name.
             (copy.size, copy.changed) = (source.size, source.changed);
-            (copy.is_small, copy.is_program) = (source.is_small, source.is_program);
+            (copy.is_small, copy.is_program, copy.mode) = (source.is_small, source.is_program, source.mode);
         } else if (copy.size, copy.changed) != (source.size, source.changed) {
             return Err(FsError::Busy.into());
         }
