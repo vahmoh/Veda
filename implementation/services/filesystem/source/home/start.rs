@@ -300,7 +300,12 @@ impl Home {
             // other, unless that is of the commit before: one that was
             // passed over must not count at the next start, if it can be
             // read then, as what it alone has is written over from now on.
-            let is_before = |other: &Found| other.superblock.generation < opened.superblock.generation;
+            // And one with another lock would let the home be opened with
+            // the password before this one, whose change was cut off.
+            let is_before = |other: &Found| {
+                let (other, opened) = (&other.superblock, &opened.superblock);
+                other.generation < opened.generation && other.lock == opened.lock
+            };
             if has_new_maps || !found.iter().any(is_before) {
                 steps.extend(home.seal(time).unwrap_or_default());
                 home.durable();

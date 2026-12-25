@@ -29,6 +29,10 @@
 //! has not renounced its private access) changes what is there, so that no
 //! application can change what another runs, nor what the user installed.
 //!
+//! **The password of encrypted files** opens every account's home, so only
+//! an administrator changes it, and only in Settings
+//! ([`may_change_password`]).
+//!
 //! **Links.** A symbolic link leads an application no further than it could
 //! go by itself. A system service could go further, and acts on what it
 //! finds in people's homes and in `/tmp`. So a link leads it where whoever
@@ -61,7 +65,9 @@
 use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 
+use proto::accounts::SYSTEM_UID;
 use proto::fs::FsError;
+use proto::init::ClientIdentity;
 
 use crate::{HOME, TMP};
 
@@ -74,6 +80,8 @@ pub const PACKAGES: &str = "packages";
 pub const INSTALLER: &str = "package-manager";
 /// The system service that alone makes, moves and removes homes.
 pub const ACCOUNTS: &str = "accounts";
+/// The application that alone changes the password of encrypted files.
+pub const SETTINGS: &str = "settings";
 
 /// Who a client is, as far as reaching homes and private directories goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,6 +205,12 @@ impl<'a> Client<'a> {
         };
         Client { service: false, home: Some(home), ..self }
     }
+}
+
+/// Whether `who` may change the password that everyone's files are encrypted
+/// with (`vfs::change_password`): Settings, as an administrator runs it.
+pub fn may_change_password(who: &ClientIdentity) -> bool {
+    who.app && !who.service && who.name == SETTINGS && who.uid != SYSTEM_UID && who.admin
 }
 
 /// Whether `comps` is a place no connection lends (`vfs::lend`): the root,
@@ -486,6 +500,33 @@ mod tests {
         }
         // An application named like it is not it.
         assert!(Client { service: false, name: ACCOUNTS, home: Some("alice") }.keeps(&[HOME, "alice"]));
+    }
+
+    #[test]
+    fn an_administrator_changes_the_password_of_the_files_in_settings() {
+        let settings = ClientIdentity {
+            koid: 7,
+            name: SETTINGS.into(),
+            app: true,
+            uid: proto::accounts::FIRST_UID,
+            home: "/home/alice".into(),
+            admin: true,
+            ..ClientIdentity::default()
+        };
+        assert!(may_change_password(&settings));
+        // Neither a standard account, nor another program of an
+        // administrator's, one that the command line asks for among them.
+        assert!(!may_change_password(&ClientIdentity { admin: false, ..settings.clone() }));
+        for name in ["terminal", "install", "Settings", ""] {
+            let other = ClientIdentity { name: name.into(), requested: true, ..settings.clone() };
+            assert!(!may_change_password(&other), "{name:?}");
+        }
+        // Nor a service that calls itself Settings, or one that no account
+        // runs, or that the registry does not know.
+        assert!(!may_change_password(&ClientIdentity { service: true, ..settings.clone() }));
+        assert!(!may_change_password(&ClientIdentity { uid: SYSTEM_UID, ..settings.clone() }));
+        assert!(!may_change_password(&ClientIdentity { app: false, ..settings }));
+        assert!(!may_change_password(&ClientIdentity::default()));
     }
 
     #[test]

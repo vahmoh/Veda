@@ -29,6 +29,8 @@ use crate::home::tests::requests::{
 use crate::home::tests::simulation::{Rng, SimulatedDisk};
 use crate::home::{Attempt, BLOCK, Cover, Covered, Home, Kind, Page, ROOT, Step, Stop, Unopened};
 
+mod password;
+
 const MS: u64 = 1_000_000;
 
 std::thread_local! {
@@ -96,7 +98,11 @@ struct Counts {
     refused: AtomicU64,
     syncs: AtomicU64,
     failed_syncs: AtomicU64,
+    locks: AtomicU64,
+    failed_locks: AtomicU64,
     cuts: AtomicU64,
+    /// Those that left the home with two locks.
+    mixed: AtomicU64,
     went_back: AtomicU64,
     discards: AtomicU64,
     early: AtomicU64,
@@ -134,6 +140,13 @@ struct World<'a> {
     blocks: u64,
     /// What the home is encrypted with, if it is.
     key: Option<Key>,
+    /// The locks that may open what is on the disk: the last is the home's.
+    /// So many of them go with the save that a start begins with.
+    locks: Vec<Lock>,
+    before_start: usize,
+    /// The save that puts the last of them in both superblocks, as whoever
+    /// changes it waits for that.
+    change: Option<(u64, u64)>,
     cache: usize,
     volume: Volume,
     disk: SimulatedDisk,
@@ -165,6 +178,7 @@ impl World<'_> {
         let key = rng.chance(50).then(|| Key::new(&[seed as u8; KEY]));
         let (home, steps) = format(blocks, seed as u8, key.as_ref());
         let cover = key.as_ref().map(|key| Cover::new(key, blocks));
+        let locks = home.lock().copied().into_iter().collect();
         let volume = Volume::new(home, cover, steps, cache, clock);
         let tree = new_tree();
         let states = [(0, untimed(state_of_tree(&tree)))].into();
@@ -176,6 +190,9 @@ impl World<'_> {
             has_failed: false,
             blocks,
             key,
+            locks,
+            before_start: 0,
+            change: None,
             cache,
             volume,
             disk: SimulatedDisk::default(),
@@ -339,50 +356,108 @@ impl World<'_> {
         Ok(())
     }
 
-    /// The power goes, and Veda starts again.
-    fn cut(&mut self) -> Outcome {
+    /// What a start finds if the power goes now: the home is whole, and
+    /// holds what it held at some time since the last save that is known.
+    fn start_after_cut(&mut self) -> Outcome<Start> {
         count(&self.counts.cuts);
-        for given in core::mem::take(&mut self.given) {
-            match given.task {
+        let mut disk = self.disk.clone();
+        for given in &self.given {
+            match &given.task {
                 Task::Write(first, pages) => {
-                    for (block, page) in (first..).zip(&pages) {
+                    for (block, page) in (*first..).zip(pages) {
                         if self.rng.chance(50) {
-                            self.put(block, page)?;
+                            let mut page = **page;
+                            self.volume.hide(block, &mut page);
+                            disk.write(block, &Rc::new(page))?;
                         }
                     }
                 }
-                Task::Flush if self.rng.chance(30) => self.disk.end_flush(given.about, |_| false),
-                Task::Discard(first, count) if self.rng.chance(50) => self.disk.discard(first, count),
+                Task::Flush if self.rng.chance(30) => disk.end_flush(given.about.clone(), |_| false),
+                Task::Discard(first, count) if self.rng.chance(50) => disk.discard(*first, *count),
                 _ => {}
             }
         }
         let percent = self.rng.below(101);
-        self.disk = self.disk.cut(&mut self.rng, percent);
-        let (mut home, steps) = match Home::open_with(&self.disk, self.blocks, self.key.as_ref()) {
+        let disk = disk.cut(&mut self.rng, percent);
+        let (mut home, steps) = match Home::open_with(&disk, self.blocks, self.key.as_ref()) {
             Ok(opened) => (opened.home, opened.steps),
             Err(Unopened::Empty) => format(self.blocks, 7, self.key.as_ref()),
             Err(error) => return Err(format!("the disk {error}")),
         };
         let cover = self.key.as_ref().map(|key| Cover::new(key, self.blocks));
-        let disk = Covered { disk: &self.disk, cover: cover.as_ref() };
-        if home.generation() > 1 {
-            check(&mut home, &disk)?;
+        let covered = Covered { disk: &disk, cover: cover.as_ref() };
+        let is_new = home.generation() == 1;
+        if !is_new {
+            check(&mut home, &covered)?;
         }
-        let is = match home.generation() {
-            1 => untimed(state_of_tree(&new_tree())),
-            _ => untimed(state_of_home(&mut home, &disk, false)?),
+        let state = match is_new {
+            true => untimed(state_of_tree(&new_tree())),
+            false => untimed(state_of_home(&mut home, &covered, false)?),
         };
-        let Some(found) = self.states.values().position(|state| *state == is) else {
+        let Some(found) = self.states.values().position(|kept| *kept == state) else {
             let last = self.states.values().next_back().ok_or("no state")?;
-            return Err(format!("it holds none of {} states: {:?}", self.states.len(), difference(&is, last, false)));
+            let difference = difference(&state, last, false);
+            return Err(format!("it holds none of {} states: {difference:?}", self.states.len()));
         };
         if found + 1 < self.states.len() {
             count(&self.counts.went_back);
         }
-        (self.tree, self.states, self.changes) = (tree_of(&is), [(0, is)].into(), 0);
+        let mut locks: Vec<Lock> = home.lock().copied().into_iter().collect();
+        if !is_new && !locks.is_empty() {
+            let found = [0, self.blocks - 1].map(|block| encryption::lock_in(&disk.page(block)));
+            let found: Vec<Lock> = found.into_iter().flatten().collect();
+            ensure!(found.contains(&locks[0]), "the lock of the home that opens is on the disk no more");
+            ensure!(found.iter().all(|lock| self.locks.contains(lock)), "a lock from before opens the home");
+            if let Some(other) = found.into_iter().find(|lock| *lock != locks[0]) {
+                count(&self.counts.mixed);
+                locks.insert(0, other);
+            }
+        }
+        Ok(Start { disk, home, cover, steps, state, locks })
+    }
+
+    /// The power goes, and Veda starts again.
+    fn cut(&mut self) -> Outcome {
+        let start = self.start_after_cut()?;
+        self.given.clear();
+        self.disk = start.disk;
+        (self.tree, self.states, self.changes) = (tree_of(&start.state), [(0, start.state)].into(), 0);
+        (self.before_start, self.locks, self.change) = (start.locks.len().saturating_sub(1), start.locks, None);
         self.programs.clear();
-        self.volume = Volume::new(home, cover, steps, self.cache, clock);
+        self.volume = Volume::new(start.home, start.cover, start.steps, self.cache, clock);
         self.set_shelf();
+        Ok(())
+    }
+
+    /// Has the home's key locked anew, if it is encrypted and no such change
+    /// is under way.
+    fn change_lock(&mut self) {
+        if self.key.is_some() && self.change.is_none() {
+            let lock = Lock::from_bytes(&self.rng.bytes(LOCK).try_into().unwrap());
+            self.locks.push(lock);
+            self.change = Some(self.volume.set_lock(lock));
+        }
+    }
+
+    /// Looks whether such a change is done, as the service does after
+    /// everything else: no lock from before is on the disk any more.
+    fn follow_change(&mut self) -> Outcome {
+        // The save that a start began with has no number.
+        if self.volume.save.as_ref().is_none_or(|save| save.generation > 0) {
+            self.locks.drain(..core::mem::take(&mut self.before_start));
+        }
+        match self.change.and_then(|save| self.volume.outcome(save)) {
+            None => return Ok(()),
+            Some(Ok(())) => {
+                count(&self.counts.locks);
+                self.locks.drain(..self.locks.len() - 1);
+            }
+            Some(Err(error)) => {
+                count(&self.counts.failed_locks);
+                ensure!(self.has_failed, "the home was not locked anew: {error}");
+            }
+        }
+        self.change = None;
         Ok(())
     }
 
@@ -392,6 +467,7 @@ impl World<'_> {
             0 => CLOCK.set(CLOCK.get() - self.rng.below(50) as i64),
             1 => CLOCK.set(CLOCK.get() + 1_000_000_000_000),
             2 if self.trouble.cuts => return self.cut(),
+            3 | 4 => self.change_lock(),
             _ => {}
         }
         if self.programs.len() < 8 && self.rng.chance(40) {
@@ -413,7 +489,8 @@ impl World<'_> {
         let stuck = self.volume.home().stuck();
         // Each request that is made when there is room for it adds its own.
         ensure!(stuck <= self.cache / 2 + 100, "{stuck} blocks wait to be written");
-        self.give()
+        self.give()?;
+        self.follow_change()
     }
 
     /// Everything that was asked for is done, and then nothing goes on.
@@ -421,6 +498,7 @@ impl World<'_> {
         for _ in 0..100_000 {
             let mut has_more = self.volume.work(self.now);
             self.give()?;
+            self.follow_change()?;
             while let Some(id) = self.volume.ready() {
                 has_more = true;
                 self.run(id)?;
@@ -429,6 +507,7 @@ impl World<'_> {
                 self.end_one()?;
             } else if !has_more {
                 match self.volume.deadline() {
+                    u64::MAX if self.change.is_some() => return Err("a new lock is never saved".into()),
                     u64::MAX if self.programs.is_empty() => return self.compare(),
                     u64::MAX => return Err(format!("these wait for ever: {:?}", self.programs)),
                     deadline => self.now = self.now.max(deadline),
@@ -449,6 +528,17 @@ impl World<'_> {
             None => Ok(()),
         }
     }
+}
+
+/// What a start finds after the power went.
+struct Start {
+    disk: SimulatedDisk,
+    home: Home,
+    cover: Option<Cover>,
+    steps: Vec<Step>,
+    state: State,
+    /// Those that open it: the last is the home's.
+    locks: Vec<Lock>,
 }
 
 /// The blocks that a task changes.
@@ -494,12 +584,52 @@ fn many_at_once_are_served_as_if_each_were_alone() {
     }
     std::println!("{counts:?}");
     // Each of these did happen.
-    let Counts { waited, refused, syncs, failed_syncs, cuts, went_back, discards, early, from_shelf } = counts;
-    for (i, counter) in
-        [waited, refused, syncs, failed_syncs, cuts, went_back, discards, early, from_shelf].into_iter().enumerate()
-    {
+    let Counts { waited, refused, syncs, failed_syncs, locks, failed_locks, cuts, mixed, .. } = counts;
+    let Counts { went_back, discards, early, from_shelf, .. } = counts;
+    let counters = [
+        waited,
+        refused,
+        syncs,
+        failed_syncs,
+        locks,
+        failed_locks,
+        cuts,
+        mixed,
+        went_back,
+        discards,
+        early,
+        from_shelf,
+    ];
+    for (i, counter) in counters.into_iter().enumerate() {
         assert!(counter.into_inner() > 20, "too few of kind {i}");
     }
+}
+
+/// The key of an encrypted home is locked anew again and again, and the
+/// power may go after each single step of that, whatever else is going on.
+/// The home is whole every time, and opens with the lock before or the new
+/// one, and once the change is done with that alone.
+#[test]
+fn a_home_is_whole_whenever_the_power_goes_as_it_is_locked_anew() {
+    let counts = Counts::default();
+    let look = |seed: u64| {
+        let mut world = World::new(seed, Trouble { fails: 2 * (seed % 2), cuts: true }, &counts);
+        if world.key.is_none() {
+            return Ok(());
+        }
+        for _ in 0..300 {
+            world.step()?;
+            world.change_lock();
+            world.start_after_cut()?;
+        }
+        world.trouble.fails = 0;
+        world.finish()
+    };
+    let failures = each_seed(5000..5080, look);
+    assert!(failures.is_empty(), "{failures:#?}");
+    std::println!("{counts:?}");
+    // Each of these did happen.
+    assert!([counts.locks, counts.failed_locks, counts.mixed].into_iter().all(|count| count.into_inner() > 20));
 }
 
 /// A home at work alone, on a disk that does all it is told at once.

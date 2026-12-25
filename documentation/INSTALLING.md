@@ -152,11 +152,21 @@ After a wrong password it asks again. Esc is for whoever only wants to
 use the computer: the files on the disk stay as they are. The password of
 an [account](ACCOUNTS.md) is another one, which Veda asks for afterwards.
 
+An administrator can change the password in **Settings → Users**, under
+**Password for your files**. You type the current one once and the new one
+twice, and it takes a moment, however many files there are. If the power
+goes meanwhile, one of the two opens your files: try both.
+
 Whoever takes the computer while it is **off**, or its disk, cannot read
 your files. Its limits:
 
 * **A forgotten password cannot be reset**, by anybody. The files are
   then lost, but for what was saved somewhere else.
+* **A new password does not help against an old copy.** Whoever knows the
+  old password and copied the disk while it was still in use can open that
+  copy, and with what is in it the files of today too. If that may have
+  happened, save the files somewhere else and make a new home
+  ([Limits](#limits)).
 * **A computer that is on** has the key in its memory, asleep or with its
   screen locked too. Shut it down before you leave it alone.
 * **It does not hide** that Veda is on the disk, or how full its home is.
@@ -502,10 +512,10 @@ build fails if they are missing.
 * **Sectors of 512 bytes.** Disks with 4096-byte sectors (few, among
   consumer disks) are refused.
 * **Free space is not made.** Veda does not shrink Windows or Linux.
-* **Encryption is chosen once**, as Veda is installed: the password cannot
-  be changed yet, nor a home encrypted that is not. Either takes a new
-  home: save the files somewhere else, and erase the disk with the
-  installer, or remove Veda and install it again.
+* **Encryption is chosen once**, as Veda is installed: a home that is not
+  encrypted cannot be encrypted later. That takes a new home: save the
+  files somewhere else, and erase the disk with the installer, or remove
+  Veda and install it again.
 * **One Veda per disk** is installed anew or beside; a second Veda on the
   same disk is not offered.
 * **No updates in place yet.** A newer Veda is installed anew from a
@@ -589,7 +599,9 @@ build fails if they are missing.
   erasing a disk a Linux is on, with the firmware's entry of the system
   that is gone (`install-erase`); installing anew over a Veda, keeping
   its home (`install-renew`); encrypting the files, then starting with a
-  wrong password, the right one and none (`install-encrypted`); and
+  wrong password, the right one and none (`install-encrypted`), and
+  changing the password (`settings-files-password`, which resets the
+  computer as soon as that is done: the old one opens nothing); and
   stopping an installation under way, which leaves the disk as it was,
   then installing after all (`install-stop`). After each, the host checks the
   disk: `sgdisk -v` finds no fault with the partition table, `fsck.vfat`
@@ -611,6 +623,5 @@ to run the scripts.
   the loader falling back to the system that last started.
 * SATA and eMMC disks, with their drivers; disks with 4096-byte sectors.
 * An `os-prober` rule for Veda, offered to the distributions.
-* Changing the password of encrypted files, and encrypting a home that is
-  not.
+* Encrypting a home that is not.
 * An installation from a running, installed Veda onto another disk.

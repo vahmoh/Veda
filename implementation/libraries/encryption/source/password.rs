@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! What a password can be: the same for the installer, where it is chosen,
-//! and for the loader, where it has to be typed at every start, on the
-//! firmware's keyboard and with nothing but that. And the password as it is
-//! typed there ([`Typed`]).
+//! What a password can be: the same for the installer and Settings, where it
+//! is chosen, and for the loader, where it has to be typed at every start, on
+//! the firmware's keyboard and with nothing but that. And the password as it
+//! is typed there ([`Typed`]).
 
+use alloc::string::{String, ToString};
 use core::fmt;
 
 use zeroize::Zeroize;
@@ -52,6 +53,30 @@ pub fn check(password: &str) -> Result<(), Unfit> {
 /// keyboard, which firmware takes every keyboard for, as Veda does.
 pub fn is_typable(character: char) -> bool {
     matches!(character, ' '..='~')
+}
+
+/// What a password that is being chosen still lacks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hint {
+    pub text: String,
+    /// Whether it is a mistake, and not only unfinished.
+    pub is_mistake: bool,
+}
+
+/// What `password`, typed a second time as `again`, still lacks to be taken.
+pub fn hint(password: &str, again: &str) -> Option<Hint> {
+    let hint = |text: &str, is_mistake| Some(Hint { text: text.into(), is_mistake });
+    if password.is_empty() {
+        return hint("Type a password.", false);
+    }
+    if let Err(unfit) = check(password) {
+        return hint(&unfit.to_string(), unfit != Unfit::TooShort);
+    }
+    match password.strip_prefix(again) {
+        Some("") => None,
+        Some(_) => hint("Type the same password again.", false),
+        None => hint("The two passwords are not the same.", true),
+    }
 }
 
 /// The keys that the loader goes by: UEFI gives a key a scan code or a
@@ -205,5 +230,27 @@ mod tests {
         for other in ["passwörter", "password\n", "password\u{7F}", "pass\u{A0}word", "пароль12"] {
             assert_eq!(check(other), Err(Unfit::NotTypable), "{other:?}");
         }
+    }
+
+    #[test]
+    fn a_password_is_taken_once_it_is_typed_twice() {
+        let hint = |password, again| hint(password, again).map(|hint| (hint.text, hint.is_mistake));
+        let unfinished = |text: &str| Some((text.to_string(), false));
+        let mistake = |text: &str| Some((text.to_string(), true));
+        assert_eq!(hint("", ""), unfinished("Type a password."));
+        assert_eq!(hint("", "anything"), unfinished("Type a password."));
+        assert_eq!(hint("seven c", ""), unfinished("Type at least 8 characters."));
+        assert_eq!(hint("seven c", "seven c"), unfinished("Type at least 8 characters."));
+        assert_eq!(hint("eight ch", ""), unfinished("Type the same password again."));
+        assert_eq!(hint("eight ch", "eight c"), unfinished("Type the same password again."));
+        assert_eq!(hint("eight ch", "eight ch"), None);
+        for again in ["eight cH", "eight ch ", "x"] {
+            assert_eq!(hint("eight ch", again), mistake("The two passwords are not the same."), "{again}");
+        }
+        assert!(hint("passwörter", "passwörter").is_some_and(|(_, is_mistake)| is_mistake));
+        let long = "a".repeat(MOST);
+        assert_eq!(hint(&long, &long), None);
+        let longer = "a".repeat(MOST + 1);
+        assert_eq!(hint(&longer, &longer), mistake("Type at most 128 characters."));
     }
 }

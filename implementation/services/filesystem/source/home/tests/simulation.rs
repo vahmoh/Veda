@@ -8,6 +8,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
+use core::ops::Range;
 use std::format;
 
 use proto::fs::FsError;
@@ -143,6 +144,29 @@ impl SimulatedDisk {
             kept.insert(block, Rc::new(torn));
         }
         SimulatedDisk { kept, ..SimulatedDisk::default() }
+    }
+
+    /// All that it can hold if its power goes now: any of the writes in its
+    /// cache, and of one that is there alone, any of its sectors.
+    pub fn cuts(&self) -> Vec<SimulatedDisk> {
+        let before = |block: u64| self.kept.get(&block).map_or([0; BLOCK], |page| **page);
+        // What can be there or not: each time the block, and what is new.
+        let mut parts: Vec<(u64, Range<usize>)> = self.cached.keys().map(|&block| (block, 0..BLOCK)).collect();
+        if let [(block, _)] = parts[..] {
+            parts = (0..SECTORS).map(|sector| (block, sector * SECTOR..(sector + 1) * SECTOR)).collect();
+        }
+        parts.retain(|(block, bytes)| self.cached[block][bytes.clone()] != before(*block)[bytes.clone()]);
+        assert!(parts.len() <= 10, "{} writes at once are too many to try", parts.len());
+        let cut = |written: usize| {
+            let mut kept = self.kept.clone();
+            for (_, (block, bytes)) in parts.iter().enumerate().filter(|(i, _)| written >> i & 1 == 1) {
+                let mut page = kept.get(block).map_or([0; BLOCK], |page| **page);
+                page[bytes.clone()].copy_from_slice(&self.cached[block][bytes.clone()]);
+                kept.insert(*block, Rc::new(page));
+            }
+            SimulatedDisk { kept, ..SimulatedDisk::default() }
+        };
+        (0..1 << parts.len()).map(cut).collect()
     }
 }
 

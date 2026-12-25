@@ -41,9 +41,8 @@ use installer::install::{self, Order, Payload, Watch};
 use installer::survey::{self, Needs, Survey};
 use ipc::WaitSet;
 use proto::init::{ClientIdentity, launcher, power};
-use proto::installer::{
-    Disk, Failure, InstallError, Outcome, Part, Password, Progress, Request, Stage, installer as api,
-};
+use proto::installer::{Disk, Failure, InstallError, Outcome, Part, Progress, Request, Stage, installer as api};
+use proto::password::Password;
 use runtime::object::{Channel, Message, Vmo};
 use runtime::println;
 use runtime::sync::Mutex;

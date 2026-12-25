@@ -6,8 +6,8 @@
 //! it cannot serve, what the launcher, the registry and the scheduler let an
 //! application do, who may change how the network is set up, who may change
 //! Bluetooth, who may lock and unlock the screen, who may do what with the
-//! accounts, and who reaches each account's home and the system services'
-//! private directories.
+//! accounts, who reaches each account's home and the system services'
+//! private directories, and who may change the password of encrypted files.
 
 use alloc::string::{String, ToString};
 use alloc::vec;
@@ -15,8 +15,9 @@ use alloc::vec::Vec;
 
 use abi::{Error, Rights};
 use ipc::{Bytes, Encoder, FLAG_REQUEST, IpcError, Refusal};
-use proto::fs::{FsError, open_flags};
+use proto::fs::{FsError, PasswordError, open_flags};
 use proto::launcher;
+use proto::password::Password;
 use runtime::object::{Channel, Event, Handle, Vmo};
 use runtime::println;
 
@@ -540,6 +541,17 @@ pub fn test_private_directories() -> TestResult {
     fs.remove(deeper.into()).map_err(s)?.map_err(f)?;
     fs.remove("/tmp/systest-deeper".into()).map_err(s)?.map_err(f)?;
     fs.remove(OWN.into()).map_err(s)?.map_err(f)
+}
+
+/// The password that everyone's files are encrypted with is changed in
+/// Settings alone. The file system tells any other program that it may not,
+/// whether the files are encrypted or not, and refuses it.
+pub fn test_files_password() -> TestResult {
+    let fs = vfs_client()?;
+    check(fs.may_change_password().is_ok_and(|may| !may), "an application is told that it may not")?;
+    let [current, new] = ["correct horse battery", "staple 42!"].map(Password::new);
+    let answer = fs.change_password(current.map_err(|e| e.to_string())?, new.map_err(|e| e.to_string())?);
+    check(matches!(answer, Ok(Err(PasswordError::Denied))), "an application may not change the password of the files")
 }
 
 /// Whether the accounts service refused a request with `Denied`.

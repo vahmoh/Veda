@@ -6,6 +6,8 @@
 //!
 //! * **Your account**: its full name, which you change freely, and its
 //!   password, which you set, change and remove giving the one set now.
+//! * **The password for your files**, for an administrator, if everyone's
+//!   files are encrypted ([`crate::files_password`]).
 //! * **The other accounts**, for an administrator: their types and whether
 //!   they are disabled; adding one (a full name, the login name suggested
 //!   for it, its type and its password), making one an administrator or a
@@ -28,6 +30,8 @@ use proto::accounts::{
 use proto::input::keys;
 use ui::{Align, ButtonKind, Color, Font, Icon, MenuItem, Rect, Ui};
 use zeroize::Zeroize;
+
+use crate::files_password::FilesPassword;
 
 /// The width of the labels beside the fields, and of the fields.
 const LABEL_W: i32 = 150;
@@ -113,6 +117,7 @@ pub struct UsersPage {
     /// The change waiting for the service, and what the last one came to.
     busy: Option<Change>,
     said: Option<(bool, String)>,
+    files_password: FilesPassword,
     dialog: Option<Dialog>,
     /// The dialog's field that takes the keyboard in the next frame; the
     /// page's first password field takes it (as the page is shown, and once
@@ -135,6 +140,7 @@ impl UsersPage {
             confirm: String::new(),
             busy: None,
             said: None,
+            files_password: FilesPassword::new(),
             dialog: None,
             focus: None,
             focus_password: true,
@@ -156,8 +162,15 @@ impl UsersPage {
         self.link.as_ref().map(AccountsLink::event_handle)
     }
 
-    /// Takes the accounts service's answers.
+    /// The same for the file system service, which changes the password for
+    /// your files.
+    pub fn files_wait_handle(&self) -> Option<abi::RawHandle> {
+        self.files_password.wait_handle()
+    }
+
+    /// Takes the services' answers.
     pub fn poll(&mut self) {
+        self.files_password.poll();
         let Some(link) = &self.link else { return };
         let mut again = false;
         for reply in link.take() {
@@ -228,6 +241,7 @@ impl UsersPage {
         self.current.zeroize();
         self.new.zeroize();
         self.confirm.zeroize();
+        self.files_password.leave();
         if let Some(mut d) = self.dialog.take() {
             d.wipe();
         }
@@ -295,6 +309,7 @@ impl UsersPage {
 
         y = self.draw_full_name(ui, r, y, &me);
         y = self.draw_password(ui, r, y, &me);
+        y = self.files_password.draw(ui, r, y);
 
         // Everyone else's, for an administrator.
         y += 10;
@@ -551,7 +566,7 @@ impl UsersPage {
 
     /// Draws the dialog open over the page, if one is.
     pub fn overlay(&mut self, ui: &mut Ui) {
-        let Some(mut dialog) = self.dialog.take() else { return };
+        let Some(mut dialog) = self.dialog.take() else { return self.files_password.overlay(ui) };
         let has_password = self.me.as_ref().and_then(|m| m.as_ref().ok()).is_some_and(|m| m.password);
         let busy = self.busy.is_some();
         let focus = self.focus.take();

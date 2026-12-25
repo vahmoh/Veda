@@ -14,8 +14,8 @@
 //!
 //! * **Saves.** What changed in `/home` is saved once nothing changed for
 //!   half a second, and after five seconds at the latest; at once if someone
-//!   asks for it, or if room or memory is short. `/tmp` is on the disk too,
-//!   to take no memory, but no one needs it saved.
+//!   asks for it, if room or memory is short, or if the home has a new lock.
+//!   `/tmp` is on the disk too, to take no memory, but no one needs it saved.
 //! * **Early writes.** Files' contents go to the disk before their save when
 //!   many wait, and so leave memory. A program that writes faster than the
 //!   disk waits ([`Volume::may_change`]).
@@ -33,6 +33,7 @@ use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 
+use encryption::Lock;
 use proto::fs::FsError;
 
 use crate::home::{Attempt, BLOCK, Cover, Home, Operation, Page, Step, Stop, Waiting, Wanted};
@@ -228,6 +229,8 @@ pub struct Volume {
     early: Early,
     /// The save after which there is no more room to be had.
     room_after: Option<u64>,
+    /// The save after which the disk has no other lock than the home's.
+    locked_after: u64,
 
     /// What is cleared comes after this object on the list; `None` if
     /// nothing is left.
@@ -288,6 +291,7 @@ impl Volume {
             is_failing: false,
             early: Early::default(),
             room_after: None,
+            locked_after: 0,
             clearing: (!is_read_only).then_some(0),
             held: BTreeMap::new(),
             trims: VecDeque::new(),
@@ -514,17 +518,37 @@ impl Volume {
 
     /// Whether a save is on the disk, or has to be waited for. It failed if
     /// more than so many failed: it is tried again, but no one waits.
-    pub fn is_saved(&mut self, (generation, failures): (u64, u64)) -> Attempt<()> {
+    pub fn is_saved(&mut self, save: (u64, u64)) -> Attempt<()> {
         let key = self.next_key();
         self.jobs.remove(&key);
+        match self.outcome(save) {
+            Some(outcome) => Ok(outcome?),
+            None => {
+                self.wait(key, Until::Saved(save.0));
+                Err(Stop::Wait)
+            }
+        }
+    }
+
+    /// The same for whoever looks again by themselves; `None` while the save
+    /// is to be waited for.
+    pub fn outcome(&self, (generation, failures): (u64, u64)) -> Option<Result<(), FsError>> {
         if self.saved >= generation {
-            return Ok(());
+            return Some(Ok(()));
         }
-        if self.failures != failures || self.home.is_read_only() {
-            return Err(FsError::Io.into());
-        }
-        self.wait(key, Until::Saved(generation));
-        Err(Stop::Wait)
+        (self.failures != failures || self.home.is_read_only()).then_some(Err(FsError::Io))
+    }
+
+    /// Has the home's key, which it is encrypted with, locked in `lock` from
+    /// now on: the save after which no other lock opens the home, as
+    /// [`ask_save`](Self::ask_save) says one. That is the next but one, as
+    /// each writes one of the two superblocks, and both are made at once.
+    /// After the first of them, either lock opens it.
+    pub fn set_lock(&mut self, lock: Lock) -> (u64, u64) {
+        self.home.set_lock(lock);
+        self.locked_after = self.home.generation() + 1;
+        self.save.iter_mut().for_each(|save| save.not_before = 0);
+        (self.locked_after, self.failures)
     }
 
     /// An object is open: it is not cleared, though no name leads to it.
@@ -677,7 +701,8 @@ impl Volume {
         // What waits to be written and is not contents leaves memory by a
         // save alone.
         let for_memory = self.is_crowded();
-        self.is_asked || for_room || for_memory || now >= self.due()
+        let for_lock = self.saved < self.locked_after;
+        self.is_asked || for_room || for_memory || for_lock || now >= self.due()
     }
 
     fn begin_save(&mut self, now: u64) {

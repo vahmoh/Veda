@@ -193,7 +193,9 @@ impl Home {
     }
 
     /// Has the home's key locked in `lock` from the next commit on, which is
-    /// to be the first, but for a home that is encrypted already.
+    /// to be the first, but for a home that is encrypted already. As each
+    /// commit writes one of the two superblocks, both have it after the
+    /// second.
     pub fn set_lock(&mut self, lock: Lock) {
         self.lock = Some(lock);
         self.changed = true;

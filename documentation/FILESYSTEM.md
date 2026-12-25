@@ -301,6 +301,14 @@ AES-256 in XTS mode. The two superblocks hold the key, locked with the
 password. Whoever has the disk alone sees how large the home is, how much
 of it is used and when it was last saved, and nothing else.
 
+An administrator can change the password in Settings. The key stays the
+same and is only locked again, so no file has to be encrypted again. Two
+saves put the new lock into the two superblocks, one after the other. If
+the power goes in between, the old password or the new one opens the home,
+or both do, and the next start puts one lock into both superblocks again.
+Settings says that the password is changed once both have the new lock.
+From then on the old one opens nothing on this disk.
+
 XTS notices no changes: a block that someone changed on the disk comes out
 as noise, which its checksum gives away, but whoever has the disk can put
 an older state of it back unnoticed.
@@ -375,9 +383,11 @@ longer.
 | A disk's sectors | 512 bytes. The format allows 4,096 |
 
 * **No way back.** Once an older home has moved, 0.2.0 cannot read it.
-* **The password of encrypted files** cannot be changed yet, and files that
-  are not encrypted stay so until Veda is installed anew. Who forgets the
-  password has lost the files.
+* **Files that are not encrypted** stay so until Veda is installed anew.
+* **Who forgets the password** of encrypted files has lost them.
+* **A new password does not change the key.** Whoever knows the old password
+  and has a copy of the disk from before can still find the key with them,
+  and the key opens the files of today too.
 * **A home stays as large as it was made**, also if its partition grows.
 * **A disk that is gone** (its driver ended, or gave no answer for two
   minutes) stays gone until the next start.
@@ -393,7 +403,8 @@ home and to a plain tree in memory, which have to stay the same, on a disk
 that is a program and loses, reorders and tears whatever was not flushed.
 So are the parts around the format: the cache, requests that wait, several
 programs at once, a disk that fails or fills up, links, the move of older
-homes, and the encryption. Then the system's own tests, inside Veda.
+homes, the encryption, and a change of its password, with the power cut at
+every write of it. Then the system's own tests, inside Veda.
 
 **The format** was tested longer, once:
 
@@ -420,7 +431,7 @@ FIRST=1000 HISTORIES=2000 WAITING=1000 FORGED=500 cargo test -p filesystem many_
 
 | Tested | Result |
 |--------|--------|
-| The system's own tests, which use the home, links and mapped files | All 85 passed |
+| The system's own tests, which use the home, links and mapped files | All 86 passed |
 | All that Veda wrote to its disk, recorded while its own tests ran and files were copied, moved and removed, the machine reset 12 times in the middle of it | Played back with the power cut 3,885 times, at every flush and between them: always whole, with all that had been saved |
 | A home of 0.2.0 moved: 3,625 files and directories, 7 GB | A second reader, written in Python, found every file the same, and its times |
 | The machine ended 12 times during that move | Each time the home was whole: the old one, moved at the next start, or the new one |
@@ -430,6 +441,7 @@ FIRST=1000 HISTORIES=2000 WAITING=1000 FORGED=500 cargo test -p filesystem many_
 | A disk of 400 MB filled up, then emptied | A short note could still be saved, files could be removed, and their room came back. A second reader found every block accounted for |
 | A disk that refused four writes and a flush | Veda said that files were not being saved, and tried again. Once the disk took them, all of them were there |
 | Veda installed with encrypted files, the password wrong once, then right | Nothing opened, then everything. On the disk, the 7,459 blocks in use were noise, but for the three that say what it is |
+| The password of encrypted files changed in Settings, the machine reset at the moment that was done | The old password opened nothing. With the new one the files were there |
 
 **They found faults.** The worst: once all that came first in a part of
 the tree was removed, a name put there later could be lost. A throwaway

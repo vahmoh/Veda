@@ -591,8 +591,10 @@ gives every other device to Linux in [the driver VM](DRIVERVM.md).
   request waits for the disk, others are answered. A live system keeps
   `/home` and `/tmp` in memory. So does a session whose home cannot be
   opened: the disk is left as it is, and nothing is kept. The log and a
-  notice on the desktop say so (`vfs::trouble`). The file systems and the
-  access rules are the VFS's library
+  notice on the desktop say so (`vfs::trouble`). The key to encrypted files
+  never leaves the VFS, so it is the VFS that changes their password too
+  (`vfs::change_password`), for an administrator in Settings. The file
+  systems and the access rules are the VFS's library
   (`implementation/services/filesystem/source/lib.rs`), tested on the host.
 - **Links, permission bits, owners and times** are kept as Linux's programs
   expect them ([The file

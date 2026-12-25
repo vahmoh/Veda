@@ -58,6 +58,8 @@ use alloc::vec::Vec;
 use ipc::{Bytes, IpcError, enumeration, message, protocol};
 use runtime::object::{Channel, Handle, Vmo};
 
+use crate::password::Password;
+
 enumeration! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum FsError {
@@ -327,6 +329,62 @@ enumeration! {
         /// are as they were a few seconds before it went off.
         Older = 5,
     }
+}
+
+enumeration! {
+    /// Why the password that opens everyone's files was not changed
+    /// (`vfs::change_password`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum PasswordError {
+        /// Only Settings changes it, for an administrator.
+        Denied = 1,
+        /// The files are not encrypted.
+        NotEncrypted = 2,
+        /// What is given as the current password is another.
+        WrongPassword = 3,
+        /// The new password cannot be one (`encryption::password::check`).
+        Unfit = 4,
+        /// It is being changed already.
+        Busy = 5,
+        /// Too little memory is free to work the passwords out.
+        NoMemory = 6,
+        /// Nothing can be saved now: the files can only be read, or the disk
+        /// did not take what was written last.
+        NotWritable = 7,
+        /// Something else went wrong before anything was changed.
+        Failed = 8,
+        /// The disk did not take all of the change, which is tried again.
+        /// Until it is done, either password may be the one that opens the
+        /// files.
+        NotSaved = 9,
+    }
+}
+
+/// For the person who changes it: what is so now, and what to do.
+impl core::fmt::Display for PasswordError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            PasswordError::Denied => "Only an administrator can change this password, in Settings.",
+            PasswordError::NotEncrypted => "The files on this computer are not encrypted.",
+            PasswordError::WrongPassword => "That is not the current password.",
+            PasswordError::Unfit => "This cannot be the new password. Choose another one.",
+            PasswordError::Busy => "The password is being changed already.",
+            PasswordError::NoMemory => "Too little memory is free. Close some programs, then try again.",
+            PasswordError::NotWritable => "Nothing can be saved on the disk now, so the password cannot be changed.",
+            PasswordError::Failed => "Something went wrong. The password stays as it is.",
+            PasswordError::NotSaved => {
+                "The disk did not take the change. Keep both passwords: one of them opens your files."
+            }
+        })
+    }
+}
+
+/// The event the VFS writes on the channel of a change of the password
+/// (`vfs::change_password`).
+pub mod password_event {
+    /// The change is done, or nothing more is to be waited for. Payload:
+    /// `Result<(), PasswordError>`.
+    pub const DONE: u32 = 1;
 }
 
 /// Flags for `open`.
@@ -733,6 +791,19 @@ protocol! {
         /// What is wrong with everyone's files at the moment, if anything
         /// is. The desktop asks from time to time, and tells the person.
         34 => fn trouble() -> Option<Trouble>;
+        /// Whether everyone's files are encrypted, with a password that this
+        /// client may change ([`vfs::Client::change_password`]): Settings
+        /// alone, for an administrator.
+        35 => fn may_change_password() -> bool;
+        /// Changes the password that opens everyone's files as the computer
+        /// starts. Only the key to them is locked anew, so it takes a
+        /// moment, however many they are. Answers at once: what came of it
+        /// is told on the channel ([`password_event`]), and it goes on to
+        /// its end if that closes. Once it is told that it is done, the
+        /// current password opens nothing any more. If the power goes before
+        /// that, the files open with one of the two, or with either of them
+        /// until the next start is done.
+        36 => fn change_password(current: Password, new: Password) -> Result<Channel, PasswordError>;
     }
 }
 

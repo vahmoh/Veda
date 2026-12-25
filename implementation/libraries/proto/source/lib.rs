@@ -31,6 +31,7 @@ pub mod models;
 pub mod net;
 pub mod netring;
 pub mod packages;
+pub mod password;
 pub mod pci;
 pub mod screensaver;
 pub mod shell;

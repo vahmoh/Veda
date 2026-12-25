@@ -15,12 +15,14 @@
 //!   [`slots`] held a [`snapshot`] of `/home` each.
 //! * [`setup`]: what every start makes ready in it, and the [`samples`]
 //!   that a new home gets.
+//! * [`password`]: a new password for a home that is encrypted.
 //! * [`paths`]: the names of a path, and [`walk`]: where it leads in them,
 //!   through symbolic links.
 //! * [`listing`]: the entries of directories, in pages.
 //! * [`access`]: who may reach each account's home and the system services'
 //!   private directories, which places of the namespace stay where they
-//!   are, and how many connections a program may hold.
+//!   are, who may change the password of encrypted files, and how many
+//!   connections a program may hold.
 //! * [`renamed`]: the private directories of services that were renamed,
 //!   moved to their new names as the file system starts.
 //! * [`view`]: what a confined connection reaches (`vfs::confine`).
@@ -46,6 +48,7 @@ pub mod listing;
 pub mod loans;
 pub mod locks;
 pub mod moving;
+pub mod password;
 pub mod paths;
 pub mod renamed;
 pub mod samples;

@@ -14,10 +14,11 @@ use alloc::vec::Vec;
 use ipc::Bytes;
 use proto::fs::{
     Attributes, DirEntry, DirPage, FsError, LOAN_SIZE, LOCK_OWNER_SIZE, MAX_DATAGRAM, MAX_IO, MAX_PLACES,
-    MAX_SOCKET_NAME, Place as Allowed, SocketAddress, SocketDatagram, SocketPeer, Space, Stat, Trouble, open_flags,
-    socket_kind, vfs,
+    MAX_SOCKET_NAME, PasswordError, Place as Allowed, SocketAddress, SocketDatagram, SocketPeer, Space, Stat, Trouble,
+    open_flags, socket_kind, vfs,
 };
 use proto::init::ClientIdentity;
+use proto::password::Password;
 use runtime::object::{Channel, Handle, Vmo};
 use runtime::println;
 
@@ -31,6 +32,7 @@ use filesystem::{DEV, HOME, SYSTEM, TMP, listing, paths, shared_memory};
 
 use crate::dev::{self, Dev};
 use crate::open::{Description, Opened};
+use crate::relock::Change;
 use crate::{Connection, Fs, Mount, Run, Target, memory_left, shm};
 
 /// Files that a connection may have open by descriptor.
@@ -873,6 +875,27 @@ impl vfs::Server for Session<'_> {
 
     fn trouble(&mut self) -> Option<Trouble> {
         self.fs.trouble()
+    }
+
+    fn may_change_password(&mut self) -> bool {
+        access::may_change_password(&self.client.who) && self.fs.files.home().home().lock().is_some()
+    }
+
+    fn change_password(&mut self, current: Password, new: Password) -> Result<Channel, PasswordError> {
+        // The memory that others send is not looked at.
+        if !access::may_change_password(&self.client.who) {
+            return Err(PasswordError::Denied);
+        }
+        // Whatever comes of it, they are wiped where they came.
+        let (current, new) = (current.take(), new.take());
+        if self.fs.change.is_some() {
+            return Err(PasswordError::Busy);
+        }
+        let current = current.ok_or(PasswordError::WrongPassword)?;
+        let new = new.ok_or(PasswordError::Unfit)?;
+        let (change, theirs) = Change::begin(self.fs.files.home(), self.client.who.uid, current, new)?;
+        self.fs.change = Some(change);
+        Ok(theirs)
     }
 
     fn bind_socket(

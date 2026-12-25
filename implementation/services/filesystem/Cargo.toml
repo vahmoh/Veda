@@ -28,6 +28,8 @@ proto = { workspace = true }
 initrd = { workspace = true }
 encryption = { workspace = true }
 crc32fast = { workspace = true }
+# Wiping the passwords that change the encryption's.
+zeroize = { workspace = true, features = ["alloc"] }
 
 # `runtime` on Veda's targets alone: its `runtime` feature (the program's
 # entry point, allocator and panic handler) would clash with std's in the

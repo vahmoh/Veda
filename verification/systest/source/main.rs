@@ -879,7 +879,7 @@ fn main() -> i32 {
         _ => {}
     }
     println!("starting");
-    let tests: [Test; 85] = [
+    let tests: [Test; 86] = [
         ("starved threads run", test_starved_threads_run),
         ("ipc primitives", test_ipc_primitives),
         ("short sleeps", test_short_sleeps),
@@ -959,6 +959,7 @@ fn main() -> i32 {
         ("accounts", policy::test_accounts),
         ("homes", policy::test_homes),
         ("private directories", policy::test_private_directories),
+        ("password of the files", policy::test_files_password),
         ("crash report", test_crash_report),
         ("service restart", test_service_restart),
         ("discardable memory", memory::test_discardable),

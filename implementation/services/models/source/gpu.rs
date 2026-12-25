@@ -42,10 +42,11 @@ use models::kept::{self, Folder, Refused};
 use proto::compute::stream::{self, Ended, Signal};
 use proto::compute::{ENGINE_HOME, Program, STREAM_BYTES, compute};
 use proto::fs::{
-    Attributes, DirEntry, DirPage, FsError, MAX_IO, Place, SocketAddress, SocketPeer, Space, Stat, Trouble, open_flags,
-    vfs,
+    Attributes, DirEntry, DirPage, FsError, MAX_IO, PasswordError, Place, SocketAddress, SocketPeer, Space, Stat,
+    Trouble, open_flags, vfs,
 };
 use proto::models::{Failure, ModelsError};
+use proto::password::Password;
 use runtime::object::{Channel, Handle, Vmo};
 use runtime::println;
 use sha2::{Digest, Sha256};
@@ -628,6 +629,14 @@ impl vfs::Server for Files {
 
     fn trouble(&mut self) -> Option<Trouble> {
         None
+    }
+
+    fn may_change_password(&mut self) -> bool {
+        false
+    }
+
+    fn change_password(&mut self, _current: Password, _new: Password) -> Result<Channel, PasswordError> {
+        Err(PasswordError::Denied)
     }
 
     fn open_file(&mut self, _path: String, _flags: u32) -> Result<(Channel, Stat), FsError> {

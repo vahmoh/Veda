@@ -19,7 +19,9 @@
 //! * **Users**: your account, its full name and password, and as an
 //!   administrator, every account of the computer: adding them, their
 //!   types and passwords, disabling and removing them, through the accounts
-//!   service ([`users`]).
+//!   service ([`users`]); and the password that the files are encrypted
+//!   with, if they are, through the file system service
+//!   ([`files_password`]).
 //! * **Lock screen**: how long the screen waits without input before it
 //!   locks by itself: never, or 1, 5, 15 or 30 minutes (until one is chosen,
 //!   5 minutes when your account has a password and never without), through
@@ -68,6 +70,7 @@ mod about;
 mod agent;
 mod bluetooth;
 mod control;
+mod files_password;
 mod firewall;
 mod graphics;
 mod lock;
@@ -1291,6 +1294,12 @@ impl App for Settings {
         }
         if let Some(h) = self.users.as_ref().and_then(|p| p.wait_handle()) {
             v.push((h, abi::signals::SIGNALED));
+        }
+        // (Its message is read as the page is shown, and stays until then.)
+        if self.section == Section::Users
+            && let Some(h) = self.users.as_ref().and_then(|p| p.files_wait_handle())
+        {
+            v.push((h, abi::signals::READABLE | abi::signals::PEER_CLOSED));
         }
         if let Some(h) = self.saver.as_ref().and_then(|p| p.wait_handle()) {
             v.push((h, abi::signals::SIGNALED));

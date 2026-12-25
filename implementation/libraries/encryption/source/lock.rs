@@ -72,6 +72,14 @@ impl Lock {
         key
     }
 
+    /// The bytes of memory that it takes to open this lock, or to make a
+    /// new one if that takes more: what has to be free for its password to
+    /// be changed.
+    pub fn memory(&self) -> u64 {
+        let most = self.costs().map_or(0, |costs| costs.memory).max(Costs::NEW.memory);
+        u64::from(most) * 1024
+    }
+
     /// Never a part of its caller, whose stack is not wiped.
     #[inline(never)]
     fn seal(key: &Key, password: &str, random: &[u8; RANDOM], costs: Costs) -> Result<Lock, Refused> {
@@ -351,5 +359,20 @@ pub(crate) mod tests {
         let lock = Lock::new(&key(), PASSWORD, &random()).unwrap();
         assert_eq!(lock.costs(), Some(Costs::NEW));
         assert_eq!(lock.open(PASSWORD).unwrap().bytes(), key().bytes());
+    }
+
+    /// Whoever changes a password opens the lock, and makes a new one: what
+    /// they look for is enough for both.
+    #[test]
+    fn a_lock_says_what_memory_it_takes() {
+        let with = |memory: u32| {
+            let mut lock = cheap();
+            lock.0[MEMORY..][..4].copy_from_slice(&memory.to_le_bytes());
+            lock.memory()
+        };
+        assert_eq!(with(CHEAP.memory), 256 << 20);
+        assert_eq!(with(Costs::MOST.memory), 1 << 30);
+        // One that no password opens asks for nothing.
+        assert_eq!(with(u32::MAX), 256 << 20);
     }
 }

@@ -111,6 +111,12 @@
 //! channel of its own, on which the VFS says when it is granted, and which
 //! counts as a connection of its program.
 //!
+//! **The password of encrypted files.** If the home is encrypted, the loader
+//! asks for a password as the computer starts, and the key to the files
+//! comes here ([`key`]) and goes nowhere else. So the VFS itself changes
+//! that password (`vfs::change_password`, [`relock`]), for an administrator
+//! who gives the current one in Settings.
+//!
 //! **Limits.** No path is longer than `proto::fs::MAX_PATH`. A program
 //! holds a bounded number of connections, its children's among them, of
 //! which the duplicates of its open files take three quarters at most, and
@@ -128,6 +134,7 @@ mod disk;
 mod key;
 mod mapped;
 mod open;
+mod relock;
 mod reserve;
 mod session;
 mod shm;
@@ -158,6 +165,7 @@ use dev::Dev;
 use disk::Tasks;
 use mapped::Mapped;
 use open::Opened;
+use relock::Change;
 use session::{Client, Reading};
 use sockets::Sockets;
 
@@ -291,6 +299,9 @@ struct Fs {
     is_home_kept: bool,
     /// What was wrong with it as the service started.
     trouble: Option<Trouble>,
+    /// The change of the password that it is encrypted with, while one is
+    /// under way.
+    change: Option<Change>,
     connections: Connections,
     /// The Unix domain sockets bound to paths.
     sockets: Sockets,
@@ -614,6 +625,7 @@ const LOCK_WAIT: u64 = 1 << 61;
 const MAPPED: u64 = 1 << 60;
 const PAGER: u64 = 1 << 59;
 const DISK: u64 = PAGER + 1;
+const PASSWORD: u64 = DISK + 1;
 
 struct Service {
     fs: Fs,
@@ -737,6 +749,8 @@ impl Service {
                 }
             }
             PAGER => self.fs.hear_pager(),
+            // The new lock is made: the change goes on with the rest.
+            PASSWORD => {}
             _ if key & LOCK_WAIT != 0 => {
                 // The client gave up a request that waits for a lock, or
                 // ended.
@@ -773,6 +787,13 @@ impl Service {
         if let Some(disk) = &mut self.disk {
             has_more |= disk.give(&mut self.fs.files.volumes()[disk.volume], now.at);
         }
+        if let Some(change) = self.fs.change.take() {
+            let was_making = change.thread().is_some();
+            self.fs.change = change.go_on(self.fs.files.home_mut());
+            // The home has the new lock now, and nothing that waits for it to
+            // be saved would have the volume begin that.
+            has_more |= was_making && self.fs.change.is_some();
+        }
         has_more
     }
 
@@ -806,6 +827,9 @@ impl Service {
             }
             if let Some(pager) = self.fs.mapped.pager() {
                 wait.add(pager.raw(), signals::READABLE, PAGER);
+            }
+            if let Some(thread) = self.fs.change.as_ref().and_then(Change::thread) {
+                wait.add(thread.raw(), signals::TERMINATED, PASSWORD);
             }
             let deadline = if has_more { 0 } else { self.deadline() };
             let ready = wait.wait(deadline).unwrap_or_default();
@@ -855,6 +879,7 @@ fn main() -> i32 {
         files: started.files,
         is_home_kept: started.is_home_kept,
         trouble: started.trouble,
+        change: None,
         connections: Connections::new(),
         sockets: Sockets::new(),
         shm: Shm::new(runtime::time::unix_time_ns),

@@ -26,13 +26,13 @@
 //! and Right the room for Veda, Tab the disk, F to put Veda first or not,
 //! E to encrypt the files or not, Enter goes on, Esc goes back.
 
-use encryption::password::MOST;
+use encryption::password::{self, MOST};
 use install::{
-    Confirmation, Way, confirmation, disk_name, finished, legend, makes_home, password_hint, picture, size, stage_text,
-    ways,
+    Confirmation, Way, confirmation, disk_name, finished, legend, makes_home, picture, size, stage_text, ways,
 };
 use proto::input::keys;
-use proto::installer::{Disk, Failure, InstallError, Mode, Outcome, Owner, Part, Password, Progress, Stage, installer};
+use proto::installer::{Disk, Failure, InstallError, Mode, Outcome, Owner, Part, Progress, Stage, installer};
+use proto::password::Password;
 use ui::{Align, App, ButtonKind, Color, Font, Icon, Rect, Ui, WindowSpec};
 use zeroize::Zeroizing;
 
@@ -722,7 +722,7 @@ impl Install {
             if first.submitted || ui.input.key(keys::TAB) {
                 ui.focus_text_input(FIELDS[usize::from(first.focused)]);
             }
-            let hint = password_hint(&typed.password, &typed.again);
+            let hint = password::hint(&typed.password, &typed.again);
             if let Some(hint) = &hint {
                 let ink = if hint.is_mistake { t.warning } else { t.text_dim };
                 let r = Rect::new(inner.x + 110, y, inner.w - 110, 20);

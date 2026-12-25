@@ -3,14 +3,13 @@
 
 //! What *Install Veda* decides without its window: the ways it offers for
 //! a disk and the one it proposes, the room Veda takes beside what is
-//! there, the picture of a disk, what a password for the files lacks, and
-//! what it says before it changes a disk and after.
+//! there, the picture of a disk, and what it says before it changes a disk
+//! and after.
 //!
 //! The application proposes only what loses nothing. Where the one way
 //! left is to erase a disk that holds something, it proposes none: the
 //! person chooses that, and confirms it.
 
-use encryption::password;
 use proto::installer::{Disk, Mode, Outcome, Owner, Part, Request, Room, Stage, Table};
 
 const MIB: u64 = 1 << 20;
@@ -162,31 +161,6 @@ pub fn request(disk: &Disk, mode: Mode, space: u64, first: bool) -> Request {
 /// is kept stays as it is.
 pub fn makes_home(mode: Mode) -> bool {
     mode != Mode::Renew
-}
-
-/// What is still to do before a password is taken.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Hint {
-    pub text: String,
-    /// Whether it is a mistake, and not only unfinished.
-    pub is_mistake: bool,
-}
-
-/// What `password`, typed a second time as `again`, still lacks to be the
-/// one the files are encrypted with.
-pub fn password_hint(password: &str, again: &str) -> Option<Hint> {
-    let hint = |text: &str, is_mistake| Some(Hint { text: text.into(), is_mistake });
-    if password.is_empty() {
-        return hint("Type a password.", false);
-    }
-    if let Err(unfit) = password::check(password) {
-        return hint(&unfit.to_string(), unfit != password::Unfit::TooShort);
-    }
-    match password.strip_prefix(again) {
-        Some("") => None,
-        Some(_) => hint("Type the same password again.", false),
-        None => hint("The two passwords are not the same.", true),
-    }
 }
 
 /// A stretch of a disk's picture: from `start`, `width` wide, both as
@@ -538,28 +512,9 @@ mod tests {
         assert_eq!(request(&pc, Mode::Whole, 20 * GIB, false).space, 0);
     }
 
+    /// Only a new home can be encrypted with the password that is typed.
     #[test]
-    fn a_password_is_taken_once_it_is_typed_twice() {
-        let hint = |password, again| password_hint(password, again).map(|hint| (hint.text, hint.is_mistake));
-        let unfinished = |text: &str| Some((text.to_string(), false));
-        let mistake = |text: &str| Some((text.to_string(), true));
-        assert_eq!(hint("", ""), unfinished("Type a password."));
-        assert_eq!(hint("", "anything"), unfinished("Type a password."));
-        assert_eq!(hint("seven c", ""), unfinished("Type at least 8 characters."));
-        assert_eq!(hint("seven c", "seven c"), unfinished("Type at least 8 characters."));
-        assert_eq!(hint("eight ch", ""), unfinished("Type the same password again."));
-        assert_eq!(hint("eight ch", "eight c"), unfinished("Type the same password again."));
-        assert_eq!(hint("eight ch", "eight ch"), None);
-        for again in ["eight cH", "eight ch ", "x"] {
-            assert_eq!(hint("eight ch", again), mistake("The two passwords are not the same."), "{again}");
-        }
-        assert!(hint("passwörter", "passwörter").is_some_and(|(_, is_mistake)| is_mistake));
-        // Whatever it takes the installer takes too, and nothing else.
-        let long = "a".repeat(password::MOST);
-        assert_eq!(hint(&long, &long), None);
-        let longer = "a".repeat(password::MOST + 1);
-        assert_eq!(hint(&longer, &longer), mistake("Type at most 128 characters."));
-
+    fn a_new_home_is_made_unless_one_is_kept() {
         assert!(makes_home(Mode::Beside) && makes_home(Mode::Whole) && !makes_home(Mode::Renew));
     }
 

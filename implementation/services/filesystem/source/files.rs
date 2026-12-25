@@ -176,6 +176,10 @@ impl Files {
         &self.volumes[self.home.map_or(0, |home| home.volume)]
     }
 
+    pub fn home_mut(&mut self) -> &mut Volume {
+        &mut self.volumes[self.home.map_or(0, |home| home.volume)]
+    }
+
     /// The sockets whose names are gone since this was last asked.
     pub fn take_unlinked(&mut self) -> Vec<u64> {
         core::mem::take(&mut self.unlinked)

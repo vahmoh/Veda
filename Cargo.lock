@@ -1046,6 +1046,7 @@ dependencies = [
  "ipc",
  "proto",
  "runtime",
+ "zeroize",
 ]
 
 [[package]]
@@ -2616,6 +2617,7 @@ dependencies = [
  "accounts",
  "apps-common",
  "bluetooth",
+ "encryption",
  "files",
  "gfx",
  "ipc",
