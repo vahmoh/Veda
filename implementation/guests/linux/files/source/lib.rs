@@ -15,26 +15,47 @@
 //! version, down to 7.28, is answered in its own; one older than that is
 //! refused ([`Error::Protocol`]).
 //!
-//! # What the VFS keeps, and what is made up
+//! # What is shown of a file
 //!
-//! Of a file the VFS keeps what it is, its size, when it last changed, a
-//! number that identifies it, whether the connection may change it, and
-//! whether it is a program (which it reads off the file's first bytes). It
-//! keeps no owner, no permission bits, no other times, and one name for a
-//! file. A mount shows the rest the same way for every file, as its
-//! [`Options`] say: one owner and group, and permission bits by kind
-//! ([`Modes`]), without the write bits for what cannot be changed. The
-//! table in `attr` has every field.
+//! What the VFS says of it: what it is, its size, permission bits, owner,
+//! group, count of names and times, and a number that identifies it. The
+//! table in `attr` has every field. A program changes them as on Linux.
 //!
-//! What the VFS cannot do fails with the error a Linux program expects:
+//! - **Owners.** The VFS has one user, whose files are all those that nobody
+//!   gave to another. In a guest that user has the number the mount is told
+//!   ([`Options::uid`], [`Options::gid`]), which the VFS's stands for, both
+//!   ways; any other owner is shown, and kept, as it is. A file that a
+//!   program makes is that user's, whoever runs the program: what root makes
+//!   in a home stays the user's to work with. To be root's, it is given to
+//!   root (`chown`).
+//! - **Permissions.** The VFS keeps bits and owners, and stops nobody by
+//!   them. The guest's kernel does go by them, as Linux does by any file
+//!   system's. No write bits are shown of what cannot be changed: on a
+//!   read-only mount, and where the connection may only read.
+//! - **Programs.** A file that was given the usual bits (0644), or none, has
+//!   those to run it as soon as it is a program, which the VFS reads off its
+//!   first bytes: when they are written, the kernel is told to ask for its
+//!   mode again.
 //!
-//! - `chmod` and `chown` change nothing. One that asks for what is shown
-//!   already succeeds; any other fails with `EPERM`, or succeeds without
-//!   effect, as the mount's [`ModeChanges`] says. A file becomes executable
-//!   by becoming a program: when its first bytes are written, the kernel is
-//!   told to ask for its mode again.
-//! - Symbolic links and hard links cannot be made (`EPERM`), nor devices,
-//!   FIFOs and sockets.
+//! # Symbolic links
+//!
+//! A symbolic link holds a path, which the guest's kernel follows, in the
+//! guest's tree. The mount gives and takes it as it is, whoever made the
+//! link: programs that copy links, or compare them, find what was written.
+//! So a relative link leads to the same file in Veda and in the guest. An
+//! absolute one does too where the mount is at the path its root has in
+//! Veda, as homes are mounted: `/home/ada/x` is one file on both sides. One
+//! that leads out of the mount leads to what the side that follows it has
+//! there (Veda's `/system`, the guest's `/usr`), if anything: never to a
+//! file of Veda's that the mount does not show.
+//!
+//! # What cannot be done
+//!
+//! It fails with the error a Linux program expects:
+//!
+//! - Devices, FIFOs and sockets cannot be made (`EPERM`).
+//! - No time of access is kept, nor one set for a symbolic link itself:
+//!   setting either succeeds, and changes nothing.
 //! - `rename` replaces what is at the new name, or with `RENAME_NOREPLACE`
 //!   refuses to; `RENAME_EXCHANGE` and `RENAME_WHITEOUT` are `EINVAL`.
 //! - Extended attributes, `fallocate`, and `lseek` for holes are `ENOSYS`,
@@ -133,8 +154,8 @@
 //! - A file removed while open stays readable and writable through what has
 //!   it open, as long as the mount holds its descriptor of the VFS's. It
 //!   holds 192 at most; with more files open than that on a mount that
-//!   reads in pieces, a file whose descriptor was given up and whose name
-//!   is then removed answers `ESTALE`.
+//!   reads in pieces, a file whose descriptor was given up and whose last
+//!   name is then removed answers `ESTALE`.
 //! - `O_APPEND` is the kernel's: writes are put at the end it knows, so two
 //!   programs of the guest append in turn, but a program of Veda's that
 //!   appends at the same moment may be written over.
@@ -171,7 +192,7 @@ mod server;
 mod vfs;
 mod wire;
 
-pub use options::{ModeChanges, Modes, Options, Unusable};
+pub use options::{Options, Unusable};
 
 use errno::Failure;
 use server::{Body, Reply, Server};
@@ -469,6 +490,8 @@ mod tests {
     #[test]
     #[ignore = "mounts a file system: run it as root, or under `unshare -Urm`"]
     fn linux_itself_is_served() {
+        // New files get the usual bits, and so do the test program's.
+        rustix::process::umask(Mode::from_raw_mode(0o022));
         // A store: read-only, files read whole, and let go of when idle.
         let (mut vfs, library) = fake();
         vfs.read_only = true;
@@ -516,18 +539,31 @@ mod tests {
         file.read_exact_at(&mut end, 1_200_010).unwrap();
         assert_eq!((&end[1..], file.metadata().unwrap().nlink()), (&b"after"[..], 0));
         drop(file);
-        // A script is a program once it starts like one, and a mode that
-        // is asked for is taken and not kept.
+        // A script is a program once it starts like one, and has the mode
+        // it is given.
         let script = home.at.join("run.sh");
         fs::write(&script, b"#!/bin/sh\n").unwrap();
         assert_eq!(fs::metadata(&script).unwrap().mode(), 0o100755);
         fs::set_permissions(&script, fs::Permissions::from_mode(0o600)).unwrap();
-        assert_eq!(fs::metadata(&script).unwrap().mode(), 0o100755);
-        assert_eq!(
-            std::os::unix::fs::symlink("run.sh", home.at.join("link")).unwrap_err().kind(),
-            ErrorKind::PermissionDenied
-        );
-        fs::remove_file(&script).unwrap();
+        assert_eq!(fs::metadata(&script).unwrap().mode(), 0o100600);
+        // Links, which the kernel follows; and two names of one file, which
+        // are one file to it at once, not after a while.
+        let link = home.at.join("link");
+        std::os::unix::fs::symlink("lib/notes.txt", &link).unwrap();
+        assert_eq!(fs::read_link(&link).unwrap(), Path::new("lib/notes.txt"));
+        assert_eq!(fs::read(&link).unwrap(), b"some notes\n");
+        assert_eq!(fs::symlink_metadata(&link).unwrap().mode(), 0o120777);
+        let other = home.at.join("lib/other.sh");
+        fs::hard_link(&script, &other).unwrap();
+        fs::write(&script, b"#!/bin/true\n").unwrap();
+        let (one, two) = (fs::metadata(&script).unwrap(), fs::metadata(&other).unwrap());
+        assert_eq!((one.ino(), one.nlink(), one.len()), (two.ino(), 2, 12));
+        assert_eq!((two.nlink(), two.len()), (2, 12));
+        assert_eq!(fs::read(&other).unwrap(), b"#!/bin/true\n");
+        for path in [&script, &link, &other] {
+            fs::remove_file(path).unwrap();
+        }
+        assert_eq!(fs::read(home.at.join("lib/notes.txt")).unwrap(), b"some notes\n");
         home.filestest(&["lib/libcuda.so", "3000017", "writable"]);
         home.unmount();
     }

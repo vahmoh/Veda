@@ -3,11 +3,11 @@
 
 //! What a POSIX program inherits from the POSIX program that starts it,
 //! beyond the handles behind its descriptors: what `exec` keeps on Linux of
-//! the signals (those ignored, and the mask) and the nice value, the
-//! descriptors that are no
-//! kernel object (a directory, the empty input, the kernel log), and what
-//! makes a handle a socket (a Unix domain socket's names, peer and options,
-//! a listening Internet socket's address: `crate::carry`).
+//! the signals (those ignored, and the mask), the nice value and the
+//! `umask`, the descriptors that are no kernel object (a directory, the
+//! empty input, the kernel log), and what makes a handle a socket (a Unix
+//! domain socket's names, peer and options, a listening Internet socket's
+//! address: `crate::carry`).
 //!
 //! They travel as `KEY=VALUE` entries of the new program's startup message,
 //! where a Veda program's environment goes (a POSIX program's environment
@@ -18,14 +18,17 @@
 //! | `posix.sigign` | the signals it ignores, in hexadecimal: bit `n - 1` for signal `n` |
 //! | `posix.sigmask` | its main thread's signal mask, likewise |
 //! | `posix.nice` | its nice value (`crate::sched`), in decimal |
+//! | `posix.umask` | its `umask` (`crate::vfs`), in octal |
+//! | `posix.name` | the name it was started by, where its process was named before that was known (`crate::process::reserve_child`) |
 //! | `posix.fd.N` | descriptor `N`: `dir:PATH`, `null` or `log` |
 //! | `posix.closed` | the standard descriptors (0, 1, 2) it starts without, which the parent left closed: their numbers, separated by commas |
 //! | `posix.stack` | the main thread's stack: its top and size, in hexadecimal (`TOP:SIZE`), as the loader made it (`abi::startup::MAIN_STACK`) |
 //! | `posix.carried.N` | descriptor `N` is a socket or a memory file, carried by the handles of roles `FD + N` and (a network connection's channel) `FD_EXTRA + N`, as `crate::carry` says, in hexadecimal |
 //!
 //! A program started by anything else inherits nothing of these: no signal
-//! ignored or blocked, a nice value of 0, and descriptors only from
-//! handles (and standard ones, which it has whether given them or not).
+//! ignored or blocked, a nice value of 0, a `umask` of 022, and
+//! descriptors only from handles (and standard ones, which it has whether
+//! given them or not).
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -51,6 +54,10 @@ pub struct Inherited {
     pub mask: u64,
     /// Its nice value.
     pub nice: i32,
+    /// Its `umask`; none for the usual one (`crate::vfs::USUAL_UMASK`).
+    pub umask: Option<u32>,
+    /// The name it was started by, if its process has another.
+    pub name: Option<String>,
     /// Its descriptors that are no kernel object.
     pub fds: Vec<(i32, Pseudo)>,
     /// The standard descriptors it starts without.
@@ -65,6 +72,8 @@ pub struct Inherited {
 const IGNORED: &str = "posix.sigign";
 const MASK: &str = "posix.sigmask";
 const NICE: &str = "posix.nice";
+const UMASK: &str = "posix.umask";
+const NAME: &str = "posix.name";
 const FD: &str = "posix.fd.";
 const CLOSED: &str = "posix.closed";
 const CARRIED: &str = "posix.carried.";
@@ -98,6 +107,12 @@ impl Inherited {
         if self.nice != 0 {
             out.push(format!("{NICE}={}", self.nice));
         }
+        if let Some(umask) = self.umask {
+            out.push(format!("{UMASK}={umask:o}"));
+        }
+        if let Some(name) = &self.name {
+            out.push(format!("{NAME}={name}"));
+        }
         for (n, fd) in &self.fds {
             out.push(match fd {
                 Pseudo::Dir(path) => format!("{FD}{n}=dir:{path}"),
@@ -129,6 +144,8 @@ impl Inherited {
                 }
                 MASK => out.mask = u64::from_str_radix(value, 16).unwrap_or(0),
                 NICE => out.nice = value.parse().ok().filter(|n| (-20..=19).contains(n)).unwrap_or(0),
+                UMASK => out.umask = u32::from_str_radix(value, 8).ok().filter(|&m| m <= 0o777),
+                NAME => out.name = Some(value.to_string()),
                 CLOSED => {
                     out.closed =
                         value.split(',').filter_map(|n| n.parse().ok()).filter(|n| (0..=2).contains(n)).collect()
@@ -167,6 +184,8 @@ mod tests {
             ignored: 1 << 12,
             mask: (1 << 9) | (1 << 63),
             nice: -7,
+            umask: Some(0o077),
+            name: Some("a=b".into()),
             fds: alloc::vec![(3, Pseudo::Dir("/home/user/a=b".into())), (0, Pseudo::Null), (2, Pseudo::Log),],
             carried: alloc::vec![(4, b"/tmp/s:1=".to_vec()), (5, alloc::vec![]), (6, alloc::vec![0xff, 0])],
             closed: alloc::vec![0, 2],
@@ -187,6 +206,8 @@ mod tests {
             ("posix.sigmask", "10000000000000000"),
             ("posix.nice", "20"),
             ("posix.nice", "x"),
+            ("posix.umask", "8"),
+            ("posix.umask", "1000"),
             ("posix.closed", "3,-1,x"),
             ("posix.fd.-1", "null"),
             ("posix.fd.x", "null"),

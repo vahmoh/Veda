@@ -5,6 +5,11 @@
 //! files and folders under relative names, deflated (RFC 1951), each with
 //! its CRC-32, then the central directory that lists them.
 //!
+//! Permission bits and symbolic links are kept as Info-ZIP's `zip` keeps
+//! them, which most readers on Unix take: the bits with the entry, and a
+//! link as a file that holds the path it leads to, marked as a link. A
+//! reader that knows neither unpacks plain files.
+//!
 //! A [`Writer`] makes the archive's bytes a piece at a time and does no
 //! input or output itself: its caller reads each file in pieces and writes
 //! what the writer gives it, in order, so that neither holds more than a
@@ -15,9 +20,10 @@
 //! What it makes stays within what the first ZIP format holds, checked as
 //! it goes: at most [`MAX_ENTRIES`] entries and [`MAX_BYTES`] of contents,
 //! names of at most [`MAX_NAME`] bytes. Names are relative paths with `/`
-//! between their parts, none of which is empty, `.` or `..`: an archive
-//! made here unpacks inside the folder it is unpacked in, nowhere else.
-//! Times are UTC, to the two seconds the format keeps.
+//! between their parts, none of which is empty, `.` or `..`, and nothing is
+//! below a link: an archive made here unpacks inside the folder it is
+//! unpacked in, nowhere else, wherever its links lead. Times are local, as
+//! readers take them, to the two seconds the format keeps.
 //!
 //! The same entries, with the same contents and times, make the same
 //! bytes.
@@ -54,13 +60,14 @@ const MADE_BY: u16 = (3 << 8) | VERSION;
 /// Sizes follow the contents (bit 3); names are UTF-8 (bit 11).
 const FLAG_DESCRIPTOR: u16 = 1 << 3;
 const FLAG_UTF8: u16 = 1 << 11;
+const STORED: u16 = 0;
 const DEFLATE: u16 = 8;
 
 /// Why an archive cannot hold something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     /// The name is empty, too long, absolute, or has a part that is empty,
-    /// `.` or `..`, a backslash or a control character.
+    /// `.` or `..`, a backslash or a control character, or that is a link.
     Name,
     /// The archive has an entry of that name already.
     Twice,
@@ -88,10 +95,43 @@ impl core::fmt::Display for Error {
     }
 }
 
+/// What an entry is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    File,
+    Folder,
+    Link,
+}
+
+impl Kind {
+    /// The name `name` as the archive has it: a folder's ends in a slash.
+    fn stored(self, name: &str) -> String {
+        if self == Kind::Folder { alloc::format!("{name}/") } else { name.to_string() }
+    }
+
+    /// The flags and the method of its contents: a file's are deflated, and
+    /// their size follows them; a link's are as they are.
+    fn contents(self) -> (u16, u16) {
+        if self == Kind::File { (FLAG_UTF8 | FLAG_DESCRIPTOR, DEFLATE) } else { (FLAG_UTF8, STORED) }
+    }
+
+    /// Its type and permission bits `mode`, as Unix says them, and a folder
+    /// as MS-DOS says it too.
+    fn attributes(self, mode: u32) -> u32 {
+        let (kind, dos) = match self {
+            Kind::File => (0o100_000, 0),
+            Kind::Folder => (0o040_000, 0x10),
+            Kind::Link => (0o120_000, 0),
+        };
+        (kind | mode & 0o7777) << 16 | dos
+    }
+}
+
 /// An entry as the central directory lists it.
 struct Entry {
     name: String,
-    folder: bool,
+    kind: Kind,
+    mode: u32,
     time: (u16, u16),
     crc: u32,
     packed: u32,
@@ -131,8 +171,8 @@ pub fn name_fits(name: &str) -> bool {
         && !name.chars().any(|c| c == '\\' || c.is_control())
 }
 
-/// The date and time `unix` (seconds since 1970, UTC) as the format keeps
-/// them: (time, date). The format begins in 1980 and ends in 2107.
+/// The date and time `unix` (seconds since 1970) as the format keeps them:
+/// (time, date). The format begins in 1980 and ends in 2107.
 fn dos_time(unix: u64) -> (u16, u16) {
     let (days, secs) = ((unix / 86_400) as i64, unix % 86_400);
     // The civil date of a day number (Howard Hinnant's algorithm).
@@ -189,57 +229,71 @@ impl Writer {
         if self.entries.len() >= MAX_ENTRIES {
             return Err(Error::TooMany);
         }
-        if self.entries.iter().any(|e| e.name == name) {
-            return Err(Error::Twice);
+        for e in &self.entries {
+            match name.strip_prefix(&e.name) {
+                Some("") => return Err(Error::Twice),
+                Some(below) if e.kind == Kind::Link && below.starts_with('/') => return Err(Error::Name),
+                _ => {}
+            }
         }
         Ok(())
     }
 
-    /// The header that stands before an entry's contents.
-    fn local(&mut self, name: &str, folder: bool, modified: u64, out: &mut Vec<u8>) {
+    /// The header that stands before an entry's contents, and `contents`,
+    /// if they are known already (not a file's).
+    fn local(&mut self, name: &str, kind: Kind, mode: u32, modified: u64, contents: &[u8], out: &mut Vec<u8>) {
         let time = dos_time(modified);
-        let stored = if folder { alloc::format!("{name}/") } else { name.to_string() };
+        let stored = kind.stored(name);
+        let (flags, method) = kind.contents();
+        let (crc, size) = (crc32fast::hash(contents), contents.len() as u32);
         let before = out.len();
         put32(out, LOCAL);
         put16(out, VERSION);
-        put16(out, FLAG_UTF8 | if folder { 0 } else { FLAG_DESCRIPTOR });
-        put16(out, if folder { 0 } else { DEFLATE });
+        put16(out, flags);
+        put16(out, method);
         put16(out, time.0);
         put16(out, time.1);
-        // The CRC-32 and the sizes: after the contents, for a file.
-        put32(out, 0);
-        put32(out, 0);
-        put32(out, 0);
+        // Of a file these are nothing here, and follow its contents.
+        put32(out, crc);
+        put32(out, size);
+        put32(out, size);
         put16(out, stored.len() as u16);
         put16(out, 0);
         out.extend_from_slice(stored.as_bytes());
-        self.entries.push(Entry {
-            name: name.to_string(),
-            folder,
-            time,
-            crc: 0,
-            packed: 0,
-            size: 0,
-            offset: self.offset as u32,
-        });
+        out.extend_from_slice(contents);
+        let offset = self.offset as u32;
+        self.entries.push(Entry { name: name.to_string(), kind, mode, time, crc, packed: size, size, offset });
         self.offset += (out.len() - before) as u64;
     }
 
-    /// Adds the folder `name`, last changed at `modified` (Unix seconds):
-    /// its bytes go to `out`. Folders need no entry for their files to
-    /// have a place; one keeps an empty folder.
-    pub fn folder(&mut self, name: &str, modified: u64, out: &mut Vec<u8>) -> Result<(), Error> {
+    /// Adds the folder `name` with the permission bits `mode`, last changed
+    /// at `modified` (Unix seconds): its bytes go to `out`. Folders need no
+    /// entry for their files to have a place; one keeps an empty folder.
+    pub fn folder(&mut self, name: &str, mode: u32, modified: u64, out: &mut Vec<u8>) -> Result<(), Error> {
         self.admit(name)?;
-        self.local(name, true, modified, out);
+        self.local(name, Kind::Folder, mode, modified, &[], out);
         Ok(())
     }
 
-    /// Begins the file `name`, last changed at `modified` (Unix seconds):
-    /// what stands before its contents goes to `out`. Its contents follow
-    /// ([`Writer::write`]), then its end ([`Writer::end`]).
-    pub fn begin(&mut self, name: &str, modified: u64, out: &mut Vec<u8>) -> Result<(), Error> {
+    /// Adds the symbolic link `name`, which leads to the path `target`, made
+    /// at `modified` (Unix seconds): its bytes go to `out`.
+    pub fn link(&mut self, name: &str, target: &str, modified: u64, out: &mut Vec<u8>) -> Result<(), Error> {
         self.admit(name)?;
-        self.local(name, false, modified, out);
+        if self.contents + target.len() as u64 > MAX_BYTES {
+            return Err(Error::TooLarge);
+        }
+        self.contents += target.len() as u64;
+        self.local(name, Kind::Link, 0o777, modified, target.as_bytes(), out);
+        Ok(())
+    }
+
+    /// Begins the file `name` with the permission bits `mode`, last changed
+    /// at `modified` (Unix seconds): what stands before its contents goes to
+    /// `out`. Its contents follow ([`Writer::write`]), then its end
+    /// ([`Writer::end`]).
+    pub fn begin(&mut self, name: &str, mode: u32, modified: u64, out: &mut Vec<u8>) -> Result<(), Error> {
+        self.admit(name)?;
+        self.local(name, Kind::File, mode, modified, &[], out);
         // Raw deflate: no zlib header.
         let flags = create_comp_flags_from_zip_params(LEVEL, 0, 0);
         self.open = Some(Open {
@@ -320,12 +374,13 @@ impl Writer {
         let start = u32::try_from(self.offset).map_err(|_| Error::TooLarge)?;
         let before = out.len();
         for e in &self.entries {
-            let stored = if e.folder { alloc::format!("{}/", e.name) } else { e.name.clone() };
+            let stored = e.kind.stored(&e.name);
+            let (flags, method) = e.kind.contents();
             put32(out, CENTRAL);
             put16(out, MADE_BY);
             put16(out, VERSION);
-            put16(out, FLAG_UTF8 | if e.folder { 0 } else { FLAG_DESCRIPTOR });
-            put16(out, if e.folder { 0 } else { DEFLATE });
+            put16(out, flags);
+            put16(out, method);
             put16(out, e.time.0);
             put16(out, e.time.1);
             put32(out, e.crc);
@@ -337,9 +392,7 @@ impl Writer {
             put16(out, 0);
             put16(out, 0);
             put16(out, 0);
-            // A folder anyone may enter, or a file anyone may read, as
-            // Unix says it; and a folder as MS-DOS says it.
-            put32(out, if e.folder { (0o040_755 << 16) | 0x10 } else { 0o100_644 << 16 });
+            put32(out, e.kind.attributes(e.mode));
             put32(out, e.offset);
             out.extend_from_slice(stored.as_bytes());
         }
@@ -369,10 +422,19 @@ mod tests {
         u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]) as usize
     }
 
+    /// An entry as [`unpack`] finds it.
+    struct Unpacked {
+        name: String,
+        contents: Vec<u8>,
+        /// Its time and date.
+        when: (usize, usize),
+        /// Its type and permission bits.
+        mode: usize,
+    }
+
     /// The entries of `archive` as its central directory lists them, each
-    /// unpacked and checked against its size and CRC-32: (name, contents,
-    /// (time, date)).
-    fn unpack(archive: &[u8]) -> Vec<(String, Vec<u8>, (usize, usize))> {
+    /// unpacked and checked against its size and CRC-32.
+    fn unpack(archive: &[u8]) -> Vec<Unpacked> {
         let end = archive.len() - 22;
         assert_eq!(u32_at(archive, end), END as usize);
         let (count, size, start) = (u16_at(archive, end + 10), u32_at(archive, end + 12), u32_at(archive, end + 16));
@@ -396,14 +458,24 @@ mod tests {
             };
             assert_eq!(contents.len(), size, "{name}");
             assert_eq!(crc32fast::hash(&contents) as usize, crc, "{name}");
+            let flags = u16_at(archive, at + 8);
+            assert_eq!((flags, method), (u16_at(archive, local + 6), u16_at(archive, local + 8)), "{name}");
             if method == 8 {
+                assert_ne!(flags & FLAG_DESCRIPTOR as usize, 0);
                 let d = local + 30 + name_len + packed;
                 assert_eq!(
                     (u32_at(archive, d), u32_at(archive, d + 4), u32_at(archive, d + 8), u32_at(archive, d + 12)),
                     (DESCRIPTOR as usize, crc, packed, size)
                 );
+            } else {
+                // Known when the header was written, and said there.
+                assert_eq!(flags & FLAG_DESCRIPTOR as usize, 0);
+                assert_eq!(
+                    (u32_at(archive, local + 14), u32_at(archive, local + 18), u32_at(archive, local + 22)),
+                    (crc, packed, size)
+                );
             }
-            entries.push((name, contents, (time, date)));
+            entries.push(Unpacked { name, contents, when: (time, date), mode: u16_at(archive, at + 40) });
             at += 46 + name_len;
         }
         assert_eq!(at, end);
@@ -429,44 +501,54 @@ mod tests {
             .collect();
         let mut w = Writer::new();
         let mut out = Vec::new();
-        w.folder("hello-0.1.0", WHEN, &mut out).unwrap();
-        w.begin("hello-0.1.0/NOTES.md", WHEN, &mut out).unwrap();
+        w.folder("hello-0.1.0", 0o755, WHEN, &mut out).unwrap();
+        w.begin("hello-0.1.0/NOTES.md", 0o644, WHEN, &mut out).unwrap();
         // In pieces, as a file is read.
         for piece in text.as_bytes().chunks(1000) {
             w.write(piece, &mut out).unwrap();
         }
         w.end(&mut out).unwrap();
-        w.begin("hello-0.1.0/build/hello", WHEN, &mut out).unwrap();
+        w.begin("hello-0.1.0/build/hello", 0o4755, WHEN, &mut out).unwrap();
         w.write(&noise, &mut out).unwrap();
         w.end(&mut out).unwrap();
-        w.begin("hello-0.1.0/empty.txt", 0, &mut out).unwrap();
+        w.begin("hello-0.1.0/empty.txt", 0o600, 0, &mut out).unwrap();
         w.end(&mut out).unwrap();
-        w.begin("Größe ø.txt", WHEN, &mut out).unwrap();
+        w.link("hello-0.1.0/hello", "build/hello", WHEN, &mut out).unwrap();
+        w.begin("Größe ø.txt", 0o644, WHEN, &mut out).unwrap();
         w.write(b"1", &mut out).unwrap();
         w.end(&mut out).unwrap();
-        assert_eq!(w.len(), 5);
+        assert_eq!(w.len(), 6);
         w.finish(&mut out).unwrap();
 
         let entries = unpack(&out);
-        let names: Vec<&str> = entries.iter().map(|e| e.0.as_str()).collect();
+        let names: Vec<(&str, usize)> = entries.iter().map(|e| (e.name.as_str(), e.mode)).collect();
         assert_eq!(
             names,
-            ["hello-0.1.0/", "hello-0.1.0/NOTES.md", "hello-0.1.0/build/hello", "hello-0.1.0/empty.txt", "Größe ø.txt"]
+            [
+                ("hello-0.1.0/", 0o040_755),
+                ("hello-0.1.0/NOTES.md", 0o100_644),
+                ("hello-0.1.0/build/hello", 0o104_755),
+                ("hello-0.1.0/empty.txt", 0o100_600),
+                ("hello-0.1.0/hello", 0o120_777),
+                ("Größe ø.txt", 0o100_644),
+            ]
         );
-        assert_eq!(entries[1].1, text.as_bytes());
-        assert_eq!(entries[2].1, noise);
-        assert!(entries[3].1.is_empty());
+        assert_eq!(entries[1].contents, text.as_bytes());
+        assert_eq!(entries[2].contents, noise);
+        assert!(entries[3].contents.is_empty());
+        assert_eq!(entries[4].contents, b"build/hello");
+        assert_eq!(entries[5].contents, b"1");
         // Text takes much less room than it had, and noise hardly more.
         assert!(out.len() > noise.len() && out.len() < noise.len() + text.len() / 10, "{}", out.len());
         // 13:45:10 on 21 December 2026, and a time before the format's
         // first day as that day.
-        assert_eq!(entries[1].2, ((13 << 11) | (45 << 5) | 5, ((2026 - 1980) << 9) | (12 << 5) | 21));
-        assert_eq!(entries[3].2, (0, (1 << 5) | 1));
+        assert_eq!(entries[1].when, ((13 << 11) | (45 << 5) | 5, ((2026 - 1980) << 9) | (12 << 5) | 21));
+        assert_eq!(entries[3].when, (0, (1 << 5) | 1));
         // The same again makes the same bytes.
         let mut again = Vec::new();
         let mut w = Writer::new();
-        w.folder("hello-0.1.0", WHEN, &mut again).unwrap();
-        w.begin("hello-0.1.0/NOTES.md", WHEN, &mut again).unwrap();
+        w.folder("hello-0.1.0", 0o755, WHEN, &mut again).unwrap();
+        w.begin("hello-0.1.0/NOTES.md", 0o644, WHEN, &mut again).unwrap();
         w.write(text.as_bytes(), &mut again).unwrap();
         w.end(&mut again).unwrap();
         assert_eq!(again[..], out[..again.len()]);
@@ -487,19 +569,27 @@ mod tests {
         for name in
             ["", "/etc/passwd", "../up", "a/../b", "a//b", "a/./b", "a/", "a\\b", "a\nb", &"n".repeat(MAX_NAME + 1)]
         {
-            assert_eq!(w.begin(name, 0, &mut out), Err(Error::Name), "{name:?}");
-            assert_eq!(w.folder(name, 0, &mut out), Err(Error::Name), "{name:?}");
+            assert_eq!(w.begin(name, 0o644, 0, &mut out), Err(Error::Name), "{name:?}");
+            assert_eq!(w.folder(name, 0o755, 0, &mut out), Err(Error::Name), "{name:?}");
+            assert_eq!(w.link(name, "target", 0, &mut out), Err(Error::Name), "{name:?}");
         }
         assert!(out.is_empty() && w.is_empty());
-        w.begin("a/b", 0, &mut out).unwrap();
+        w.begin("a/b", 0o644, 0, &mut out).unwrap();
         // One file at a time, each name once.
-        assert_eq!(w.begin("c", 0, &mut out), Err(Error::Order));
-        assert_eq!(w.folder("c", 0, &mut out), Err(Error::Order));
+        assert_eq!(w.begin("c", 0o644, 0, &mut out), Err(Error::Order));
+        assert_eq!(w.folder("c", 0o755, 0, &mut out), Err(Error::Order));
+        assert_eq!(w.link("c", "target", 0, &mut out), Err(Error::Order));
         w.end(&mut out).unwrap();
         assert_eq!(w.end(&mut out), Err(Error::Order));
         assert_eq!(w.write(b"x", &mut out), Err(Error::Order));
-        assert_eq!(w.begin("a/b", 0, &mut out), Err(Error::Twice));
-        assert_eq!(w.folder("a/b", 0, &mut out), Err(Error::Twice));
+        assert_eq!(w.begin("a/b", 0o644, 0, &mut out), Err(Error::Twice));
+        assert_eq!(w.folder("a/b", 0o755, 0, &mut out), Err(Error::Twice));
+        assert_eq!(w.link("a/b", "target", 0, &mut out), Err(Error::Twice));
+        // Nothing is unpacked through a link.
+        w.link("etc", "/etc", 0, &mut out).unwrap();
+        assert_eq!(w.begin("etc/passwd", 0o644, 0, &mut out), Err(Error::Name));
+        assert_eq!(w.folder("etc/a", 0o755, 0, &mut out), Err(Error::Name));
+        w.folder("etcetera", 0o755, 0, &mut out).unwrap();
     }
 
     #[test]
@@ -507,14 +597,15 @@ mod tests {
         let mut w = Writer::new();
         let mut out = Vec::new();
         for i in 0..MAX_ENTRIES {
-            w.folder(&format!("f{i}"), 0, &mut out).unwrap();
+            w.folder(&format!("f{i}"), 0o755, 0, &mut out).unwrap();
             out.clear();
         }
-        assert_eq!(w.folder("one-more", 0, &mut out), Err(Error::TooMany));
+        assert_eq!(w.folder("one-more", 0o755, 0, &mut out), Err(Error::TooMany));
         // More contents than an archive holds, without making them.
         let mut w = Writer::new();
-        w.begin("big", 0, &mut out).unwrap();
         w.contents = MAX_BYTES - 1;
+        assert_eq!(w.link("link", "ab", 0, &mut out), Err(Error::TooLarge));
+        w.begin("big", 0o644, 0, &mut out).unwrap();
         assert_eq!(w.write(b"ab", &mut out), Err(Error::TooLarge));
         w.write(b"a", &mut out).unwrap();
         // An open file cannot be left open.

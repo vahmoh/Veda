@@ -67,10 +67,22 @@ pub enum Operation<'a> {
         fh: u64,
     },
     Mkdir {
+        mode: u32,
         name: &'a [u8],
     },
     Mknod {
         mode: u32,
+        name: &'a [u8],
+    },
+    Symlink {
+        name: &'a [u8],
+        /// The path the link is to hold.
+        target: &'a [u8],
+    },
+    Readlink,
+    /// Another name for a node's file.
+    Link {
+        node: u64,
         name: &'a [u8],
     },
     Unlink {
@@ -192,9 +204,10 @@ fn operation<'a>(opcode: u32, r: &mut Reader<'a>) -> Option<Operation<'a>> {
         opcode::FSYNC | opcode::FSYNCDIR | opcode::SYNCFS => Operation::Sync,
         opcode::OPENDIR => Operation::Opendir,
         opcode::MKDIR => {
-            // `mode` and `umask`: the VFS keeps neither.
-            r.take(8)?;
-            Operation::Mkdir { name: r.name()? }
+            let mode = r.u32()?;
+            // `umask`, which the kernel has taken from the mode.
+            r.take(4)?;
+            Operation::Mkdir { mode, name: r.name()? }
         }
         opcode::MKNOD => {
             let mode = r.u32()?;
@@ -202,6 +215,9 @@ fn operation<'a>(opcode: u32, r: &mut Reader<'a>) -> Option<Operation<'a>> {
             r.take(12)?;
             Operation::Mknod { mode, name: r.name()? }
         }
+        opcode::SYMLINK => Operation::Symlink { name: r.name()?, target: r.name()? },
+        opcode::READLINK => Operation::Readlink,
+        opcode::LINK => Operation::Link { node: r.u64()?, name: r.name()? },
         opcode::UNLINK => Operation::Unlink { name: r.name()? },
         opcode::RMDIR => Operation::Rmdir { name: r.name()? },
         opcode::RENAME => {
@@ -294,11 +310,20 @@ pub(crate) mod tests {
         assert_eq!(decoded(opcode::RELEASEDIR, &body(&[9, 0], &[0, 0], b"")), Ok(Operation::Releasedir { fh: 9 }));
         assert_eq!(
             decoded(opcode::MKDIR, &body(&[], &[0o755, 0o022], b"dir\0")),
-            Ok(Operation::Mkdir { name: b"dir" })
+            Ok(Operation::Mkdir { mode: 0o755, name: b"dir" })
         );
         assert_eq!(
             decoded(opcode::MKNOD, &body(&[], &[0o100644, 0, 0o022, 0], b"node\0")),
             Ok(Operation::Mknod { mode: 0o100644, name: b"node" })
+        );
+        assert_eq!(
+            decoded(opcode::SYMLINK, b"link\0../target\0"),
+            Ok(Operation::Symlink { name: b"link", target: b"../target" })
+        );
+        assert_eq!(decoded(opcode::READLINK, b""), Ok(Operation::Readlink));
+        assert_eq!(
+            decoded(opcode::LINK, &body(&[6], &[], b"other\0")),
+            Ok(Operation::Link { node: 6, name: b"other" })
         );
         assert_eq!(decoded(opcode::UNLINK, b"gone\0"), Ok(Operation::Unlink { name: b"gone" }));
         assert_eq!(decoded(opcode::RMDIR, b"gone\0"), Ok(Operation::Rmdir { name: b"gone" }));
@@ -346,6 +371,8 @@ pub(crate) mod tests {
         assert!(matches!(decoded(opcode::LOOKUP, b"name"), Err(Malformed::Body(_))));
         assert!(matches!(decoded(opcode::LOOKUP, b""), Err(Malformed::Body(_))));
         assert!(matches!(decoded(opcode::RENAME, &body(&[6], &[], b"old\0new")), Err(Malformed::Body(_))));
+        assert!(matches!(decoded(opcode::SYMLINK, b"link\0"), Err(Malformed::Body(_))));
+        assert!(matches!(decoded(opcode::LINK, b"other\0"), Err(Malformed::Body(_))));
         assert!(matches!(decoded(opcode::READ, &[0; 39]), Err(Malformed::Body(_))));
         assert!(matches!(decoded(opcode::SETATTR, &[0; 87]), Err(Malformed::Body(_))));
         assert!(matches!(decoded(opcode::INIT, &[0; 12]), Err(Malformed::Body(_))));

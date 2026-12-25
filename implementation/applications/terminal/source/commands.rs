@@ -14,19 +14,28 @@
 //! bytes exactly as they are, so that what goes into a file or a pipe is
 //! the data itself; only what is shown on the terminal is limited (1 MiB
 //! of a file) or refused (binary data).
+//!
+//! As on Unix, a command that reads or writes a file is led by a symbolic
+//! link to it; one that lists, removes or moves files takes the link
+//! itself, and none is led by the links it finds in a folder. `..` is
+//! taken off a path as it is written, so that `cd link` and `cd ..` lead
+//! back to where the link is.
 
 mod session;
 mod system;
 
 use proto::fs::{DirEntry, MAX_IO, file, open_flags};
+use terminal::permissions::{self, Change};
 use terminal::screen::{Style, color};
 use terminal::text::{Counts, LastLines, LineSplitter, is_binary, trim_line_end};
 
 use crate::shell::{Io, Shell, Stdin};
+use files::Error;
 use files::format::{format_time, human_size};
+use files::fs::{Attributes, FsError, Stat};
 use files::home;
 use files::kind::{EDITOR, FILES, FileKind, default_app, file_kind};
-use files::path::{SYSTEM, display_path, extension, file_name, glob_match, is_read_only, join};
+use files::path::{SYSTEM, display_path, extension, file_name, glob_match, is_read_only, join, parent};
 
 /// A built-in command.
 pub struct Builtin {
@@ -54,8 +63,8 @@ pub static BUILTINS: &[Builtin] = &[
         name: "ls",
         aliases: &["dir"],
         group: Group::Files,
-        usage: "ls [-a] [-w] [PATH...]",
-        help: "List a folder (-a: include hidden files, -w: names only)",
+        usage: "ls [-a] [-l] [-w] [PATH...]",
+        help: "List a folder (-a: include hidden files, -l: with permissions, -w: names only)",
         run: cmd_ls,
     },
     Builtin {
@@ -118,8 +127,8 @@ pub static BUILTINS: &[Builtin] = &[
         name: "find",
         aliases: &[],
         group: Group::Files,
-        usage: "find [DIR] [-name PATTERN] [-type f|d]",
-        help: "Search for files below a folder",
+        usage: "find [DIR] [-name PATTERN] [-type f|d|l]",
+        help: "Search for files (f), folders (d) or links (l) below a folder",
         run: cmd_find,
     },
     Builtin {
@@ -159,7 +168,7 @@ pub static BUILTINS: &[Builtin] = &[
         aliases: &["copy"],
         group: Group::Files,
         usage: "cp [-r] [-v] SOURCE... DEST",
-        help: "Copy files (-r: folders too, -v: say what is copied)",
+        help: "Copy files (-r: folders too, and links as links, -v: say what is copied)",
         run: cmd_cp,
     },
     Builtin {
@@ -169,6 +178,30 @@ pub static BUILTINS: &[Builtin] = &[
         usage: "mv SOURCE... DEST",
         help: "Move or rename files and folders",
         run: cmd_mv,
+    },
+    Builtin {
+        name: "ln",
+        aliases: &[],
+        group: Group::Files,
+        usage: "ln [-s] [-f] [-n] TARGET... [NAME | DIR]",
+        help: "Give a file another name (-s: make a link to TARGET, -f: replace NAME, -n: also a link to a folder)",
+        run: cmd_ln,
+    },
+    Builtin {
+        name: "readlink",
+        aliases: &[],
+        group: Group::Files,
+        usage: "readlink LINK...",
+        help: "Print where links lead",
+        run: cmd_readlink,
+    },
+    Builtin {
+        name: "chmod",
+        aliases: &[],
+        group: Group::Files,
+        usage: "chmod MODE FILE...",
+        help: "Change permissions (MODE: 755, or +x, u=rw,go-w); +x lets a program or script run",
+        run: cmd_chmod,
     },
     Builtin {
         name: "touch",
@@ -535,16 +568,25 @@ pub(crate) fn usage(io: &mut Io, cmd: &str) -> i32 {
     io.error(cmd, &format!("usage: {u}"))
 }
 
-/// The colour of a directory entry's name (`program` as for
-/// [`files::kind::file_kind`]).
-fn entry_style(name: &str, is_dir: bool, program: bool) -> Style {
-    if is_dir {
+/// The entry that a listing has of the item called `name`, `st` telling of
+/// it.
+fn entry_of(name: &str, st: &Stat) -> DirEntry {
+    let entry = DirEntry { name: name.into(), ..DirEntry::default() };
+    DirEntry { symlink: st.symlink, ..entry.shown_as(st) }
+}
+
+/// The colour of a directory entry's name.
+fn entry_style(e: &DirEntry) -> Style {
+    if e.symlink {
+        return Style::fg(color::BRIGHT_CYAN).bold();
+    }
+    if e.is_dir {
         return Style::fg(color::BRIGHT_BLUE).bold();
     }
-    if name.starts_with('.') {
+    if e.name.starts_with('.') {
         return Style::DIM;
     }
-    match file_kind(name, program) {
+    match file_kind(&e.name, e.executable) {
         FileKind::Program => Style::fg(color::BRIGHT_GREEN).bold(),
         // As GNU dircolors has them: pictures and videos alike.
         FileKind::Image | FileKind::Video => Style::fg(color::BRIGHT_MAGENTA),
@@ -712,7 +754,36 @@ fn rpad(s: &str, w: usize) -> String {
 
 // ---- files -----------------------------------------------------------------
 
-fn print_entry_long(io: &mut Io, e: &DirEntry) {
+/// The letter that `ls -l` has for what entry `e` of folder `dir` is.
+fn type_letter(dir: &str, e: &DirEntry) -> char {
+    match e {
+        e if e.symlink => 'l',
+        e if e.is_dir => 'd',
+        e if e.socket => 's',
+        // A listing does not say which files are devices: all of these are.
+        _ if dir == "/dev" => 'c',
+        _ => '-',
+    }
+}
+
+/// Writes the name of entry `e` of folder `dir`; for a link also the path it
+/// holds, in red if that leads nowhere.
+fn print_name(sh: &Shell, io: &mut Io, dir: &str, e: &DirEntry) {
+    io.styled(&e.name, entry_style(e));
+    if e.symlink {
+        let path = join(dir, file_name(&e.name));
+        io.styled(" -> ", Style::DIM);
+        let target = sh.fs.read_link(&path).unwrap_or_else(|_| "?".into());
+        io.styled(&target, if sh.fs.exists(&path) { Style::PLAIN } else { Style::fg(color::BRIGHT_RED) });
+    }
+}
+
+/// Writes a line about entry `e` of folder `dir`, with its permissions and
+/// how many names its file has if `long`.
+fn print_entry_long(sh: &Shell, io: &mut Io, dir: &str, e: &DirEntry, long: bool) {
+    if long {
+        io.print(&format!("{}{} {:>3}  ", type_letter(dir, e), permissions::letters(e.mode), e.links));
+    }
     io.styled(&format_time(e.modified), Style::DIM);
     io.print("  ");
     if e.is_dir {
@@ -721,13 +792,15 @@ fn print_entry_long(io: &mut Io, e: &DirEntry) {
     } else if e.socket {
         // A program's Unix domain socket: it has no size.
         io.styled(&rpad("socket", 10), Style::DIM);
+    } else if e.symlink {
+        io.styled(&rpad("link", 10), Style::DIM);
     } else {
         io.print(&rpad(&human_size(e.size), 10));
     }
     io.print("  ");
-    io.styled(&e.name, entry_style(&e.name, e.is_dir, e.executable));
+    print_name(sh, io, dir, e);
     if e.is_dir {
-        io.styled("/", entry_style(&e.name, true, false));
+        io.styled("/", entry_style(e));
     } else if e.socket {
         io.styled("=", Style::DIM);
     }
@@ -735,13 +808,15 @@ fn print_entry_long(io: &mut Io, e: &DirEntry) {
 }
 
 /// An entry's name as a wide listing shows it: a directory's with a slash,
-/// a socket's with `=` (as `ls -F` marks them).
+/// a socket's with `=`, a link's with `@` (as `ls -F` marks them).
 fn marked_name(e: &DirEntry) -> String {
-    match (e.is_dir, e.socket) {
-        (true, _) => format!("{}/", e.name),
-        (_, true) => format!("{}=", e.name),
-        _ => e.name.clone(),
-    }
+    let mark = match e {
+        e if e.symlink => "@",
+        e if e.is_dir => "/",
+        e if e.socket => "=",
+        _ => "",
+    };
+    format!("{}{mark}", e.name)
 }
 
 fn print_wide(sh: &Shell, io: &mut Io, entries: &[DirEntry]) {
@@ -757,7 +832,7 @@ fn print_wide(sh: &Shell, io: &mut Io, entries: &[DirEntry]) {
             let i = c * rows + r;
             let Some(n) = names.get(i) else { continue };
             let e = &entries[i];
-            io.styled(n, entry_style(&e.name, e.is_dir, e.executable));
+            io.styled(n, entry_style(e));
             if (c + 1) * rows + r < names.len() {
                 io.print(&pad("", colw - n.chars().count()));
             }
@@ -773,12 +848,20 @@ fn cmd_ls(sh: &mut Shell, io: &mut Io, args: &[String]) -> i32 {
     };
     let all = opts.contains(&'a');
     let wide = opts.contains(&'w');
+    let long = opts.contains(&'l');
     let targets: Vec<String> = if paths.is_empty() { vec![".".to_string()] } else { paths };
     let multi = targets.len() > 1;
     let mut status = 0;
     for (i, arg) in targets.iter().enumerate() {
         let path = sh.resolve(arg);
-        let st = match sh.fs.stat(&path) {
+        // A link to a folder is listed as the folder; `-l` tells of the
+        // link, unless it is written as a folder (`link/`).
+        let itself = long && !arg.ends_with('/');
+        let st = match sh.fs.stat_link(&path) {
+            Ok(link) if link.symlink && !itself => Ok(sh.fs.stat(&path).ok().filter(|to| to.is_dir).unwrap_or(link)),
+            st => st,
+        };
+        let st = match st {
             Ok(s) => s,
             Err(e) => {
                 status = io.error(&args[0], &format!("{arg}: {e}"));
@@ -786,20 +869,10 @@ fn cmd_ls(sh: &mut Shell, io: &mut Io, args: &[String]) -> i32 {
             }
         };
         if !st.is_dir {
-            let e = DirEntry {
-                name: arg.clone(),
-                is_dir: false,
-                size: st.size,
-                modified: st.modified,
-                inode: st.inode,
-                executable: st.executable,
-                socket: st.socket,
-                ..DirEntry::default()
-            };
-            print_entry_long(io, &e);
+            print_entry_long(sh, io, parent(&path), &entry_of(arg, &st), long);
             continue;
         }
-        let entries = match sh.fs.read_dir(&path) {
+        let entries = match sh.fs.read_dir_links(&path) {
             Ok(v) => v,
             Err(e) => {
                 status = io.error(&args[0], &format!("{arg}: {e}"));
@@ -821,11 +894,13 @@ fn cmd_ls(sh: &mut Shell, io: &mut Io, args: &[String]) -> i32 {
             print_wide(sh, io, &entries);
             continue;
         }
-        let (mut dirs, mut files, mut total) = (0, 0, 0u64);
+        let (mut dirs, mut files, mut links, mut total) = (0, 0, 0, 0u64);
         for e in &entries {
-            print_entry_long(io, e);
+            print_entry_long(sh, io, &path, e, long);
             if e.is_dir {
                 dirs += 1;
+            } else if e.symlink {
+                links += 1;
             } else {
                 files += 1;
                 total += e.size;
@@ -834,9 +909,10 @@ fn cmd_ls(sh: &mut Shell, io: &mut Io, args: &[String]) -> i32 {
         let plural = |n: usize, s: &str| if n == 1 { format!("1 {s}") } else { format!("{n} {s}s") };
         io.styled(
             &format!(
-                "{}, {}, {}{}\n",
+                "{}, {}, {}{}{}\n",
                 plural(dirs, "folder"),
                 plural(files, "file"),
+                if links == 0 { String::new() } else { plural(links, "link") + ", " },
                 human_size(total),
                 if is_read_only(&path) { " (read-only)" } else { "" }
             ),
@@ -1040,16 +1116,17 @@ fn cmd_wc(sh: &mut Shell, io: &mut Io, args: &[String]) -> i32 {
     status
 }
 
-/// Collects the files below `dir` (for `grep -r`).
+/// Collects the files below `dir`, not those that links there lead to (for
+/// `grep -r`).
 fn walk_files(sh: &Shell, dir: &str, out: &mut Vec<String>) {
-    for e in sh.fs.read_dir(dir).unwrap_or_default() {
+    for e in sh.fs.read_dir_links(dir).unwrap_or_default() {
         if sh.interrupted() {
             return;
         }
         let p = join(dir, &e.name);
         if e.is_dir {
             walk_files(sh, &p, out);
-        } else {
+        } else if !e.symlink {
             out.push(p);
         }
     }
@@ -1177,7 +1254,7 @@ fn cmd_grep(sh: &mut Shell, io: &mut Io, args: &[String]) -> i32 {
 fn cmd_find(sh: &mut Shell, io: &mut Io, args: &[String]) -> i32 {
     let mut start = ".".to_string();
     let mut name: Option<(String, bool)> = None;
-    let mut kind: Option<bool> = None;
+    let mut kind: Option<char> = None;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -1187,15 +1264,11 @@ fn cmd_find(sh: &mut Shell, io: &mut Io, args: &[String]) -> i32 {
                 i += 1;
             }
             "-type" => match args.get(i + 1).map(String::as_str) {
-                Some("d") => {
-                    kind = Some(true);
+                Some(t @ ("f" | "d" | "l")) => {
+                    kind = t.chars().next();
                     i += 1;
                 }
-                Some("f") => {
-                    kind = Some(false);
-                    i += 1;
-                }
-                _ => return io.error("find", "-type expects 'f' or 'd'"),
+                _ => return io.error("find", "-type expects 'f', 'd' or 'l'"),
             },
             a if a.starts_with('-') => return io.error("find", &format!("unknown option '{a}'")),
             a => start = a.to_string(),
@@ -1221,10 +1294,10 @@ fn find_rec(
     dir: &str,
     shown: &str,
     name: &Option<(String, bool)>,
-    kind: Option<bool>,
+    kind: Option<char>,
     found: &mut usize,
 ) {
-    for e in sh.fs.read_dir(dir).unwrap_or_default() {
+    for e in sh.fs.read_dir_links(dir).unwrap_or_default() {
         if sh.interrupted() {
             return;
         }
@@ -1235,8 +1308,13 @@ fn find_rec(
             Some((p, false)) => glob_match(p, &e.name),
             None => true,
         };
-        if name_ok && kind.is_none_or(|d| d == e.is_dir) {
-            io.styled(&display, entry_style(&e.name, e.is_dir, e.executable));
+        let is = match e {
+            _ if e.symlink => 'l',
+            _ if e.is_dir => 'd',
+            _ => 'f',
+        };
+        if name_ok && kind.is_none_or(|kind| kind == is) {
+            io.styled(&display, entry_style(&e));
             io.print("\n");
             *found += 1;
         }
@@ -1266,8 +1344,8 @@ fn cmd_tree(sh: &mut Shell, io: &mut Io, args: &[String]) -> i32 {
 }
 
 fn tree_rec(sh: &Shell, io: &mut Io, dir: &str, prefix: &str, all: bool, depth: usize, counts: &mut (usize, usize)) {
-    let entries: Vec<DirEntry> =
-        sh.fs.read_dir(dir).unwrap_or_default().into_iter().filter(|e| all || !e.name.starts_with('.')).collect();
+    let entries = sh.fs.read_dir_links(dir).unwrap_or_default();
+    let entries: Vec<DirEntry> = entries.into_iter().filter(|e| all || !e.name.starts_with('.')).collect();
     for (i, e) in entries.iter().enumerate() {
         if sh.interrupted() {
             return;
@@ -1275,7 +1353,7 @@ fn tree_rec(sh: &Shell, io: &mut Io, dir: &str, prefix: &str, all: bool, depth: 
         let last = i + 1 == entries.len();
         io.styled(prefix, Style::DIM);
         io.styled(if last { "└── " } else { "├── " }, Style::DIM);
-        io.styled(&e.name, entry_style(&e.name, e.is_dir, e.executable));
+        print_name(sh, io, dir, e);
         io.print("\n");
         if e.is_dir {
             counts.0 += 1;
@@ -1315,7 +1393,7 @@ fn cmd_rmdir(sh: &mut Shell, io: &mut Io, args: &[String]) -> i32 {
     let mut status = 0;
     for d in &args[1..] {
         let abs = sh.resolve(d);
-        match sh.fs.stat(&abs) {
+        match sh.fs.stat_link(&abs) {
             Ok(st) if !st.is_dir => status = io.error("rmdir", &format!("{d}: not a folder")),
             Ok(_) => {
                 if let Err(e) = sh.fs.remove(&abs) {
@@ -1328,9 +1406,13 @@ fn cmd_rmdir(sh: &mut Shell, io: &mut Io, args: &[String]) -> i32 {
     status
 }
 
-/// Paths that must never be deleted or overwritten wholesale.
-fn protected(path: &str) -> bool {
-    matches!(path, "/" | "/home" | "/system" | "/tmp") || path == home()
+/// Whether the folder at `path`, which `st` tells of, is one that must never
+/// be deleted or moved away wholesale, whatever links the path leads
+/// through.
+fn protected(sh: &Shell, path: &str, st: &Stat) -> bool {
+    let places = ["/", "/home", "/system", "/tmp", home()];
+    let same = |other: Stat| (other.device, other.inode) == (st.device, st.inode);
+    places.contains(&path) || (st.is_dir && places.iter().any(|place| sh.fs.stat(place).is_ok_and(same)))
 }
 
 fn cmd_rm(sh: &mut Shell, io: &mut Io, args: &[String]) -> i32 {
@@ -1349,11 +1431,7 @@ fn cmd_rm(sh: &mut Shell, io: &mut Io, args: &[String]) -> i32 {
     let mut status = 0;
     for p in &paths {
         let abs = sh.resolve(p);
-        if protected(&abs) {
-            status = io.error(&args[0], &format!("refusing to remove '{}'", display_path(&abs)));
-            continue;
-        }
-        let st = match sh.fs.stat(&abs) {
+        let st = match sh.fs.stat_link(&abs) {
             Ok(s) => s,
             Err(e) => {
                 if !force {
@@ -1362,6 +1440,10 @@ fn cmd_rm(sh: &mut Shell, io: &mut Io, args: &[String]) -> i32 {
                 continue;
             }
         };
+        if protected(sh, &abs, &st) {
+            status = io.error(&args[0], &format!("refusing to remove '{}'", display_path(&abs)));
+            continue;
+        }
         if st.is_dir && !recursive && !empty_folders {
             status = io.error(&args[0], &format!("{p}: is a folder (use 'rm -r' to delete it with its contents)"));
             continue;
@@ -1395,7 +1477,8 @@ fn cmd_cp(sh: &mut Shell, io: &mut Io, args: &[String]) -> i32 {
     let mut status = 0;
     for s in sources {
         let src = sh.resolve(s);
-        let st = match sh.fs.stat(&src) {
+        // With `-r` a link is copied as one; without, the file it leads to.
+        let st = match if recursive { sh.fs.stat_link(&src) } else { sh.fs.stat(&src) } {
             Ok(st) => st,
             Err(e) => {
                 status = io.error(&args[0], &format!("{s}: {e}"));
@@ -1407,13 +1490,15 @@ fn cmd_cp(sh: &mut Shell, io: &mut Io, args: &[String]) -> i32 {
             continue;
         }
         let target = if dest_is_dir { join(&dest_abs, file_name(&src)) } else { dest_abs.clone() };
-        if target == src {
+        let there = sh.fs.stat(&target);
+        if target == src || there.is_ok_and(|t| (t.device, t.inode) == (st.device, st.inode)) {
             status = io.error(&args[0], &format!("{s}: source and destination are the same"));
             continue;
         }
-        let r = match sh.fs.stat(&target) {
-            Ok(t) if !t.is_dir && !st.is_dir => sh.fs.read(&src).and_then(|d| sh.fs.write(&target, &d)),
-            _ => sh.fs.copy(&src, &target),
+        let r = match there {
+            Ok(t) if !t.is_dir && !st.is_dir && !st.symlink => sh.fs.read(&src).and_then(|d| sh.fs.write(&target, &d)),
+            _ if recursive => sh.fs.copy(&src, &target),
+            _ => sh.fs.copy_file(&src, &target),
         };
         match r {
             Ok(()) if verbose => io.println(&format!("'{s}' -> '{}'", display_path(&target))),
@@ -1441,29 +1526,133 @@ fn cmd_mv(sh: &mut Shell, io: &mut Io, args: &[String]) -> i32 {
     let mut status = 0;
     for s in sources {
         let src = sh.resolve(s);
-        if protected(&src) {
-            status = io.error(&args[0], &format!("refusing to move '{}'", display_path(&src)));
-            continue;
-        }
-        let st = match sh.fs.stat(&src) {
+        let st = match sh.fs.stat_link(&src) {
             Ok(st) => st,
             Err(e) => {
                 status = io.error(&args[0], &format!("{s}: {e}"));
                 continue;
             }
         };
+        if protected(sh, &src, &st) {
+            status = io.error(&args[0], &format!("refusing to move '{}'", display_path(&src)));
+            continue;
+        }
         let target = if dest_is_dir { join(&dest_abs, file_name(&src)) } else { dest_abs.clone() };
         if target == src {
             continue;
         }
-        // Like Unix mv, replace an existing file: in one step, so that if
-        // the move fails, the file is still there.
-        let moved = match sh.fs.stat(&target) {
+        // Like Unix mv, replace an existing file (or link): in one step, so
+        // that if the move fails, the file is still there.
+        let moved = match sh.fs.stat_link(&target) {
             Ok(t) if !t.is_dir && !st.is_dir => sh.fs.replace(&src, &target),
             _ => sh.fs.move_to(&src, &target),
         };
         if let Err(e) = moved {
             status = io.fs_error(&args[0], s, &e);
+        }
+    }
+    status
+}
+
+/// Has `make` make something at `path`, in place of a file or link there: in
+/// one step, so that if it fails, that is still there.
+fn in_place_of(sh: &Shell, path: &str, make: impl Fn(&str) -> Result<(), Error>) -> Result<(), Error> {
+    if !sh.fs.has_item(path) {
+        return make(path);
+    }
+    let dir = parent(path);
+    let new = join(dir, &sh.fs.unique_name(dir, ".ln"));
+    make(&new)?;
+    sh.fs.replace(&new, path).inspect_err(|_| {
+        let _ = sh.fs.remove(&new);
+    })
+}
+
+fn cmd_ln(sh: &mut Shell, io: &mut Io, args: &[String]) -> i32 {
+    let (opts, paths) = match options(args, "sfn") {
+        Ok(v) => v,
+        Err(e) => return io.error("ln", &e),
+    };
+    let (symbolic, replace, exact) = (opts.contains(&'s'), opts.contains(&'f'), opts.contains(&'n'));
+    // One path alone is linked to from the current folder.
+    let (targets, name) = match &paths[..] {
+        [] => return usage(io, "ln"),
+        [_] => (&paths[..], "."),
+        [targets @ .., name] => (targets, name.as_str()),
+    };
+    let place = sh.resolve(name);
+    let into = if exact { sh.fs.stat_link(&place) } else { sh.fs.stat(&place) }.is_ok_and(|st| st.is_dir);
+    if targets.len() > 1 && !into {
+        return io.error("ln", &format!("{name}: not a folder"));
+    }
+    let mut status = 0;
+    for target in targets {
+        let from = sh.resolve(target);
+        let path = if into { join(&place, file_name(&from)) } else { place.clone() };
+        if !symbolic {
+            let same = |st: &Stat| {
+                sh.fs.stat_link(&path).is_ok_and(|there| (there.device, there.inode) == (st.device, st.inode))
+            };
+            match sh.fs.stat_link(&from) {
+                Ok(st) if st.is_dir => {
+                    status = io.error("ln", &format!("{target}: is a folder (use 'ln -s' to link to it)"));
+                    continue;
+                }
+                Ok(st) if replace && same(&st) => {
+                    status = io.error("ln", &format!("{target}: it has that name already"));
+                    continue;
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    status = io.error("ln", &format!("{target}: {e}"));
+                    continue;
+                }
+            }
+        }
+        // A symbolic link holds its target as it is written.
+        let make = |path: &str| if symbolic { sh.fs.symlink(target, path) } else { sh.fs.link(&from, path) };
+        let made = if replace { in_place_of(sh, &path, make) } else { make(&path) };
+        if let Err(e) = made {
+            status = io.fs_error("ln", &display_path(&path), &e);
+        }
+    }
+    status
+}
+
+fn cmd_readlink(sh: &mut Shell, io: &mut Io, args: &[String]) -> i32 {
+    if args.len() < 2 {
+        return usage(io, "readlink");
+    }
+    let mut status = 0;
+    for p in &args[1..] {
+        match sh.fs.read_link(&sh.resolve(p)) {
+            Ok(target) => io.println(&target),
+            Err(Error::Fs(FsError::Invalid)) => status = io.error("readlink", &format!("{p}: not a link")),
+            Err(e) => status = io.error("readlink", &format!("{p}: {e}")),
+        }
+    }
+    status
+}
+
+fn cmd_chmod(sh: &mut Shell, io: &mut Io, args: &[String]) -> i32 {
+    // The first argument is what to change, also if it begins with a dash
+    // (`-x`): there are no options.
+    let [_, text, files @ ..] = args else { return usage(io, "chmod") };
+    if files.is_empty() {
+        return usage(io, "chmod");
+    }
+    let Some(change) = Change::parse(text) else {
+        return io.error("chmod", &format!("'{text}' does not say what to change (755, +x and u=rw,go-w do)"));
+    };
+    let mut status = 0;
+    for p in files {
+        let abs = sh.resolve(p);
+        let changed = sh.fs.stat(&abs).and_then(|st| {
+            let mode = Some(change.apply(st.mode, st.is_dir));
+            sh.fs.set_attributes(&abs, true, Attributes { mode, ..Attributes::default() })
+        });
+        if let Err(e) = changed {
+            status = io.fs_error("chmod", p, &e);
         }
     }
     status
@@ -1493,17 +1682,20 @@ fn cmd_stat(sh: &mut Shell, io: &mut Io, args: &[String]) -> i32 {
     let mut status = 0;
     for p in &args[1..] {
         let abs = sh.resolve(p);
-        match sh.fs.stat(&abs) {
+        match sh.fs.stat_link(&abs) {
             Ok(st) => {
+                let entry = entry_of(file_name(&abs), &st);
                 let label = |io: &mut Io, l: &str| io.styled(&format!("{l:>9}: "), Style::DIM);
                 label(io, "Name");
-                io.styled(file_name(&abs), entry_style(file_name(&abs), st.is_dir, st.executable));
+                print_name(sh, io, parent(&abs), &entry);
                 io.print("\n");
                 label(io, "Path");
                 io.println(&abs);
                 label(io, "Type");
                 if st.is_dir {
                     io.println(&format!("folder ({} items)", st.size));
+                } else if st.symlink {
+                    io.println(if sh.fs.exists(&abs) { "link" } else { "link that leads nowhere" });
                 } else {
                     let kind = match file_kind(&abs, st.executable) {
                         FileKind::Text => "text document",
@@ -1516,12 +1708,19 @@ fn cmd_stat(sh: &mut Shell, io: &mut Io, args: &[String]) -> i32 {
                     io.println(kind);
                     label(io, "Size");
                     io.println(&format!("{} ({} bytes)", human_size(st.size), st.size));
+                    if st.links > 1 {
+                        label(io, "Names");
+                        io.println(&st.links.to_string());
+                    }
                 }
                 label(io, "Modified");
                 io.println(&format_time(st.modified));
                 label(io, "Access");
                 io.println(if st.read_only { "read-only" } else { "read and write" });
-                if let Some(app) = default_app(&abs).filter(|_| !st.is_dir) {
+                label(io, "Mode");
+                let kind = type_letter(parent(&abs), &entry);
+                io.println(&format!("{kind}{} ({:04o})", permissions::letters(st.mode), st.mode & 0o7777));
+                if let Some(app) = default_app(&abs).filter(|_| !st.is_dir && !st.symlink) {
                     label(io, "Opens in");
                     io.println(app.id);
                 }

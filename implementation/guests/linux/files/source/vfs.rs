@@ -21,7 +21,7 @@
 //! hangs does not hang every program that touches the mount for ever.
 
 use ipc::{Bytes, IpcError};
-use proto::fs::{DirPage, Space, Stat, vfs};
+use proto::fs::{Attributes, DirPage, Space, Stat, vfs};
 use runtime::vm::Mapping;
 
 use crate::errno::Failure;
@@ -30,14 +30,18 @@ use crate::errno::Failure;
 /// to be copied on a busy machine.
 const TIMEOUT: u64 = 30_000_000_000;
 
-/// The VFS, as a mount uses it. Paths are the VFS's own, absolute.
+/// The VFS, as a mount uses it. Paths are the VFS's own, absolute. A
+/// symbolic link that is a path's last name is not followed, but where a
+/// call says so: the guest's kernel follows links itself.
 pub trait Vfs {
     /// A whole file's bytes, held in memory until dropped.
     type Whole: AsRef<[u8]>;
 
+    /// What is at `path`, links followed.
     fn stat(&mut self, path: &str) -> Result<Stat, Failure>;
-    /// Opens a file (`proto::fs::open_flags`); returns a descriptor of the
-    /// connection's.
+    fn stat_link(&mut self, path: &str) -> Result<Stat, Failure>;
+    /// Opens a file (`proto::fs::open_flags`, which say whether links are
+    /// followed); returns a descriptor of the connection's.
     fn open(&mut self, path: &str, flags: u32) -> Result<u32, Failure>;
     fn close(&mut self, fd: u32) -> Result<(), Failure>;
     /// Up to `len` (at most `proto::fs::MAX_IO`) bytes at `offset`; fewer
@@ -49,11 +53,19 @@ pub trait Vfs {
     /// The page of directory `path`'s entries after the name `after`.
     fn read_dir_page(&mut self, path: &str, after: &str) -> Result<DirPage, Failure>;
     fn mkdir(&mut self, path: &str) -> Result<(), Failure>;
-    /// Removes a file, or an empty directory.
+    /// Removes a file, a link or an empty directory.
     fn remove(&mut self, path: &str) -> Result<(), Failure>;
     /// Moves `from` to `to`; over what is there if `replace`.
     fn rename(&mut self, from: &str, to: &str, replace: bool) -> Result<(), Failure>;
-    /// Sets when a file last changed, as the VFS keeps times (0: now).
+    /// Gives the file at `from` the name `to` too.
+    fn link(&mut self, from: &str, to: &str) -> Result<(), Failure>;
+    /// Makes a symbolic link at `path` that holds `target`.
+    fn symlink(&mut self, target: &str, path: &str) -> Result<(), Failure>;
+    /// What the symbolic link at `path` holds.
+    fn read_link(&mut self, path: &str) -> Result<String, Failure>;
+    fn set_attributes(&mut self, path: &str, changes: Attributes) -> Result<(), Failure>;
+    /// Sets when a file last changed, as the VFS keeps times (0: now);
+    /// links are followed.
     fn set_modified(&mut self, path: &str, modified: u64) -> Result<(), Failure>;
     fn space(&mut self, path: &str) -> Result<Space, Failure>;
     fn sync(&mut self) -> Result<(), Failure>;
@@ -112,6 +124,10 @@ impl Vfs for Remote {
         answer(self.client.stat(path.into()))
     }
 
+    fn stat_link(&mut self, path: &str) -> Result<Stat, Failure> {
+        answer(self.client.stat_link(path.into()))
+    }
+
     fn open(&mut self, path: &str, flags: u32) -> Result<u32, Failure> {
         answer(self.client.open(path.into(), flags))
     }
@@ -149,6 +165,22 @@ impl Vfs for Remote {
             true => self.client.replace(from.into(), to.into()),
             false => self.client.rename(from.into(), to.into()),
         })
+    }
+
+    fn link(&mut self, from: &str, to: &str) -> Result<(), Failure> {
+        answer(self.client.link(from.into(), to.into()))
+    }
+
+    fn symlink(&mut self, target: &str, path: &str) -> Result<(), Failure> {
+        answer(self.client.symlink(target.into(), path.into()))
+    }
+
+    fn read_link(&mut self, path: &str) -> Result<String, Failure> {
+        answer(self.client.read_link(path.into()))
+    }
+
+    fn set_attributes(&mut self, path: &str, changes: Attributes) -> Result<(), Failure> {
+        answer(self.client.set_attributes(path.into(), false, changes))
     }
 
     fn set_modified(&mut self, path: &str, modified: u64) -> Result<(), Failure> {

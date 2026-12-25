@@ -39,8 +39,10 @@ use ipc::Bytes;
 use proto::fs::{LOAN_SIZE, MAX_PLACES, Place};
 use proto::init::RegistryError;
 
+use crate::linux::at;
 use crate::linux::errno::{EACCES, EFAULT, EILSEQ, EINVAL, EIO};
-use crate::{error, network, path, vfs};
+use crate::path::Follow;
+use crate::{error, network, vfs};
 
 /// A place of [`veda_confine_files`], as `<veda/sandbox.h>` has it.
 #[repr(C)]
@@ -75,7 +77,6 @@ pub unsafe extern "C" fn veda_confine_files(places: *const VedaPlace, count: usi
         if places.is_null() && count > 0 {
             return Err(EFAULT);
         }
-        let cwd = vfs::cwd();
         let mut view = Vec::with_capacity(count);
         for i in 0..count {
             // SAFETY: as the caller promises.
@@ -85,7 +86,7 @@ pub unsafe extern "C" fn veda_confine_files(places: *const VedaPlace, count: usi
             }
             // SAFETY: as the caller promises.
             let name = unsafe { CStr::from_ptr(place.path) }.to_bytes();
-            let path = path::resolve(&cwd, name)?.path;
+            let path = vfs::resolve_at(at::FDCWD, name, Follow::Climbs)?.path;
             view.push(Place { path, write: place.write != 0 });
         }
         error::ipc(vfs::with(|c| c.confine(view))?)
@@ -103,7 +104,7 @@ unsafe fn absolute(path: *const c_char) -> Result<String, isize> {
     }
     // SAFETY: as the caller promises.
     let name = unsafe { CStr::from_ptr(path) }.to_bytes();
-    Ok(path::resolve(&vfs::cwd(), name)?.path)
+    Ok(vfs::resolve_at(at::FDCWD, name, Follow::Climbs)?.path)
 }
 
 /// `veda_lend_files(path, loan)`: lends the place `path` (absolute, or from

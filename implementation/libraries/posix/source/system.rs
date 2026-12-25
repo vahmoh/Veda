@@ -3,8 +3,6 @@
 
 //! The system: name, memory, limits, processors, randomness.
 
-use core::sync::atomic::{AtomicU32, Ordering};
-
 use runtime::sync::Mutex;
 
 use crate::error::{self, SysResult};
@@ -175,14 +173,6 @@ pub unsafe fn getrandom(buf: usize, len: usize, flags: u32) -> SysResult {
     let out = unsafe { user::slice_mut(buf, len)? };
     runtime::object::try_random_bytes(out).map_err(error::kernel)?;
     Ok(len)
-}
-
-static UMASK: AtomicU32 = AtomicU32::new(0o022);
-
-/// `umask`: kept for the program to read back (there are no permission
-/// bits to apply it to).
-pub fn umask(mask: u32) -> SysResult {
-    Ok(UMASK.swap(mask & 0o777, Ordering::Relaxed) as usize)
 }
 
 pub unsafe fn prctl(option: u32, arg: usize) -> SysResult {

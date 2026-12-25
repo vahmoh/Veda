@@ -4,17 +4,21 @@
 //! checks — a Linux program on Rust's standard library, built for Linux on
 //! musl as Rust ships it (statically), that checks what Veda's Linux
 //! compatibility gives the standard library: threads and their locks and
-//! channels, thread-local storage, files and directories, the program's
-//! path, time (a monotonic clock, whichever thread reads it), a panic
-//! caught as it unwinds, much memory, and TCP on the loopback interface.
+//! channels, thread-local storage, files and directories, links and
+//! permission bits, the program's path, time (a monotonic clock, whichever
+//! thread reads it), a panic caught as it unwinds, much memory, and TCP on
+//! the loopback interface.
 //!
 //! Each check prints "ok - NAME" or "not ok - NAME: REASON", and the last
 //! line is "PASS: N failed"; the program exits with the number of failed
 //! checks. `systest` runs it inside Veda in a scratch directory.
 
 use std::cell::Cell;
+use std::fs::Permissions;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::path::Path;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
@@ -88,6 +92,42 @@ fn files(c: &mut Checks) {
     c.check("current_exe", exe.as_ref().is_ok_and(|p| p.is_absolute()), || format!("{exe:?}"));
     let cwd = std::env::current_dir();
     c.check("current_dir", cwd.as_ref().is_ok_and(|p| p.is_absolute()), || format!("{cwd:?}"));
+}
+
+fn links(c: &mut Checks) {
+    let r = (|| -> std::io::Result<Vec<&str>> {
+        let mut wrong = Vec::new();
+        let mut check = |what, ok: bool| wrong.extend((!ok).then_some(what));
+        std::fs::create_dir_all("links/folder")?;
+        std::fs::write("links/folder/file", "hello")?;
+        std::fs::write("kept.txt", "kept")?;
+        for (target, link) in [
+            ("folder/file", "links/soft"),
+            ("folder", "links/way"),
+            ("nowhere", "links/broken"),
+            ("../../kept.txt", "links/folder/out"),
+        ] {
+            symlink(target, link)?;
+        }
+        check("read_link", std::fs::read_link("links/soft")?.as_os_str() == "folder/file");
+        check("symlink_metadata", std::fs::symlink_metadata("links/soft")?.is_symlink());
+        check("metadata", std::fs::metadata("links/soft")?.is_file());
+        check("a link that leads nowhere", !std::fs::exists("links/broken")? && Path::new("links/broken").is_symlink());
+        check("reading by links", std::fs::read_to_string("links/way/out")? == "kept");
+        let real = std::env::current_dir()?.join("links/folder/file");
+        check("canonicalize", std::fs::canonicalize("links/way/../soft")? == real);
+        std::fs::hard_link("links/folder/file", "links/name")?;
+        let (file, name) = (std::fs::metadata("links/soft")?, std::fs::metadata("links/name")?);
+        check("hard_link", (file.ino(), file.nlink()) == (name.ino(), 2));
+        std::fs::set_permissions("links/name", Permissions::from_mode(0o640))?;
+        std::fs::copy("links/soft", "links/copy")?;
+        check("the bits of a copy", std::fs::metadata("links/copy")?.permissions().mode() & 0o7777 == 0o640);
+        std::fs::remove_dir_all("links")?;
+        check("remove_dir_all", !std::fs::exists("links")? && std::fs::read_to_string("kept.txt")? == "kept");
+        std::fs::remove_file("kept.txt")?;
+        Ok(wrong)
+    })();
+    c.check("links", r.as_ref().is_ok_and(|wrong| wrong.is_empty()), || format!("{r:?}"));
 }
 
 fn time(c: &mut Checks) {
@@ -173,6 +213,7 @@ fn main() {
     c.check("arguments", std::env::args().count() >= 1, || "none".into());
     threads(&mut c);
     files(&mut c);
+    links(&mut c);
     time(&mut c);
     memory(&mut c);
     network(&mut c);

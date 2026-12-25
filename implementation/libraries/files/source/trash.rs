@@ -28,6 +28,11 @@
 //! (put there some other way) have no known origin; info without an item
 //! is ignored, and cleared away when the Trash is emptied.
 //!
+//! A symbolic link goes to the Trash itself, with the path it holds, and
+//! comes back as it was; what it leads to stays where it is. Nothing here
+//! goes into an item by a link, so that deleting it deletes only what is
+//! in the Trash.
+//!
 //! Info is a file any program can write, and items are restored for the
 //! user by programs that may reach more than the user's files (the agent,
 //! a system service). So an item is put back only somewhere in its Trash's
@@ -159,13 +164,13 @@ impl Trash {
         if is_within(&self.dir, path) {
             return Err(Error::HoldsTrash);
         }
-        if fs.stat(path)?.read_only {
+        if fs.stat_link(path)?.read_only {
             return Err(Error::Fs(FsError::ReadOnly));
         }
         self.ensure(fs)?;
         let record = info_text(path, runtime::time::unix_time_ns());
         for _ in 0..ATTEMPTS {
-            let name = unique_name(file_name(path), |n| fs.exists(&self.path(n)) || fs.exists(&self.info_path(n)));
+            let name = unique_name(file_name(path), |n| fs.has_item(&self.path(n)) || fs.has_item(&self.info_path(n)));
             match fs.create_new(&self.info_path(&name), record.as_bytes()) {
                 Ok(()) => {}
                 Err(Error::Fs(FsError::Exists)) => continue,
@@ -192,7 +197,7 @@ impl Trash {
 
     /// The items in the Trash, most recently deleted first.
     pub fn items(&self, fs: &Fs) -> Result<Vec<Item>> {
-        let entries = match fs.read_dir(&self.files) {
+        let entries = match fs.read_dir_links(&self.files) {
             Ok(entries) => entries,
             Err(Error::Fs(FsError::NotFound)) => return Ok(Vec::new()),
             Err(e) => return Err(e),
@@ -231,7 +236,7 @@ impl Trash {
     /// that is gone. Returns its path. An item whose info names no place it
     /// may go back to ([`Trash::restorable`]) has an unknown origin.
     pub fn restore(&self, fs: &Fs, name: &str) -> Result<String> {
-        fs.stat(&self.path(name))?;
+        fs.stat_link(&self.path(name))?;
         let origin = self.info(fs, name).and_then(|i| self.restorable(&i.origin)).ok_or(Error::UnknownOrigin)?;
         self.restore_to(fs, name, parent(&origin), file_name(&origin))
     }
@@ -294,7 +299,7 @@ impl Trash {
         let mut first = None;
         let mut gone = 0;
         let mut so_far = Progress::default();
-        for e in fs.read_dir(&self.files).unwrap_or_default() {
+        for e in fs.read_dir_links(&self.files).unwrap_or_default() {
             let base = so_far;
             let r = fs.remove_all_with(&self.path(&e.name), &mut |path, p| {
                 so_far = base + p;
@@ -312,8 +317,9 @@ impl Trash {
             }
         }
         // Info goes unless its item stayed.
-        let left: Vec<String> = fs.read_dir(&self.files).unwrap_or_default().into_iter().map(|e| e.name).collect();
-        for e in fs.read_dir(&self.info).unwrap_or_default() {
+        let left: Vec<String> =
+            fs.read_dir_links(&self.files).unwrap_or_default().into_iter().map(|e| e.name).collect();
+        for e in fs.read_dir_links(&self.info).unwrap_or_default() {
             let item = e.name.strip_suffix(INFO_SUFFIX);
             if item.is_none_or(|n| !left.iter().any(|l| l == n)) {
                 let _ = fs.remove(&join(&self.info, &e.name));

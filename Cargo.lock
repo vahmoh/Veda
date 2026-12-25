@@ -2800,6 +2800,7 @@ version = "0.2.0"
 dependencies = [
  "abi",
  "build",
+ "files",
  "ipc",
  "proto",
  "runtime",

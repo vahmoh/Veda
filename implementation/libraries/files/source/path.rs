@@ -191,12 +191,6 @@ pub fn is_read_only(path: &str) -> bool {
     is_within(path, SYSTEM)
 }
 
-/// True if both paths are on the same file system, so that a move between
-/// them is a rename (moving between `/system` and the rest copies).
-pub fn same_volume(a: &str, b: &str) -> bool {
-    is_read_only(a) == is_read_only(b)
-}
-
 /// Matches `name` against a shell pattern: `*` matches any run of
 /// characters, `?` any single character, everything else itself.
 pub fn glob_match(pattern: &str, name: &str) -> bool {
@@ -361,8 +355,6 @@ mod tests {
         assert!(is_read_only("/system/bin/init"));
         assert!(!is_read_only("/systemd"));
         assert!(!is_read_only("/home/user"));
-        assert!(same_volume("/home/user/a", "/tmp/b"));
-        assert!(!same_volume("/system/a", "/tmp/b"));
     }
 
     #[test]

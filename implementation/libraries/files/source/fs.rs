@@ -17,6 +17,13 @@
 //! them. Files are copied by the VFS, which shares their contents between
 //! the copies until one changes, so a copy never holds a file in memory.
 //!
+//! **Symbolic links.** What asks for a file by its path is led by the links
+//! in it ([`Fs::stat`], [`Fs::read`], [`Fs::write`], ...), and
+//! [`Fs::read_dir`] shows a link as what it leads to. A walk is not led by
+//! those it finds: it would leave the tree, or go round in it for ever.
+//! Removing, copying, moving and packing a link are about the link itself,
+//! which keeps the path it holds, whatever is there.
+//!
 //! [`Fs::pack_with`] packs files and folders into a new ZIP archive
 //! ([`crate::zip`]) and [`Fs::checksums_with`] lists files' SHA-256
 //! checksums ([`crate::sums`]): each reads its files a piece at a time,
@@ -34,9 +41,9 @@ use proto::fs::{MAX_IO, open_flags, vfs};
 use runtime::object::Vmo;
 use runtime::vm::Mapping;
 
-pub use proto::fs::{DirEntry, DirPage, FsError, Space, Stat};
+pub use proto::fs::{Attributes, DirEntry, DirPage, FsError, Space, Stat};
 
-use crate::path::{file_name, is_within, join, parent, same_volume, unique_name};
+use crate::path::{file_name, is_within, join, parent, unique_name};
 use crate::sums::{self, Sum};
 use crate::zip;
 
@@ -50,6 +57,7 @@ const TIMEOUT_NS: u64 = 60_000_000_000;
 /// moves: the VFS copies the data once and the kernel commits its pages,
 /// at no less than 8 MiB/s even under emulation.
 const NS_PER_MIB: u64 = 125_000_000;
+const NS_PER_SEC: u64 = 1_000_000_000;
 /// The deadline of [`Fs::sync`], which writes all of `/home` to the home
 /// disk.
 const SYNC_TIMEOUT_NS: u64 = 600_000_000_000;
@@ -282,12 +290,31 @@ impl Fs {
         flat(r)
     }
 
+    /// What is known of the file or folder that `path` leads to.
     pub fn stat(&self, path: &str) -> Result<Stat> {
         flat(self.c()?.stat(path.into()))
     }
 
+    /// As [`Fs::stat`], but of a symbolic link at `path` itself.
+    pub fn stat_link(&self, path: &str) -> Result<Stat> {
+        flat(self.c()?.stat_link(path.into()))
+    }
+
+    /// What [`Fs::read_dir`] shows of the item at `path`: what a symbolic
+    /// link leads to, or the link itself if that is nothing.
+    pub fn stat_shown(&self, path: &str) -> Result<Stat> {
+        self.stat(path).or_else(|_| self.stat_link(path))
+    }
+
+    /// Whether `path` leads to anything.
     pub fn exists(&self, path: &str) -> bool {
         self.stat(path).is_ok()
+    }
+
+    /// Whether there is an item at `path`, if only a symbolic link that
+    /// leads nowhere: its name is taken.
+    pub fn has_item(&self, path: &str) -> bool {
+        self.stat_link(path).is_ok()
     }
 
     pub fn is_dir(&self, path: &str) -> bool {
@@ -295,17 +322,25 @@ impl Fs {
     }
 
     /// The entries of a directory (folders first, then by name, case
-    /// aside), however many: the VFS lists them a page at a time.
+    /// aside), however many: the VFS lists them a page at a time. A
+    /// symbolic link is shown as what it leads to, and one that leads
+    /// nowhere as a file; each still says that it is one.
     pub fn read_dir(&self, path: &str) -> Result<Vec<DirEntry>> {
-        let mut entries = flat(self.c()?.read_dir(path.into()))?;
-        entries.sort_by_cached_key(|e| (!e.is_dir, e.name.to_lowercase()));
-        Ok(entries)
+        flat(self.c()?.read_dir_followed(path.into())).map(sorted)
+    }
+
+    /// As [`Fs::read_dir`], but with the symbolic links themselves: for
+    /// going through all that is in a folder, and for lists that tell links
+    /// from files.
+    pub fn read_dir_links(&self, path: &str) -> Result<Vec<DirEntry>> {
+        flat(self.c()?.read_dir(path.into())).map(sorted)
     }
 
     /// A page of a directory's entries: at most `max` (0: as many as a page
     /// holds) of those whose names come after `after` in the order of their
-    /// bytes (from the first for `""`). For showing a large folder as it
-    /// comes; the next page is the one after the last name of this one.
+    /// bytes (from the first for `""`), symbolic links themselves among
+    /// them. For showing a large folder as it comes; the next page is the
+    /// one after the last name of this one.
     pub fn read_dir_page(&self, path: &str, after: &str, max: u32) -> Result<DirPage> {
         flat(self.c()?.read_dir_page(path.into(), after.into(), max))
     }
@@ -325,12 +360,39 @@ impl Fs {
         make_tree(self, path)
     }
 
-    /// Removes a file or an empty directory.
+    /// Makes a symbolic link at `path`, where nothing is yet, that leads to
+    /// `target`: a path that need not be there, absolute or from the link's
+    /// own folder.
+    pub fn symlink(&self, target: &str, path: &str) -> Result<()> {
+        flat(self.c()?.symlink(target.into(), path.into()))
+    }
+
+    /// The path that the symbolic link at `path` holds: `Invalid` if there
+    /// is something else.
+    pub fn read_link(&self, path: &str) -> Result<String> {
+        flat(self.c()?.read_link(path.into()))
+    }
+
+    /// Gives the file at `from` (a symbolic link itself) the name `to` as
+    /// well, in the same file system: it is there until its last name is
+    /// removed.
+    pub fn link(&self, from: &str, to: &str) -> Result<()> {
+        flat(self.c()?.link(from.into(), to.into()))
+    }
+
+    /// Changes the permission bits, the owner and the group of what `path`
+    /// leads to, or of a symbolic link there itself without `follow`.
+    pub fn set_attributes(&self, path: &str, follow: bool, changes: Attributes) -> Result<()> {
+        flat(self.c()?.set_attributes(path.into(), follow, changes))
+    }
+
+    /// Removes a file, a symbolic link or an empty directory.
     pub fn remove(&self, path: &str) -> Result<()> {
         flat(self.c()?.remove(path.into()))
     }
 
-    /// Removes a file, or a directory with everything in it.
+    /// Removes a file, or a directory with everything in it. Links are
+    /// removed, and never what they lead to.
     pub fn remove_all(&self, path: &str) -> Result<()> {
         self.remove_all_with(path, &mut to_the_end).map(|_| ())
     }
@@ -473,7 +535,9 @@ impl Fs {
 
     /// Copies a file, or a directory with everything in it, to `to`, which
     /// must not exist yet, telling `hook` of everything copied (each
-    /// folder before its contents).
+    /// folder before its contents). A symbolic link is copied as one, with
+    /// the path it holds. The copies keep their permission bits, and belong
+    /// to whoever makes them.
     pub fn copy_with(&self, from: &str, to: &str, hook: Hook) -> Result<Progress> {
         copy_tree(self, from, to, hook)
     }
@@ -488,31 +552,15 @@ impl Fs {
     /// what it moved: the item, in one step, or across file systems
     /// everything copied (the original is removed once all is copied).
     pub fn move_to_with(&self, from: &str, to: &str, hook: Hook) -> Result<Progress> {
-        if is_within(to, from) {
-            return Err(Error::IntoItself);
-        }
-        match self.rename(from, to) {
-            Ok(()) => {
-                let mut progress = Progress::default();
-                done(hook, to, &mut progress, 0)?;
-                Ok(progress)
-            }
-            Err(Error::Fs(FsError::Invalid)) if !same_volume(from, to) => {
-                let progress = self.copy_with(from, to, hook)?;
-                self.remove_all(from)?;
-                Ok(progress)
-            }
-            Err(e) => Err(e),
-        }
+        move_tree(self, from, to, hook)
     }
 
-    /// A name for a new item in `dir` based on `base` that is not in use:
-    /// `base`, else `stem (2).ext`, `stem (3).ext`, ...
     /// Packs `items` (files, and folders with all that is in them) into a
-    /// new ZIP archive at `archive`, each under its own name: `Exists` if
-    /// something is there already, [`Error::Archive`] for two items of one
-    /// name or more than an archive holds. An archive that could not be
-    /// finished, or was stopped, is removed again.
+    /// new ZIP archive at `archive`, each under its own name, with its
+    /// permission bits, and symbolic links as links: `Exists` if something
+    /// is there already, [`Error::Archive`] for two items of one name or
+    /// more than an archive holds. An archive that could not be finished, or
+    /// was stopped, is removed again.
     pub fn pack_with(&self, items: &[String], archive: &str, hook: Hook) -> Result<Progress> {
         let mut file = NewFile::create(self.c()?, archive)?;
         let result = pack_tree(self, items, archive, &mut |bytes| file.write(bytes), hook);
@@ -525,17 +573,21 @@ impl Fs {
 
     /// Writes the SHA-256 checksums of `items` (files, and every file in
     /// the folders among them) to a new list at `list`, as `sha256sum`
-    /// writes them, each file under its path from the list's folder:
-    /// `Exists` if something is there already, [`Error::Outside`] for an
-    /// item that is not below that folder. Returns the list's text too.
+    /// writes them, each file under its path from the list's folder. A
+    /// symbolic link to a file counts as the file; one in a folder that
+    /// leads to a folder, or nowhere, is left out. Fails with `Exists` if
+    /// something is there already, [`Error::Outside`] for an item that is
+    /// not below that folder. Returns the list's text too.
     pub fn checksums_with(&self, items: &[String], list: &str, hook: Hook) -> Result<(String, Progress)> {
         let (text, progress) = sum_tree(self, items, list, hook)?;
         self.create_new(list, text.as_bytes())?;
         Ok((text, progress))
     }
 
+    /// A name for a new item in `dir` based on `base` that is not in use:
+    /// `base`, else `stem (2).ext`, `stem (3).ext`, ...
     pub fn unique_name(&self, dir: &str, base: &str) -> String {
-        unique_name(base, |name| self.exists(&join(dir, name)))
+        unique_name(base, |name| self.has_item(&join(dir, name)))
     }
 
     /// Gives up, for good, this connection's access to the system services'
@@ -548,14 +600,29 @@ impl Fs {
     }
 }
 
+/// A folder's entries as people see them: folders first, then by name, case
+/// aside.
+fn sorted(mut entries: Vec<DirEntry>) -> Vec<DirEntry> {
+    entries.sort_by_cached_key(|e| (!e.is_dir, e.name.to_lowercase()));
+    entries
+}
+
 /// The calls the walks over trees, and [`make_tree`], make: a VFS
-/// connection's, which tests fake.
+/// connection's, which tests fake. Links are followed as [`Fs`]'s calls of
+/// the same names say.
 trait Calls {
     fn stat(&self, path: &str) -> Result<Stat>;
-    /// The page of folder `dir`'s entries after the name `after`.
+    fn stat_link(&self, path: &str) -> Result<Stat>;
+    /// The page of folder `dir`'s entries after the name `after`, links
+    /// themselves among them.
     fn page(&self, dir: &str, after: &str) -> Result<DirPage>;
     fn mkdir(&self, path: &str) -> Result<()>;
+    /// Gives the folder at `path` the permission bits `mode`.
+    fn set_mode(&self, path: &str, mode: u32) -> Result<()>;
     fn copy_file(&self, from: &str, to: &str) -> Result<()>;
+    fn symlink(&self, target: &str, path: &str) -> Result<()>;
+    fn read_link(&self, path: &str) -> Result<String>;
+    fn rename(&self, from: &str, to: &str) -> Result<()>;
     fn remove(&self, path: &str) -> Result<()>;
     /// Gives `take` the contents of the file at `path`, a piece at a
     /// time, in order.
@@ -603,6 +670,10 @@ impl Calls for Fs {
         Fs::stat(self, path)
     }
 
+    fn stat_link(&self, path: &str) -> Result<Stat> {
+        Fs::stat_link(self, path)
+    }
+
     fn page(&self, dir: &str, after: &str) -> Result<DirPage> {
         self.read_dir_page(dir, after, 0)
     }
@@ -611,8 +682,24 @@ impl Calls for Fs {
         Fs::mkdir(self, path)
     }
 
+    fn set_mode(&self, path: &str, mode: u32) -> Result<()> {
+        self.set_attributes(path, false, Attributes { mode: Some(mode), ..Attributes::default() })
+    }
+
     fn copy_file(&self, from: &str, to: &str) -> Result<()> {
         Fs::copy_file(self, from, to)
+    }
+
+    fn symlink(&self, target: &str, path: &str) -> Result<()> {
+        Fs::symlink(self, target, path)
+    }
+
+    fn read_link(&self, path: &str) -> Result<String> {
+        Fs::read_link(self, path)
+    }
+
+    fn rename(&self, from: &str, to: &str) -> Result<()> {
+        Fs::rename(self, from, to)
     }
 
     fn remove(&self, path: &str) -> Result<()> {
@@ -680,7 +767,7 @@ fn make_tree(c: &impl Calls, path: &str) -> Result<()> {
 /// [`Fs::remove_all_with`].
 fn remove_tree(c: &impl Calls, path: &str, hook: Hook) -> Result<Progress> {
     let mut progress = Progress::default();
-    let st = c.stat(path)?;
+    let st = c.stat_link(path)?;
     if !st.is_dir {
         c.remove(path)?;
         done(hook, path, &mut progress, st.size)?;
@@ -719,20 +806,42 @@ fn remove_tree(c: &impl Calls, path: &str, hook: Hook) -> Result<Progress> {
     Ok(progress)
 }
 
+/// Whether the permission bits `st` tells of were given to the file, and do
+/// not only say that nobody writes to its file system: a copy of a file of
+/// the system image is the user's to change, and has the usual ones.
+fn bits_are_its_own(st: &Stat) -> bool {
+    !st.read_only
+}
+
 /// [`Fs::copy_with`].
 fn copy_tree(c: &impl Calls, from: &str, to: &str, hook: Hook) -> Result<Progress> {
     if is_within(to, from) {
         return Err(Error::IntoItself);
     }
-    let st = c.stat(from)?;
+    let st = c.stat_link(from)?;
+    let copy = |from: &str, to: &str, is_link: bool| {
+        if is_link { c.symlink(&c.read_link(from)?, to) } else { c.copy_file(from, to) }
+    };
+    let folder = |to: &str, mode: u32| {
+        c.mkdir(to)?;
+        let is_usual = mode == Stat::usual_mode(true, false, false);
+        if is_usual || !bits_are_its_own(&st) { Ok(()) } else { c.set_mode(to, mode) }
+    };
     let mut progress = Progress::default();
     if !st.is_dir {
-        c.copy_file(from, to)?;
+        // (Where a link leads nowhere, a file would be made there.)
+        if c.stat_link(to).is_ok() {
+            return Err(Error::Fs(FsError::Exists));
+        }
+        copy(from, to, st.symlink)?;
         done(hook, to, &mut progress, st.size)?;
         return Ok(progress);
     }
-    c.mkdir(to)?;
+    folder(to, st.mode)?;
     done(hook, to, &mut progress, 0)?;
+    // A link on the way to `to` can lead into what is copied. The copy is
+    // then found in it, and would go on copying itself.
+    let made = c.stat_link(to)?;
     // Folders made whose contents are still to be copied: from where, to
     // where.
     let mut todo = vec![(from.to_string(), to.to_string())];
@@ -740,11 +849,14 @@ fn copy_tree(c: &impl Calls, from: &str, to: &str, hook: Hook) -> Result<Progres
         for_each_entry(c, &src, |e| {
             let (s, d) = (join(&src, &e.name), join(&dst, &e.name));
             if e.is_dir {
-                c.mkdir(&d)?;
+                if (e.inode, st.device) == (made.inode, made.device) {
+                    return Err(Error::IntoItself);
+                }
+                folder(&d, e.mode)?;
                 done(hook, &d, &mut progress, 0)?;
                 todo.push((s, d));
             } else {
-                c.copy_file(&s, &d)?;
+                copy(&s, &d, e.symlink)?;
                 done(hook, &d, &mut progress, e.size)?;
             }
             Ok(())
@@ -753,9 +865,29 @@ fn copy_tree(c: &impl Calls, from: &str, to: &str, hook: Hook) -> Result<Progres
     Ok(progress)
 }
 
+/// [`Fs::move_to_with`].
+fn move_tree(c: &impl Calls, from: &str, to: &str, hook: Hook) -> Result<Progress> {
+    if is_within(to, from) {
+        return Err(Error::IntoItself);
+    }
+    match c.rename(from, to) {
+        Ok(()) => {
+            let mut progress = Progress::default();
+            done(hook, to, &mut progress, 0)?;
+            Ok(progress)
+        }
+        Err(Error::Fs(FsError::CrossDevice)) => {
+            let progress = copy_tree(c, from, to, hook)?;
+            remove_tree(c, from, &mut to_the_end)?;
+            Ok(progress)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// [`Fs::measure`].
 fn measure_tree(c: &impl Calls, path: &str, hook: Hook) -> Result<Progress> {
-    let st = c.stat(path)?;
+    let st = c.stat_link(path)?;
     let mut progress = Progress::default();
     done(hook, path, &mut progress, if st.is_dir { 0 } else { st.size })?;
     let mut todo = if st.is_dir { vec![path.to_string()] } else { Vec::new() };
@@ -775,9 +907,21 @@ fn measure_tree(c: &impl Calls, path: &str, hook: Hook) -> Result<Progress> {
 /// How much of an archive is gathered before it is written out.
 const ARCHIVE_PIECE: usize = 256 * 1024;
 
-/// [`Fs::pack_with`]: the archive's bytes go to `out`, in order. Whatever
-/// is at `archive` itself is left out (an archive made in a folder that is
-/// being packed).
+/// An item to pack, as a look at it or the listing of its folder tells of
+/// it.
+struct Item<'a> {
+    path: &'a str,
+    /// Its name in the archive.
+    name: &'a str,
+    /// Its permission bits.
+    mode: u32,
+    /// When it last changed, in seconds.
+    modified: u64,
+}
+
+/// [`Fs::pack_with`]: the archive's bytes go to `out`, in order. The file at
+/// `archive` itself is left out, by whichever path it is come to: one made
+/// in a folder that is being packed would hold itself, and grow for ever.
 fn pack_tree(
     c: &impl Calls,
     items: &[String],
@@ -788,11 +932,16 @@ fn pack_tree(
     let mut writer = zip::Writer::new();
     let mut made = Vec::new();
     let mut progress = Progress::default();
+    let own = c.stat_link(archive).ok();
+    let is_own = |device: u64, inode: u64| own.is_some_and(|own| (own.device, own.inode) == (device, inode));
     // One file: its contents through the writer, written out as they
-    // gather.
-    let mut file = |writer: &mut zip::Writer, made: &mut Vec<u8>, path: &str, name: &str, modified: u64| {
-        writer.begin(name, modified, made)?;
-        c.feed(path, &mut |piece| {
+    // gather. Or a link.
+    let mut file = |writer: &mut zip::Writer, made: &mut Vec<u8>, item: Item, is_link: bool| {
+        if is_link {
+            return Ok(writer.link(item.name, &c.read_link(item.path)?, item.modified, made)?);
+        }
+        writer.begin(item.name, item.mode, item.modified, made)?;
+        c.feed(item.path, &mut |piece| {
             writer.write(piece, made)?;
             if made.len() >= ARCHIVE_PIECE {
                 out(made)?;
@@ -804,33 +953,38 @@ fn pack_tree(
         Ok::<(), Error>(())
     };
     for item in items {
-        if item == archive {
+        let st = c.stat_link(item)?;
+        if is_own(st.device, st.inode) {
             continue;
         }
-        let st = c.stat(item)?;
+        let bits = |mode: u32, is_dir: bool, executable: bool| {
+            if bits_are_its_own(&st) { mode } else { Stat::usual_mode(is_dir, executable, false) }
+        };
         let name = file_name(item);
+        let (mode, modified) = (bits(st.mode, st.is_dir, st.executable), st.modified / NS_PER_SEC);
         if !st.is_dir {
-            file(&mut writer, &mut made, item, name, st.modified)?;
+            file(&mut writer, &mut made, Item { path: item, name, mode, modified }, st.symlink)?;
             done(hook, item, &mut progress, st.size)?;
             continue;
         }
-        writer.folder(name, st.modified, &mut made)?;
+        writer.folder(name, mode, modified, &mut made)?;
         done(hook, item, &mut progress, 0)?;
         // Folders in the archive whose contents are still to be packed:
         // where they are, and what they are called in it.
         let mut todo = vec![(item.clone(), name.to_string())];
         while let Some((dir, within)) = todo.pop() {
             for_each_entry(c, &dir, |e| {
-                let (path, name) = (join(&dir, &e.name), alloc::format!("{within}/{}", e.name));
-                if path == archive {
+                if is_own(st.device, e.inode) {
                     return Ok(());
                 }
+                let (path, name) = (join(&dir, &e.name), alloc::format!("{within}/{}", e.name));
+                let (mode, modified) = (bits(e.mode, e.is_dir, e.executable), e.modified / NS_PER_SEC);
                 if e.is_dir {
-                    writer.folder(&name, e.modified, &mut made)?;
+                    writer.folder(&name, mode, modified, &mut made)?;
                     done(hook, &path, &mut progress, 0)?;
                     todo.push((path, name));
                 } else {
-                    file(&mut writer, &mut made, &path, &name, e.modified)?;
+                    file(&mut writer, &mut made, Item { path: &path, name: &name, mode, modified }, e.symlink)?;
                     done(hook, &path, &mut progress, e.size)?;
                 }
                 Ok(())
@@ -880,9 +1034,15 @@ fn sum_tree(c: &impl Calls, items: &[String], list: &str, hook: Hook) -> Result<
                 let path = join(&dir, &e.name);
                 if e.is_dir {
                     todo.push(path);
-                    Ok(())
-                } else {
-                    file(&path, e.size, &mut progress)
+                    return Ok(());
+                }
+                if !e.symlink {
+                    return file(&path, e.size, &mut progress);
+                }
+                match c.stat(&path) {
+                    // What a device gives has no end.
+                    Ok(to) if !(to.is_dir || to.char_device || to.socket) => file(&path, to.size, &mut progress),
+                    _ => Ok(()),
                 }
             })?;
         }
@@ -896,120 +1056,256 @@ mod tests {
     use crate::path::{file_name, parent};
     use alloc::collections::BTreeMap;
     use alloc::string::ToString;
-    use core::cell::RefCell;
+    use core::cell::{Cell, RefCell};
     use core::ops::Bound;
 
     /// Entries in a page of the fake's listings: few, so that walks page.
     const PAGE: usize = 3;
 
-    /// A file system in memory: (folder, name) → a file's size, or `None`
-    /// for a folder. The root is always there. The second part is what
-    /// another program is about to make (`Fake::made_meanwhile`).
+    /// When everything in the fake last changed: 2026-12-21 13:45:10, and a
+    /// part of a second.
+    const WHEN: u64 = 1_797_860_710_123_456_789;
+
+    /// What the fake has at a path.
+    #[derive(Debug, Clone)]
+    struct Node {
+        /// A file's size (a link's, of the path it holds); none for a folder.
+        size: Option<u64>,
+        /// The path a symbolic link holds.
+        target: Option<String>,
+        mode: u32,
+        inode: u64,
+    }
+
+    impl Node {
+        fn stat(&self, path: &str) -> Stat {
+            Stat {
+                is_dir: self.size.is_none(),
+                size: self.size.unwrap_or(0),
+                symlink: self.target.is_some(),
+                mode: self.mode,
+                inode: self.inode,
+                modified: WHEN,
+                read_only: is_within(path, "/system"),
+                char_device: is_within(path, "/dev") && self.size.is_some(),
+                device: if is_within(path, "/other") { 2 } else { 1 },
+                ..Default::default()
+            }
+        }
+    }
+
+    /// A file system in memory, by folder and name. The root is always
+    /// there. `/system` is read-only, `/dev` holds devices, and `/other` is
+    /// another file system.
     #[derive(Default)]
-    struct Fake(RefCell<BTreeMap<(String, String), Option<u64>>>, RefCell<Option<(String, Option<u64>)>>);
+    struct Fake {
+        nodes: RefCell<BTreeMap<(String, String), Node>>,
+        /// What another program is about to make ([`Fake::made_meanwhile`]).
+        rival: RefCell<Option<(String, Option<u64>)>>,
+        has_links: Cell<bool>,
+        made: Cell<u64>,
+    }
 
     fn key(path: &str) -> (String, String) {
         (parent(path).to_string(), file_name(path).to_string())
     }
 
     impl Fake {
+        fn node(&self, path: &str) -> Option<Node> {
+            if path == "/" {
+                return Some(Node { size: None, target: None, mode: 0o755, inode: 0 });
+            }
+            self.nodes.borrow().get(&key(path)).cloned()
+        }
+
         fn get(&self, path: &str) -> Option<Option<u64>> {
-            if path == "/" { Some(None) } else { self.0.borrow().get(&key(path)).copied() }
+            self.node(path).map(|node| node.size)
+        }
+
+        fn put(&self, path: &str, size: Option<u64>, target: Option<&str>) -> Result<()> {
+            // Bounded, as in the VFS: what goes round for ever fails.
+            if path.len() > 8192 {
+                return Err(Error::Fs(FsError::Invalid));
+            }
+            self.made.set(self.made.get() + 1);
+            let mode = Stat::usual_mode(size.is_none(), false, is_within(path, "/system"));
+            let node = Node { size, target: target.map(String::from), mode, inode: self.made.get() };
+            self.nodes.borrow_mut().insert(key(path), node);
+            Ok(())
         }
 
         fn add(&self, path: &str, size: Option<u64>) -> Result<()> {
-            self.0.borrow_mut().insert(key(path), size);
-            Ok(())
+            self.put(path, size, None)
+        }
+
+        fn add_link(&self, path: &str, target: &str) {
+            self.has_links.set(true);
+            self.put(path, Some(target.len() as u64), Some(target)).unwrap();
         }
 
         /// Has another program make `path` (a folder, or a file of the
         /// size) just before the next `mkdir` of it: after a look for it.
         fn made_meanwhile(&self, path: &str, size: Option<u64>) {
-            *self.1.borrow_mut() = Some((path.to_string(), size));
+            *self.rival.borrow_mut() = Some((path.to_string(), size));
         }
 
-        /// Every path below `dir`, with what it is.
-        fn below(&self, dir: &str) -> Vec<(String, Option<u64>)> {
+        /// Every path below `dir`, with what it is: its size, its
+        /// permission bits, and the path it holds.
+        fn below(&self, dir: &str) -> Vec<(String, Option<u64>, u32, Option<String>)> {
             let mut out: Vec<_> = self
-                .0
+                .nodes
                 .borrow()
                 .iter()
-                .map(|((p, n), size)| (join(p, n), *size))
+                .map(|((p, n), node)| (join(p, n), node.clone()))
                 .filter(|(path, _)| is_within(path, dir) && path != dir)
-                .map(|(path, size)| (path[dir.len()..].to_string(), size))
+                .map(|(path, node)| (path[dir.len()..].to_string(), node.size, node.mode, node.target))
                 .collect();
             out.sort();
             out
+        }
+
+        /// Where `path` is, without links; one that its last name has is
+        /// followed if `follow`.
+        fn real(&self, path: &str, follow: bool) -> Result<String> {
+            if !self.has_links.get() {
+                return Ok(path.to_string());
+            }
+            let names = |path: &str| path.split('/').rev().map(String::from).collect::<Vec<_>>();
+            let (mut to_go, mut at, mut links) = (names(path), "/".to_string(), 0);
+            while let Some(name) = to_go.pop() {
+                match &name[..] {
+                    "" | "." => {}
+                    ".." => at = parent(&at).to_string(),
+                    name => match self.node(&join(&at, name)).and_then(|node| node.target) {
+                        Some(target) if follow || !to_go.is_empty() => {
+                            links += 1;
+                            if links > 40 {
+                                return Err(Error::Fs(FsError::Loop));
+                            }
+                            if target.starts_with('/') {
+                                at = "/".to_string();
+                            }
+                            to_go.extend(names(&target));
+                        }
+                        _ => at = join(&at, name),
+                    },
+                }
+            }
+            Ok(at)
+        }
+
+        /// The node `path` leads to, and where it is.
+        fn find(&self, path: &str, follow: bool) -> Result<(String, Node)> {
+            let at = self.real(path, follow)?;
+            let node = self.node(&at).ok_or(Error::Fs(FsError::NotFound))?;
+            Ok((at, node))
+        }
+
+        /// Where something new at `path` goes.
+        fn free(&self, path: &str) -> Result<String> {
+            let at = self.real(path, false)?;
+            match (self.get(&at), self.get(parent(&at))) {
+                (Some(_), _) => Err(Error::Fs(FsError::Exists)),
+                (None, Some(None)) => Ok(at),
+                _ => Err(Error::Fs(FsError::NotFound)),
+            }
         }
     }
 
     impl Calls for Fake {
         fn stat(&self, path: &str) -> Result<Stat> {
-            match self.get(path) {
-                Some(size) => Ok(Stat { is_dir: size.is_none(), size: size.unwrap_or(0), ..Default::default() }),
-                None => Err(Error::Fs(FsError::NotFound)),
-            }
+            self.find(path, true).map(|(at, node)| node.stat(&at))
+        }
+
+        fn stat_link(&self, path: &str) -> Result<Stat> {
+            self.find(path, false).map(|(at, node)| node.stat(&at))
         }
 
         fn page(&self, dir: &str, after: &str) -> Result<DirPage> {
-            match self.get(dir) {
-                Some(None) => {}
-                Some(Some(_)) => return Err(Error::Fs(FsError::NotDir)),
-                None => return Err(Error::Fs(FsError::NotFound)),
+            let (dir, node) = self.find(dir, true)?;
+            if node.size.is_some() {
+                return Err(Error::Fs(FsError::NotDir));
             }
-            let nodes = self.0.borrow();
-            let start = (dir.to_string(), after.to_string());
-            let mut rest = nodes.range((Bound::Excluded(start), Bound::Unbounded)).take_while(|((p, _), _)| p == dir);
+            let nodes = self.nodes.borrow();
+            let start = (dir.clone(), after.to_string());
+            let mut rest = nodes.range((Bound::Excluded(start), Bound::Unbounded)).take_while(|((p, _), _)| *p == dir);
             let entries = rest
                 .by_ref()
                 .take(PAGE)
-                .map(|((_, name), size)| DirEntry {
-                    name: name.clone(),
-                    is_dir: size.is_none(),
-                    size: size.unwrap_or(0),
-                    ..Default::default()
+                .map(|((_, name), node)| {
+                    let stat = node.stat("");
+                    DirEntry {
+                        name: name.clone(),
+                        is_dir: stat.is_dir,
+                        size: stat.size,
+                        modified: stat.modified,
+                        inode: stat.inode,
+                        symlink: stat.symlink,
+                        mode: stat.mode,
+                        ..Default::default()
+                    }
                 })
                 .collect();
             Ok(DirPage { entries, more: rest.next().is_some() })
         }
 
         fn mkdir(&self, path: &str) -> Result<()> {
-            let rival = self.1.borrow_mut().take_if(|(made, _)| made == path);
+            let rival = self.rival.borrow_mut().take_if(|(made, _)| made == path);
             if let Some((made, size)) = rival {
                 self.add(&made, size)?;
             }
-            match (self.get(path), self.get(parent(path))) {
-                (Some(_), _) => Err(Error::Fs(FsError::Exists)),
-                (None, Some(None)) => self.add(path, None),
-                _ => Err(Error::Fs(FsError::NotFound)),
-            }
+            self.add(&self.free(path)?, None)
+        }
+
+        fn set_mode(&self, path: &str, mode: u32) -> Result<()> {
+            let (at, _) = self.find(path, false)?;
+            self.nodes.borrow_mut().get_mut(&key(&at)).unwrap().mode = mode;
+            Ok(())
         }
 
         fn copy_file(&self, from: &str, to: &str) -> Result<()> {
-            match (self.get(from), self.get(to), self.get(parent(to))) {
-                (Some(Some(size)), None, Some(None)) => self.add(to, Some(size)),
-                (Some(None), ..) => Err(Error::Fs(FsError::IsDir)),
-                (_, Some(_), _) => Err(Error::Fs(FsError::Exists)),
-                _ => Err(Error::Fs(FsError::NotFound)),
+            let (_, node) = self.find(from, true)?;
+            match node.size {
+                Some(size) => self.add(&self.free(&self.real(to, true)?)?, Some(size)),
+                None => Err(Error::Fs(FsError::IsDir)),
             }
+        }
+
+        fn symlink(&self, target: &str, path: &str) -> Result<()> {
+            self.add_link(&self.free(path)?, target);
+            Ok(())
+        }
+
+        fn read_link(&self, path: &str) -> Result<String> {
+            self.find(path, false)?.1.target.ok_or(Error::Fs(FsError::Invalid))
+        }
+
+        fn rename(&self, from: &str, to: &str) -> Result<()> {
+            let ((from, node), to) = (self.find(from, false)?, self.free(to)?);
+            if node.stat(&from).device != node.stat(&to).device {
+                return Err(Error::Fs(FsError::CrossDevice));
+            }
+            assert!(self.below(&from).is_empty(), "the fake renames single files");
+            self.nodes.borrow_mut().remove(&key(&from));
+            self.nodes.borrow_mut().insert(key(&to), node);
+            Ok(())
         }
 
         fn remove(&self, path: &str) -> Result<()> {
-            match self.get(path) {
-                None => Err(Error::Fs(FsError::NotFound)),
-                Some(None) if !self.page(path, "")?.entries.is_empty() => Err(Error::Fs(FsError::NotEmpty)),
-                Some(_) => {
-                    self.0.borrow_mut().remove(&key(path));
-                    Ok(())
-                }
+            let (at, node) = self.find(path, false)?;
+            if node.size.is_none() && !self.page(&at, "")?.entries.is_empty() {
+                return Err(Error::Fs(FsError::NotEmpty));
             }
+            self.nodes.borrow_mut().remove(&key(&at));
+            Ok(())
         }
 
         fn feed(&self, path: &str, take: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> {
-            match self.get(path) {
-                Some(Some(size)) => contents(path, size).chunks(3).try_for_each(take),
-                Some(None) => Err(Error::Fs(FsError::IsDir)),
-                None => Err(Error::Fs(FsError::NotFound)),
+            let (at, node) = self.find(path, true)?;
+            assert!(!node.stat(&at).char_device, "a device has no end");
+            match node.size {
+                Some(size) => contents(&at, size).chunks(3).try_for_each(take),
+                None => Err(Error::Fs(FsError::IsDir)),
             }
         }
     }
@@ -1020,8 +1316,8 @@ mod tests {
     }
 
     /// The names in an archive, in its central directory's order, each
-    /// with what it unpacks to.
-    fn unpacked(archive: &[u8]) -> Vec<(String, Vec<u8>)> {
+    /// with what it unpacks to, and its type and permission bits.
+    fn unpacked(archive: &[u8]) -> Vec<(String, Vec<u8>, usize)> {
         let u16_at = |at: usize| u16::from_le_bytes([archive[at], archive[at + 1]]) as usize;
         let u32_at = |at: usize| u32::from_le_bytes(archive[at..at + 4].try_into().unwrap()) as usize;
         let end = archive.len() - 22;
@@ -1031,9 +1327,13 @@ mod tests {
             let (packed, name_len, local) = (u32_at(at + 20), u16_at(at + 28), u32_at(at + 42));
             let name = String::from_utf8(archive[at + 46..at + 46 + name_len].to_vec()).unwrap();
             let data = &archive[local + 30 + name_len..local + 30 + name_len + packed];
+            let is_deflated = u16_at(at + 10) != 0;
             let contents =
-                if name.ends_with('/') { Vec::new() } else { miniz_oxide::inflate::decompress_to_vec(data).unwrap() };
-            entries.push((name, contents));
+                if is_deflated { miniz_oxide::inflate::decompress_to_vec(data).unwrap() } else { data.to_vec() };
+            // 13:45:10 on 21 December 2026.
+            let when = (13 << 11 | 45 << 5 | 5, (2026 - 1980) << 9 | 12 << 5 | 21);
+            assert_eq!((u16_at(at + 12), u16_at(at + 14)), when, "{name}");
+            entries.push((name, contents, u16_at(at + 40)));
             at += 46 + name_len;
         }
         assert_eq!(at, end);
@@ -1042,19 +1342,24 @@ mod tests {
 
     /// Packs `items` of `fs` into `/out.zip`; the archive's bytes.
     fn pack(fs: &Fake, items: &[&str], hook: Hook) -> Result<(Vec<u8>, Progress)> {
+        pack_to(fs, items, "/out.zip", hook)
+    }
+
+    /// Packs `items` of `fs` into `archive`; the archive's bytes.
+    fn pack_to(fs: &Fake, items: &[&str], archive: &str, hook: Hook) -> Result<(Vec<u8>, Progress)> {
         let items: Vec<String> = items.iter().map(|i| i.to_string()).collect();
-        let mut archive = Vec::new();
+        let mut out = Vec::new();
         let progress = pack_tree(
             fs,
             &items,
-            "/out.zip",
+            archive,
             &mut |bytes| {
-                archive.extend_from_slice(bytes);
+                out.extend_from_slice(bytes);
                 Ok(())
             },
             hook,
         )?;
-        Ok((archive, progress))
+        Ok((out, progress))
     }
 
     #[test]
@@ -1067,7 +1372,7 @@ mod tests {
         assert_eq!(packed, Progress { items: 19, bytes: 62 });
         assert_eq!(seen.last().unwrap().1, packed);
         let entries = unpacked(&archive);
-        let names: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
+        let names: Vec<&str> = entries.iter().map(|(n, ..)| n.as_str()).collect();
         // Each under its own name, a folder before what is in it, an
         // empty folder kept.
         assert_eq!(names.len(), 19);
@@ -1078,7 +1383,8 @@ mod tests {
             names.iter().position(|n| *n == "src/b/d/").unwrap()
                 < names.iter().position(|n| *n == "src/b/d/e").unwrap()
         );
-        for (name, held) in &entries {
+        for (name, held, mode) in &entries {
+            assert_eq!(*mode, if name.ends_with('/') { 0o040_755 } else { 0o100_644 }, "{name}");
             if !name.ends_with('/') {
                 let path = alloc::format!("/{name}");
                 assert_eq!(*held, contents(&path, fs.get(&path).unwrap().unwrap()), "{name}");
@@ -1159,6 +1465,182 @@ mod tests {
         );
     }
 
+    /// Puts links into [`sample`]'s tree: to a file and to the folder above
+    /// in it, to a folder outside it, a device and nothing.
+    fn link_sample(fs: &Fake) {
+        fs.add("/outside", None).unwrap();
+        fs.add("/outside/kept", Some(1000)).unwrap();
+        fs.add("/dev", None).unwrap();
+        fs.add("/dev/zero", Some(0)).unwrap();
+        for (path, target) in [
+            ("/src/b/file", "../a.txt"),
+            ("/src/b/up", ".."),
+            ("/src/folder", "/outside"),
+            ("/src/zero", "/dev/zero"),
+            ("/src/nowhere", "gone"),
+        ] {
+            fs.add_link(path, target);
+        }
+    }
+
+    #[test]
+    fn links_are_not_followed_out_of_a_tree_or_round_in_it() {
+        let fs = sample();
+        link_sample(&fs);
+        // The 18 items there were, and 5 links of the paths they hold.
+        let all = Progress { items: 23, bytes: 22 + 8 + 2 + 8 + 9 + 4 };
+        let mut seen = Vec::new();
+        assert_eq!(copy_tree(&fs, "/src", "/dst", &mut log(&mut seen)), Ok(all));
+        assert_eq!(fs.below("/dst"), fs.below("/src"));
+        assert_eq!(fs.read_link("/dst/b/file").unwrap(), "../a.txt");
+        assert_eq!(measure_tree(&fs, "/dst", &mut to_the_end), Ok(all));
+        assert_eq!(remove_tree(&fs, "/dst", &mut to_the_end), Ok(all));
+        assert!(fs.get("/dst").is_none());
+        // The same of a link itself, whether it leads to a folder or nowhere.
+        for (link, bytes) in [("/src/folder", 8), ("/src/nowhere", 4)] {
+            let one = Progress { items: 1, bytes };
+            assert_eq!(measure_tree(&fs, link, &mut to_the_end), Ok(one));
+            assert_eq!(copy_tree(&fs, link, "/copy", &mut to_the_end), Ok(one));
+            assert_eq!(fs.read_link("/copy"), fs.read_link(link));
+            assert_eq!(copy_tree(&fs, link, "/copy", &mut to_the_end), Err(Error::Fs(FsError::Exists)));
+            assert_eq!(remove_tree(&fs, "/copy", &mut to_the_end), Ok(one));
+            assert!(fs.get("/copy").is_none() && fs.get(link).is_some());
+        }
+        // What the links led to is as it was.
+        assert_eq!(fs.get("/outside/kept"), Some(Some(1000)));
+        assert_eq!(fs.get("/src/a.txt"), Some(Some(3)));
+        // A path that leads through a link is followed up to its last name.
+        assert_eq!(remove_tree(&fs, "/src/folder/kept", &mut to_the_end), Ok(Progress { items: 1, bytes: 1000 }));
+        assert!(fs.below("/outside").is_empty());
+    }
+
+    #[test]
+    fn a_folder_is_not_copied_into_itself_through_a_link() {
+        let fs = sample();
+        fs.add_link("/way", "/src/b/d");
+        assert_eq!(copy_tree(&fs, "/src", "/way/copy", &mut to_the_end), Err(Error::IntoItself));
+        // Beside what is copied, there is no harm in it.
+        fs.add_link("/beside", "/src/many");
+        assert_eq!(copy_tree(&fs, "/src/a.txt", "/beside/a", &mut to_the_end).map(|p| p.items), Ok(1));
+        assert_eq!(copy_tree(&fs, "/src/b/empty", "/beside/b", &mut to_the_end).map(|p| p.items), Ok(1));
+        assert_eq!(fs.get("/src/many/b"), Some(None));
+        // Another file system has numbers of its own.
+        fs.add("/other", None).unwrap();
+        let next = fs.made.get() + 1;
+        fs.nodes.borrow_mut().get_mut(&key("/src/b")).unwrap().inode = next;
+        assert!(copy_tree(&fs, "/src", "/other/src", &mut to_the_end).is_ok());
+    }
+
+    #[test]
+    fn folders_are_copied_with_their_permission_bits() {
+        let fs = sample();
+        for (path, mode) in [("/src", 0o700), ("/src/b", 0o2775), ("/src/b/empty", 0o555)] {
+            fs.set_mode(path, mode).unwrap();
+        }
+        copy_tree(&fs, "/src", "/dst", &mut to_the_end).unwrap();
+        assert_eq!(fs.below("/dst"), fs.below("/src"));
+        assert_eq!(fs.node("/dst").unwrap().mode, 0o700);
+        // Those of the system image say that nobody writes to it. Copies
+        // are the user's to change.
+        fs.add("/system", None).unwrap();
+        fs.add("/system/share", None).unwrap();
+        fs.add("/system/share/fonts", None).unwrap();
+        assert_eq!(fs.node("/system/share").unwrap().mode, 0o555);
+        copy_tree(&fs, "/system/share", "/share", &mut to_the_end).unwrap();
+        assert_eq!((fs.node("/share").unwrap().mode, fs.node("/share/fonts").unwrap().mode), (0o755, 0o755));
+    }
+
+    #[test]
+    fn a_move_to_another_file_system_copies_and_removes() {
+        let fs = sample();
+        link_sample(&fs);
+        fs.add("/other", None).unwrap();
+        let (count, tree) = (measure_tree(&fs, "/src", &mut to_the_end), fs.below("/src"));
+        assert_eq!(move_tree(&fs, "/src", "/other/src", &mut to_the_end), count);
+        assert_eq!(fs.below("/other/src"), tree);
+        assert!(fs.get("/src").is_none() && fs.get("/outside/kept").is_some());
+        // Within one, the item moves in one step, a link itself.
+        let link = "/other/src/nowhere";
+        assert_eq!(move_tree(&fs, link, "/other/moved", &mut to_the_end).map(|p| p.items), Ok(1));
+        assert_eq!((fs.read_link("/other/moved").unwrap(), fs.get(link)), ("gone".to_string(), None));
+        // Nothing is removed that was not copied whole.
+        let mut stop =
+            |_: &str, p: Progress| if p.items == 9 { ControlFlow::Break(()) } else { ControlFlow::Continue(()) };
+        assert_eq!(move_tree(&fs, "/other/src", "/back", &mut stop), Err(Error::Cancelled));
+        assert_eq!(fs.below("/other/src").len(), tree.len() - 1);
+        assert_eq!(move_tree(&fs, "/other/src", "/other/src/x", &mut to_the_end), Err(Error::IntoItself));
+    }
+
+    #[test]
+    fn an_archive_holds_links_as_links() {
+        let fs = sample();
+        link_sample(&fs);
+        fs.set_mode("/src/b", 0o700).unwrap();
+        fs.set_mode("/src/a.txt", 0o600).unwrap();
+        let (archive, packed) = pack(&fs, &["/src", "/src/nowhere"], &mut to_the_end).unwrap();
+        assert_eq!(packed.items, 24);
+        let entries = unpacked(&archive);
+        let held = |name: &str| {
+            let (_, contents, mode) = entries.iter().find(|(n, ..)| n == name).unwrap();
+            (core::str::from_utf8(contents).unwrap(), *mode)
+        };
+        assert_eq!(held("src/b/file"), ("../a.txt", 0o120_777));
+        assert_eq!(held("src/b/up"), ("..", 0o120_777));
+        assert_eq!(held("src/folder"), ("/outside", 0o120_777));
+        assert_eq!(held("nowhere"), ("gone", 0o120_777));
+        assert_eq!(held("src/a.txt"), ("/sr", 0o100_600));
+        assert_eq!(held("src/b/"), ("", 0o040_700));
+        // What the system image lets nobody write is not so in an archive.
+        fs.add("/system", None).unwrap();
+        fs.add("/system/motd", Some(4)).unwrap();
+        assert_eq!(unpacked(&pack(&fs, &["/system/motd"], &mut to_the_end).unwrap().0)[0].2, 0o100_644);
+
+        // An archive made in what it packs is left out, though the paths do
+        // not say that it is there.
+        fs.add_link("/way", "/src/b");
+        fs.add("/src/b/out.zip", Some(50)).unwrap();
+        let (archive, again) = pack_to(&fs, &["/src"], "/way/out.zip", &mut to_the_end).unwrap();
+        assert_eq!(again.items, 23);
+        assert!(!unpacked(&archive).iter().any(|(name, ..)| name.ends_with("out.zip")));
+        assert_eq!(pack_to(&fs, &["/src/b/out.zip"], "/way/out.zip", &mut to_the_end).unwrap().1.items, 0);
+    }
+
+    #[test]
+    fn checksums_are_of_what_links_to_files_lead_to() {
+        let fs = sample();
+        link_sample(&fs);
+        let list = |items: &[&str]| {
+            let items: Vec<String> = items.iter().map(|i| i.to_string()).collect();
+            sum_tree(&fs, &items, "/src/SHA256SUMS", &mut to_the_end)
+        };
+        let line = |path: &str, size: u64, name: &str| {
+            let mut sum = Sum::new();
+            sum.update(&contents(path, size));
+            sums::line(&sum.finish(), name)
+        };
+        let (text, summed) = list(&["/src"]).unwrap();
+        // The 13 files, and the one link to a file.
+        assert_eq!((text.lines().count(), summed), (14, Progress { items: 14, bytes: 22 + 3 }));
+        assert!(text.contains(&line("/src/a.txt", 3, "a.txt")));
+        assert!(text.contains(&line("/src/a.txt", 3, "b/file")));
+        // A link that is asked for by name leads to a whole folder.
+        assert_eq!(list(&["/src/folder"]).unwrap().0, line("/outside/kept", 1000, "folder/kept"));
+        assert_eq!(list(&["/src/nowhere"]).unwrap_err(), Error::Fs(FsError::NotFound));
+    }
+
+    #[test]
+    fn folders_are_made_where_links_lead() {
+        let fs = Fake::default();
+        fs.add("/data", None).unwrap();
+        fs.add_link("/home", "data");
+        assert_eq!(make_tree(&fs, "/home/user/x"), Ok(()));
+        assert_eq!(fs.get("/data/user/x"), Some(None));
+        // The name of a link that leads nowhere is taken.
+        fs.add_link("/data/user/gone", "nowhere");
+        assert_eq!(make_tree(&fs, "/home/user/gone/x"), Err(Error::Fs(FsError::Exists)));
+        assert_eq!(fs.get("/data/user/nowhere"), None);
+    }
+
     /// A tree with folders in folders, and a folder of many files.
     fn sample() -> Fake {
         let fs = Fake::default();
@@ -1219,6 +1701,13 @@ mod tests {
         assert_eq!(copy_tree(&fs, "/src", "/dst", &mut to_the_end), Err(Error::Fs(FsError::Exists)));
         assert_eq!(copy_tree(&fs, "/src/a.txt", "/dst/x/a", &mut to_the_end), Err(Error::Fs(FsError::NotFound)));
         assert_eq!(copy_tree(&fs, "/nothing", "/x", &mut to_the_end), Err(Error::Fs(FsError::NotFound)));
+        assert!(fs.below("/dst").is_empty());
+        // A link that leads nowhere has its name, and no copy goes on from
+        // it.
+        fs.add_link("/link", "dst/new");
+        for from in ["/src", "/src/a.txt"] {
+            assert_eq!(copy_tree(&fs, from, "/link", &mut to_the_end), Err(Error::Fs(FsError::Exists)), "{from}");
+        }
         assert!(fs.below("/dst").is_empty());
     }
 

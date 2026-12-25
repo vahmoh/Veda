@@ -100,6 +100,7 @@ pub mod o {
     pub const DSYNC: u32 = linux_raw_sys::general::O_DSYNC;
     pub const SYNC: u32 = linux_raw_sys::general::O_SYNC;
     pub const DIRECTORY: u32 = linux_raw_sys::general::O_DIRECTORY;
+    pub const NOFOLLOW: u32 = linux_raw_sys::general::O_NOFOLLOW;
     pub const CLOEXEC: u32 = linux_raw_sys::general::O_CLOEXEC;
     pub const PATH: u32 = linux_raw_sys::general::O_PATH;
     /// The kernel's `__O_TMPFILE` bit alone: `O_TMPFILE` adds `O_DIRECTORY`,
@@ -124,6 +125,7 @@ pub mod at {
     pub const SYMLINK_NOFOLLOW: u32 = linux_raw_sys::general::AT_SYMLINK_NOFOLLOW;
     pub const SYMLINK_FOLLOW: u32 = linux_raw_sys::general::AT_SYMLINK_FOLLOW;
     pub const REMOVEDIR: u32 = linux_raw_sys::general::AT_REMOVEDIR;
+    pub const EACCESS: u32 = linux_raw_sys::general::AT_EACCESS;
     pub const EMPTY_PATH: u32 = linux_raw_sys::general::AT_EMPTY_PATH;
     pub const NO_AUTOMOUNT: u32 = linux_raw_sys::general::AT_NO_AUTOMOUNT;
     /// `statx`'s say in how caches are treated (`AT_STATX_SYNC_AS_STAT`,
@@ -143,6 +145,15 @@ pub fn dev_parts(dev: u64) -> (u32, u32) {
 pub mod access {
     pub const X_OK: u32 = linux_raw_sys::general::X_OK;
     pub const W_OK: u32 = linux_raw_sys::general::W_OK;
+    pub const R_OK: u32 = linux_raw_sys::general::R_OK;
+}
+
+/// Times of `utimensat` that are none: their `tv_nsec`.
+pub mod utime {
+    /// Now.
+    pub const NOW: i64 = linux_raw_sys::general::UTIME_NOW as i64;
+    /// As it is.
+    pub const OMIT: i64 = linux_raw_sys::general::UTIME_OMIT as i64;
 }
 
 /// `st_mode` file types.
@@ -152,6 +163,7 @@ pub mod mode {
     pub const IFDIR: u32 = linux_raw_sys::general::S_IFDIR;
     pub const IFREG: u32 = linux_raw_sys::general::S_IFREG;
     pub const IFSOCK: u32 = linux_raw_sys::general::S_IFSOCK;
+    pub const IFLNK: u32 = linux_raw_sys::general::S_IFLNK;
 }
 
 /// `fcntl` commands and descriptor flags.
@@ -829,6 +841,7 @@ pub mod dt {
     pub const CHR: u8 = linux_raw_sys::general::DT_CHR as u8;
     pub const DIR: u8 = linux_raw_sys::general::DT_DIR as u8;
     pub const REG: u8 = linux_raw_sys::general::DT_REG as u8;
+    pub const LNK: u8 = linux_raw_sys::general::DT_LNK as u8;
     pub const SOCK: u8 = linux_raw_sys::general::DT_SOCK as u8;
 }
 

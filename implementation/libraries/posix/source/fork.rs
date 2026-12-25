@@ -8,10 +8,10 @@
 //! call as the calling thread does, and the handles named in the call move
 //! to it under the same names. What the layer keeps in memory is then the
 //! copy's too, and holds there for what is a process's own (its signal
-//! dispositions, its working directory, its limits); what goes through a
-//! handle needs a handle of the copy's own, which this process makes for it
-//! before the call, and which the copy takes up after it ([`Gift`]), as
-//! Linux's `fork` has it:
+//! dispositions, its working directory and `umask`, its limits); what goes
+//! through a handle needs a handle of the copy's own, which this process
+//! makes for it before the call, and which the copy takes up after it
+//! ([`Gift`]), as Linux's `fork` has it:
 //!
 //! | What | In the copy |
 //! |------|-------------|
@@ -38,7 +38,6 @@
 //! `O_APPEND`) change on one side only, as for a program this one starts.
 
 use alloc::collections::BTreeMap;
-use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
@@ -96,7 +95,7 @@ struct Gift {
     parent: Option<RawHandle>,
     tty: Option<RawHandle>,
     signals: crate::signal::Copy,
-    cwd: String,
+    context: crate::vfs::Context,
     nice: i32,
     limits: [Option<Rlimit>; 16],
     main_stack: (usize, usize),
@@ -181,7 +180,7 @@ impl Gift {
             parent: None,
             tty: None,
             signals: crate::signal::fork_copy(),
-            cwd: crate::vfs::cwd(),
+            context: crate::vfs::context(),
             nice: crate::sched::nice(),
             limits: crate::system::limits(),
             main_stack: crate::thread::main_stack(),
@@ -259,7 +258,8 @@ impl Gift {
     /// # Safety
     /// In the copy, before it has another thread.
     unsafe fn take_up(self) {
-        let Gift { descriptions, fds, registry, parent, tty, signals, cwd, nice, limits, main_stack, startup } = self;
+        let Gift { descriptions, fds, registry, parent, tty, signals, context, nice, limits, main_stack, startup } =
+            self;
         // SAFETY (whole block): the copy, before it has another thread, per
         // the caller; the handles named moved to it.
         unsafe {
@@ -275,7 +275,7 @@ impl Gift {
             let pid = crate::process::pid();
             crate::signal::forked(signals, pid);
             crate::thread::forked(pid, main_stack);
-            crate::vfs::forked(cwd);
+            crate::vfs::forked(context);
             crate::network::forked();
             crate::tty::forked(tty.map(|t| Vmo::from_handle(Handle::from_raw(t))));
             crate::timer::forked();

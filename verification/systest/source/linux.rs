@@ -5,10 +5,13 @@
 //! (`/system/tests/linux`, `automation/source/compatibility.rs`), run on
 //! Veda's Linux compatibility: the checks of `verification/linux`, on musl
 //! and glibc, linked statically and dynamically (with their own Linux
-//! root), and on Rust's standard library; and `execve` in place.
+//! root), and on Rust's standard library; `execve` in place; and Linux
+//! roots with symbolic links in them.
 
 use alloc::format;
 use alloc::string::{String, ToString};
+
+use files::fs::Fs;
 
 use crate::posix::run_with;
 use crate::{TestResult, check, vfs_client};
@@ -38,8 +41,8 @@ pub fn test_linux_programs() -> TestResult {
         ran += 1;
         let dir = format!("/tmp/{name}-test");
         let _ = fs.mkdir(dir.clone());
-        let root = root.map(|r| format!("VEDA_LINUX_ROOT={r}"));
-        let env: alloc::vec::Vec<&str> = root.iter().map(String::as_str).collect();
+        let variable = root.map(|r| format!("VEDA_LINUX_ROOT={r}"));
+        let env: alloc::vec::Vec<&str> = variable.iter().map(String::as_str).collect();
         let (code, out) = run_with(&path, &[], &dir, &env, 120)?;
         for line in out.lines().filter(|l| !l.starts_with("ok - ")) {
             runtime::println!("{name}: {line}");
@@ -53,8 +56,46 @@ pub fn test_linux_programs() -> TestResult {
             }
             let replaced = code == 0 && out.contains("ok - execve keeps the process");
             check(replaced, &format!("{name} exec failed (exit code {code})"))?;
+            let made = format!("/tmp/{name}-root");
+            root_with_links(&Fs::connect(), root, &made).map_err(|e| format!("{made}: {e}"))?;
+            let (code, out) = run_with(&path, &["root"], &dir, &[&format!("VEDA_LINUX_ROOT={made}")], 60)?;
+            for line in out.lines().filter(|l| !l.starts_with("ok - ")) {
+                runtime::println!("{name} root: {line}");
+            }
+            let passed = code == 0 && out.contains("PASS: 0 failed");
+            check(passed, &format!("{name} root failed (exit code {code})"))?;
         }
     }
     runtime::println!("linux programs: {ran} ran");
+    Ok(())
+}
+
+/// Makes `root`, a Linux root with symbolic links in it, as a distribution's
+/// has them: what the root `from` has in `/lib` and `/lib64`, the dynamic
+/// linker a program names among it, is in `/usr`, where links from there
+/// lead. The rest is for the programs to look at.
+fn root_with_links(fs: &Fs, from: Option<&str>, root: &str) -> Result<(), files::fs::Error> {
+    if fs.has_item(root) {
+        fs.remove_all(root)?;
+    }
+    for dir in ["usr/bin", "usr/share", "etc/alternatives"] {
+        fs.mkdir_all(&format!("{root}/{dir}"))?;
+    }
+    for (dir, target) in [("lib", "/usr/lib"), ("lib64", "usr/lib64")] {
+        let moved = format!("{root}/usr/{dir}");
+        match from.map(|from| format!("{from}/{dir}")).filter(|there| fs.is_dir(there)) {
+            Some(there) => fs.copy(&there, &moved)?,
+            None => fs.mkdir(&moved)?,
+        }
+        fs.symlink(target, &format!("{root}/{dir}"))?;
+    }
+    fs.write(&format!("{root}/usr/share/name"), b"named")?;
+    for (target, link) in [
+        ("/usr/share/name", "etc/alternatives/name"),
+        ("/etc/alternatives/name", "usr/bin/name"),
+        ("../../../../usr/share/name", "usr/share/up"),
+    ] {
+        fs.symlink(target, &format!("{root}/{link}"))?;
+    }
     Ok(())
 }

@@ -160,7 +160,7 @@ unsafe fn generic(n: usize, a: [usize; 6]) -> SysResult {
         match n {
             nr::READ => io::read(fd0, a[1], a[2]),
             nr::WRITE => io::write(fd0, a[1], a[2]),
-            nr::OPENAT => fs::openat(fd0, a[1], a[2] as u32),
+            nr::OPENAT => fs::openat(fd0, a[1], a[2] as u32, a[3] as u32),
             nr::CLOSE => io::close(fd0),
             nr::FSTAT => fs::fstat(fd0, a[1]),
             nr::NEWFSTATAT => fs::fstatat(fd0, a[1], a[2], a[3] as u32),
@@ -207,7 +207,9 @@ unsafe fn generic(n: usize, a: [usize; 6]) -> SysResult {
             nr::PWRITEV => io::writev(fd0, a[1], a[2], Some(a[3] as i64)),
             nr::PREADV2 => io::preadv2(fd0, a[1], a[2], a[3] as i64, a[5] as u32),
             nr::PWRITEV2 => io::pwritev2(fd0, a[1], a[2], a[3] as i64, a[5] as u32),
-            nr::FACCESSAT | nr::FACCESSAT2 => fs::faccessat(fd0, a[1], a[2] as u32),
+            // Only the newer call has flags.
+            nr::FACCESSAT => fs::faccessat(fd0, a[1], a[2] as u32, 0),
+            nr::FACCESSAT2 => fs::faccessat(fd0, a[1], a[2] as u32, a[3] as u32),
             nr::PIPE2 => io::pipe2(a[0], a[1] as u32),
             nr::SOCKETPAIR => socket::socketpair(a[0], a[1], a[2], a[3]),
             nr::SOCKET => socket::socket(a[0], a[1], a[2]),
@@ -304,20 +306,21 @@ unsafe fn generic(n: usize, a: [usize; 6]) -> SysResult {
             nr::FCHDIR => fs::fchdir(fd0),
             nr::RENAMEAT => fs::renameat(fd0, a[1], a[2] as i32, a[3], 0),
             nr::RENAMEAT2 => fs::renameat(fd0, a[1], a[2] as i32, a[3], a[4] as u32),
-            nr::MKDIRAT => fs::mkdirat(fd0, a[1]),
+            nr::MKDIRAT => fs::mkdirat(fd0, a[1], a[2] as u32),
             nr::UNLINKAT => fs::unlinkat(fd0, a[1], a[2] as u32),
             nr::LINKAT => fs::linkat(fd0, a[1], a[2] as i32, a[3], a[4] as u32),
-            // Veda has no symbolic links, nor device nodes to make.
-            nr::SYMLINKAT | nr::MKNODAT => Err(EPERM),
-            nr::READLINKAT => fs::readlinkat(fd0, a[1]),
-            // fchmodat2's flags (AT_SYMLINK_NOFOLLOW) change nothing: there
-            // are no links, and no modes.
-            nr::FCHMODAT | nr::FCHMODAT2 => fs::chmodat(fd0, a[1]),
-            nr::FCHOWNAT => fs::chownat(fd0, a[1], a[2] as u32, a[3] as u32),
-            nr::FCHMOD => fd::get(fd0).map(|_| 0),
+            nr::SYMLINKAT => fs::symlinkat(a[0], a[1] as i32, a[2]),
+            // Veda has no device nodes to make.
+            nr::MKNODAT => Err(EPERM),
+            nr::READLINKAT => fs::readlinkat(fd0, a[1], a[2], a[3]),
+            // As with `faccessat`.
+            nr::FCHMODAT => fs::fchmodat(fd0, a[1], a[2] as u32, 0),
+            nr::FCHMODAT2 => fs::fchmodat(fd0, a[1], a[2] as u32, a[3] as u32),
+            nr::FCHOWNAT => fs::fchownat(fd0, a[1], a[2] as u32, a[3] as u32, a[4] as u32),
+            nr::FCHMOD => fs::fchmod(fd0, a[1] as u32),
             nr::FCHOWN => fs::fchown(fd0, a[1] as u32, a[2] as u32),
-            nr::UMASK => system::umask(a[0] as u32),
-            nr::UTIMENSAT => fs::utimensat(fd0, a[1], a[2]),
+            nr::UMASK => Ok(vfs::set_umask(a[0] as u32) as usize),
+            nr::UTIMENSAT => fs::utimensat(fd0, a[1], a[2], a[3] as u32),
             nr::STATFS => fs::statfs(a[0], a[1]),
             nr::FSTATFS => fs::fstatfs(fd0, a[1]),
             nr::GETTIMEOFDAY => time::gettimeofday(a[0]),

@@ -21,7 +21,9 @@
 //! What a relative path names depends on the folder the command runs in,
 //! which a `cd` before it in the line may change, or not, if the folder is
 //! not there: every folder the command may run in is followed, and a path
-//! counts as the worst of what it names in any of them.
+//! counts as the worst of what it names in any of them. Once the line made
+//! a link, any path after it may lead to any file: what it names is then
+//! not known.
 //!
 //! A program can do anything, but for the few of the system's own whose
 //! command lines say what they do ([`crate::programs`]): those are read
@@ -75,8 +77,10 @@ pub struct Verdict {
     /// system's compiler writing where it runs or where `-o` says
     /// ([`crate::programs::compiles`]), and programs given by their path
     /// (`./tests`). Empty for a line that destroys in any other way, or
-    /// not at all, or whose places are not known beforehand. A user who
-    /// trusts the folder these are in is not asked about such a line.
+    /// not at all, or whose places are not known beforehand or are
+    /// somewhere else than their paths say, which lead there by a link. A
+    /// user who trusts the folder these are in is not asked about such a
+    /// line.
     pub work: Vec<String>,
     /// The first command the line names that is not there: no built-in
     /// command, application or program of that name. Nobody need be asked
@@ -104,6 +108,9 @@ pub trait Lookup {
     /// Whether the absolute `path` is a folder (when that cannot be told,
     /// it is not known to be one).
     fn is_dir(&self, path: &str) -> bool;
+    /// Whether the absolute `path` is a symbolic link (when that cannot be
+    /// told, it may be one).
+    fn is_link(&self, path: &str) -> bool;
     /// Whether a file at the absolute `path` is of a type that an
     /// application opens (its name says so, whatever it holds).
     fn opens_in_app(&self, path: &str) -> bool;
@@ -120,12 +127,13 @@ pub trait Lookup {
 const MAX_FOLDERS: usize = 8;
 
 /// What is known while a line is read: the folders a command may run in
-/// (`None`: not known), and whether its variables still stand for what
-/// they do now.
+/// (`None`: not known), whether its variables still stand for what they do
+/// now, and whether its paths still lead where they do now.
 struct Reading<'a> {
     lookup: &'a dyn Lookup,
     folders: Option<Vec<String>>,
     vars_known: bool,
+    paths_known: bool,
 }
 
 impl Reading<'_> {
@@ -145,8 +153,13 @@ impl Reading<'_> {
     }
 
     /// Every place the path `text` may name when its command runs
-    /// (`None`: the folder it runs in is not known).
+    /// (`None`: the folder it runs in, or where paths lead by then, is not
+    /// known).
     fn places_of(&self, text: &str) -> Option<Vec<String>> {
+        // No line makes anything in `/dev`.
+        if !self.paths_known && text != "/dev/null" {
+            return None;
+        }
         if text.starts_with('/') {
             return Some(vec![self.lookup.resolve("/", text)]);
         }
@@ -155,6 +168,26 @@ impl Reading<'_> {
         places.sort();
         places.dedup();
         Some(places)
+    }
+
+    /// Every place the path `text` may name, for work done there (`None`:
+    /// not known, or one of them is somewhere else than the path says).
+    fn work_at(&self, text: &str) -> Option<Vec<String>> {
+        let places = self.places_of(text)?;
+        let root = [String::from("/")];
+        let folders = if text.starts_with('/') { &root[..] } else { self.folders.as_deref()? };
+        (!folders.iter().any(|folder| self.leads_elsewhere(folder, text))).then_some(places)
+    }
+
+    /// Whether the path `text`, in the folder `folder`, leads through a
+    /// symbolic link. One before a `..` counts too: programs go up from
+    /// where it leads.
+    fn leads_elsewhere(&self, folder: &str, text: &str) -> bool {
+        let mut at = String::from("/");
+        folder.split('/').chain(text.split('/')).filter(|name| !matches!(*name, "" | ".")).any(|name| {
+            at = self.lookup.resolve(&at, name);
+            name != ".." && self.lookup.is_link(&at)
+        })
     }
 
     /// Where the system's compiler works when given `words`: the folders
@@ -173,9 +206,9 @@ impl Reading<'_> {
         let args: Vec<Option<&str>> =
             words.iter().map(|w| (self.known(w) || named(w)).then_some(w.text.as_str())).collect();
         let outputs = crate::programs::compiles(name, &args)?;
-        let mut places = self.folders.clone()?;
+        let mut places = self.work_at(".")?;
         for output in outputs {
-            places.extend(self.places_of(output)?);
+            places.extend(self.work_at(output)?);
         }
         Some(places)
     }
@@ -254,7 +287,7 @@ pub fn judge(line: &str, lx: &Lexer, cwd: &str, lookup: &dyn Lookup) -> Verdict 
     // Where the line builds and what it starts; `None` once it destroys
     // in another way.
     let mut work = Some(Vec::new());
-    let mut reading = Reading { lookup, folders: Some(vec![cwd.to_string()]), vars_known: true };
+    let mut reading = Reading { lookup, folders: Some(vec![cwd.to_string()]), vars_known: true, paths_known: true };
     // Whether programs are still found where they are now: `export` and
     // `unset` may change that for the commands after them.
     let mut path_known = true;
@@ -296,7 +329,7 @@ pub fn judge(line: &str, lx: &Lexer, cwd: &str, lookup: &dyn Lookup) -> Verdict 
                 // A program given by its path: it can do anything, and
                 // it is the one at that path.
                 None if written && first.text.contains('/') => {
-                    own = reading.places(first);
+                    own = reading.work_at(&first.text);
                     Effect::Destroys
                 }
                 None => {
@@ -319,6 +352,9 @@ pub fn judge(line: &str, lx: &Lexer, cwd: &str, lookup: &dyn Lookup) -> Verdict 
             if matches!(name, Some("export" | "unset")) {
                 path_known = false;
             }
+            if name == Some("ln") {
+                reading.paths_known = false;
+            }
         }
         // The next item's variables expand when its turn comes, after this
         // one ran: `$?`, `$PWD` and what `export` sets may then stand for
@@ -340,12 +376,14 @@ pub fn judge(line: &str, lx: &Lexer, cwd: &str, lookup: &dyn Lookup) -> Verdict 
 /// argument not known here), `words` as written.
 fn builtin_effect(name: &str, args: &[Option<&str>], words: &[Word], reading: &Reading) -> Effect {
     match name {
-        "ls" | "pwd" | "cat" | "head" | "tail" | "wc" | "grep" | "find" | "tree" | "stat" | "df" | "ps" | "apps"
-        | "uptime" | "free" | "sysinfo" | "date" | "dmesg" | "whoami" | "hostname" | "help" | "echo" | "clear"
-        | "sleep" | "env" | "which" | "ifconfig" | "ping" | "nslookup" | "netstat" | "route" | "firewall" => {
-            Effect::Looks
-        }
-        "cd" | "mkdir" | "touch" | "edit" | "sync" | "logger" | "export" | "unset" => Effect::Changes,
+        "ls" | "pwd" | "cat" | "head" | "tail" | "wc" | "grep" | "find" | "tree" | "stat" | "readlink" | "df"
+        | "ps" | "apps" | "uptime" | "free" | "sysinfo" | "date" | "dmesg" | "whoami" | "hostname" | "help"
+        | "echo" | "clear" | "sleep" | "env" | "which" | "ifconfig" | "ping" | "nslookup" | "netstat" | "route"
+        | "firewall" => Effect::Looks,
+        "cd" | "mkdir" | "touch" | "chmod" | "edit" | "sync" | "logger" | "export" | "unset" => Effect::Changes,
+        // A link is made where nothing is, but for `ln -f`, which replaces
+        // what is there.
+        "ln" if args.iter().all(|a| a.is_some_and(|a| !(a.starts_with('-') && a.contains('f')))) => Effect::Changes,
         // `history -c` forgets the history.
         "history" if args.iter().any(|a| a.is_none_or(|a| a == "-c")) => Effect::Destroys,
         "history" => Effect::Looks,
@@ -418,15 +456,16 @@ mod tests {
         "/system/bin/systest",
         "/tmp/existing",
     ];
+    const LINKS: &[&str] = &["/home/user/Projects/wc/latest"];
 
     impl Lookup for Vsh {
         fn builtin(&self, name: &str) -> Option<&'static str> {
             const NAMES: &[&str] = &[
                 "ls", "cd", "pwd", "cat", "head", "tail", "wc", "grep", "find", "tree", "mkdir", "rmdir", "rm", "cp",
-                "mv", "touch", "stat", "edit", "open", "sync", "df", "ps", "kill", "run", "apps", "wifi", "ifconfig",
-                "ping", "nslookup", "netstat", "route", "firewall", "uptime", "free", "sysinfo", "date", "dmesg",
-                "logger", "whoami", "hostname", "help", "echo", "clear", "sleep", "history", "env", "export", "unset",
-                "which", "exit",
+                "mv", "ln", "readlink", "chmod", "touch", "stat", "edit", "open", "sync", "df", "ps", "kill", "run",
+                "apps", "wifi", "ifconfig", "ping", "nslookup", "netstat", "route", "firewall", "uptime", "free",
+                "sysinfo", "date", "dmesg", "logger", "whoami", "hostname", "help", "echo", "clear", "sleep",
+                "history", "env", "export", "unset", "which", "exit",
             ];
             match name {
                 "del" => Some("rm"),
@@ -461,6 +500,10 @@ mod tests {
 
         fn is_dir(&self, path: &str) -> bool {
             FOLDERS.contains(&path)
+        }
+
+        fn is_link(&self, path: &str) -> bool {
+            LINKS.contains(&path)
         }
 
         fn opens_in_app(&self, path: &str) -> bool {
@@ -564,6 +607,16 @@ mod tests {
             "./w*",
             "export PATH=/tmp; gcc wc.c",
             "cd -; gcc wc.c",
+            // Links, there already or made by the line: its work may be
+            // anywhere.
+            "./latest",
+            "./latest/wc-test",
+            "gcc -o latest/wc wc.c",
+            "gcc -o latest/../wc wc.c",
+            "cd latest && gcc -c wc.c",
+            "/home/user/Projects/wc/latest/wc-test",
+            "ln -s ~/notes.txt wc.s; gcc -S wc.c",
+            "ln ~/Downloads/tool wc-test; ./wc-test",
         ] {
             assert!(work(wc, line).is_empty(), "{line}");
             assert_eq!(effect(line), Effect::Destroys, "{line}");
@@ -627,6 +680,7 @@ mod tests {
             "ls x 2>/dev/null",
             "ls x 2> ../../dev/null",
             "wc < notes.txt",
+            "readlink latest; ls -l latest",
             "echo 'rm -r ~'",
             "open",
             // Runs nothing.
@@ -665,6 +719,10 @@ mod tests {
             "cd /tmp extra; echo hi > existing",
             "cd /dev && ls > null",
             "cd nowhere; cd /tmp && echo hi > notes.txt",
+            "chmod +x script; chmod -x script",
+            "ln -s ~/Documents docs",
+            "ln notes.txt fresh.txt",
+            "ln -s ~/notes.txt new; echo hi >> new; ls new 2> /dev/null",
         ] {
             assert_eq!(effect(line), Effect::Changes, "{line:?}");
         }
@@ -705,6 +763,14 @@ mod tests {
             "cd D*; echo hi > new.txt",
             "cd a; cd b; cd c; cd d; echo hi > new.txt",
             "echo hi > $D/new.txt; echo hi > $D/new.txt",
+            // ... or a link the line made may lead to one that is there.
+            "ln -s ~/notes.txt new; echo hi > new",
+            "ln -s ~ new; echo hi > /home/user/new/notes.txt",
+            "ln -s /system/bin/systest new.txt; open new.txt",
+            // Replacing what is there, or it may be.
+            "ln -sf notes.txt a.txt",
+            "ln -f notes.txt a.txt",
+            "ln -s * Documents",
             "ls; echo hi > $?.txt",
             // Programs can do anything; unknown commands too. curl among
             // them, which writes files, sends them and reads its

@@ -135,7 +135,7 @@ impl FileDialog {
             self.error = Some("The file system is not available.".into());
             return false;
         };
-        match vfs.read_dir(dir.into()) {
+        match vfs.read_dir_followed(dir.into()) {
             Ok(Ok(mut entries)) => {
                 entries.retain(|e| self.visible(e));
                 entries.sort_by(|a, b| {

@@ -8,14 +8,14 @@ use alloc::vec::Vec;
 
 use abi::signals::{PEER_CLOSED, READABLE};
 use ipc::Bytes;
-use proto::fs::{FsError, LockHolder, LockRange, MAX_IO, Stat, file, lock_event, open_flags, seek};
+use proto::fs::{Attributes, FsError, LockHolder, LockRange, MAX_IO, Stat, file, lock_event, open_flags, seek};
 use runtime::object::{Channel, Vmo};
 use runtime::sync::Mutex;
 
 use crate::error;
 use crate::linux::errno::{EINVAL, EIO, ENOLCK, ENOMEM, ERESTARTSYS};
 use crate::linux::{self, dt};
-use crate::path;
+use crate::path::{self, Base, Follow};
 use crate::vfs;
 
 /// An open file: a connection of the VFS's `file` protocol. The VFS keeps
@@ -167,6 +167,11 @@ impl VfsFile {
         error::ipc(self.client.lock().set_modified(modified))
     }
 
+    /// Changes the file's permission bits, owner and group.
+    pub fn set_attributes(&self, changes: Attributes) -> Result<(), isize> {
+        error::ipc(self.client.lock().set_attributes(changes))
+    }
+
     /// The `open_flags` the file was opened with.
     pub fn open_flags(&self) -> Result<u32, isize> {
         self.client.lock().flags().map_err(|_| EIO)
@@ -271,6 +276,8 @@ struct Entry {
 /// VFS's, in the order of their names' bytes); a position, the `d_off` of
 /// the entry before it, is the number of the next entry to read.
 pub struct Directory {
+    /// The path it was opened by, in which there may be symbolic links: it
+    /// is what is there, should that change.
     pub path: String,
     state: Mutex<Listing>,
 }
@@ -324,8 +331,14 @@ impl Directory {
 
     /// `.` and `..`.
     fn dots(&self) -> Result<[Entry; 2], isize> {
-        let here = vfs::stat(&self.path)?.inode;
-        let up = vfs::stat(path::parent(&self.path)).map(|s| s.inode).unwrap_or(here);
+        let named = vfs::stat_link(&self.path)?;
+        let (here, parent) = if named.symlink {
+            let base = Base { path: &self.path, real: false };
+            (vfs::stat(&self.path)?.inode, vfs::resolve_from(base, b"..", Follow::Climbs)?.path)
+        } else {
+            (named.inode, path::parent(&self.path).into())
+        };
+        let up = vfs::stat(&parent).map(|s| s.inode).unwrap_or(here);
         Ok([
             Entry { inode: here, kind: dt::DIR, name: ".".into() },
             Entry { inode: up, kind: dt::DIR, name: "..".into() },
@@ -334,13 +347,15 @@ impl Directory {
 
     /// The VFS's page of entries after `after`, and whether more follow.
     fn page(&self, after: &str) -> Result<(Vec<Entry>, bool), isize> {
-        let page = error::ipc(vfs::with(|c| c.read_dir_page(self.path.clone(), after.into(), 0))?)?;
+        let page = vfs::ask(&mut self.path.clone(), true, |c, path| c.read_dir_page(path, after.into(), 0))?;
         let entries = page
             .entries
             .into_iter()
             .map(|e| {
                 let kind = if e.is_dir {
                     dt::DIR
+                } else if e.symlink {
+                    dt::LNK
                 } else if e.socket {
                     dt::SOCK
                 } else if self.path == "/dev" {

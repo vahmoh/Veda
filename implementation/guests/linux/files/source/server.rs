@@ -21,9 +21,15 @@
 //! gives a connection a bounded number of descriptors, so the mount holds
 //! no more than [`MAX_DESCRIPTORS`] ([`crate::lru`]): the one unused the
 //! longest is closed to make room, and opened again by its path when it is
-//! next needed. A node whose name is gone (removed, or moved over, while
-//! open) has no path to open it by: its descriptor is pinned, and is all
-//! that is left of the file.
+//! next needed. A node whose last name is gone (removed, or moved over,
+//! while open) has no path to open it by: its descriptor is pinned, and is
+//! all that is left of the file.
+//!
+//! **Symbolic links** are the kernel's to follow: it asks what one holds
+//! (READLINK), and looks the names in that up one by one. So every call
+//! about a node is about what is at its path itself, and a link that a
+//! program of Veda's put where the kernel knows a file is `ESTALE`, for
+//! which the kernel looks again.
 //!
 //! **Whole files.** On a mount whose files do not change, a file is read as
 //! one piece of memory (`vfs.read_file`) which READ replies are taken from
@@ -38,14 +44,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ipc::IpcError;
-use proto::fs::{FsError, MAX_IO, MAX_PATH, Stat, device, open_flags};
+use proto::fs::{Attributes, FsError, MAX_IO, MAX_PATH, Stat, device, open_flags};
 
 use crate::attr;
 use crate::dir::{self, Step, Stream};
 use crate::errno::{self, Errno, Failure};
 use crate::lru::{Lru, Room};
-use crate::nodes::{Nodes, ROOT, Refused};
-use crate::options::{ModeChanges, Options};
+use crate::nodes::{self, Nodes, ROOT, Refused};
+use crate::options::Options;
 use crate::request::{self, Malformed, Operation};
 use crate::vfs::Vfs;
 use crate::wire::{self, Attr, EntryOut, InHeader, InitIn, InitOut, SetattrIn, Statfs, Writer, opcode};
@@ -133,8 +139,8 @@ impl Answer {
         Answer { body: w.finish(), ..Answer::default() }
     }
 
-    /// An entry: the reply to LOOKUP, MKDIR and MKNOD, and the start of
-    /// CREATE's. It counts a lookup of the node it names.
+    /// An entry: the reply to LOOKUP, MKDIR, MKNOD, SYMLINK and LINK, and
+    /// the start of CREATE's. It counts a lookup of the node it names.
     fn entry(entry: &EntryOut) -> Answer {
         let mut w = Writer::with_capacity(EntryOut::SIZE + wire::OPEN_OUT);
         entry.write(&mut w);
@@ -205,10 +211,6 @@ fn name_of(bytes: &[u8]) -> Result<&str, Errno> {
 /// The error for a request the mount does not serve.
 fn unserved(opcode: u32) -> Errno {
     match opcode {
-        // A file of the VFS's has one name, and no name points at another.
-        opcode::SYMLINK | opcode::LINK => Errno::PERM,
-        // So no file is a symbolic link.
-        opcode::READLINK => Errno::INVAL,
         opcode::IOCTL => Errno::NOTTY,
         // A request is served to its end before the next is read, so
         // there is never one to abandon. The kernel stops asking.
@@ -382,8 +384,11 @@ impl<V: Vfs> Server<V> {
             Operation::Sync => self.sync(),
             Operation::Opendir => self.opendir(node),
             Operation::Readdir { fh, offset, size, plus } => self.readdir(fh, offset, size, plus),
-            Operation::Mkdir { name } => self.mkdir(node, name),
+            Operation::Mkdir { mode, name } => self.mkdir(node, name, mode),
             Operation::Mknod { mode, name } => self.mknod(node, name, mode),
+            Operation::Symlink { name, target } => self.symlink(node, name, target),
+            Operation::Readlink => self.readlink(node),
+            Operation::Link { node: old, name } => self.link(old, node, name),
             Operation::Unlink { name } => self.remove(node, name, false, now),
             Operation::Rmdir { name } => self.remove(node, name, true, now),
             Operation::Rename { new_parent, flags, name, new_name } => {
@@ -439,9 +444,19 @@ impl<V: Vfs> Server<V> {
         self.full(below)
     }
 
-    /// What the mount shows of a file the VFS says `stat` of.
-    fn attr(&self, stat: &Stat, links: u32) -> Attr {
-        attr::attr(stat, &self.options, links, self.utc_offset)
+    /// What the VFS says of node `node`, which is at `path`. The root may be
+    /// at the end of links; below it the kernel follows them.
+    fn stat(&mut self, node: u64, path: &str) -> Result<Stat, Failure> {
+        if node == ROOT { self.vfs.stat(path) } else { self.vfs.stat_link(path) }
+    }
+
+    /// What the mount shows of node `node`, a file the VFS says `stat` of.
+    fn attr(&self, node: u64, stat: &Stat) -> Attr {
+        let mut attr = attr::attr(stat, &self.options, self.utc_offset);
+        if node == ROOT && self.options.private {
+            attr.mode &= !0o077;
+        }
+        attr
     }
 
     /// The reply to GETATTR and SETATTR.
@@ -461,18 +476,40 @@ impl<V: Vfs> Server<V> {
         if let Some(old) = found.displaced {
             self.detached(old);
         }
+        // It may have had no name left until now.
+        self.descriptors.unpin(found.id);
         Ok(EntryOut {
             nodeid: found.id,
             entry_valid: self.options.entry_timeout,
             attr_valid: self.options.attr_timeout,
-            attr: self.attr(&stat, 1),
+            attr: self.attr(found.id, &stat),
         })
     }
 
-    /// Node `node` is about to lose its name. If it is open, the VFS's
-    /// descriptor is all that will be left of its file: one is opened now
-    /// if the mount holds none. If that fails, what has the file open is
-    /// told `ESTALE` when it next uses it.
+    /// The entry of what the mount has just made at `path`, `name` in
+    /// directory `parent`.
+    fn made(&mut self, parent: u64, name: &str, path: &str) -> Result<EntryOut, Errno> {
+        let stat = self.vfs.stat_link(path).map_err(|f| self.failed(f))?;
+        self.entry(parent, name, stat)
+    }
+
+    /// Gives what the mount has just made at `path` the permission bits of
+    /// `mode`, if they are not the usual ones, which it has. It is made,
+    /// whatever becomes of its bits.
+    fn give_bits(&mut self, path: &str, mode: u32, usual: u32) {
+        let mode = mode & 0o7777;
+        if mode != usual
+            && let Err(failure) =
+                self.vfs.set_attributes(path, Attributes { mode: Some(mode), ..Attributes::default() })
+        {
+            self.failed(failure);
+        }
+    }
+
+    /// Node `node` is about to lose a name, which may be its last. If it is
+    /// open, the VFS's descriptor is all that will be left of its file: one
+    /// is opened now if the mount holds none. If that fails, what has the
+    /// file open is told `ESTALE` when it next uses it.
     fn hold(&mut self, node: u64, now: u64) {
         let open = self.nodes.get(node).is_some_and(|n| n.is_open() && !n.stat().is_dir);
         if !open {
@@ -482,7 +519,7 @@ impl<V: Vfs> Server<V> {
         let _ = self.descriptor(node, written && !self.options.read_only, now);
     }
 
-    /// Node `node` lost its name: its descriptor cannot be had again.
+    /// Node `node` lost its last name: its descriptor cannot be had again.
     fn detached(&mut self, node: u64) {
         self.descriptors.pin(node);
     }
@@ -515,11 +552,20 @@ impl<V: Vfs> Server<V> {
         let path = self.path(node)?;
         self.room()?;
         let flags = if write { open_flags::READ | open_flags::WRITE } else { open_flags::READ };
-        let fd = self.vfs.open(&path, flags).map_err(|f| self.failed(f))?;
+        let fd = self.open_file(&path, flags)?;
         if let Some(old) = self.descriptors.insert(node, Descriptor { fd, write }, 1, now) {
             self.close(old.fd);
         }
         Ok(fd)
+    }
+
+    /// The VFS's descriptor of the file at `path`, opened with `flags`:
+    /// `ESTALE` if a symbolic link is there, which the kernel does not know.
+    fn open_file(&mut self, path: &str, flags: u32) -> Result<u32, Errno> {
+        self.vfs.open(path, flags | open_flags::NO_FOLLOW).map_err(|failure| match failure {
+            Failure::Fs(FsError::Loop) => Errno::STALE,
+            failure => self.failed(failure),
+        })
     }
 
     /// A new handle of the kernel's.
@@ -598,7 +644,7 @@ impl<V: Vfs> Server<V> {
             Err(_) => return self.absent(),
         };
         let path = self.child_path(parent, name)?;
-        match self.vfs.stat(&path) {
+        match self.vfs.stat_link(&path) {
             Ok(stat) => Ok(Answer::entry(&self.entry(parent, name, stat)?)),
             Err(Failure::Fs(FsError::NotFound)) => {
                 // What the table has under the name is there no more.
@@ -620,27 +666,34 @@ impl<V: Vfs> Server<V> {
         Ok(Answer::entry(&EntryOut { nodeid: 0, entry_valid: self.options.negative_timeout, ..EntryOut::default() }))
     }
 
-    /// What the VFS says of node `node` now. A node whose name names
-    /// another file by now, or none, is detached; of one that is open the
-    /// mount shows what it last knew, with no links.
+    /// What the VFS says of node `node` now. A name of it that names
+    /// another file by now, or none, is its no more, and the next one is
+    /// looked at. Of a node without any that is open the mount shows what it
+    /// last knew.
     fn getattr(&mut self, node: u64) -> Result<Attr, Errno> {
-        let Some((known, open)) = self.nodes.get(node).map(|n| (*n.stat(), n.is_open())) else {
-            return Err(Errno::STALE);
-        };
-        if let Ok(path) = self.path(node) {
-            match self.vfs.stat(&path) {
-                Ok(stat) if node == ROOT || (stat.inode == known.inode && stat.is_dir == known.is_dir) => {
+        loop {
+            let Some((known, open)) = self.nodes.get(node).map(|n| (*n.stat(), n.is_open())) else {
+                return Err(Errno::STALE);
+            };
+            let path = match self.path(node) {
+                Ok(path) => path,
+                Err(_) if open => return Ok(self.attr(node, &known)),
+                Err(_) => return Err(Errno::STALE),
+            };
+            match self.stat(node, &path) {
+                Ok(stat) if node == ROOT || nodes::same(&stat, &known) => {
                     self.nodes.set_stat(node, stat);
-                    return Ok(self.attr(&stat, 1));
+                    return Ok(self.attr(node, &stat));
                 }
+                Err(Failure::Fs(FsError::NotFound)) if node == ROOT => return Err(Errno::STALE),
                 Ok(_) | Err(Failure::Fs(FsError::NotFound)) => {
-                    self.nodes.detach(node);
-                    self.detached(node);
+                    if self.nodes.lose_name(node) {
+                        self.detached(node);
+                    }
                 }
                 Err(failure) => return Err(self.failed(failure)),
             }
         }
-        if open { Ok(self.attr(&known, 0)) } else { Err(Errno::STALE) }
     }
 
     fn setattr(&mut self, node: u64, set: &SetattrIn, now: u64) -> Result<Attr, Errno> {
@@ -655,15 +708,23 @@ impl<V: Vfs> Server<V> {
         if set.valid & changes != 0 {
             self.writable()?;
         }
-        // What the VFS does not keep cannot be changed. To ask for what is
-        // shown already changes nothing, and succeeds; for anything else
-        // the mount's options say.
-        let shown = attr::mode(&stat, &self.options.modes, self.options.read_only);
-        let kept = (set.valid & wire::set::MODE == 0 || (set.mode ^ shown) & 0o7777 == 0)
-            && (set.valid & wire::set::UID == 0 || set.uid == self.options.uid)
-            && (set.valid & wire::set::GID == 0 || set.gid == self.options.gid);
-        if !kept && self.options.mode_changes == ModeChanges::Refuse {
-            return Err(Errno::PERM);
+        let asked = |what, value| (set.valid & what != 0).then_some(value);
+        let changes = Attributes {
+            mode: asked(wire::set::MODE, set.mode & 0o7777),
+            owner: asked(wire::set::UID, attr::kept_id(set.uid, self.options.uid)),
+            group: asked(wire::set::GID, attr::kept_id(set.gid, self.options.gid)),
+        };
+        if changes != Attributes::default() {
+            match self.path(node) {
+                Ok(path) => self.vfs.set_attributes(&path, changes).map_err(|f| self.failed(f))?,
+                // A file without a name shows them for as long as it is
+                // open.
+                Err(_) => self.nodes.update(node, |stat| {
+                    stat.mode = changes.mode.unwrap_or(stat.mode);
+                    stat.owner = changes.owner.unwrap_or(stat.owner);
+                    stat.group = changes.group.unwrap_or(stat.group);
+                }),
+            }
         }
         if set.valid & wire::set::SIZE != 0 {
             if stat.is_dir {
@@ -671,8 +732,10 @@ impl<V: Vfs> Server<V> {
             }
             self.truncate(node, set.size, now)?;
         }
-        // A file without a name has no time anyone could ask for by it.
+        // A file without a name has no time anyone could ask for by it, and
+        // a symbolic link's own is not the VFS's to set.
         if set.valid & (wire::set::MTIME | wire::set::MTIME_NOW) != 0
+            && !stat.symlink
             && let Ok(path) = self.path(node)
         {
             // 0 has the VFS take its own clock.
@@ -696,12 +759,12 @@ impl<V: Vfs> Server<V> {
             // Nothing has it open, so no descriptor is held for it: one for
             // the moment.
             let path = self.path(node)?;
-            let fd = self.vfs.open(&path, open_flags::WRITE).map_err(|f| self.failed(f))?;
+            let fd = self.open_file(&path, open_flags::WRITE)?;
             let truncated = self.vfs.truncate(fd, size);
             self.close(fd);
             truncated.map_err(|f| self.failed(f))?;
         }
-        self.nodes.set_size(node, size);
+        self.nodes.update(node, |stat| stat.size = size);
         Ok(())
     }
 
@@ -709,6 +772,9 @@ impl<V: Vfs> Server<V> {
         let Some(stat) = self.nodes.get(node).map(|n| *n.stat()) else { return Err(Errno::STALE) };
         if stat.is_dir {
             return Err(Errno::ISDIR);
+        }
+        if stat.symlink {
+            return Err(Errno::LOOP);
         }
         if stat.socket {
             return Err(Errno::NXIO);
@@ -749,7 +815,27 @@ impl<V: Vfs> Server<V> {
             vfs_flags |= open_flags::TRUNCATE;
         }
         self.room()?;
-        let fd = self.vfs.open(&path, vfs_flags).map_err(|f| self.failed(f))?;
+        let usual = Stat::usual_mode(false, false, false);
+        let fd = if mode & 0o7777 == usual {
+            self.open_file(&path, vfs_flags)?
+        } else {
+            // Whether a file is new, and to have the mode, the VFS says only
+            // of one that must be.
+            match self.open_file(&path, vfs_flags | open_flags::EXCLUSIVE) {
+                Ok(fd) => {
+                    self.give_bits(&path, mode, usual);
+                    fd
+                }
+                Err(Errno::EXIST) if vfs_flags & open_flags::EXCLUSIVE == 0 => {
+                    match self.open_file(&path, vfs_flags & !open_flags::CREATE) {
+                        // It has just gone.
+                        Err(Errno::NOENT) => self.open_file(&path, vfs_flags)?,
+                        found => found?,
+                    }
+                }
+                Err(errno) => return Err(errno),
+            }
+        };
         // The file is there, made or found: its node, a handle on it, and
         // the descriptor as the node's.
         let made = self.created(parent, name, &path);
@@ -779,8 +865,7 @@ impl<V: Vfs> Server<V> {
     /// The entry of the file CREATE just opened at `path`, and a handle on
     /// its node.
     fn created(&mut self, parent: u64, name: &str, path: &str) -> Result<(EntryOut, u64), Errno> {
-        let stat = self.vfs.stat(path).map_err(|f| self.failed(f))?;
-        let entry = self.entry(parent, name, stat)?;
+        let entry = self.made(parent, name, path)?;
         match self.opened(Open::File { node: entry.nodeid, write: true }) {
             Ok(fh) => Ok((entry, fh)),
             Err(errno) => {
@@ -908,14 +993,12 @@ impl<V: Vfs> Server<V> {
             return Err(Errno::IO);
         }
         let end = offset.saturating_add(written as u64);
-        if self.nodes.get(node).is_some_and(|n| n.stat().size < end) {
-            self.nodes.set_size(node, end);
-        }
+        self.nodes.update(node, |stat| stat.size = stat.size.max(end));
         let mut w = Writer::with_capacity(8);
         wire::write_out(&mut w, written as u32);
         // Whether a file is a program the VFS reads off its first bytes,
-        // and the mode the mount shows goes by that: the kernel is told to
-        // ask again.
+        // and the usual mode, of one that was given none, goes by that: the
+        // kernel is told to ask again.
         let notify = (offset < 4 && written > 0).then_some(node);
         Ok(Answer { body: w.finish(), undo: Undo::default(), notify })
     }
@@ -1045,24 +1128,24 @@ impl<V: Vfs> Server<V> {
                     nodeid,
                     entry_valid: self.options.entry_timeout,
                     attr_valid: self.options.attr_timeout,
-                    attr: self.attr(&stat, 1),
+                    attr: self.attr(nodeid, &stat),
                 };
                 entry.write(&mut w);
             }
-            let mode = attr::mode(&stat, &self.options.modes, self.options.read_only);
+            let mode = attr::mode(&stat, self.options.read_only);
             wire::dirent(&mut w, stat.inode, next, wire::kind::entry(mode), name.as_bytes());
             at = next;
         }
         Ok(Answer { body: w.finish(), undo: Undo { lookups, handle: None }, notify: None })
     }
 
-    fn mkdir(&mut self, parent: u64, name: &[u8]) -> Result<Answer, Errno> {
+    fn mkdir(&mut self, parent: u64, name: &[u8], mode: u32) -> Result<Answer, Errno> {
         self.writable()?;
         let name = name_of(name)?;
         let path = self.child_path(parent, name)?;
         self.vfs.mkdir(&path).map_err(|f| self.failed(f))?;
-        let stat = self.vfs.stat(&path).map_err(|f| self.failed(f))?;
-        Ok(Answer::entry(&self.entry(parent, name, stat)?))
+        self.give_bits(&path, mode, Stat::usual_mode(true, false, false));
+        Ok(Answer::entry(&self.made(parent, name, &path)?))
     }
 
     /// MKNOD: a regular file, which the kernel makes so where it does not
@@ -1074,11 +1157,45 @@ impl<V: Vfs> Server<V> {
         }
         let name = name_of(name)?;
         let path = self.child_path(parent, name)?;
-        let flags = open_flags::WRITE | open_flags::CREATE | open_flags::EXCLUSIVE;
-        let fd = self.vfs.open(&path, flags).map_err(|f| self.failed(f))?;
+        let fd = self.open_file(&path, open_flags::WRITE | open_flags::CREATE | open_flags::EXCLUSIVE)?;
         self.close(fd);
-        let stat = self.vfs.stat(&path).map_err(|f| self.failed(f))?;
-        Ok(Answer::entry(&self.entry(parent, name, stat)?))
+        self.give_bits(&path, mode, Stat::usual_mode(false, false, false));
+        Ok(Answer::entry(&self.made(parent, name, &path)?))
+    }
+
+    /// SYMLINK: a link that holds `target` as it is given, which is the
+    /// guest's own path (see the crate's documentation).
+    fn symlink(&mut self, parent: u64, name: &[u8], target: &[u8]) -> Result<Answer, Errno> {
+        self.writable()?;
+        let name = name_of(name)?;
+        let target = core::str::from_utf8(target).map_err(|_| Errno::ILSEQ)?;
+        let path = self.child_path(parent, name)?;
+        self.vfs.symlink(target, &path).map_err(|f| self.failed(f))?;
+        Ok(Answer::entry(&self.made(parent, name, &path)?))
+    }
+
+    /// READLINK: what the link holds.
+    fn readlink(&mut self, node: u64) -> Result<Answer, Errno> {
+        let path = self.path(node)?;
+        let target = self.vfs.read_link(&path).map_err(|f| self.failed(f))?;
+        // The kernel has a page for it and the NUL it puts after it.
+        if target.len() >= MAX_PATH {
+            return Err(Errno::NAMETOOLONG);
+        }
+        Ok(Answer { body: target.into_bytes(), ..Answer::default() })
+    }
+
+    /// LINK: `name` in directory `parent` as another name of node `old`'s
+    /// file. `EPERM` for a directory, as on Linux.
+    fn link(&mut self, old: u64, parent: u64, name: &[u8]) -> Result<Answer, Errno> {
+        self.writable()?;
+        let name = name_of(name)?;
+        let (from, to) = (self.path(old)?, self.child_path(parent, name)?);
+        self.vfs.link(&from, &to).map_err(|failure| match failure {
+            Failure::Fs(FsError::IsDir) => Errno::PERM,
+            failure => self.failed(failure),
+        })?;
+        Ok(Answer::entry(&self.made(parent, name, &to)?))
     }
 
     /// UNLINK, and RMDIR if `directory`. The VFS removes files and empty
@@ -1092,7 +1209,7 @@ impl<V: Vfs> Server<V> {
         let known = self.nodes.child(parent, name);
         let is_dir = match known.and_then(|id| self.nodes.get(id)) {
             Some(node) => node.stat().is_dir,
-            None => self.vfs.stat(&path).map_err(|f| self.failed(f))?.is_dir,
+            None => self.vfs.stat_link(&path).map_err(|f| self.failed(f))?.is_dir,
         };
         match (directory, is_dir) {
             (false, true) => return Err(Errno::ISDIR),
@@ -1163,8 +1280,8 @@ impl<V: Vfs> Server<V> {
     /// itself (`default_permissions`): by the bits the mount shows.
     fn access(&mut self, node: u64, mask: u32) -> Result<Answer, Errno> {
         let path = self.path(node)?;
-        let stat = self.vfs.stat(&path).map_err(|f| self.failed(f))?;
-        let mode = attr::mode(&stat, &self.options.modes, self.options.read_only);
+        let stat = self.stat(node, &path).map_err(|f| self.failed(f))?;
+        let mode = attr::mode(&stat, self.options.read_only);
         if mask & wire::access::WRITE != 0 {
             self.writable()?;
             if mode & 0o222 == 0 {
@@ -1189,11 +1306,19 @@ pub(crate) mod tests {
     const HOUR: i64 = 3_600_000_000_000;
     const SECOND: u64 = 1_000_000_000;
 
-    /// A file or a directory of the VFS in memory.
+    /// A file, a directory or a symbolic link of the VFS in memory.
+    #[derive(Default)]
     struct Object {
         dir: bool,
+        link: bool,
+        /// Of a link, the path it holds.
         data: Vec<u8>,
         modified: u64,
+        changed: u64,
+        /// The permission bits it was given.
+        mode: Option<u32>,
+        owner: u32,
+        group: u32,
     }
 
     /// A VFS in memory: files by number, names for them, and descriptors,
@@ -1212,6 +1337,8 @@ pub(crate) mod tests {
         failing: Option<Failure>,
         /// Whole files are not to be had.
         no_wholes: bool,
+        /// A file that is in the way of a new one is gone right after.
+        vanishing: bool,
         /// How often each call was made.
         calls: BTreeMap<&'static str, usize>,
     }
@@ -1229,6 +1356,7 @@ pub(crate) mod tests {
                 utc_offset: 0,
                 failing: None,
                 no_wholes: false,
+                vanishing: false,
                 calls: BTreeMap::new(),
             };
             fake.put("/", None);
@@ -1238,18 +1366,33 @@ pub(crate) mod tests {
         /// Makes the file with `data` at `path`, or the directory without,
         /// as a program of Veda's would; returns its number.
         pub(crate) fn put(&mut self, path: &str, data: Option<&[u8]>) -> u64 {
+            let data = data.map(<[u8]>::to_vec);
+            self.make(path, Object { dir: data.is_none(), data: data.unwrap_or_default(), ..Object::default() })
+        }
+
+        /// Makes a symbolic link at `path` that holds `target`, likewise.
+        pub(crate) fn put_link(&mut self, path: &str, target: &str) -> u64 {
+            self.make(path, Object { link: true, data: target.into(), ..Object::default() })
+        }
+
+        fn make(&mut self, path: &str, object: Object) -> u64 {
             let inode = self.next_inode;
             self.next_inode += 1;
             self.clock += SECOND;
-            let object = Object { dir: data.is_none(), data: data.unwrap_or_default().to_vec(), modified: self.clock };
-            self.objects.insert(inode, object);
+            let (time, user) = (self.clock, attr::USER);
+            self.objects.insert(inode, Object { modified: time, changed: time, owner: user, group: user, ..object });
             self.names.insert(path.to_string(), inode);
             inode
         }
 
+        /// The object at `path`, to look at.
+        fn object(&self, path: &str) -> &Object {
+            &self.objects[&self.names[path]]
+        }
+
         /// The bytes of the file at `path`.
         fn data(&self, path: &str) -> &[u8] {
-            &self.objects[&self.names[path]].data
+            &self.object(path).data
         }
 
         fn called(&mut self, call: &'static str) -> Result<(), Failure> {
@@ -1289,6 +1432,8 @@ pub(crate) mod tests {
 
         fn stat_of(&self, path: &str, inode: u64) -> Stat {
             let object = &self.objects[&inode];
+            let program = object.data.starts_with(b"#!") || object.data.starts_with(b"\x7fELF");
+            let mode = object.mode.unwrap_or(Stat::usual_mode(object.dir, program, self.read_only));
             Stat {
                 size: if object.dir { self.children(path).len() as u64 } else { object.data.len() as u64 },
                 is_dir: object.dir,
@@ -1296,11 +1441,20 @@ pub(crate) mod tests {
                 modified: object.modified,
                 inode,
                 device: device::RAM,
-                executable: object.data.starts_with(b"#!") || object.data.starts_with(b"\x7fELF"),
-                char_device: false,
-                socket: false,
+                executable: program && mode & 0o111 != 0,
+                symlink: object.link,
+                mode,
+                links: self.names.values().filter(|named| **named == inode).count() as u32,
+                owner: object.owner,
+                group: object.group,
+                changed: object.changed,
                 ..Stat::default()
             }
+        }
+
+        /// Fails unless something can be made at `path`.
+        fn free(&self, path: &str) -> Result<(), Failure> {
+            if self.find(path).is_ok() { Err(FsError::Exists.into()) } else { self.in_directory(path) }
         }
 
         fn written(&mut self, fd: u32) -> Result<&mut Object, Failure> {
@@ -1310,7 +1464,7 @@ pub(crate) mod tests {
             }
             self.clock += SECOND;
             let object = self.objects.get_mut(&inode).unwrap();
-            object.modified = self.clock;
+            (object.modified, object.changed) = (self.clock, self.clock);
             Ok(object)
         }
     }
@@ -1320,11 +1474,24 @@ pub(crate) mod tests {
 
         fn stat(&mut self, path: &str) -> Result<Stat, Failure> {
             self.called("stat")?;
+            // The mount's root alone is asked for so: one link, absolute.
+            let inode = self.find(path)?;
+            let object = &self.objects[&inode];
+            if !object.link {
+                return Ok(self.stat_of(path, inode));
+            }
+            let target = core::str::from_utf8(&object.data).unwrap();
+            Ok(self.stat_of(target, self.find(target)?))
+        }
+
+        fn stat_link(&mut self, path: &str) -> Result<Stat, Failure> {
+            self.called("stat_link")?;
             Ok(self.stat_of(path, self.find(path)?))
         }
 
         fn open(&mut self, path: &str, flags: u32) -> Result<u32, Failure> {
             self.called("open")?;
+            assert!(flags & open_flags::NO_FOLLOW != 0, "a link is the kernel's to follow");
             let changing = flags & (open_flags::WRITE | open_flags::CREATE | open_flags::TRUNCATE) != 0;
             if changing && self.read_only {
                 return Err(FsError::ReadOnly.into());
@@ -1335,7 +1502,12 @@ pub(crate) mod tests {
             }
             let create = flags & open_flags::CREATE != 0;
             let inode = match self.find(path) {
-                Ok(_) if create && flags & open_flags::EXCLUSIVE != 0 => return Err(FsError::Exists.into()),
+                Ok(_) if create && flags & open_flags::EXCLUSIVE != 0 => {
+                    if self.vanishing {
+                        self.names.remove(path);
+                    }
+                    return Err(FsError::Exists.into());
+                }
                 Ok(inode) => inode,
                 Err(_) if create => {
                     self.in_directory(path)?;
@@ -1346,6 +1518,9 @@ pub(crate) mod tests {
             let object = self.objects.get_mut(&inode).unwrap();
             if object.dir {
                 return Err(FsError::IsDir.into());
+            }
+            if object.link {
+                return Err(FsError::Loop.into());
             }
             if flags & open_flags::TRUNCATE != 0 {
                 object.data.clear();
@@ -1403,7 +1578,12 @@ pub(crate) mod tests {
                     inode: stat.inode,
                     executable: stat.executable,
                     socket: false,
-                    ..DirEntry::default()
+                    symlink: stat.symlink,
+                    mode: stat.mode,
+                    links: stat.links,
+                    owner: stat.owner,
+                    group: stat.group,
+                    changed: stat.changed,
                 }
             };
             Ok(DirPage {
@@ -1414,11 +1594,47 @@ pub(crate) mod tests {
 
         fn mkdir(&mut self, path: &str) -> Result<(), Failure> {
             self.changing("mkdir")?;
-            if self.find(path).is_ok() {
-                return Err(FsError::Exists.into());
-            }
-            self.in_directory(path)?;
+            self.free(path)?;
             self.put(path, None);
+            Ok(())
+        }
+
+        fn symlink(&mut self, target: &str, path: &str) -> Result<(), Failure> {
+            self.changing("symlink")?;
+            self.free(path)?;
+            self.put_link(path, target);
+            Ok(())
+        }
+
+        fn read_link(&mut self, path: &str) -> Result<String, Failure> {
+            self.called("read_link")?;
+            let object = &self.objects[&self.find(path)?];
+            if !object.link {
+                return Err(FsError::Invalid.into());
+            }
+            Ok(String::from_utf8(object.data.clone()).unwrap())
+        }
+
+        fn link(&mut self, from: &str, to: &str) -> Result<(), Failure> {
+            self.changing("link")?;
+            let inode = self.find(from)?;
+            if self.objects[&inode].dir {
+                return Err(FsError::IsDir.into());
+            }
+            self.free(to)?;
+            self.names.insert(to.to_string(), inode);
+            Ok(())
+        }
+
+        fn set_attributes(&mut self, path: &str, changes: Attributes) -> Result<(), Failure> {
+            self.changing("set_attributes")?;
+            let inode = self.find(path)?;
+            self.clock += SECOND;
+            let object = self.objects.get_mut(&inode).unwrap();
+            object.mode = changes.mode.or(object.mode);
+            object.owner = changes.owner.unwrap_or(object.owner);
+            object.group = changes.group.unwrap_or(object.group);
+            object.changed = self.clock;
             Ok(())
         }
 
@@ -1435,7 +1651,8 @@ pub(crate) mod tests {
         fn rename(&mut self, from: &str, to: &str, replace: bool) -> Result<(), Failure> {
             self.changing("rename")?;
             let inode = self.find(from)?;
-            if from == to {
+            // Two names of one file both stay.
+            if replace && self.find(to) == Ok(inode) {
                 return Ok(());
             }
             let below = format!("{from}/");
@@ -1501,6 +1718,7 @@ pub(crate) mod tests {
         size: u64,
         /// Seconds.
         mtime: u64,
+        ctime: u64,
         mode: u32,
         nlink: u32,
         uid: u32,
@@ -1514,11 +1732,11 @@ pub(crate) mod tests {
             let (ino, size) = (r.u64().unwrap(), r.u64().unwrap());
             // `blocks` and `atime`.
             r.take(16).unwrap();
-            let mtime = r.u64().unwrap();
-            // `ctime` and the three times' nanoseconds.
-            r.take(8 + 12).unwrap();
+            let (mtime, ctime) = (r.u64().unwrap(), r.u64().unwrap());
+            // The three times' nanoseconds.
+            r.take(12).unwrap();
             let (mode, nlink, uid, gid) = (r.u32().unwrap(), r.u32().unwrap(), r.u32().unwrap(), r.u32().unwrap());
-            Shown { node, ino, size, mtime, mode, nlink, uid, gid }
+            Shown { node, ino, size, mtime, ctime, mode, nlink, uid, gid }
         }
 
         /// From a `fuse_entry_out`.
@@ -1681,7 +1899,11 @@ pub(crate) mod tests {
         }
 
         fn create(&mut self, parent: u64, name: &[u8], flags: u32) -> Result<(Shown, u64), Errno> {
-            let reply = self.named(opcode::CREATE, parent, &[flags, 0o100644, 0o022, 0], name)?;
+            self.create_with(parent, name, flags, 0o644)
+        }
+
+        fn create_with(&mut self, parent: u64, name: &[u8], flags: u32, mode: u32) -> Result<(Shown, u64), Errno> {
+            let reply = self.named(opcode::CREATE, parent, &[flags, wire::kind::REGULAR | mode, 0o022, 0], name)?;
             assert_eq!(reply.len(), EntryOut::SIZE + wire::OPEN_OUT);
             Ok((Shown::of_entry(&reply), long(&reply, EntryOut::SIZE)))
         }
@@ -1710,6 +1932,20 @@ pub(crate) mod tests {
 
         fn mkdir(&mut self, parent: u64, name: &[u8]) -> Result<Shown, Errno> {
             self.named(opcode::MKDIR, parent, &[0o755, 0o022], name).map(|entry| Shown::of_entry(&entry))
+        }
+
+        fn symlink(&mut self, parent: u64, name: &[u8], target: &[u8]) -> Result<Shown, Errno> {
+            let names = [name, b"\0", target, b"\0"].concat();
+            self.call(opcode::SYMLINK, parent, &names).map(|entry| Shown::of_entry(&entry))
+        }
+
+        fn readlink(&mut self, node: u64) -> Result<String, Errno> {
+            self.call(opcode::READLINK, node, b"").map(|target| String::from_utf8(target).unwrap())
+        }
+
+        fn link(&mut self, node: u64, parent: u64, name: &str) -> Result<Shown, Errno> {
+            let request = body(&[node], &[], &[name.as_bytes(), b"\0"].concat());
+            self.call(opcode::LINK, parent, &request).map(|entry| Shown::of_entry(&entry))
         }
 
         fn unlink(&mut self, parent: u64, name: &str) -> Result<(), Errno> {
@@ -1888,7 +2124,6 @@ pub(crate) mod tests {
         assert_eq!(kernel.read(reader, 0, 16), Err(Errno::BADF));
 
         // CREATE of a file that is there opens it; exclusively, it fails.
-        const O_EXCL: u32 = 0o200;
         const O_TRUNC: u32 = 0o1000;
         assert_eq!(kernel.create(ROOT, b"data.bin", O_CREAT | O_EXCL | O_RDWR).map(|_| ()), Err(Errno::EXIST));
         let (again, fh) = kernel.create(ROOT, b"data.bin", O_CREAT | O_RDWR).unwrap();
@@ -2011,12 +2246,12 @@ pub(crate) mod tests {
         assert_eq!(kernel.readdir(fh, 0, 16, false).map(|_| ()), Err(Errno::INVAL));
 
         // With attributes: each entry is a node, with a lookup counted.
-        let before = kernel.fake().count("stat");
+        let before = kernel.fake().count("stat_link");
         let entries = kernel.readdir(fh, 0, 4096, true).unwrap();
         assert_eq!(entries.len(), 4096 / wire::direntplus_size(8));
         assert_eq!((entries[0].node, entries[1].node), (Some(0), Some(0)));
         let first = entries[2].node.unwrap();
-        assert_eq!(kernel.fake().count("stat"), before);
+        assert_eq!(kernel.fake().count("stat_link"), before);
         assert_eq!(kernel.server.nodes.len(), 2 + entries.len() - 2);
         let shown = kernel.getattr(first).unwrap();
         assert_eq!((shown.ino, shown.mode, shown.size), (entries[2].ino, 0o100755, 10));
@@ -2117,6 +2352,10 @@ pub(crate) mod tests {
         let file = kernel.lookup(lib, "libc.so").unwrap().node;
         assert_eq!(kernel.create(lib, b"new", O_CREAT | O_WRONLY).map(|_| ()), Err(Errno::ROFS));
         assert_eq!(kernel.mkdir(lib, b"new").map(|_| ()), Err(Errno::ROFS));
+        assert_eq!(kernel.symlink(lib, b"new", b"libc.so").map(|_| ()), Err(Errno::ROFS));
+        assert_eq!(kernel.link(file, lib, "new").map(|_| ()), Err(Errno::ROFS));
+        let chmod = SetattrIn { valid: wire::set::MODE, mode: 0o100600, ..SetattrIn::default() };
+        assert_eq!(kernel.setattr(file, chmod).map(|_| ()), Err(Errno::ROFS));
         assert_eq!(kernel.named(opcode::MKNOD, lib, &[0o100644, 0, 0, 0], b"new").map(|_| ()), Err(Errno::ROFS));
         assert_eq!(kernel.unlink(lib, "libc.so"), Err(Errno::ROFS));
         assert_eq!(kernel.rmdir(ROOT, "lib"), Err(Errno::ROFS));
@@ -2130,6 +2369,7 @@ pub(crate) mod tests {
         assert_eq!(kernel.call(opcode::FSYNC, file, &[0; 16]), Ok(vec![]));
         let changes = ["open", "mkdir", "remove", "rename", "truncate", "write", "set_modified", "sync"];
         assert_eq!(changes.map(|call| kernel.fake().count(call)), [0; 8]);
+        assert_eq!(["symlink", "link", "set_attributes"].map(|call| kernel.fake().count(call)), [0; 3]);
         assert_eq!(kernel.call(opcode::ACCESS, file, &words(&[wire::access::WRITE, 0])), Err(Errno::ROFS));
         assert_eq!(kernel.call(opcode::ACCESS, file, &words(&[wire::access::EXECUTE | 4, 0])), Ok(vec![]));
     }
@@ -2245,27 +2485,243 @@ pub(crate) mod tests {
         assert!(kernel.setattr(notes.node, SetattrIn { valid: 1 << 4, ..SetattrIn::default() }).is_ok());
         assert_eq!(kernel.fake().count("set_modified"), before);
 
-        // Modes and owners: a home takes what programs ask, and shows what
-        // it showed.
-        let chmod = |mode| SetattrIn { valid: wire::set::MODE, mode, ..SetattrIn::default() };
-        let chown = |uid, gid| SetattrIn { valid: wire::set::UID | wire::set::GID, uid, gid, ..SetattrIn::default() };
-        assert_eq!(kernel.setattr(notes.node, chmod(0o100600)).unwrap().mode, 0o100644);
-        assert_eq!(kernel.setattr(notes.node, chown(0, 0)).unwrap().uid, 1000);
         // A directory has no size to set.
         let set = SetattrIn { valid: wire::set::SIZE, size: 0, ..SetattrIn::default() };
         assert_eq!(kernel.setattr(ROOT, set), Err(Errno::ISDIR));
+    }
 
-        // A mount told to refuse refuses what would change something.
-        let mut kernel = Kernel::home_with(|options| Options { mode_changes: ModeChanges::Refuse, ..options });
+    const O_EXCL: u32 = 0o200;
+
+    fn chmod(mode: u32) -> SetattrIn {
+        SetattrIn { valid: wire::set::MODE, mode, ..SetattrIn::default() }
+    }
+
+    fn chown(uid: Option<u32>, gid: Option<u32>) -> SetattrIn {
+        let valid = uid.map_or(0, |_| wire::set::UID) | gid.map_or(0, |_| wire::set::GID);
+        SetattrIn { valid, uid: uid.unwrap_or(0), gid: gid.unwrap_or(0), ..SetattrIn::default() }
+    }
+
+    #[test]
+    fn modes_and_owners_are_kept() {
+        let mut kernel = Kernel::home_with(|options| Options { uid: 1003, gid: 100, ..options });
         let notes = kernel.lookup(ROOT, "notes.txt").unwrap();
-        assert_eq!(kernel.setattr(notes.node, chmod(0o100600)), Err(Errno::PERM));
-        assert_eq!(kernel.setattr(notes.node, chmod(0o100644)).unwrap().mode, 0o100644);
-        assert_eq!(kernel.setattr(notes.node, chown(0, 100)), Err(Errno::PERM));
-        assert_eq!(kernel.setattr(notes.node, chown(1000, 100)).unwrap().gid, 100);
-        // And then changes nothing else the request asked for.
+        // The VFS's one user's files are the mount's user's.
+        assert_eq!((notes.mode, notes.uid, notes.gid), (0o100644, 1003, 100));
+        let shown = kernel.setattr(notes.node, chmod(0o100600)).unwrap();
+        assert_eq!((shown.mode, shown.uid, shown.mtime), (0o100600, 1003, notes.mtime));
+        assert!(shown.ctime > notes.ctime);
+        assert_eq!(kernel.fake().object("/home/ada/notes.txt").mode, Some(0o600));
+        // Given to root and back, each half alone.
+        let shown = kernel.setattr(notes.node, chown(Some(0), None)).unwrap();
+        assert_eq!((shown.uid, shown.gid, shown.mode), (0, 100, 0o100600));
+        let owners = |kernel: &mut Kernel| {
+            let object = kernel.fake().object("/home/ada/notes.txt");
+            (object.owner, object.group)
+        };
+        assert_eq!(owners(&mut kernel), (0, attr::USER));
+        assert_eq!(kernel.setattr(notes.node, chown(None, Some(5))).unwrap().gid, 5);
+        assert_eq!(owners(&mut kernel), (0, 5));
+        let shown = kernel.setattr(notes.node, chown(Some(1003), Some(100))).unwrap();
+        assert_eq!((shown.uid, shown.gid), (1003, 100));
+        assert_eq!(owners(&mut kernel), (attr::USER, attr::USER));
+
+        // What is made has the mode it is made with: with the usual one, no
+        // call more is made for it.
+        let (file, fh) = kernel.create(ROOT, b"usual", O_CREAT | O_WRONLY).unwrap();
+        assert_eq!((file.mode, kernel.fake().count("open"), kernel.fake().count("set_attributes")), (0o100644, 1, 4));
+        kernel.release(fh);
+        assert_eq!(kernel.mkdir(ROOT, b"directory").unwrap().mode, 0o040755);
+        assert_eq!(kernel.fake().count("set_attributes"), 4);
+        let (file, fh) = kernel.create_with(ROOT, b"private", O_CREAT | O_WRONLY, 0o600).unwrap();
+        assert_eq!((file.mode, kernel.fake().count("open")), (0o100600, 2));
+        kernel.release(fh);
+        let made = kernel.named(opcode::MKDIR, ROOT, &[0o1700, 0o022], b"sticky").unwrap();
+        assert_eq!(Shown::of_entry(&made).mode, 0o041700);
+        let made = kernel.named(opcode::MKNOD, ROOT, &[0o100755, 0, 0o022, 0], b"node").unwrap();
+        assert_eq!(Shown::of_entry(&made).mode, 0o100755);
+        // One that is there is opened, and keeps its own.
+        let (file, fh) = kernel.create_with(ROOT, b"private", O_CREAT | O_WRONLY, 0o777).unwrap();
+        assert_eq!(file.mode, 0o100600);
+        kernel.release(fh);
+        let exclusive = kernel.create_with(ROOT, b"private", O_CREAT | O_EXCL | O_WRONLY, 0o777);
+        assert_eq!(exclusive.map(|_| ()), Err(Errno::EXIST));
+        // One that goes while it is looked for is made anew.
+        kernel.fake().vanishing = true;
+        let (new, fh) = kernel.create_with(ROOT, b"usual", O_CREAT | O_WRONLY, 0o600).unwrap();
+        assert_eq!(new.size, 0);
+        kernel.release(fh);
+        kernel.fake().vanishing = false;
+
+        // A file without a name shows what is set for as long as it is open.
+        let fh = kernel.open(file.node, O_RDWR).unwrap();
+        kernel.unlink(ROOT, "private").unwrap();
+        let shown = kernel.setattr(file.node, chmod(0o100640)).unwrap();
+        assert_eq!((shown.mode, shown.nlink), (0o100640, 0));
+        assert_eq!(kernel.setattr(file.node, chown(Some(7), None)).unwrap().uid, 7);
+        assert_eq!((kernel.getattr(file.node).unwrap().mode, kernel.getattr(file.node).unwrap().uid), (0o100640, 7));
+        kernel.release(fh);
+
+        // What the VFS refuses, it does before anything else is changed.
+        kernel.fake().read_only = true;
         let set = SetattrIn { valid: wire::set::MODE | wire::set::SIZE, mode: 0o100755, ..SetattrIn::default() };
-        assert_eq!(kernel.setattr(notes.node, set), Err(Errno::PERM));
-        assert_eq!(kernel.getattr(notes.node).unwrap().size, 11);
+        assert_eq!(kernel.setattr(notes.node, set), Err(Errno::ROFS));
+        assert_eq!(kernel.fake().count("truncate"), 0);
+    }
+
+    #[test]
+    fn a_private_mount_is_shut_at_its_root() {
+        let mut kernel = Kernel::home_with(|options| Options { private: true, ..options });
+        assert_eq!(kernel.getattr(ROOT).unwrap().mode, 0o040700);
+        // Files below are shown with the bits they have, which copies and
+        // archives of them keep.
+        assert_eq!(kernel.lookup(ROOT, "notes.txt").unwrap().mode, 0o100644);
+        assert_eq!(kernel.lookup(ROOT, "Documents").unwrap().mode, 0o040755);
+        // Its own bits may say less, not more.
+        kernel.fake().objects.values_mut().filter(|object| object.dir).for_each(|object| object.mode = Some(0o577));
+        assert_eq!(kernel.getattr(ROOT).unwrap().mode, 0o040500);
+    }
+
+    #[test]
+    fn symbolic_links_are_the_kernels_to_follow() {
+        let mut kernel = Kernel::home();
+        let link = kernel.symlink(ROOT, b"link", b"Documents/letter.txt").unwrap();
+        assert_eq!((link.mode, link.size, link.nlink), (0o120777, 20, 1));
+        assert_eq!(kernel.readlink(link.node).unwrap(), "Documents/letter.txt");
+        assert_eq!(kernel.lookup(ROOT, "link").unwrap(), link);
+        assert_eq!(kernel.getattr(link.node).unwrap(), link);
+        // Whatever it holds is held as it is, and need not lead anywhere:
+        // nothing is asked of the VFS but the link.
+        for target in ["/home/ada/notes.txt", "../../etc/passwd", "nowhere", "link//."] {
+            let made = kernel.symlink(ROOT, b"another", target.as_bytes()).unwrap();
+            assert_eq!(kernel.readlink(made.node).unwrap(), target);
+            assert_eq!(kernel.unlink(ROOT, "another"), Ok(()));
+        }
+        assert_eq!(kernel.symlink(ROOT, b"link", b"other").map(|_| ()), Err(Errno::EXIST));
+        assert_eq!(kernel.symlink(ROOT, b"bad", b"caf\xe9").map(|_| ()), Err(Errno::ILSEQ));
+        assert_eq!(kernel.symlink(ROOT, b"..", b"other").map(|_| ()), Err(Errno::INVAL));
+        // One a program of Veda's made, and listed for what it is.
+        kernel.fake().put_link("/home/ada/veda", "/home/ada/Documents");
+        let fh = kernel.opendir(ROOT).unwrap();
+        let listed = kernel.readdir(fh, 0, 4096, true).unwrap();
+        let entry = listed.iter().find(|entry| entry.name == "veda").unwrap();
+        assert_eq!(entry.kind, 10);
+        assert_eq!(kernel.readlink(entry.node.unwrap()).unwrap(), "/home/ada/Documents");
+
+        // It moves and goes itself, and what it leads to stays.
+        assert_eq!(kernel.rename(ROOT, "link", ROOT, "moved", 0), Ok(()));
+        assert_eq!(kernel.readlink(link.node).unwrap(), "Documents/letter.txt");
+        assert_eq!(kernel.unlink(ROOT, "moved"), Ok(()));
+        assert_eq!(kernel.rmdir(ROOT, "veda"), Err(Errno::NOTDIR));
+        assert_eq!(kernel.unlink(ROOT, "veda"), Ok(()));
+        assert_eq!(kernel.fake().data("/home/ada/Documents/letter.txt"), b"Dear Charles,\n");
+        assert_eq!(kernel.readlink(link.node), Err(Errno::STALE));
+        // Nor is it taken for a directory when the kernel has not looked.
+        kernel.fake().put_link("/home/ada/unseen", "/home/ada/Documents");
+        assert_eq!(kernel.rmdir(ROOT, "unseen"), Err(Errno::NOTDIR));
+        assert_eq!(kernel.unlink(ROOT, "unseen"), Ok(()));
+        // Only a link can be read as one, and none is opened.
+        let notes = kernel.lookup(ROOT, "notes.txt").unwrap();
+        assert_eq!(kernel.readlink(notes.node), Err(Errno::INVAL));
+        let link = kernel.symlink(ROOT, b"link", b"notes.txt").unwrap();
+        assert_eq!(kernel.open(link.node, O_RDONLY), Err(Errno::LOOP));
+
+        // Its owner is its own; its time is not the VFS's to set, and that
+        // of what it leads to is left alone.
+        assert_eq!(kernel.setattr(link.node, chown(Some(0), None)).unwrap().uid, 0);
+        assert_eq!(kernel.getattr(notes.node).unwrap().uid, 1000);
+        let set = SetattrIn { valid: wire::set::MTIME, mtime: (1_700_000_000, 0), ..SetattrIn::default() };
+        assert_eq!(kernel.setattr(link.node, set).unwrap().mtime, link.mtime);
+        assert_eq!(kernel.fake().count("set_modified"), 0);
+
+        // The longest path one can hold, and one the kernel has no room for.
+        kernel.fake().put_link("/home/ada/long", &"x".repeat(4095));
+        let long = kernel.lookup(ROOT, "long").unwrap();
+        assert_eq!(kernel.readlink(long.node).unwrap().len(), 4095);
+        kernel.fake().put_link("/home/ada/longer", &"x".repeat(4096));
+        let longer = kernel.lookup(ROOT, "longer").unwrap();
+        assert_eq!(kernel.readlink(longer.node), Err(Errno::NAMETOOLONG));
+    }
+
+    #[test]
+    fn a_link_put_where_the_kernel_knows_a_file_is_not_followed() {
+        let mut kernel = Kernel::home();
+        let notes = kernel.lookup(ROOT, "notes.txt").unwrap();
+        kernel.fake().names.remove("/home/ada/notes.txt");
+        kernel.fake().put_link("/home/ada/notes.txt", "Documents/letter.txt");
+        // The kernel is told to look again.
+        assert_eq!(kernel.open(notes.node, O_RDWR), Err(Errno::STALE));
+        let truncate = SetattrIn { valid: wire::set::SIZE, size: 0, ..SetattrIn::default() };
+        assert_eq!(kernel.setattr(notes.node, truncate), Err(Errno::STALE));
+        assert_eq!(kernel.create(ROOT, b"notes.txt", O_CREAT | O_WRONLY).map(|_| ()), Err(Errno::STALE));
+        assert_eq!(kernel.create_with(ROOT, b"notes.txt", O_CREAT, 0o600).map(|_| ()), Err(Errno::STALE));
+        assert_eq!(kernel.getattr(notes.node), Err(Errno::STALE));
+        assert_eq!(kernel.lookup(ROOT, "notes.txt").unwrap().mode, 0o120777);
+        assert_eq!(kernel.fake().data("/home/ada/Documents/letter.txt"), b"Dear Charles,\n");
+    }
+
+    #[test]
+    fn a_file_has_several_names() {
+        let mut kernel = Kernel::home();
+        let notes = kernel.lookup(ROOT, "notes.txt").unwrap();
+        let documents = kernel.lookup(ROOT, "Documents").unwrap();
+        let fh = kernel.open(notes.node, O_RDWR).unwrap();
+        // One file, one node: what is known of it by one name is known by
+        // the other.
+        let other = kernel.link(notes.node, documents.node, "other.txt").unwrap();
+        assert_eq!((other.node, other.ino, other.nlink), (notes.node, notes.ino, 2));
+        assert_eq!(kernel.getattr(notes.node).unwrap().nlink, 2);
+        assert_eq!(kernel.write(fh, 0, b"SOME"), Ok(4));
+        assert_eq!(kernel.fake().data("/home/ada/Documents/other.txt"), b"SOME notes\n");
+        let listing = kernel.opendir(documents.node).unwrap();
+        let listed = kernel.readdir(listing, 0, 4096, true).unwrap();
+        assert_eq!(listed.iter().find(|entry| entry.name == "other.txt").unwrap().node, Some(notes.node));
+
+        // One name goes, and the file is reached by the other, whatever its
+        // descriptor.
+        assert_eq!(kernel.unlink(documents.node, "other.txt"), Ok(()));
+        assert_eq!(kernel.getattr(notes.node).unwrap().nlink, 1);
+        kernel.link(notes.node, documents.node, "again.txt").unwrap();
+        assert_eq!(kernel.unlink(ROOT, "notes.txt"), Ok(()));
+        let shown = kernel.getattr(notes.node).unwrap();
+        assert_eq!((shown.nlink, shown.size), (1, 11));
+        assert_eq!(kernel.setattr(notes.node, chmod(0o100600)).unwrap().mode, 0o100600);
+        assert_eq!(kernel.fake().object("/home/ada/Documents/again.txt").mode, Some(0o600));
+
+        // Behind the guest's back: a name goes, and the next one counts.
+        kernel.link(notes.node, ROOT, "third.txt").unwrap();
+        kernel.fake().names.remove("/home/ada/third.txt");
+        assert_eq!(kernel.getattr(notes.node).unwrap().nlink, 1);
+        // With the last, the descriptor is what is left of the file, until
+        // it is found by another name.
+        kernel.fake().names.remove("/home/ada/Documents/again.txt");
+        assert_eq!(kernel.getattr(notes.node).unwrap().nlink, 0);
+        assert_eq!(kernel.read(fh, 0, 100).unwrap(), b"SOME notes\n");
+        kernel.fake().names.insert("/home/ada/found.txt".into(), notes.ino);
+        let found = kernel.lookup(ROOT, "found.txt").unwrap();
+        assert_eq!((found.node, found.nlink), (notes.node, 1));
+
+        // What cannot have another name.
+        assert_eq!(kernel.link(documents.node, ROOT, "directory").map(|_| ()), Err(Errno::PERM));
+        assert_eq!(kernel.link(notes.node, ROOT, "Documents").map(|_| ()), Err(Errno::EXIST));
+        assert_eq!(kernel.link(notes.node, ROOT, ".").map(|_| ()), Err(Errno::INVAL));
+        assert_eq!(kernel.link(999, ROOT, "name").map(|_| ()), Err(Errno::STALE));
+    }
+
+    #[test]
+    fn a_mounts_root_may_be_reached_by_a_link() {
+        let mut fake = Fake::new();
+        fake.put("/disk", None);
+        fake.put("/disk/ada", None);
+        fake.put_link("/home", "/disk/ada");
+        let mut kernel = Kernel::mounted(fake, Options::home("/home", 1000, 100));
+        assert_eq!(kernel.getattr(ROOT).unwrap().mode, 0o040755);
+        assert_eq!(kernel.call(opcode::ACCESS, ROOT, &words(&[wire::access::EXECUTE, 0])), Ok(vec![]));
+        // Gone, it is that, and no more is asked.
+        kernel.fake().names.remove("/home");
+        assert_eq!(kernel.getattr(ROOT), Err(Errno::STALE));
+        let mut fake = Fake::new();
+        fake.put_link("/nowhere", "/disk/bob");
+        assert!(matches!(Server::new(fake, Options::home("/nowhere", 0, 0), 0), Err(Failure::Fs(FsError::NotFound))));
     }
 
     #[test]
@@ -2325,6 +2781,29 @@ pub(crate) mod tests {
         }
         assert_eq!(kernel.fake().fds.len(), 0);
         assert!(kernel.server.handles.is_empty());
+    }
+
+    #[test]
+    fn a_file_found_again_gives_its_descriptor_up_in_its_turn() {
+        let mut fake = Fake::new();
+        let inode = fake.put("/file", Some(b"text"));
+        for i in 0..MAX_DESCRIPTORS {
+            fake.put(&format!("/other-{i}"), Some(b"other"));
+        }
+        let mut kernel = Kernel::mounted(fake, Options::home("/", 1000, 100));
+        let node = kernel.lookup(ROOT, "file").unwrap().node;
+        let fh = kernel.open(node, O_RDONLY).unwrap();
+        // Without a name it keeps its descriptor, until it has one again.
+        assert_eq!(kernel.unlink(ROOT, "file"), Ok(()));
+        kernel.fake().names.insert("/found".into(), inode);
+        assert_eq!(kernel.lookup(ROOT, "found").unwrap().node, node);
+        for i in 0..MAX_DESCRIPTORS {
+            kernel.now += 1;
+            let other = kernel.lookup(ROOT, &format!("other-{i}")).unwrap().node;
+            kernel.open(other, O_RDONLY).unwrap();
+        }
+        assert!(kernel.fake().fds.values().all(|open| open.0 != inode));
+        assert_eq!(kernel.read(fh, 0, 100).unwrap(), b"text");
     }
 
     #[test]
@@ -2388,10 +2867,7 @@ pub(crate) mod tests {
         let mut kernel = Kernel::home();
         let notes = kernel.lookup(ROOT, "notes.txt").unwrap().node;
         let documents = kernel.lookup(ROOT, "Documents").unwrap().node;
-        // Links of both kinds, and what is neither a file nor a directory.
-        assert_eq!(kernel.call(opcode::SYMLINK, ROOT, b"link\0notes.txt\0"), Err(Errno::PERM));
-        assert_eq!(kernel.call(opcode::LINK, ROOT, &body(&[notes], &[], b"link\0")), Err(Errno::PERM));
-        assert_eq!(kernel.call(opcode::READLINK, notes, b""), Err(Errno::INVAL));
+        // What is neither a file, a directory nor a link.
         assert_eq!(kernel.named(opcode::MKNOD, ROOT, &[0o010644, 0, 0, 0], b"fifo").map(|_| ()), Err(Errno::PERM));
         // A regular file made without being opened.
         let made = kernel.named(opcode::MKNOD, ROOT, &[0o100644, 0, 0, 0], b"made").unwrap();

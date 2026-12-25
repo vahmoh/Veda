@@ -15,9 +15,9 @@
 //! * [`format`]: sizes and modification times for people.
 //! * [`fs`]: a convenient client of the VFS service — whole-file reads
 //!   (copied, bounded or mapped) and writes, appends, listings of any size,
-//!   atomic replacement, copies, moves and removals of whole trees with
-//!   their progress, packing into an archive and lists of checksums, every
-//!   call with a deadline.
+//!   links and permission bits, atomic replacement, copies, moves and
+//!   removals of whole trees with their progress, packing into an archive
+//!   and lists of checksums, every call with a deadline.
 //! * [`zip`]: writing ZIP archives, a piece at a time.
 //! * [`sums`]: lists of SHA-256 checksums, as `sha256sum` writes and
 //!   checks them.

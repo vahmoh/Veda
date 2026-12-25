@@ -5,7 +5,8 @@
  * musl and on glibc, linked statically and dynamically), that checks what
  * Veda's Linux compatibility gives it: its start (arguments, auxiliary
  * vector, uname), its memory (the heap, mmap and friends, the program
- * break), files (sendfile and copy_file_range among them), /proc and
+ * break), files (sendfile and copy_file_range among them), links, bits
+ * and times of files, /proc and
  * /sys, pipes, threads, their thread-local storage and the rounding mode
  * they start with (their maker's), signals (handlers
  * with their context, masks, the alternate stack, faults turned into
@@ -21,7 +22,8 @@
  * line is "PASS: N failed"; the program exits with the number of failed
  * checks. `systest` runs it inside Veda in a scratch directory.
  * `checks exec` replaces itself with `checks after-exec PID`, which checks
- * that it is the same process. */
+ * that it is the same process. `checks root` checks a Linux root with
+ * symbolic links in it, which `systest` makes for it. */
 
 #define _GNU_SOURCE
 #include <dirent.h>
@@ -345,6 +347,239 @@ static void check_files(void)
 	CHECK("/dev/null", (fd = open("/dev/null", O_WRONLY)) >= 0 && write(fd, "x", 1) == 1, "write");
 	close(fd);
 	check_copies();
+}
+
+/* Writes `text` to the file `path`: whether it did. */
+static int put(const char *path, const char *text)
+{
+	int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	int ok = fd >= 0 && write(fd, text, strlen(text)) == (ssize_t)strlen(text);
+	if (fd >= 0)
+		close(fd);
+	return ok;
+}
+
+/* Whether the file `path` holds `text`, and nothing else. */
+static int holds(const char *path, const char *text)
+{
+	char got[64];
+	int fd = open(path, O_RDONLY);
+	ssize_t n = fd >= 0 ? read(fd, got, sizeof got) : -1;
+	if (fd >= 0)
+		close(fd);
+	return n == (ssize_t)strlen(text) && !memcmp(got, text, n);
+}
+
+/* Whether the symbolic link `path` holds the path `target`. */
+static int link_holds(const char *path, const char *target)
+{
+	char got[4096];
+	ssize_t n = readlink(path, got, sizeof got);
+	return n == (ssize_t)strlen(target) && !memcmp(got, target, n);
+}
+
+/* Whether the working directory's path is `path`. */
+static int working_in(const char *path)
+{
+	char now[4096];
+	return getcwd(now, sizeof now) && !strcmp(now, path);
+}
+
+/* The permission bits of what `path` leads to, or -1. */
+static int bits_of(const char *path)
+{
+	struct stat st;
+	return stat(path, &st) ? -1 : (int)(st.st_mode & 07777);
+}
+
+/* Whether the call that returned `r` failed, with error `e`. */
+static int refused(long r, int e)
+{
+	return r < 0 && errno == e;
+}
+
+/* Symbolic links: what the calls say of one and of what it leads to, `..`
+   after one, one that leads nowhere and one that leads round; and files of
+   more than one name. */
+static void check_links(void)
+{
+	struct stat own, to;
+	char cwd[4000], deep[4096];
+	if (mkdir("links", 0755) || chdir("links") || !getcwd(cwd, sizeof cwd)) {
+		CHECK("links", 0, "no directory for them");
+		return;
+	}
+	int made = put("file", "text") && !mkdir("dir", 0755) && !mkdir("dir/deep", 0755) && put("dir/near", "near") &&
+	           !symlink("file", "to-file") && !symlink("dir/deep", "jump") && !symlink("missing", "nowhere") &&
+	           !symlink("self", "self");
+	CHECK("symlink and readlink", made && link_holds("to-file", "file") && refused(readlink("file", deep, 9), EINVAL),
+	      "not made");
+	int told = !lstat("to-file", &own) && !stat("to-file", &to);
+	CHECK("lstat and stat", told && own.st_mode == (S_IFLNK | 0777) && own.st_size == 4 && S_ISREG(to.st_mode) &&
+	                            own.st_ino != to.st_ino,
+	      "%d", told);
+	CHECK("a file through a link", holds("to-file", "text") && put("to-file", "more") && holds("file", "more"),
+	      "another file");
+	CHECK("O_NOFOLLOW", refused(open("to-file", O_RDONLY | O_NOFOLLOW), ELOOP) &&
+	                        refused(open("jump", O_RDONLY | O_NOFOLLOW), ELOOP),
+	      "opened");
+	int nowhere = refused(open("nowhere", O_RDONLY), ENOENT) && refused(stat("nowhere", &to), ENOENT) &&
+	              refused(open("nowhere", O_WRONLY | O_CREAT | O_EXCL, 0644), EEXIST) && !lstat("nowhere", &own);
+	CHECK("a link that leads nowhere", nowhere, "it leads somewhere");
+	CHECK("a link that leads round", refused(stat("self", &to), ELOOP) && refused(chdir("self"), ELOOP),
+	      "it leads somewhere");
+	CHECK(".. after a link", holds("jump/../near", "near") && refused(stat("to-file/..", &to), ENOTDIR) &&
+	                             refused(stat("nowhere/..", &to), ENOENT),
+	      "it is elsewhere");
+	snprintf(deep, sizeof deep, "%s/dir/deep", cwd);
+	int there = !chdir("jump") && working_in(deep) && link_holds("/proc/self/cwd", deep) && holds("../near", "near");
+	CHECK("chdir through a link", there && !chdir(cwd), "not in %s", deep);
+	int seen = 0;
+	DIR *d = opendir(".");
+	for (struct dirent *e; d && (e = readdir(d));)
+		seen += (!strcmp(e->d_name, "to-file") || !strcmp(e->d_name, "nowhere")) && e->d_type == DT_LNK;
+	if (d)
+		closedir(d);
+	CHECK("links in a listing", seen == 2, "saw %d", seen);
+
+	int linked = !link("file", "other") && !stat("file", &own) && !stat("other", &to);
+	CHECK("link", linked && own.st_ino == to.st_ino && own.st_nlink == 2 && to.st_nlink == 2, "%d", linked);
+	int not = refused(link("file", "other"), EEXIST) && refused(link("file", "nowhere"), EEXIST) &&
+	          refused(link("missing", "new"), ENOENT) && refused(link("dir", "new"), EPERM);
+	CHECK("link where it cannot be", not, "made");
+	int itself = !link("to-file", "to-file-too") && link_holds("to-file-too", "file") &&
+	             !linkat(AT_FDCWD, "to-file", AT_FDCWD, "third", AT_SYMLINK_FOLLOW) && !lstat("third", &to) &&
+	             S_ISREG(to.st_mode) && to.st_nlink == 3;
+	CHECK("a link given another name, or what it leads to", itself, "not so");
+	CHECK("a name less", !unlink("file") && holds("other", "more") && !stat("other", &to) && to.st_nlink == 2,
+	      "or two");
+	CHECK("a link moved, and removed", !rename("jump", "moved") && holds("moved/../near", "near") && !unlink("moved") &&
+	                                       holds("dir/near", "near") && refused(rmdir("to-file"), ENOTDIR),
+	      "or what it leads to");
+	const char *left[] = {"other", "third", "to-file", "to-file-too", "nowhere", "self", "dir/near", "dir/deep", "dir"};
+	int removed = 0;
+	for (size_t i = 0; i < sizeof left / sizeof *left; i++)
+		removed += !remove(left[i]);
+	CHECK("links removed", removed == sizeof left / sizeof *left && !chdir("..") && !rmdir("links"), "%d", removed);
+}
+
+/* Starts the program `path` with the arguments `mode` and `arg`: its exit
+   status, or the error it could not be started with, less than 0. */
+static int run(const char *path, const char *mode, const char *arg)
+{
+	char *args[] = {(char *)path, (char *)mode, (char *)arg, 0};
+	pid_t pid;
+	int status = 0, r = posix_spawn(&pid, path, 0, 0, args, environ);
+	if (r)
+		return -r;
+	return waitpid(pid, &status, 0) == pid && WIFEXITED(status) ? WEXITSTATUS(status) : -ECHILD;
+}
+
+/* Whether time `a` is after `b`. */
+static int after(struct timespec a, struct timespec b)
+{
+	return a.tv_sec > b.tv_sec || (a.tv_sec == b.tv_sec && a.tv_nsec > b.tv_nsec);
+}
+
+/* Permission bits (what files are made with, the umask, chmod, what access
+   says and what runs), owners, and the times of a file's last changes. */
+static void check_bits_and_times(const char *self)
+{
+	mode_t before = umask(027);
+	int fd = open("made", O_RDWR | O_CREAT | O_EXCL, 0666);
+	CHECK("a umask", fd >= 0 && bits_of("made") == 0640 && !mkdir("room", 0777) && bits_of("room") == 0750 &&
+	                     umask(022) == 027,
+	      "%o", bits_of("made"));
+	int secret = open("secret", O_WRONLY | O_CREAT | O_EXCL, 0600);
+	CHECK("a file of the user's alone", secret >= 0 && bits_of("secret") == 0600, "%o", bits_of("secret"));
+	close(secret);
+	CHECK("chmod", !chmod("made", 0444) && bits_of("made") == 0444 && !fchmod(fd, 0700) && bits_of("made") == 0700,
+	      "%o", bits_of("made"));
+	CHECK("chmod through a link", !symlink("made", "soft") && !chmod("soft", 0444) && bits_of("made") == 0444, "%o",
+	      bits_of("made"));
+	CHECK("access", !access("made", R_OK) && refused(access("made", W_OK), EACCES) &&
+	                    refused(access("made", X_OK), EACCES) && !chmod("made", 0700) &&
+	                    !access("made", R_OK | W_OK | X_OK),
+	      "%o", bits_of("made"));
+	struct stat st, now;
+	CHECK("owners", !stat("made", &st) && st.st_uid == getuid() && st.st_gid == getgid() &&
+	                    !chown("made", getuid(), getgid()) && !lchown("soft", -1, -1) && !fchown(fd, -1, getgid()),
+	      "not this user's");
+
+	/* A time set, then changes of its bits alone and of its contents. */
+	struct timespec set[2] = {{.tv_sec = 5}, {.tv_sec = 1000000020, .tv_nsec = 123456789}};
+	int aged = !utimensat(AT_FDCWD, "soft", set, 0) && !stat("made", &st) && st.st_mtim.tv_sec == 1000000020 &&
+	           st.st_mtim.tv_nsec == 123456789;
+	usleep(20000);
+	int bits = !chmod("made", 0600) && !stat("made", &now) && after(now.st_ctim, st.st_ctim) &&
+	           !after(now.st_mtim, st.st_mtim);
+	usleep(20000);
+	int contents = write(fd, "x", 1) == 1 && !stat("made", &st) && after(st.st_ctim, now.st_ctim) &&
+	               after(st.st_mtim, now.st_mtim);
+	CHECK("times of changes", aged && bits && contents, "%d %d %d", aged, bits, contents);
+	close(fd);
+
+	/* This program, whose bits say whether it runs; and by a link, whose
+	   name it runs under, its file the link's end. */
+	char block[65536];
+	int from = open(self, O_RDONLY), to = open("copied", O_WRONLY | O_CREAT | O_EXCL, 0700);
+	ssize_t n;
+	while ((n = read(from, block, sizeof block)) > 0 && write(to, block, n) == n)
+		;
+	close(from);
+	close(to);
+	int runs = run("./copied", "started", "copied");
+	CHECK("a copy of this program", n == 0 && runs == 0, "%d", runs);
+	runs = chmod("copied", 0600) ? 0 : run("./copied", "started", "copied");
+	CHECK("a program with no bit to run it", runs == -EACCES, "%d", runs);
+	runs = chmod("copied", 0700) || symlink("copied", "by-link") ? -1 : run("./by-link", "started", "by-link");
+	CHECK("a program by a link", runs == 0, "%d", runs);
+	umask(before);
+	const char *left[] = {"made", "room", "secret", "soft", "copied", "by-link"};
+	int removed = 0;
+	for (size_t i = 0; i < sizeof left / sizeof *left; i++)
+		removed += !remove(left[i]);
+	CHECK("their files removed", removed == sizeof left / sizeof *left, "%d", removed);
+}
+
+/* `checks started NAME`: a copy of the checks, `copied`, started by the name
+   NAME, its own or a link's, which its process has. */
+static int check_started(const char *name)
+{
+	char exe[4096] = {0}, comm[32] = {0};
+	ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+	const char *last = strrchr(exe, '/');
+	int fd = open("/proc/self/comm", O_RDONLY);
+	ssize_t got = read(fd, comm, sizeof comm - 1);
+	return n > 0 && last && !strcmp(last, "/copied") && got == (ssize_t)strlen(name) + 1 &&
+	               !strncmp(comm, name, strlen(name)) ? 0 : 1;
+}
+
+/* `checks root`: a Linux root with links in it, as a distribution's have
+   (`/lib` is `/usr/lib`), which lead where they do on Linux: in the root.
+   `systest` makes it: `/lib`, `/usr/bin/name` and the
+   `/etc/alternatives/name` that leads to hold absolute paths, and
+   `/usr/share/up` climbs further up than there is. */
+static void check_root(void)
+{
+	struct stat a, b;
+	CHECK("a link in the root", link_holds("/lib", "/usr/lib") && !stat("/lib/.", &a) && !stat("/usr/lib", &b) &&
+	                                a.st_ino == b.st_ino && a.st_dev == b.st_dev,
+	      "it leads elsewhere");
+	int absolute = holds("/etc/alternatives/name", "named") && holds("/usr/bin/name", "named");
+	CHECK("absolute links, one after another", absolute, "they lead elsewhere");
+	int climbed = holds("/usr/share/up", "named") && holds("/../../usr/share/name", "named");
+	CHECK("a link that climbs past the root", climbed, "it leads elsewhere");
+	int there = !chdir("/lib") && working_in("/usr/lib") && holds("../share/name", "named");
+	CHECK("the working directory in the root", there, "elsewhere");
+	char *real = realpath("/usr/bin/name", 0);
+	CHECK("realpath in the root", real && !strcmp(real, "/usr/share/name"), "%s", real ? real : "none");
+	free(real);
+	/* What is made there, and changed through links, is the root's too. */
+	int changed = !symlink("/usr/share/name", "/usr/share/made") && holds("/usr/share/made", "named") &&
+	              !chmod("/usr/share/made", 0600) && bits_of("/usr/share/name") == 0600;
+	int made = !symlink("/usr/share/new", "/lib/to-new") && put("/lib/to-new", "new") && holds("/usr/share/new", "new");
+	CHECK("a link made in the root", changed && made, "%d, %d", changed, made);
 }
 
 /* /proc/self/fd/N: a link to what the descriptor is open on (a file's
@@ -1661,6 +1896,13 @@ int main(int argc, char **argv)
 		printf("PASS: %d failed\n", failures);
 		return failures;
 	}
+	if (argc >= 3 && !strcmp(argv[1], "started"))
+		return check_started(argv[2]);
+	if (argc >= 2 && !strcmp(argv[1], "root")) {
+		check_root();
+		printf("PASS: %d failed\n", failures);
+		return failures;
+	}
 	if (argc >= 2 && !strcmp(argv[1], "bad-stack")) {
 		signal(SIGSEGV, on_segv_with_no_stack);
 #if defined(__aarch64__)
@@ -1691,6 +1933,8 @@ int main(int argc, char **argv)
 	check_startup(argc, argv);
 	check_memory();
 	check_files();
+	check_links();
+	check_bits_and_times((const char *)getauxval(AT_EXECFN));
 	check_proc();
 	check_pipes();
 	check_threads();

@@ -1,0 +1,61 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# Symbolic links in Files (1280x800): made in the Terminal, a link is shown
+# and opened as what it leads to, and one that leads nowhere says so when it
+# is opened. What is deleted is the link: what it leads to stays. The
+# commands themselves: terminal.vts.
+fail-on "PANIC"
+boot-cmdline "run=terminal"
+wait-serial "desktop ready" 90
+wait-serial "started terminal" 60
+wait 3
+type "mkdir -p ~/links/folder && cd ~/links && ln -s folder way && ln -s nowhere broken.txt && logger links-made"
+key ret
+wait-serial "terminal: links-made" 30
+type "run files ~/links"
+key ret
+wait-serial "started files" 30
+wait 3
+# Maximise Files (Super+Up), over the Terminal.
+key meta_l-up
+wait 2
+shot target/veda/links-1-listed.png
+# Items are selected by typing the start of their names.
+type "broken"
+wait 1
+key ret
+wait-serial "files: Can't open the link: “broken.txt” is a link to nowhere, which is not there." 20
+wait 1
+shot target/veda/links-2-broken.png
+key ret
+wait 1
+# Into the folder by its link; what is made there is in the folder.
+type "way"
+wait 1
+key ret
+wait 1
+key ctrl-n
+wait 1
+key ret
+wait-serial "files: created document /home/user/links/way/New document.txt" 20
+# Back out, the link is deleted, and then the one that leads nowhere.
+key backspace
+wait 1
+type "way"
+wait 1
+key delete
+wait-serial "files: moved 1 item from /home/user/links to the Trash" 20
+checkpoint
+type "broken"
+wait 1
+key delete
+wait-serial "files: moved 1 item from /home/user/links to the Trash" 20
+wait 1
+shot target/veda/links-3-deleted.png
+key alt-tab
+wait 1
+type "ls && ls folder | grep 'New document.txt' && ls -l ~/.local/share/Trash/files | grep 'way -> folder' && logger links-kept"
+key ret
+wait-serial "terminal: links-kept" 30
+shot target/veda/links-4-terminal.png

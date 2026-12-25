@@ -337,15 +337,17 @@ def check_files():
         with os.scandir(root / "d") as entries:
             kinds = sorted((e.name, e.is_dir()) for e in entries)
         ensure(kinds == [("b.txt", False), ("e", True)], f"scandir gave {kinds}")
-        # Veda's files have no links, hard or symbolic, and there are no
-        # named pipes or device files to make: os has no way to.
+        # Python makes no links on Veda yet, hard or symbolic, and there are
+        # no named pipes or device files to make: os has no way to.
         for name in ("link", "symlink", "mkfifo", "mknod"):
             ensure(not hasattr(os, name), f"os.{name} is there")
         raises(pathlib.UnsupportedOperation, (root / "link").symlink_to, root / "d" / "b.txt")
         raises(pathlib.UnsupportedOperation, (root / "hard").hardlink_to, root / "d" / "b.txt")
-        # A file is the user's, who cannot give it away.
-        os.chown(root / "d" / "b.txt", os.getuid(), os.getgid())
-        raises(PermissionError, os.chown, root / "d" / "b.txt", 0, 0)
+        # A file keeps the permission bits and the owner it is given.
+        os.chmod(root / "d" / "b.txt", 0o640)
+        os.chown(root / "d" / "b.txt", 5, 6)
+        st = os.stat(root / "d" / "b.txt")
+        ensure((st.st_mode, st.st_uid, st.st_gid) == (0o100640, 5, 6), f"chmod and chown left {st}")
 
 
 def check_threads():
@@ -1194,7 +1196,7 @@ def check_environments():
         env = os.path.join(tmp, "env")
         r = python("-m", "venv", env, timeout=300)
         ensure(r.returncode == 0, f"venv failed: {r.stderr}")
-        # Copies, not links: there are none; and no warning of it.
+        # Copies, as Python makes no links yet; and no warning of it.
         interpreter = os.path.join(env, "bin", "python3")
         ensure(os.path.isfile(interpreter) and not os.path.islink(interpreter), "the environment's python3")
         ensure("symlink" not in r.stderr, f"venv warned: {r.stderr}")

@@ -1177,7 +1177,7 @@ fn context_menus(f: &mut Files, ui: &mut Ui) {
     // Item menu.
     let sel = f.selected_paths();
     let single = sel.len() == 1;
-    let single_dir = single && f.fs.is_dir(&sel[0]);
+    let single_dir = single && f.is_folder(&sel[0]);
     let mut items: Vec<(MenuItem, Option<Action>)> =
         vec![(MenuItem::new("Open").shortcut("Enter"), Some(Action::Open))];
     if single && !single_dir {
@@ -1399,6 +1399,9 @@ pub fn properties_dialog(ui: &mut Ui, p: &Props) -> bool {
             display_path(dir)
         };
         let mut v = vec![("Type", p.kind.clone()), ("Location", location)];
+        if let Some(target) = &p.leads_to {
+            v.push(("Leads to", target.clone()));
+        }
         if let Some((from, when)) = &p.deleted_from {
             v.push(("Deleted from", from.clone()));
             v.push(("Deleted", when.clone()));

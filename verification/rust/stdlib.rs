@@ -14,12 +14,14 @@
 //! servers too (see `check_host`).
 
 use std::collections::{BTreeMap, HashMap};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::hash::BuildHasher;
 use std::io::{self, IsTerminal, Read, Seek, SeekFrom, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::os::fd::{FromRawFd, OwnedFd};
-use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt};
+use std::os::unix::fs::{
+    DirBuilderExt, FileExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt, chown, lchown, symlink,
+};
 use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -171,9 +173,100 @@ fn check_directories() -> Check {
     let full = fs::remove_dir("tree/b").map_err(|e| e.kind());
     ensure(full == Err(io::ErrorKind::DirectoryNotEmpty), || format!("removing a full directory: {full:?}"))?;
     io("remove_dir_all", fs::remove_dir_all("tree"))?;
-    ensure(!Path::new("tree").exists(), || "the tree is still there".into())?;
-    // Veda has no links (see documentation/C.md).
-    ensure(fs::hard_link("notes.txt", "link.txt").is_err(), || "a hard link was made".into())
+    ensure(!Path::new("tree").exists(), || "the tree is still there".into())
+}
+
+/// Symbolic links are followed, or told of themselves, as each function
+/// says; a file has as many names as it is given; and a tree is removed
+/// without what the links in it lead to.
+fn check_links() -> Check {
+    io("create_dir_all", fs::create_dir_all("linked/folder"))?;
+    io("write", fs::write("linked/folder/file", "hello"))?;
+    io("write", fs::write("kept.txt", "kept"))?;
+    for (target, link) in [
+        ("folder/file", "linked/soft"),
+        ("folder", "linked/way"),
+        ("nowhere", "linked/broken"),
+        ("self", "linked/self"),
+        ("../../kept.txt", "linked/folder/out"),
+    ] {
+        io(link, symlink(target, link))?;
+    }
+    let held = io("read_link", fs::read_link("linked/soft"))?;
+    ensure(held == Path::new("folder/file"), || format!("the link holds {}", held.display()))?;
+    let link = io("symlink_metadata", fs::symlink_metadata("linked/soft"))?;
+    let file = io("metadata", fs::metadata("linked/soft"))?;
+    ensure(link.is_symlink() && link.len() == 11 && file.is_file() && file.len() == 5, || {
+        format!("the link is {link:?}, and the file {file:?}")
+    })?;
+    let through = io("read by a link", fs::read_to_string("linked/way/file"))?;
+    let out = io("read by a link", fs::read_to_string("linked/way/out"))?;
+    ensure(through == "hello" && out == "kept", || format!("read '{through}' and '{out}' by links"))?;
+    let canonical = io("canonicalize", fs::canonicalize("linked/way/../soft"))?;
+    let expected = io("current_dir", env::current_dir())?.join("linked/folder/file");
+    ensure(canonical == expected, || format!("canonicalize gave {}", canonical.display()))?;
+    let errors = [
+        fs::read_link("linked/folder/file").map(|_| ()),
+        fs::metadata("linked/broken").map(|_| ()),
+        fs::metadata("linked/self").map(|_| ()),
+        symlink("x", "linked/broken"),
+    ]
+    .map(|r| r.map_err(|e| e.raw_os_error()));
+    // `EINVAL`, `ENOENT`, `ELOOP` and `EEXIST`.
+    ensure(errors == [Err(Some(22)), Err(Some(2)), Err(Some(40)), Err(Some(17))], || format!("errors {errors:?}"))?;
+    let links = io("read_dir", fs::read_dir("linked"))?
+        .filter(|entry| entry.as_ref().is_ok_and(|e| e.file_type().is_ok_and(|kind| kind.is_symlink())))
+        .count();
+    ensure(links == 4, || format!("{links} links are listed"))?;
+
+    io("hard_link", fs::hard_link("linked/folder/file", "linked/name"))?;
+    let (file, name) = (io("metadata", fs::metadata("linked/soft"))?, io("metadata", fs::metadata("linked/name"))?);
+    ensure((file.ino(), file.nlink(), name.nlink()) == (name.ino(), 2, 2), || format!("{file:?} and {name:?}"))?;
+    io("remove_file", fs::remove_file("linked/folder/file"))?;
+    let left = io("read by the other name", fs::read_to_string("linked/name"))?;
+    ensure(left == "hello", || format!("read '{left}' by the other name"))?;
+
+    io("rename of a link", fs::rename("linked/soft", "linked/moved"))?;
+    ensure(Path::new("linked/moved").is_symlink(), || "the link was not renamed".into())?;
+    io("remove_file of a link", fs::remove_file("linked/moved"))?;
+    io("remove_dir_all", fs::remove_dir_all("linked"))?;
+    let kept = io("read what links led to", fs::read_to_string("kept.txt"))?;
+    ensure(!Path::new("linked").exists() && kept == "kept", || format!("kept '{kept}'"))?;
+    io("remove_file", fs::remove_file("kept.txt"))
+}
+
+/// Files and directories have the permission bits they are made with or
+/// given, and a copy has its original's; owners are kept as they are given.
+fn check_permissions() -> Check {
+    let bits = |path: &str| io(path, fs::metadata(path)).map(|m| m.permissions().mode() & 0o7777);
+    let has = |path: &str, expected: u32| {
+        let found = bits(path)?;
+        ensure(found == expected, || format!("{path} has bits {found:o}, and not {expected:o}"))
+    };
+    let new = OpenOptions::new().write(true).create_new(true).mode(0o600).open("secret.txt");
+    let file = io("open with a mode", new)?;
+    has("secret.txt", 0o600)?;
+    io("File::set_permissions", file.set_permissions(Permissions::from_mode(0o640)))?;
+    io("copy", fs::copy("secret.txt", "copy.txt"))?;
+    has("copy.txt", 0o640)?;
+    let mut permissions = io("metadata", fs::metadata("copy.txt"))?.permissions();
+    permissions.set_readonly(true);
+    io("set_permissions", fs::set_permissions("copy.txt", permissions))?;
+    has("copy.txt", 0o440)?;
+    io("DirBuilder", DirBuilder::new().mode(0o700).create("private"))?;
+    has("private", 0o700)?;
+    // By a link, or not.
+    io("symlink", symlink("copy.txt", "link"))?;
+    io("chown", chown("link", Some(5), Some(6)))?;
+    io("lchown", lchown("link", None, Some(7)))?;
+    let (link, copy) = (io("the link", fs::symlink_metadata("link"))?, io("the copy", fs::metadata("copy.txt"))?);
+    ensure((copy.uid(), copy.gid(), link.gid()) == (5, 6, 7) && link.uid() != 5, || {
+        format!("the copy is {}:{}'s, and the link {}:{}'s", copy.uid(), copy.gid(), link.uid(), link.gid())
+    })?;
+    for path in ["secret.txt", "copy.txt", "link"] {
+        io(path, fs::remove_file(path))?;
+    }
+    io("remove_dir", fs::remove_dir("private"))
 }
 
 /// `File::lock` and the like are the C library's `flock`, whose locks the
@@ -1130,6 +1223,8 @@ fn main() {
         ("collections", check_collections),
         ("files", check_files),
         ("directories", check_directories),
+        ("links", check_links),
+        ("permissions", check_permissions),
         ("file locks", check_file_locks),
         ("threads", check_threads),
         ("synchronization", check_synchronization),

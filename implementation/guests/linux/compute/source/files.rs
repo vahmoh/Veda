@@ -8,8 +8,8 @@
 //! Two kinds are mounted. The driver's fetched files ([`store`]), which
 //! nothing changes while the GPU VM runs: read-only, the administrator's,
 //! and with them the names Linux finds them by, which are links the GPU
-//! VM makes (Veda's file system has none). And a person's home
-//! ([`home`]), at the path it has in Veda, as theirs and no one else's.
+//! VM makes. And a person's home ([`home`]), at the path it has in Veda,
+//! as theirs and no one else's.
 
 use std::fs::File;
 use std::os::unix::fs::symlink;
@@ -17,7 +17,7 @@ use std::path::Path;
 
 use guest_compute::links::{self, Dynamic};
 use guest_compute::start::{FILES, LIBRARIES};
-use guest_files::{Modes, Options};
+use guest_files::Options;
 use proto::compute::{ComputeError, Failure};
 use proto::fs::vfs;
 use runtime::object::Channel;
@@ -71,13 +71,12 @@ fn mount(connection: Channel, at: &str, options: Options) -> Result<Mounted, Fai
 }
 
 /// Mounts the home `path` of Veda's, which `connection` reaches, at the
-/// same path, as the Linux user `user`'s, for that user alone: the mount
-/// is every Linux user's to reach, and the permission bits are what keeps
-/// the others out.
+/// same path, so that links with whole paths lead to the same files in it,
+/// as the Linux user `user`'s, for that user alone: the mount is every
+/// Linux user's to reach, and the bits of its root are what keeps the
+/// others out.
 pub fn home(connection: Channel, path: &str, user: u32) -> Result<Mounted, Failure> {
-    let mut options = Options::home(path, user, user);
-    options.modes = Modes { file: 0o600, program: 0o700, directory: 0o700 };
-    mount(connection, path, options)
+    mount(connection, path, Options { private: true, ..Options::home(path, user, user) })
 }
 
 /// Mounts the driver's fetched files of `release`, the directory `path`

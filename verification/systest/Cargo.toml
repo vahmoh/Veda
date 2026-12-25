@@ -20,6 +20,7 @@ runtime = { workspace = true }
 abi = { workspace = true }
 ipc = { workspace = true }
 proto = { workspace = true }
+files = { workspace = true }
 
 [build-dependencies]
 build = { workspace = true }

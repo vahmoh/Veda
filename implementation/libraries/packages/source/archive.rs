@@ -29,11 +29,11 @@
 //!
 //! A package holds regular files alone, at relative paths under the
 //! installed packages' directory, each beginning with one of
-//! [`TOP_LEVEL`]: no links, devices, owners or permissions, which Veda has
-//! none of, and which make archive formats such as tar a way to write
-//! outside where an archive is unpacked. Directories are where files are.
-//! A file is a program by what it holds (an ELF executable, a `#!`
-//! script), as everywhere on Veda.
+//! [`TOP_LEVEL`]: no links, devices, owners or permissions, which make
+//! archive formats such as tar a way to write outside where an archive is
+//! unpacked. Directories are where files are. A file is a program by what
+//! it holds (an ELF executable, a `#!` script), as is any on Veda that no
+//! one gave permission bits.
 //!
 //! Reading checks everything before anything is unpacked: the header, the
 //! lengths (which must add up to the file's own, exactly), the metadata,

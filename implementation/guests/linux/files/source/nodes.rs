@@ -5,10 +5,18 @@
 //! names.
 //!
 //! The kernel names files by node ids, which the mount gives out as it
-//! answers lookups; the VFS names them by paths. A node is kept as its
-//! name in its directory's node, so its path is read off the table when it
-//! is needed, and a directory that moves takes everything below it along
+//! answers lookups; the VFS names them by paths. A node is kept by its
+//! names, each in its directory's node, so a path is read off the table when
+//! it is needed, and a directory that moves takes everything below it along
 //! without another node being touched.
+//!
+//! **One node a file.** A file may have several names (hard links), and the
+//! kernel keeps a file's pages, size and count of links by its node: what is
+//! changed by one name is to show by the others. So a name looked up gets
+//! the node its file has already, by whichever name that was found, files
+//! being told apart by the VFS's numbers for them, which it never gives
+//! twice. Of a file's names the table keeps the [`MAX_NAMES`] found last:
+//! any one is enough to reach it by.
 //!
 //! **Counts.** The kernel counts what it was given: each answer that names
 //! a node counts one lookup, which FORGET gives back. A node stays in the
@@ -18,14 +26,14 @@
 //! ([`Refused::Full`] beyond): the kernel's cache of them is its own to
 //! bound, but not this program's to trust.
 //!
-//! **Files that are no longer at their name.** A node is *detached* when
-//! its name stops naming its file: it was removed, another file was moved
-//! over it, or a lookup found another file there (a Veda program changed
-//! the directory behind the guest's back; files are told apart by the
-//! VFS's inode numbers, which it never gives twice). A detached node has
-//! no path. It stays in the table while the kernel has it, so that what
-//! has it open goes on with what the mount holds of it (see
-//! [`crate::server`]), and a later lookup of its name makes a new node.
+//! **Files that are no longer at their name.** A name stops naming its file
+//! when it is removed, when another file is moved over it, or when a lookup
+//! finds another file there (a Veda program changed the directory behind the
+//! guest's back). A node without a name is *detached*: it has no path. It
+//! stays in the table while the kernel has it, so that what has it open goes
+//! on with what the mount holds of it (see [`crate::server`]). A lookup that
+//! finds its file by another name gives it that one; at its old name another
+//! file is a new node.
 //!
 //! Node ids are never given twice.
 
@@ -36,27 +44,32 @@ use proto::fs::Stat;
 /// The root directory's node id (`FUSE_ROOT_ID`).
 pub const ROOT: u64 = crate::wire::ROOT;
 
+/// The most names of one file the table keeps.
+const MAX_NAMES: usize = 16;
+
 /// A node of the table.
 #[derive(Debug)]
 pub struct Node {
-    /// The directory it is in, and its name there (what it last was, once
-    /// detached).
-    parent: u64,
-    name: String,
-    /// Its name still names it.
-    attached: bool,
+    /// Its names: each the directory it is in, and the name there. The one
+    /// found last is at the end. A directory has one; the root, and what is
+    /// detached, none.
+    names: Vec<(u64, String)>,
     /// The kernel's lookups of it.
     lookups: u64,
     /// The handles open on it.
     opens: u32,
-    /// The attached nodes in it, by name.
+    /// The nodes in it, by name.
     children: BTreeMap<String, u64>,
     /// What the VFS last said of it.
     stat: Stat,
 }
 
 impl Node {
-    /// What the VFS last said of the file.
+    fn new(stat: Stat) -> Node {
+        Node { names: Vec::new(), lookups: 0, opens: 0, children: BTreeMap::new(), stat }
+    }
+
+    /// What the VFS last said of the file, but for the names it lost since.
     pub fn stat(&self) -> &Stat {
         &self.stat
     }
@@ -66,16 +79,9 @@ impl Node {
         self.opens > 0
     }
 
-    /// Whether its name still names it.
-    #[cfg(test)]
-    pub fn is_attached(&self) -> bool {
-        self.attached
-    }
-
-    /// The node of the directory it is in (was last in, once detached); the
-    /// root's is itself.
+    /// The node of the directory it is in; the root's is itself.
     pub fn parent(&self) -> u64 {
-        self.parent
+        self.names.last().map_or(ROOT, |(parent, _)| *parent)
     }
 }
 
@@ -93,7 +99,7 @@ pub enum Refused {
 pub struct Found {
     /// The node of the name.
     pub id: u64,
-    /// The node the name had until now, detached: another file was there.
+    /// The node that is detached by it: another file has its last name.
     pub displaced: Option<u64>,
 }
 
@@ -101,23 +107,29 @@ pub struct Found {
 #[derive(Debug)]
 pub struct Nodes {
     nodes: BTreeMap<u64, Node>,
+    /// The nodes of files, by their file systems and their numbers there.
+    /// Directories, of one name each, are found by that alone.
+    files: BTreeMap<(u64, u64), u64>,
     next: u64,
     limit: usize,
+}
+
+/// What a file is known by in [`Nodes::files`]; none for a directory.
+fn key(stat: &Stat) -> Option<(u64, u64)> {
+    (!stat.is_dir).then_some((stat.device, stat.inode))
+}
+
+/// Whether the VFS says `a` and `b` of one file. (Of a directory a listing
+/// gives the number, but not the file system, if another begins there.)
+pub fn same(a: &Stat, b: &Stat) -> bool {
+    a.inode == b.inode && key(a) == key(b)
 }
 
 impl Nodes {
     /// A table of the root alone, which holds `limit` nodes at most.
     pub fn new(limit: usize) -> Nodes {
-        let root = Node {
-            parent: ROOT,
-            name: String::new(),
-            attached: true,
-            lookups: 1,
-            opens: 0,
-            children: BTreeMap::new(),
-            stat: Stat { is_dir: true, ..Stat::default() },
-        };
-        Nodes { nodes: BTreeMap::from([(ROOT, root)]), next: ROOT + 1, limit: limit.max(1) }
+        let root = Node { lookups: 1, ..Node::new(Stat { is_dir: true, ..Stat::default() }) };
+        Nodes { nodes: BTreeMap::from([(ROOT, root)]), files: BTreeMap::new(), next: ROOT + 1, limit: limit.max(1) }
     }
 
     /// How many nodes the table holds.
@@ -133,15 +145,13 @@ impl Nodes {
 
     /// Notes what the VFS says of node `id` now.
     pub fn set_stat(&mut self, id: u64, stat: Stat) {
-        if let Some(node) = self.nodes.get_mut(&id) {
-            node.stat = stat;
-        }
+        self.update(id, |known| *known = stat);
     }
 
-    /// Notes that the file of node `id` is `size` bytes long now.
-    pub fn set_size(&mut self, id: u64, size: u64) {
+    /// Notes with `change` what became of the file of node `id`.
+    pub fn update(&mut self, id: u64, change: impl FnOnce(&mut Stat)) {
         if let Some(node) = self.nodes.get_mut(&id) {
-            node.stat.size = size;
+            change(&mut node.stat);
         }
     }
 
@@ -150,77 +160,86 @@ impl Nodes {
         self.nodes.get(&parent)?.children.get(name).copied()
     }
 
-    /// The path of node `id` below the root (`/Documents/notes.txt`; empty
-    /// for the root itself). `None` for a node that has none: it is not in
-    /// the table, or it, or a directory above it, is detached.
-    pub fn path(&self, id: u64) -> Option<String> {
+    /// The names that lead to directory `id`, its own first and the one in
+    /// the root last (none for the root itself). `None` if it is not in the
+    /// table, or it, or a directory above it, is detached.
+    fn way(&self, id: u64) -> Option<Vec<&str>> {
         let mut names = Vec::new();
         let mut at = id;
         // Parents lead to the root in fewer steps than there are nodes.
         for _ in 0..=self.nodes.len() {
             if at == ROOT {
-                let len = names.iter().map(|n: &&str| n.len() + 1).sum();
-                let mut path = String::with_capacity(len);
-                for name in names.iter().rev() {
-                    path.push('/');
-                    path.push_str(name);
-                }
-                return Some(path);
+                return Some(names);
             }
-            let node = self.nodes.get(&at).filter(|n| n.attached)?;
-            names.push(node.name.as_str());
-            at = node.parent;
+            let (parent, name) = self.nodes.get(&at)?.names.last()?;
+            names.push(name.as_str());
+            at = *parent;
         }
         None
     }
 
+    /// The path of node `id` below the root (`/Documents/notes.txt`; empty
+    /// for the root itself): by the name found last, if it has several.
+    /// `None` for a node that has none: it is not in the table, or it, or
+    /// every directory it is in, is detached.
+    pub fn path(&self, id: u64) -> Option<String> {
+        if id == ROOT {
+            return Some(String::new());
+        }
+        self.nodes.get(&id)?.names.iter().rev().find_map(|(parent, name)| {
+            let mut path = String::new();
+            for name in self.way(*parent)?.into_iter().rev().chain([name.as_str()]) {
+                path.push('/');
+                path.push_str(name);
+            }
+            Some(path)
+        })
+    }
+
     /// The kernel looked up `name` in directory `parent`, and the VFS says
     /// `stat` of what is there: the node of that file, with one more
-    /// lookup. The node the name had is that file's if the VFS's inode
-    /// number and kind are the same; if not, it is detached
-    /// ([`Found::displaced`]) and the name gets a new one.
+    /// lookup. If the name was another file's until now, that one lost it.
     pub fn lookup(&mut self, parent: u64, name: &str, stat: Stat) -> Result<Found, Refused> {
-        let existing = self.child(parent, name);
-        if let Some(id) = existing
-            && let Some(node) = self.nodes.get_mut(&id)
-            && node.stat.inode == stat.inode
-            && node.stat.is_dir == stat.is_dir
-        {
-            node.lookups = node.lookups.saturating_add(1);
-            node.stat = stat;
-            return Ok(Found { id, displaced: None });
-        }
         if !self.nodes.contains_key(&parent) {
             return Err(Refused::NoParent);
         }
-        if self.nodes.len() >= self.limit {
-            return Err(Refused::Full);
-        }
-        // The old node leaves the name before the new one takes it, and is
-        // dropped, if nothing has it, only once the directory holds the
-        // new one (which keeps the directory in the table).
-        if let Some(old) = existing {
-            self.unname(old);
-        }
-        let id = self.next;
-        self.next += 1;
-        let node = Node {
-            parent,
-            name: name.to_string(),
-            attached: true,
-            lookups: 1,
-            opens: 0,
-            children: BTreeMap::new(),
-            stat,
+        let existing = self.child(parent, name);
+        let known = match key(&stat) {
+            Some(file) => self.files.get(&file).copied(),
+            None => existing.filter(|id| self.nodes.get(id).is_some_and(|node| same(&node.stat, &stat))),
         };
-        self.nodes.insert(id, node);
-        if let Some(directory) = self.nodes.get_mut(&parent) {
-            directory.children.insert(name.to_string(), id);
+        let id = match known {
+            Some(id) => id,
+            None if self.nodes.len() >= self.limit => return Err(Refused::Full),
+            None => {
+                let id = self.next;
+                self.next += 1;
+                self.nodes.insert(id, Node::new(stat));
+                if let Some(file) = key(&stat) {
+                    self.files.insert(file, id);
+                }
+                id
+            }
+        };
+        if let Some(node) = self.nodes.get_mut(&id) {
+            node.lookups = node.lookups.saturating_add(1);
         }
-        if let Some(old) = existing {
-            self.drop_unused(old);
+        // What had the name loses it, and is dropped, if nothing has it,
+        // only once the directory holds the node the name has now (which
+        // keeps the directory in the table).
+        let displaced = existing.filter(|old| *old != id);
+        if displaced.is_some() {
+            self.lost(parent, name);
         }
-        Ok(Found { id, displaced: existing })
+        self.give(id, parent, name);
+        // A file of one name has no other: it moved.
+        let others = if stat.links > 1 { 0 } else { self.nodes.get(&id).map_or(0, |node| node.names.len() - 1) };
+        for _ in 0..others {
+            self.take_first(id);
+        }
+        self.set_stat(id, stat);
+        let displaced = displaced.filter(|old| self.dropped(*old));
+        Ok(Found { id, displaced })
     }
 
     /// The kernel let go of `count` lookups of node `id` (FORGET).
@@ -254,98 +273,119 @@ impl Nodes {
         last
     }
 
-    /// Detaches node `id`: its name names it no more. The root stays.
-    pub fn detach(&mut self, id: u64) {
-        if id == ROOT {
-            return;
-        }
-        let parent = self.unname(id);
-        self.drop_unused(id);
-        if let Some(parent) = parent {
+    /// The name that [`Nodes::path`] goes by for node `id` is its file's no
+    /// more; whether the node is detached by that. The root stays.
+    pub fn lose_name(&mut self, id: u64) -> bool {
+        // The names after it are in directories without a path.
+        while let Some((parent, name)) = self.nodes.get(&id).and_then(|node| node.names.last().cloned()) {
+            let gone_by = self.way(parent).is_some();
+            self.lost(parent, &name);
             self.drop_unused(parent);
+            if gone_by {
+                break;
+            }
         }
+        id != ROOT && self.dropped(id)
     }
 
-    /// `name` was removed from directory `parent`: its node, detached, if
-    /// the table had one.
+    /// `name` was removed from directory `parent`: its node, if the table
+    /// had one, and it is detached by that.
     pub fn unlink(&mut self, parent: u64, name: &str) -> Option<u64> {
-        let id = self.child(parent, name)?;
-        self.detach(id);
-        Some(id)
+        let id = self.lost(parent, name)?;
+        self.drop_unused(parent);
+        self.dropped(id).then_some(id)
     }
 
     /// `name` in directory `parent` became `new_name` in directory
     /// `new_parent`, taking the place of what was there: the node moves,
-    /// with everything below it, and the node it displaced, if the table
-    /// had one, is detached and returned.
+    /// with everything below it. Returns the node that is detached by that,
+    /// if the table had one there.
     pub fn rename(&mut self, parent: u64, name: &str, new_parent: u64, new_name: &str) -> Option<u64> {
         let moved = self.child(parent, name);
-        let displaced = self.child(new_parent, new_name).filter(|d| Some(*d) != moved);
-        if let Some(displaced) = displaced {
-            self.unname(displaced);
+        let displaced = self.child(new_parent, new_name);
+        if moved.is_some() && moved == displaced {
+            // The name itself, or two names of one file, which stay.
+            return None;
+        }
+        if displaced.is_some() {
+            self.lost(new_parent, new_name);
         }
         if let Some(id) = moved {
-            self.unname(id);
-            let arrived = match self.nodes.get_mut(&new_parent) {
-                Some(directory) => {
-                    directory.children.insert(new_name.to_string(), id);
-                    true
-                }
-                None => false,
-            };
-            if let Some(node) = self.nodes.get_mut(&id) {
-                node.parent = new_parent;
-                node.name = new_name.to_string();
-                node.attached = arrived;
-            }
+            self.take(parent, name);
+            self.give(id, new_parent, new_name);
             self.drop_unused(id);
-            self.drop_unused(parent);
         }
-        if let Some(displaced) = displaced {
-            self.drop_unused(displaced);
-        }
-        displaced
+        self.drop_unused(parent);
+        self.drop_unused(new_parent);
+        displaced.filter(|id| self.dropped(*id))
     }
 
-    /// Takes node `id` out of its directory's names, leaving it in the
-    /// table; returns the directory if it was in one.
-    fn unname(&mut self, id: u64) -> Option<u64> {
-        let node = self.nodes.get_mut(&id).filter(|n| n.attached)?;
-        node.attached = false;
-        let parent = node.parent;
-        let name = core::mem::take(&mut node.name);
-        if let Some(directory) = self.nodes.get_mut(&parent)
-            && directory.children.get(&name) == Some(&id)
-        {
-            directory.children.remove(&name);
+    /// Gives node `id` the name `name` in directory `parent`, the one found
+    /// last from now on. Of too many names the one found first goes.
+    fn give(&mut self, id: u64, parent: u64, name: &str) {
+        self.take(parent, name);
+        let Some(directory) = self.nodes.get_mut(&parent) else { return };
+        directory.children.insert(name.to_string(), id);
+        let Some(node) = self.nodes.get_mut(&id) else { return };
+        node.names.push((parent, name.to_string()));
+        if node.names.len() > MAX_NAMES {
+            self.take_first(id);
         }
+    }
+
+    /// Takes the name `name` in directory `parent` from the node that has
+    /// it, which is returned.
+    fn take(&mut self, parent: u64, name: &str) -> Option<u64> {
+        let id = self.nodes.get_mut(&parent)?.children.remove(name)?;
         if let Some(node) = self.nodes.get_mut(&id) {
-            node.name = name;
+            node.names.retain(|(directory, named)| (*directory, named.as_str()) != (parent, name));
         }
-        Some(parent)
+        Some(id)
+    }
+
+    /// Takes from node `id` the name it was found by first.
+    fn take_first(&mut self, id: u64) {
+        let Some((parent, name)) = self.nodes.get(&id).and_then(|node| node.names.first().cloned()) else { return };
+        self.take(parent, &name);
+        self.drop_unused(parent);
+    }
+
+    /// As [`Nodes::take`], of a name that is the file's no more: it has one
+    /// fewer.
+    fn lost(&mut self, parent: u64, name: &str) -> Option<u64> {
+        let id = self.take(parent, name)?;
+        self.update(id, |stat| stat.links = stat.links.saturating_sub(1));
+        Some(id)
+    }
+
+    /// Node `id` lost a name: whether it has none left. If nothing needs it
+    /// either, it goes.
+    fn dropped(&mut self, id: u64) -> bool {
+        let detached = self.nodes.get(&id).is_some_and(|node| node.names.is_empty());
+        self.drop_unused(id);
+        detached
     }
 
     /// Drops node `id` if nothing needs it: the kernel has no lookup of
-    /// it, nothing has it open, and no node is in it. Its directory, which
-    /// it kept in the table, is looked at next, and so on up.
+    /// it, nothing has it open, and no node is in it. Its directories, which
+    /// it kept in the table, are looked at next, and so on up.
     fn drop_unused(&mut self, id: u64) {
-        let mut at = id;
-        // As [`Nodes::path`]: fewer steps than nodes.
-        for _ in 0..=self.nodes.len() {
-            if at == ROOT {
-                return;
+        let mut rest = vec![id];
+        while let Some(at) = rest.pop() {
+            let unused = |node: &Node| node.lookups == 0 && node.opens == 0 && node.children.is_empty();
+            if at == ROOT || !self.nodes.get(&at).is_some_and(unused) {
+                continue;
             }
-            let unused = self.nodes.get(&at).is_some_and(|n| n.lookups == 0 && n.opens == 0 && n.children.is_empty());
-            if !unused {
-                return;
+            let Some(node) = self.nodes.remove(&at) else { continue };
+            if let Some(file) = key(&node.stat) {
+                self.files.remove(&file);
             }
-            let Some(parent) = self.unname(at) else {
-                // Detached already: it kept no directory.
-                self.nodes.remove(&at);
-                return;
-            };
-            self.nodes.remove(&at);
-            at = parent;
+            for (parent, name) in node.names {
+                if let Some(directory) = self.nodes.get_mut(&parent) {
+                    directory.children.remove(&name);
+                }
+                rest.push(parent);
+            }
         }
     }
 }
@@ -355,11 +395,16 @@ mod tests {
     use super::*;
 
     fn file(inode: u64) -> Stat {
-        Stat { inode, ..Stat::default() }
+        named(inode, 1)
+    }
+
+    /// A file of `links` names.
+    fn named(inode: u64, links: u32) -> Stat {
+        Stat { inode, links, ..Stat::default() }
     }
 
     fn dir(inode: u64) -> Stat {
-        Stat { inode, is_dir: true, ..Stat::default() }
+        Stat { is_dir: true, ..file(inode) }
     }
 
     fn looked(nodes: &mut Nodes, parent: u64, name: &str, stat: Stat) -> u64 {
@@ -467,7 +512,7 @@ mod tests {
         assert_eq!(nodes.path(new).as_deref(), Some("/old"));
         // What was there has no path, and is there while it is open.
         assert_eq!(nodes.path(old), None);
-        assert!(!nodes.get(old).unwrap().is_attached());
+        assert_eq!(nodes.get(old).unwrap().stat().links, 0);
         nodes.forget(old, 1);
         assert!(nodes.get(old).is_some());
         nodes.closed(old);
@@ -514,6 +559,7 @@ mod tests {
     fn another_file_at_a_name_displaces_its_node() {
         let mut nodes = Nodes::new(100);
         let a = looked(&mut nodes, ROOT, "a", file(10));
+        nodes.opened(a);
         // A Veda program replaced the file: the VFS's inode is another.
         let found = nodes.lookup(ROOT, "a", file(20)).unwrap();
         assert_eq!(found.displaced, Some(a));
@@ -530,7 +576,7 @@ mod tests {
         let mut nodes = Nodes::new(100);
         let d = looked(&mut nodes, ROOT, "d", dir(10));
         let a = looked(&mut nodes, d, "a", file(11));
-        nodes.detach(d);
+        assert!(nodes.lose_name(d));
         assert_eq!(nodes.path(d), None);
         assert_eq!(nodes.path(a), None);
         // Forgotten from the bottom up, both go.
@@ -539,8 +585,107 @@ mod tests {
         nodes.forget(a, 1);
         assert_eq!(nodes.len(), 1);
         // The root cannot be detached.
-        nodes.detach(ROOT);
+        assert!(!nodes.lose_name(ROOT));
         assert_eq!(nodes.path(ROOT).as_deref(), Some(""));
+    }
+
+    #[test]
+    fn a_file_of_several_names_is_one_node() {
+        let mut nodes = Nodes::new(100);
+        let d = looked(&mut nodes, ROOT, "d", dir(10));
+        let a = looked(&mut nodes, ROOT, "a", file(11));
+        assert_eq!(looked(&mut nodes, d, "b", named(11, 2)), a);
+        assert_eq!((nodes.child(ROOT, "a"), nodes.child(d, "b")), (Some(a), Some(a)));
+        // By the name found last, while it is there.
+        assert_eq!(nodes.path(a).as_deref(), Some("/d/b"));
+        assert_eq!(looked(&mut nodes, ROOT, "a", named(11, 2)), a);
+        assert_eq!(nodes.path(a).as_deref(), Some("/a"));
+        assert_eq!(nodes.unlink(ROOT, "a"), None);
+        assert_eq!(nodes.path(a).as_deref(), Some("/d/b"));
+        assert_eq!(nodes.get(a).unwrap().stat().links, 1);
+        assert_eq!(nodes.unlink(d, "b"), Some(a));
+        assert_eq!((nodes.path(a), nodes.get(a).unwrap().stat().links), (None, 0));
+        // A file of another file system may have the same number.
+        let other = looked(&mut nodes, ROOT, "other", Stat { device: 5, ..file(11) });
+        assert_ne!(other, a);
+        // With every lookup forgotten nothing is left of it, nor of the
+        // directory it kept.
+        nodes.forget(a, 3);
+        nodes.forget(other, 1);
+        nodes.forget(d, 1);
+        assert_eq!((nodes.len(), nodes.files.len()), (1, 0));
+    }
+
+    #[test]
+    fn a_name_that_is_gone_leaves_the_others() {
+        let mut nodes = Nodes::new(100);
+        let d = looked(&mut nodes, ROOT, "d", dir(10));
+        let a = looked(&mut nodes, ROOT, "a", named(11, 3));
+        looked(&mut nodes, ROOT, "b", named(11, 3));
+        looked(&mut nodes, d, "c", named(11, 3));
+        // Its last name's directory is gone: the one before counts, and
+        // both go when that is found gone too.
+        assert!(nodes.lose_name(d));
+        assert_eq!(nodes.path(a).as_deref(), Some("/b"));
+        assert!(!nodes.lose_name(a));
+        assert_eq!(nodes.path(a).as_deref(), Some("/a"));
+        assert!(nodes.lose_name(a));
+        assert_eq!(nodes.path(a), None);
+        // Found by any name again, it is reached by that.
+        assert_eq!(looked(&mut nodes, ROOT, "again", named(11, 1)), a);
+        assert_eq!(nodes.path(a).as_deref(), Some("/again"));
+    }
+
+    #[test]
+    fn a_file_moved_behind_the_guests_back_is_the_same_node() {
+        let mut nodes = Nodes::new(100);
+        let d = looked(&mut nodes, ROOT, "d", dir(10));
+        let a = looked(&mut nodes, d, "a", file(11));
+        nodes.forget(d, 1);
+        // It has one name: the old one, which kept its directory, is not
+        // its own any more.
+        assert_eq!(looked(&mut nodes, ROOT, "b", file(11)), a);
+        assert_eq!(nodes.path(a).as_deref(), Some("/b"));
+        assert_eq!(nodes.get(a).unwrap().names.len(), 1);
+        assert!(nodes.get(d).is_none());
+    }
+
+    #[test]
+    fn names_of_one_file_moved_and_displaced() {
+        let mut nodes = Nodes::new(100);
+        let a = looked(&mut nodes, ROOT, "a", named(11, 2));
+        looked(&mut nodes, ROOT, "b", named(11, 2));
+        let c = looked(&mut nodes, ROOT, "c", file(12));
+        // Two names of one file moved over each other both stay.
+        assert_eq!(nodes.rename(ROOT, "a", ROOT, "b"), None);
+        assert_eq!((nodes.child(ROOT, "a"), nodes.child(ROOT, "b")), (Some(a), Some(a)));
+        // Moved over, a file loses that name alone.
+        assert_eq!(nodes.rename(ROOT, "c", ROOT, "b"), None);
+        assert_eq!((nodes.child(ROOT, "b"), nodes.child(ROOT, "c")), (Some(c), None));
+        assert_eq!(nodes.path(a).as_deref(), Some("/a"));
+        assert_eq!(nodes.get(a).unwrap().stat().links, 1);
+        // And so does one whose name a lookup finds another file at.
+        let found = nodes.lookup(ROOT, "a", file(13)).unwrap();
+        assert_eq!(found.displaced, Some(a));
+    }
+
+    #[test]
+    fn the_names_of_a_file_are_bounded() {
+        let mut nodes = Nodes::new(100);
+        let count = MAX_NAMES as u32 + 5;
+        let a = looked(&mut nodes, ROOT, "name 0", named(11, count));
+        for i in 1..count {
+            assert_eq!(looked(&mut nodes, ROOT, &format!("name {i}"), named(11, count)), a);
+        }
+        assert_eq!(nodes.get(a).unwrap().names.len(), MAX_NAMES);
+        assert_eq!(nodes.get(ROOT).unwrap().children.len(), MAX_NAMES);
+        assert_eq!(nodes.path(a), Some(format!("/name {}", count - 1)));
+        // One that went is found again, and one that has gone is no loss.
+        assert_eq!(nodes.unlink(ROOT, "name 0"), None);
+        assert_eq!(looked(&mut nodes, ROOT, "name 1", named(11, count - 1)), a);
+        nodes.forget(a, u64::MAX);
+        assert_eq!((nodes.len(), nodes.files.len()), (1, 0));
+        assert!(nodes.get(ROOT).unwrap().children.is_empty());
     }
 
     #[test]

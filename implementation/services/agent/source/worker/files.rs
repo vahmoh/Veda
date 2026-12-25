@@ -10,7 +10,8 @@
 //! reaches a private directory, and what is created goes in the home folder
 //! or `/tmp`. Copies, moves and renames never replace what is there: the
 //! destination is worked out as it is used, and one that exists is refused
-//! before anything is done.
+//! before anything is done. Symbolic links are followed where a path is
+//! read or written, but not by a search, a copy or a deletion.
 
 use agent::files::{self as paths, HOME};
 use files::path::{file_name, parent};
@@ -47,9 +48,10 @@ impl Ctx {
                 Ok(json!({ "matches": found.into_iter().map(Value::from).collect::<Vec<_>>() }))
             }
             "info" => {
-                let st = self.fs.stat(&path).map_err(err)?;
+                let st = self.fs.stat_shown(&path).map_err(err)?;
                 Ok(json!({
                     "path": show(&path),
+                    "link_to": self.fs.read_link(&path).ok(),
                     "folder": st.is_dir,
                     "size": files::format::human_size(st.size),
                     "modified": files::format::format_time(st.modified),
@@ -98,7 +100,7 @@ impl Ctx {
                 let to = args["to"].as_str().ok_or("where to?")?;
                 let fs = &self.fs;
                 let dest = paths::destination(op, &path, to, &|p| fs.is_dir(p))?;
-                if self.fs.exists(&dest) {
+                if self.fs.has_item(&dest) {
                     return Err(format!("{} already exists; nothing is replaced", show(&dest)));
                 }
                 if op == "copy" {
@@ -174,7 +176,7 @@ impl Ctx {
         if depth > 6 || out.len() >= 40 {
             return;
         }
-        let Ok(entries) = self.fs.read_dir(dir) else { return };
+        let Ok(entries) = self.fs.read_dir_links(dir) else { return };
         for e in entries {
             if e.name.starts_with('.') {
                 continue;

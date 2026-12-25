@@ -47,8 +47,10 @@ struct veda_place {
  * /dev/shm are reached by places at or inside it alone, not by one that
  * holds it ("/dev"). Nothing else is there (ENOENT), what
  * it may only read it cannot change (EACCES), and Unix domain sockets have
- * no abstract names for it. Confining the files again narrows them: places
- * that would reach more are refused (EACCES).
+ * no abstract names for it. A symbolic link opens no other place to it;
+ * one that is given as a place, or on the way to one, brings where it
+ * leads. Confining the files again narrows them: places that would reach
+ * more are refused (EACCES).
  */
 int veda_confine_files(const struct veda_place *places, size_t count);
 

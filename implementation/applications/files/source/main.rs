@@ -16,6 +16,11 @@
 //! there (or dragged anywhere else) or deleted for good, one by one or by
 //! emptying the Trash. [`agent`] lets the voice agent do the same.
 //!
+//! A symbolic link is shown, and opened, as what it leads to; one that leads
+//! nowhere is a file that says so when it is opened. Whatever else is done
+//! to a link is done to it alone. In the Trash a link is only itself, so
+//! that nothing it leads to is taken for something deleted.
+//!
 //! Copying, moving, deleting and the like run on a thread of their own
 //! ([`ops`]), in the order asked for: the window shows how far they are
 //! and can stop them. The folder shown is listed again when a look at it
@@ -35,7 +40,7 @@ use core::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use files::format::{friendly_time, human_size};
-use files::fs::{Error, Space};
+use files::fs::{Error, FsError, Space, Stat};
 use files::kind::{FileKind, default_app, file_kind, kind_name};
 use files::path::{
     display_path, extension, file_name, file_stem, is_read_only, join, natural_cmp, normalize, parent, resolve,
@@ -116,6 +121,8 @@ struct Props {
     is_dir: bool,
     /// The file is a program (the file system's `executable`).
     program: bool,
+    /// For a symbolic link: the path it holds.
+    leads_to: Option<String>,
     /// For an item in the Trash: where it was deleted from and when.
     deleted_from: Option<(String, String)>,
 }
@@ -330,7 +337,7 @@ impl Files {
         if trash::contains(&start) {
             let _ = trash::ensure(&f.fs);
         }
-        match f.fs.stat(&start) {
+        match f.look(&start) {
             Ok(st) if st.is_dir => f.cwd = start,
             Ok(_) => {
                 f.cwd = parent(&start).to_string();
@@ -414,7 +421,8 @@ impl Files {
         // Looked at before it is read: a change while it is read shows next
         // time.
         self.listed = self.stamp();
-        match self.fs.read_dir(&self.cwd) {
+        let listing = if self.in_trash() { self.fs.read_dir_links(&self.cwd) } else { self.fs.read_dir(&self.cwd) };
+        match listing {
             Ok(list) => {
                 let trash_root = self.trash_root();
                 let mut known = BTreeMap::new();
@@ -572,6 +580,16 @@ impl Files {
         self.cwd == "/" || self.trash_root()
     }
 
+    /// What the item at `path` is shown as: in the Trash, a link itself.
+    fn look(&self, path: &str) -> Result<Stat, Error> {
+        if trash::item_name(path).is_some() { self.fs.stat_link(path) } else { self.fs.stat_shown(path) }
+    }
+
+    /// The item at `path` is shown as a folder.
+    fn is_folder(&self, path: &str) -> bool {
+        self.look(path).is_ok_and(|st| st.is_dir)
+    }
+
     /// Items can be made, renamed and pasted here: not in the system image,
     /// and not in the Trash, whose items are restored before they change.
     fn can_change(&self) -> bool {
@@ -673,7 +691,7 @@ impl Files {
             // Nothing has been deleted yet: the Trash is made now.
             let _ = trash::ensure(&self.fs);
         }
-        match self.fs.stat(&path) {
+        match self.look(&path) {
             Ok(st) if st.is_dir => {}
             Ok(_) => {
                 // A file: show its folder with the file selected.
@@ -775,8 +793,26 @@ impl Files {
         }
     }
 
+    /// Why the link at `path`, which holds the path `target` and is shown
+    /// as a file, cannot be opened as one.
+    fn no_file_there(&self, path: &str, target: &str) -> Option<String> {
+        let why = match self.fs.stat(path) {
+            Ok(st) if !st.is_dir => return None,
+            Ok(_) => "a folder. Restore the link to open it".to_string(),
+            Err(Error::Fs(FsError::NotFound)) => "which is not there".to_string(),
+            Err(e) => format!("which can't be opened: {e}"),
+        };
+        Some(format!("“{}” is a link to {target}, {why}.", self.original_name(path)))
+    }
+
     /// Opens a file with its default application.
     fn open_file(&mut self, path: &str) {
+        if let Ok(target) = self.fs.read_link(path)
+            && let Some(why) = self.no_file_there(path, &target)
+        {
+            self.error("Can't open the link", why);
+            return;
+        }
         let ext = extension(path);
         if let Some(app) = default_app(path) {
             self.launch(app.exe, vec![path.to_string()]);
@@ -824,7 +860,7 @@ impl Files {
             return;
         }
         for p in paths {
-            if !self.fs.is_dir(&p) {
+            if !self.is_folder(&p) {
                 self.open_file(&p);
             }
         }
@@ -922,7 +958,7 @@ impl Files {
             return;
         }
         let (from, to) = (self.path_of(&r.original), self.path_of(&new));
-        if self.fs.exists(&to) {
+        if self.fs.has_item(&to) {
             self.error("Can't rename", format!("There is already an item called “{new}” in this folder."));
             return;
         }
@@ -961,7 +997,11 @@ impl Files {
     fn confirm_delete(&mut self, paths: Vec<String>) {
         let (title, message) = if paths.len() == 1 {
             let name = self.original_name(&paths[0]);
-            let what = if self.fs.is_dir(&paths[0]) { "folder and everything in it" } else { "file" };
+            let what = match self.fs.stat_link(&paths[0]) {
+                Ok(st) if st.is_dir => "folder and everything in it",
+                Ok(st) if st.symlink => "link, and not what it leads to",
+                _ => "file",
+            };
             (
                 format!("Delete “{name}” permanently?"),
                 format!("This permanently deletes the {what}. This can't be undone."),
@@ -1183,7 +1223,7 @@ impl Files {
     }
 
     fn show_properties(&mut self, path: &str) {
-        let Ok(st) = self.fs.stat(path) else { return };
+        let Ok(st) = self.look(path) else { return };
         let name = match path {
             "/" => "Computer".to_string(),
             _ if path == trash::files() => "Trash".to_string(),
@@ -1202,7 +1242,7 @@ impl Files {
             (format!("{} ({} bytes)", human_size(st.size), st.size), None)
         };
         self.dialog = Some(Dialog::Properties(Props {
-            kind: kind_name(&name, st.is_dir, st.executable),
+            kind: if st.symlink { "Link".into() } else { kind_name(&name, st.is_dir, st.executable) },
             name,
             path: path.to_string(),
             size,
@@ -1212,6 +1252,7 @@ impl Files {
             read_only: st.read_only,
             is_dir: st.is_dir,
             program: st.executable,
+            leads_to: self.fs.read_link(path).ok(),
             deleted_from,
         }));
     }

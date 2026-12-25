@@ -5,20 +5,20 @@
 //! `kill` and exit.
 //!
 //! A program starts in a process of its own: Veda creates a process from a
-//! program image (there is no `exec`; `fork` copies a process, `crate::fork`,
-//! whose child is one of this process's as a program it starts is), and
-//! gives it what `exec` keeps on Linux: the descriptors not marked
-//! close-on-exec, as the file actions leave them, the working directory,
-//! the signals ignored and the signal mask, as the attributes change them
-//! (`inherit` says how what is not a handle travels), and a handle to this
-//! process, with which it may signal it. A process id is the process's
-//! kernel object id, cut to the 30 bits thread ids have ([`pid_of`]: the
-//! main thread's id is its process's); the processes this one started are
-//! its children, the only ones it can wait for, and, with the process that
-//! started it, the only others it can signal. Cut so, ids repeat after
-//! 2^30 kernel objects: a child never gets the id of another child this
-//! one has not waited for (the process made for it is dropped before it
-//! runs, and another made in its place).
+//! program image (there is no `exec`; `fork` copies a process,
+//! `crate::fork`, whose child is one of this process's as a program it
+//! starts is), and gives it what `exec` keeps on Linux: the descriptors
+//! not marked close-on-exec, as the file actions leave them, the working
+//! directory, the `umask`, the signals ignored and the signal mask, as the
+//! attributes change them (`inherit` says how what is not a handle
+//! travels), and a handle to this process, with which it may signal it. A
+//! process id is the process's kernel object id, cut to the 30 bits thread
+//! ids have ([`pid_of`]: the main thread's id is its process's); the
+//! processes this one started are its children, the only ones it can wait
+//! for, and, with the process that started it, the only others it can
+//! signal. Cut so, ids repeat after 2^30 kernel objects: a child never
+//! gets the id of another child this one has not waited for (the process
+//! made for it is dropped before it runs, and another made in its place).
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
@@ -37,8 +37,9 @@ use crate::fd::{self, Description, Object};
 use crate::inherit::{Inherited, Pseudo};
 use crate::interrupt::Layer;
 use crate::linux::errno::*;
-use crate::linux::{Rusage, Siginfo, Timeval, o, sig, wait};
-use crate::{fs, path, signal, tty, user, vfs};
+use crate::linux::{Rusage, Siginfo, Timeval, access, o, sig, wait};
+use crate::path::{self, Base, Follow};
+use crate::{fs, signal, tty, user, vfs};
 
 /// The process id for a process's kernel object id (positive, below 2^30:
 /// it is its main thread's id too, and musl keeps flags in the high bits of
@@ -110,6 +111,10 @@ fn end_heard(children: &mut BTreeMap<i32, Process>, told: &mut BTreeSet<i32>, pi
 /// Children `vfork` made that ended before they started a program (their
 /// processes never ran), with their exit codes, until waited for.
 static ENDED: Mutex<BTreeMap<i32, i64>> = Mutex::new(BTreeMap::new());
+
+/// The name this program was started by, if its process has another: one
+/// that was made before that was known ([`reserve_child`]).
+pub static STARTED_AS: Mutex<Option<String>> = Mutex::new(None);
 
 /// A process for a child `vfork` makes, made but not started, whose id the
 /// child has from now on (one that no child of this one not waited for
@@ -329,13 +334,29 @@ impl SpawnAttr {
     }
 }
 
-/// The descriptors and directory of a process about to start.
+/// The descriptors, the working directory and the `umask` of a process about
+/// to start.
 struct ChildState {
     fds: BTreeMap<i32, (Arc<Description>, bool)>,
-    cwd: String,
+    context: vfs::Context,
 }
 
 impl ChildState {
+    /// Those of the calling thread's process.
+    fn new() -> ChildState {
+        ChildState {
+            fds: fd::snapshot().into_iter().map(|(n, d, cloexec)| (n, (d, cloexec))).collect(),
+            context: vfs::context(),
+        }
+    }
+
+    /// Goes to the directory `name` from `base`.
+    fn go(&mut self, base: Base, name: &[u8]) -> Result<(), isize> {
+        self.context.directory = vfs::real_directory(base, name)?;
+        self.context.real = true;
+        Ok(())
+    }
+
     /// Applies one file action, as the child would before running.
     ///
     /// # Safety
@@ -352,21 +373,18 @@ impl ChildState {
                 self.fds.insert(op.fd, (d, false));
             }
             FDOP_OPEN => {
-                let r = path::resolve(&self.cwd, name()?)?;
-                let d = fs::open_resolved(&r, op.oflag as u32)?;
+                let r = vfs::resolve_from(self.context.base(), name()?, Follow::Climbs)?;
+                let d = fs::open_resolved(r, op.oflag as u32, op.mode)?;
                 self.fds.insert(op.fd, (d, false));
             }
             FDOP_CHDIR => {
-                let r = path::resolve(&self.cwd, name()?)?;
-                if !vfs::stat(&r.path)?.is_dir {
-                    return Err(ENOTDIR);
-                }
-                self.cwd = r.path;
+                let from = self.context.clone();
+                self.go(from.base(), name()?)?;
             }
             FDOP_FCHDIR => {
-                let (d, _) = self.fds.get(&op.fd).ok_or(EBADF)?;
+                let (d, _) = self.fds.get(&op.fd).cloned().ok_or(EBADF)?;
                 let Object::Dir(dir) = &d.object else { return Err(ENOTDIR) };
-                self.cwd = dir.path.clone();
+                self.go(Base { path: &dir.path, real: false }, b".")?;
             }
             _ => return Err(EINVAL),
         }
@@ -453,7 +471,9 @@ fn spawn_errno(e: SpawnError) -> isize {
 /// itself, or the interpreter of a script), its contents, and the
 /// arguments a script's interpreter is given before the script's own.
 pub struct Program {
-    /// Its path, the VFS's.
+    /// Its path, the VFS's, with no symbolic link's name in it: where the
+    /// program is, not by what name it was found, which is how it finds
+    /// what lies beside it (`AT_EXECFN`, Linux's `/proc/self/exe`).
     pub path: String,
     pub vmo: Vmo,
     /// How many bytes it has.
@@ -463,18 +483,23 @@ pub struct Program {
     pub prefix: Vec<Vec<u8>>,
 }
 
-/// The executable file `name`, from the directory `cwd`: its absolute
-/// path, or `EACCES` if it is a directory or no program.
-fn executable(cwd: &str, name: &[u8]) -> Result<String, isize> {
-    let path = path::resolve(cwd, name)?.path;
-    let st = vfs::stat(&path)?;
-    if st.is_dir || !st.executable {
+/// The executable file `name`, from the directory `base`: its path
+/// ([`Program::path`]). As on Linux, `EACCES` if it is a directory, or has
+/// no permission bit to run it, and `ENOEXEC` if it has one but is no
+/// program.
+fn executable(base: Base, name: &[u8]) -> Result<String, isize> {
+    let r = vfs::resolve_from(base, name, Follow::Climbs)?;
+    let st = vfs::stat_resolved(&r, true)?;
+    if st.is_dir || !vfs::allows(&st, access::X_OK) {
         return Err(EACCES);
     }
-    Ok(path)
+    if !st.executable {
+        return Err(ENOEXEC);
+    }
+    vfs::real(&r.path)
 }
 
-/// What runs the executable file `name`, from the directory `cwd`: the
+/// What runs the executable file `name`, from the directory `base`: the
 /// file, or for a script the interpreter its first line names (`#!`), as
 /// Linux runs one: given its argument, if the line has one, then the
 /// script as `name` names it, before the arguments that follow the
@@ -482,13 +507,13 @@ fn executable(cwd: &str, name: &[u8]) -> Result<String, isize> {
 /// `runtime::process::SCRIPT_DEPTH` deep (`ELOOP` beyond); a line that
 /// names none, or does not end soon enough, is `ENOEXEC`. Each file is the
 /// system image's pages, or a copy of its own that nothing else changes.
-fn program(cwd: &str, name: &[u8]) -> Result<Program, isize> {
-    let mut path = executable(cwd, name)?;
+fn program(base: Base, name: &[u8]) -> Result<Program, isize> {
+    let mut path = executable(base, name)?;
     let mut given = name.to_vec();
     let mut prefix: Vec<Vec<u8>> = Vec::new();
     let mut depth = 0;
     loop {
-        let (vmo, size): (Vmo, u64) = error::ipc(vfs::with(|c| c.read_file(path.clone()))?)?;
+        let (vmo, size) = vfs::ask(&mut path, true, |c, path| c.read_file(path))?;
         let size = usize::try_from(size).map_err(|_| ENOEXEC)?;
         let mut start = [0u8; runtime::process::SCRIPT_LINE_MAX];
         let start = &mut start[..size.min(runtime::process::SCRIPT_LINE_MAX)];
@@ -508,7 +533,7 @@ fn program(cwd: &str, name: &[u8]) -> Result<Program, isize> {
         args.push(core::mem::replace(&mut given, interpreter.path.to_vec()));
         args.extend(prefix.drain(1.min(prefix.len())..));
         prefix = args;
-        path = executable(cwd, interpreter.path)?;
+        path = executable(base, interpreter.path)?;
     }
 }
 
@@ -525,11 +550,7 @@ unsafe fn spawn(res: usize, name: usize, ops: usize, attr: usize, argv: usize, e
     // SAFETY: musl passes its attributes (zero if the program gave none).
     let attr: SpawnAttr = unsafe { user::read(attr)? };
     let (ignored, mask) = attr.signals(signal::ignored(), signal::current_mask());
-    let inherited = Inherited { ignored, mask, nice: crate::sched::nice(), ..Inherited::default() };
-    let mut child = ChildState {
-        fds: fd::snapshot().into_iter().map(|(n, d, cloexec)| (n, (d, cloexec))).collect(),
-        cwd: vfs::cwd(),
-    };
+    let mut child = ChildState::new();
     if ops != 0 {
         // The list is built backwards: start from its tail.
         let mut op = ops as *const FdOp;
@@ -548,7 +569,7 @@ unsafe fn spawn(res: usize, name: usize, ops: usize, attr: usize, argv: usize, e
     let given = unsafe { user::cstr(name)? };
     // SAFETY: the program passed NULL-terminated arrays.
     let (args, env) = unsafe { (user::cstr_array(argv), user::cstr_array(envp)) };
-    let pid = start(child, inherited, given, args, env, None)?;
+    let pid = start(child, (ignored, mask), given, args, env, None)?;
     if res != 0 {
         // SAFETY: the program passed where to store the id.
         unsafe { user::write(res, pid)? };
@@ -556,22 +577,28 @@ unsafe fn spawn(res: usize, name: usize, ops: usize, attr: usize, argv: usize, e
     Ok(())
 }
 
-/// Starts the program `given` names (from the directory `child.cwd`) with
-/// arguments `args` and environment `env`, the descriptors and directory
-/// of `child` and what `inherited` says: its process id. A script runs
+/// Starts the program `given` names (from the working directory of `child`)
+/// with arguments `args` and environment `env`, what `child` says, and the
+/// signals ignored and the mask `signals`: its process id. A script runs
 /// with its interpreter ([`program`]); its process is named after the
 /// script, and knows the interpreter's file as its own (`AT_EXECFN`).
 fn start(
     child: ChildState,
-    mut inherited: Inherited,
+    signals: (u64, u64),
     given: &[u8],
     mut args: Vec<&[u8]>,
     env: Vec<&[u8]>,
     into: Option<Process>,
 ) -> Result<i32, isize> {
-    let (ignored, mask) = (inherited.ignored, inherited.mask);
-    let program = program(&child.cwd, given)?;
+    let program = program(child.context.base(), given)?;
 
+    let mut inherited = Inherited {
+        ignored: signals.0,
+        mask: signals.1,
+        nice: crate::sched::nice(),
+        umask: Some(child.context.umask).filter(|&umask| umask != vfs::USUAL_UMASK),
+        ..Inherited::default()
+    };
     let mut handles = child.handles(&mut inherited)?;
     // A registry connection of its own; the terminal's state; this process,
     // to signal it (`kill(getppid(), ...)`), and no more.
@@ -602,25 +629,27 @@ fn start(
         let given: Vec<&[u8]> = args.drain(1.min(args.len())..).collect();
         program.prefix.iter().map(Vec::as_slice).chain(given).collect()
     };
-    let name = path::resolve(&child.cwd, given)?.path;
-    let name = path::file_name(&name);
+    // The name it was started by, whatever link led to its file. (It is
+    // text, or no file would have been found by it.)
+    let name = path::file_name(core::str::from_utf8(given).map_err(|_| EILSEQ)?);
     let name = &name[..name.floor_char_boundary(abi::NAME_MAX)];
+    inherited.name = into.is_some().then(|| name.into());
     let entries = inherited.entries();
-    let mut spawn = Spawn::new(name).path(&program.path).cwd(&child.cwd);
+    let mut spawn = Spawn::new(name).path(&program.path).cwd(child.context.base().path);
     spawn.args = args;
     spawn.env = env;
     spawn.handles = handles;
     spawn.inherited = entries.iter().map(String::as_str).collect();
     // Until it takes signals itself, another process's are as it inherits
     // them.
-    spawn.signals_inherited = (ignored, mask);
+    spawn.signals_inherited = signals;
     let unused = |koid: u64| !CHILDREN.lock().contains_key(&pid_of(koid));
     spawn.accept = Some(&unused);
     spawn.process = into;
     // A program linked dynamically starts with the system's dynamic
     // linker, which the system image's pages are.
     let linker = |path: &str| {
-        let (vmo, size) = error::ipc(vfs::with(|c| c.read_file(path.into())).ok()?).ok()?;
+        let (vmo, size) = vfs::ask(&mut path.into(), true, |c, path| c.read_file(path)).ok()?;
         Some((vmo, usize::try_from(size).ok()?))
     };
     spawn.dynamic_linker = Some(&linker);
@@ -639,22 +668,16 @@ fn start(
 /// Starts the program `given` names with arguments `args` and environment
 /// `env`, as `execve` would replace this one with it: with every
 /// descriptor not marked close-on-exec, the working directory, the
-/// signals ignored and the mask. Its process id: it is a child of this
-/// process.
+/// `umask`, the signals ignored and the mask. Its process id: it is a child
+/// of this process.
 pub fn start_as_exec(given: &[u8], args: Vec<&[u8]>, env: Vec<&[u8]>, into: Option<Process>) -> Result<i32, isize> {
-    let (ignored, mask) = (signal::ignored(), signal::current_mask());
-    let inherited = Inherited { ignored, mask, nice: crate::sched::nice(), ..Inherited::default() };
-    let child = ChildState {
-        fds: fd::snapshot().into_iter().map(|(n, d, cloexec)| (n, (d, cloexec))).collect(),
-        cwd: vfs::cwd(),
-    };
-    start(child, inherited, given, args, env, into)
+    start(ChildState::new(), (signal::ignored(), signal::current_mask()), given, args, env, into)
 }
 
 /// The program file `name` names, from the working directory, as
 /// `execve` runs it ([`program`]).
 pub fn find_program(name: &[u8]) -> Result<Program, isize> {
-    program(&vfs::cwd(), name)
+    program(vfs::context().base(), name)
 }
 
 /// musl's `posix_spawn` without the `PATH` search (see the C library's

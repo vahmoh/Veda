@@ -171,16 +171,21 @@ pub extern "C" fn __veda_startup() {
 }
 
 /// Takes what the startup message the runtime read says: the working
-/// directory, the descriptors the program was given, the terminal, the
-/// registry, and what it inherits that is no handle.
+/// directory and the `umask`, the descriptors the program was given, the
+/// terminal, the registry, and what it inherits that is no handle.
 fn adopt_startup() {
     let entries = runtime::env::vars();
-    let inherited = inherit::Inherited::parse(entries.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    let mut inherited = inherit::Inherited::parse(entries.iter().map(|(k, v)| (k.as_str(), v.as_str())));
     *INHERITED.lock() = (inherited.ignored, inherited.mask, inherited.nice);
     if let Some((top, size)) = inherited.main_stack {
         thread::set_main_stack(top, size);
     }
-    vfs::set_cwd(runtime::env::cwd());
+    *process::STARTED_AS.lock() = inherited.name.take();
+    vfs::start(vfs::Context {
+        directory: runtime::env::cwd(),
+        real: false,
+        umask: inherited.umask.unwrap_or(vfs::USUAL_UMASK),
+    });
     if let Some(h) = runtime::env::take_handle(role::TERMINAL) {
         tty::adopt(Vmo::from_handle(h));
     }

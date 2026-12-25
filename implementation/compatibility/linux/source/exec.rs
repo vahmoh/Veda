@@ -75,7 +75,7 @@ fn replace(t: &mut Task, dirfd: i32, path: usize, argv: usize, envp: usize, flag
     if name.is_empty() {
         return Err(ENOENT);
     }
-    let named = posix::host::program_path_at(dirfd, &name)?;
+    let named = posix::host::program_at(dirfd, &name, flags & crate::linux::at::SYMLINK_NOFOLLOW == 0)?;
     let program = posix::host::find_program(named.as_bytes())?;
     // A script runs with its interpreter, given the script's name.
     let prefix = program.prefix;
@@ -94,14 +94,15 @@ fn replace(t: &mut Task, dirfd: i32, path: usize, argv: usize, envp: usize, flag
         task::replaced(t);
     }
     match kind {
-        Kind::Linux => in_place(t, file, &args, &env),
+        Kind::Linux => in_place(t, file, &named, &args, &env),
         Kind::Veda | Kind::Posix => stand_in(t, named.as_bytes(), args, env),
         Kind::OtherVeda => Err(ENOEXEC),
     }
 }
 
-/// Replaces the Linux program with `file`, a Linux program too.
-fn in_place(t: &mut Task, file: File, args: &[&[u8]], env: &[&[u8]]) -> Result<(), isize> {
+/// Replaces the Linux program with `file`, a Linux program too, found by
+/// the name `named`.
+fn in_place(t: &mut Task, file: File, named: &str, args: &[&[u8]], env: &[&[u8]]) -> Result<(), isize> {
     let linker = loader::with_image(&file, loader::check)?;
     end_others(t)?;
     // The point of no return: the old program goes, with its vDSO, which
@@ -113,7 +114,7 @@ fn in_place(t: &mut Task, file: File, args: &[&[u8]], env: &[&[u8]]) -> Result<(
     t.restart = None;
     t.fault = None;
     let _ = runtime::sys::call(abi::nr::THREAD_SET_EXIT_FUTEX, [0; 6]);
-    crate::name_thread(&file.path);
+    crate::name_thread(named);
     match loader::load(&file, linker.as_ref(), args, env) {
         Ok(loaded) => {
             proc::started(proc::Started {
@@ -121,6 +122,7 @@ fn in_place(t: &mut Task, file: File, args: &[&[u8]], env: &[&[u8]]) -> Result<(
                 env: env.iter().map(|e| e.to_vec()).collect(),
                 auxv: loaded.auxv,
                 exe: file.path,
+                name: named.into(),
             });
             t.state = architecture::start(loaded.entry, loaded.sp);
             // The old program's vector registers go too: the new one starts

@@ -181,7 +181,8 @@ pub fn start() -> ! {
         }
     };
     namespace::set_root(&linux_root(&launch.env));
-    let file = File { vmo: launch.file, len: launch.len, path: namespace::to_program(&launch.path) };
+    let path = posix::host::real_path(&launch.path);
+    let file = File { vmo: launch.file, len: launch.len, path: namespace::to_program(&path) };
     let args: Vec<&[u8]> = launch.args.iter().map(Vec::as_slice).collect();
     let env: Vec<&[u8]> = launch.env.iter().map(Vec::as_slice).collect();
     let loaded =
@@ -194,12 +195,15 @@ pub fn start() -> ! {
             posix::host::exit(if e == linux::errno::ENOENT { 127 } else { 126 });
         }
     };
-    name_thread(&file.path);
+    // Named as it was started, whatever link or script led to its file.
+    let name = posix::host::started_as().unwrap_or_else(process_name);
+    name_thread(&name);
     proc::started(proc::Started {
         args: launch.args.clone(),
         env: launch.env.clone(),
         auxv: loaded.auxv,
         exe: file.path,
+        name,
     });
     main.state = architecture::start(loaded.entry, loaded.sp);
     main.tid = posix::host::pid();

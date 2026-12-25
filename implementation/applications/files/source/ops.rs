@@ -433,7 +433,7 @@ impl Context<'_> {
         if !self.step(*files as usize, 0, file_name(dir)) {
             return false;
         }
-        for e in fs.read_dir(dir).unwrap_or_default() {
+        for e in fs.read_dir_links(dir).unwrap_or_default() {
             if e.is_dir {
                 *folders += 1;
                 if !self.measure(fs, &join(dir, &e.name), files, folders, bytes, depth + 1) {

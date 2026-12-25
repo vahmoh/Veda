@@ -5,35 +5,35 @@
 //! that `vfork` (`clone` with `CLONE_VM`) made, which runs in its parent's
 //! memory until it replaces its program (`execve`, which starts a process
 //! of Veda's for it) or ends. On Linux such a child is a process: its
-//! descriptors, working directory and signal dispositions are copies of
-//! its parent's (unless `CLONE_FILES`, `CLONE_FS` or `CLONE_SIGHAND` share
-//! them), and its id is its own. Here it is a thread of the parent's
-//! process, which a host (Veda's Linux compatibility) made, and the layer
-//! gives it those of its own: the descriptors and working directory here
-//! ([`Own`]), the dispositions with the signals (`crate::signal`), its id
-//! that of the process its `execve` will start in, made beforehand
-//! (`crate::process::reserve_child`).
+//! descriptors, working directory, `umask` and signal dispositions are
+//! copies of its parent's (unless `CLONE_FILES`, `CLONE_FS` or
+//! `CLONE_SIGHAND` share them), and its id is its own. Here it is a thread
+//! of the parent's process, which a host (Veda's Linux compatibility)
+//! made, and the layer gives it those of its own: the descriptors and
+//! working directory here ([`Own`]), the dispositions with the signals
+//! (`crate::signal`), its id that of the process its `execve` will start
+//! in, made beforehand (`crate::process::reserve_child`).
 //!
 //! Each thread's own state is found by its thread pointer, and only while
 //! some thread has one ([`current`]): the layer's calls cost nothing more
 //! otherwise.
 
 use alloc::collections::BTreeMap;
-use alloc::string::String;
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use runtime::sync::Mutex;
 
 use crate::fd::Table;
+use crate::vfs::Context;
 
 /// What a thread that is a process of its own has of its own.
 pub struct Own {
     /// Its descriptors, unless it shares its parent's (`CLONE_FILES`).
     pub fds: Option<Mutex<Table>>,
-    /// Its working directory (the VFS's path), unless it shares its
-    /// parent's (`CLONE_FS`).
-    pub cwd: Option<Mutex<String>>,
+    /// Its working directory and `umask`, unless it shares its parent's
+    /// (`CLONE_FS`).
+    pub context: Option<Mutex<Context>>,
     /// Its process id, and its parent's.
     pub pid: i32,
     pub ppid: i32,
@@ -72,7 +72,7 @@ pub fn current() -> Option<Arc<Own>> {
 pub fn begin(tp: usize, pid: i32, files: bool, fs: bool, handlers: bool) {
     let own = Own {
         fds: (!files).then(|| Mutex::new(crate::fd::copy())),
-        cwd: (!fs).then(|| Mutex::new(crate::vfs::cwd())),
+        context: (!fs).then(|| Mutex::new(crate::vfs::context())),
         pid,
         ppid: crate::process::pid(),
     };

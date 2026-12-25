@@ -94,6 +94,13 @@ impl<T> Lru<T> {
         }
     }
 
+    /// Node `key`'s can be had again after all: it goes in its turn.
+    pub fn unpin(&mut self, key: u64) {
+        if let Some(item) = self.items.get_mut(&key) {
+            item.pinned = false;
+        }
+    }
+
     /// The least recently used that is not pinned.
     fn victim(&self) -> Option<u64> {
         self.items
@@ -205,6 +212,9 @@ mod tests {
         assert_eq!(lru.remove(1), Some('d'));
         lru.insert(1, 'e', 1, 5);
         assert_eq!(lru.evict(), Some('e'));
+        // And what is no longer pinned goes too.
+        lru.unpin(3);
+        assert_eq!(lru.evict(), Some('c'));
     }
 
     #[test]

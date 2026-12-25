@@ -99,6 +99,12 @@ pub fn start() {
         runtime::sys::call(abi::nr::SIGNAL_ENTRY_SET, [crate::architecture::signal::entry_address(), 0, 0, 0, 0, 0]);
 }
 
+/// The name the program was started by, if its process has another (one
+/// that a child of `vfork`'s started).
+pub fn started_as() -> Option<alloc::string::String> {
+    crate::process::STARTED_AS.lock().clone()
+}
+
 /// Carries out Linux system call `n` with arguments `a`, as for a C
 /// program; a blocking call a signal ended returns `ERESTARTSYS` (or
 /// `EINTR`, for the calls Linux never starts again), which the host acts
@@ -216,15 +222,43 @@ pub fn exit_by_signal(s: u32) -> ! {
 }
 
 /// The program's path for the name `name` relative to the directory
-/// `dirfd` (`AT_FDCWD`: the working directory): absolute, normalised, in
-/// the program's own tree (as `/proc` is named), not the VFS's.
+/// `dirfd` (`AT_FDCWD`: the working directory): absolute, normalised by its
+/// text alone, in the program's own tree (as `/proc` is named), not the
+/// VFS's.
 pub fn program_path_at(dirfd: i32, name: &[u8]) -> Result<alloc::string::String, isize> {
     crate::vfs::program_path_at(dirfd, name)
 }
 
+/// What `execveat` is to run for `name` and the directory `dirfd`: the
+/// program's path of the file, which means the same from anywhere.
+/// `ELOOP` for a symbolic link, unless it is to be followed.
+pub fn program_at(dirfd: i32, name: &[u8], follow: bool) -> Result<alloc::string::String, isize> {
+    use crate::linux::errno::{EACCES, ELOOP};
+    let r = crate::vfs::resolve_at(dirfd, name, crate::path::Follow::Climbs)?;
+    if r.dir_only() {
+        crate::vfs::stat_resolved(&r, true)?;
+        return Err(EACCES);
+    }
+    if !follow && crate::vfs::stat_resolved(&r, false)?.symlink {
+        return Err(ELOOP);
+    }
+    Ok(program_path(&r.path))
+}
+
+/// Where the VFS's `path` leads: a path with no symbolic link's name in
+/// it, as Linux's links in `/proc` read; itself, if nothing is there.
+pub fn real_path(path: &str) -> alloc::string::String {
+    crate::vfs::real(path).unwrap_or_else(|_| path.into())
+}
+
 /// The working directory, as the program names it.
 pub fn cwd() -> alloc::string::String {
-    crate::path::program_path(&crate::vfs::cwd())
+    crate::path::program_path(&crate::vfs::real_cwd())
+}
+
+/// The permission bits the program's new files do not get (`umask`).
+pub fn umask() -> u32 {
+    crate::vfs::context().umask
 }
 
 /// What descriptor `fd` is open on, as Linux's `/proc/self/fd` link says
@@ -238,13 +272,14 @@ pub fn fd_link(fd: i32) -> Result<alloc::string::String, isize> {
     use alloc::format;
     use alloc::string::String;
     let desc = crate::fd::get(fd)?;
-    // The inode numbers are those `fstat` gives (`crate::fs::stat_desc`).
+    let named = |path: &str| program_path(&real_path(path));
+    // The inode numbers are those `fstat` gives (`crate::fs`).
     Ok(match &desc.object {
         Object::File(f) => match f.path() {
-            Some(path) => program_path(path),
+            Some(path) => named(path),
             None => format!("/dev/fd/{fd}"),
         },
-        Object::Dir(d) => program_path(&d.path),
+        Object::Dir(d) => named(&d.path),
         Object::Stream(s) if s.is_tty() => String::from("/dev/tty"),
         Object::Stream(s) => format!("pipe:[{}]", s.koid),
         Object::Inet(s) => format!("socket:[{}]", s.id()),
@@ -262,16 +297,15 @@ pub fn fd_link(fd: i32) -> Result<alloc::string::String, isize> {
 }
 
 /// The file of the program `name` names, as `execve` runs it: its path
-/// (the VFS's), its bytes, and the arguments that go before the program's
-/// own for a script, its interpreter's.
+/// (the VFS's, as [`real_path`] gives it), its bytes, and the arguments
+/// that go before the program's own for a script, its interpreter's.
 pub fn find_program(name: &[u8]) -> Result<Program, isize> {
     crate::process::find_program(name)
 }
 
 /// The bytes of the file at the program's path `path`, and how many.
 pub fn read_file(path: &str) -> Result<(runtime::object::Vmo, usize), isize> {
-    let vfs = crate::path::vfs_path(path);
-    let (vmo, size) = crate::error::ipc(crate::vfs::with(|c| c.read_file(vfs))?)?;
+    let (vmo, size) = crate::vfs::ask(&mut vfs_path(path), true, |c, path| c.read_file(path))?;
     Ok((vmo, usize::try_from(size).map_err(|_| crate::linux::errno::EFBIG)?))
 }
 

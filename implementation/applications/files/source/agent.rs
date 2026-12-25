@@ -236,6 +236,7 @@ fn properties(p: &Props) -> Value {
         "name": p.name.as_str(),
         "path": show_path(&p.path),
         "kind": p.kind.as_str(),
+        "link_to": p.leads_to.as_deref(),
         "size": p.size.as_str(),
         "contains": p.contents.as_deref(),
         "modified": p.modified.as_str(),
@@ -433,7 +434,7 @@ impl Files {
         let s = arg_str(args, key)?.trim();
         if s.contains('/') || s.starts_with('~') {
             let path = arg_path(args, key)?;
-            return if self.fs.exists(&path) { Ok(path) } else { Err(format!("there is no {}", show_path(&path))) };
+            return if self.fs.has_item(&path) { Ok(path) } else { Err(format!("there is no {}", show_path(&path))) };
         }
         self.find_name(s)
             .map(|n| self.path_of(&n))
@@ -451,7 +452,7 @@ impl Files {
                 show_path(&path)
             ));
         }
-        if !self.fs.exists(&path) {
+        if !self.fs.has_item(&path) {
             return Err(format!("there is no {} (nothing was changed)", show_path(&path)));
         }
         Ok(path)
@@ -592,7 +593,7 @@ impl Files {
                 } else {
                     arg_path(args, "path")?
                 };
-                if !self.fs.exists(&path) {
+                if !self.fs.has_item(&path) {
                     return Err(format!("there is no {}", place(&path)));
                 }
                 self.show_folder(&path)?;
@@ -624,7 +625,7 @@ impl Files {
                 if parent(&path) == self.cwd {
                     self.select_name(file_name(&path));
                 }
-                if self.fs.is_dir(&path) {
+                if self.is_folder(&path) {
                     if in_editor {
                         return Err(format!("{} is a folder", show_path(&path)));
                     }
@@ -756,7 +757,7 @@ impl Files {
                     return Err(format!("no folder can be made in {}", place(&self.cwd)));
                 }
                 let path = self.path_of(name);
-                if self.fs.exists(&path) {
+                if self.fs.has_item(&path) {
                     return Err(format!(
                         "there is already an item called \u{201c}{name}\u{201d} in {}",
                         show_path(&self.cwd)
@@ -794,7 +795,7 @@ impl Files {
                     return Err(format!("it is already called {new}"));
                 }
                 let renamed = join(&dir, new);
-                if self.fs.exists(&renamed) {
+                if self.fs.has_item(&renamed) {
                     return Err(format!(
                         "there is already an item called \u{201c}{new}\u{201d} in {}",
                         show_path(&dir)

@@ -80,6 +80,7 @@ use crate::io::Waitable;
 use crate::linux::errno::*;
 use crate::linux::sock::{AF_UNIX, AF_UNSPEC, DGRAM, SEQPACKET, STREAM};
 use crate::linux::{SockaddrUn, Ucred, at};
+use crate::path::Follow;
 use crate::stream::Stream;
 use crate::{process, signal, time, user, vfs};
 
@@ -220,10 +221,15 @@ pub unsafe fn store_name(name: &[u8], addr: usize, addrlen: usize) -> Result<(),
 }
 
 /// Where the VFS has the socket an address names: an absolute path
-/// (relative names are the working directory's), or an abstract name.
-fn address_of(addr: &Addr) -> Result<SocketAddress, isize> {
+/// (relative names are the working directory's), or an abstract name. A
+/// symbolic link at the end of the path is what it leads to if `follow`,
+/// which is all but `bind`.
+fn address_of(addr: &Addr, follow: bool) -> Result<SocketAddress, isize> {
     match addr {
-        Addr::Path(name) => Ok(SocketAddress::path(vfs::resolve_at(at::FDCWD, name)?.path)),
+        Addr::Path(name) => {
+            let r = vfs::resolve_at(at::FDCWD, name, Follow::Climbs)?;
+            Ok(SocketAddress::path(vfs::for_one_request(r.path, follow)?))
+        }
         Addr::Abstract(name) => Ok(SocketAddress::abstract_name(name.clone())),
         Addr::Unnamed | Addr::Unspec => Err(EINVAL),
     }
@@ -892,7 +898,8 @@ impl Unix {
         if name.len() > MAX_SOCKET_NAME {
             return Err(EINVAL);
         }
-        let at = address_of(addr)?;
+        let at = address_of(addr, false)?;
+        let path = at.path.clone();
         let mut st = self.state();
         if st.bound.is_some() || !st.local.is_empty() || !matches!(st.conn, Conn::Idle) {
             return Err(EINVAL);
@@ -906,6 +913,11 @@ impl Unix {
             Ok(Err(e)) => return Err(error::fs(e)),
             Err(_) => return Err(EIO),
         };
+        // A socket's node has all the bits that the `umask` leaves, as on
+        // Linux.
+        if !path.is_empty() {
+            crate::fs::give_bits(&path, vfs::new_mode(0o777));
+        }
         st.local.clone_from(&name);
         st.bound = Some(Bound { name, id, inbox: Arc::new(Mailbox::new(ours, false)) });
         Ok(0)
@@ -1021,7 +1033,7 @@ impl Unix {
             self.state().dest = None;
             return Ok(0);
         };
-        let address = address_of(&to)?;
+        let address = address_of(&to, true)?;
         self.autobind_to_send()?;
         let (from, end) = {
             let st = self.state();
@@ -1205,7 +1217,7 @@ impl Unix {
                 (Conn::Paired(m, _), _) if self.kind == Kind::SeqPacket || dest.is_none() => Target::Channel(m.clone()),
                 (Conn::Paired(..), Some(_)) => return Err(EISCONN),
                 (Conn::Idle, Some(_)) if self.kind == Kind::Stream => return Err(EOPNOTSUPP),
-                (Conn::Idle, Some(to)) if self.kind == Kind::Datagram => Target::Address(address_of(to)?),
+                (Conn::Idle, Some(to)) if self.kind == Kind::Datagram => Target::Address(address_of(to, true)?),
                 (Conn::Idle, None) if self.kind == Kind::Datagram => match &st.dest {
                     Some(d) => Target::Address(d.address.clone()),
                     None => return Err(ENOTCONN),

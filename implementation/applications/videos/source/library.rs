@@ -104,7 +104,7 @@ impl Entry {
 
 /// Lists the videos in `dir`, in natural name order.
 pub fn list(vfs: &vfs::Client, dir: &str) -> Result<Vec<Entry>, String> {
-    let items = match vfs.read_dir(dir.into()) {
+    let items = match vfs.read_dir_followed(dir.into()) {
         Ok(Ok(items)) => items,
         Ok(Err(FsError::NotFound)) => return Err(format!("The folder {dir} does not exist.")),
         Ok(Err(e)) => return Err(format!("The folder {dir} could not be read ({e}).")),

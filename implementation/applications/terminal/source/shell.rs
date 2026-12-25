@@ -332,6 +332,13 @@ impl Lookup for ShellLookup<'_> {
         self.0.fs.stat(path).is_ok_and(|st| st.is_dir)
     }
 
+    fn is_link(&self, path: &str) -> bool {
+        match self.0.fs.stat_link(path) {
+            Ok(st) => st.symlink,
+            Err(e) => e != files::Error::Fs(FsError::NotFound),
+        }
+    }
+
     fn opens_in_app(&self, path: &str) -> bool {
         default_app(path).is_some()
     }
@@ -961,7 +968,7 @@ impl Shell {
             let dir = if dir_typed.is_empty() { self.cwd.clone() } else { self.resolve(dir_typed) };
             let mut matches: Vec<String> = self
                 .fs
-                .read_dir(&dir)
+                .read_dir_links(&dir)
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|e| (!e.name.starts_with('.') || pattern.starts_with('.')) && glob_match(pattern, &e.name))

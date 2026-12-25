@@ -15,6 +15,8 @@
 //!   voice agent may run it; [`programs`]: what the system's own programs
 //!   do with their arguments (`git`).
 //! * [`edit`]: the line being typed, and the keys that edit it.
+//! * [`permissions`]: files' permission bits as `chmod` reads them and
+//!   `ls -l` shows them.
 //! * [`text`]: the bytes commands pass on: lines and counts as the bytes
 //!   arrive, binary data, bounded pipes, text for the screen.
 
@@ -26,6 +28,7 @@ extern crate std;
 
 pub mod classify;
 pub mod edit;
+pub mod permissions;
 pub mod programs;
 pub mod screen;
 pub mod syntax;

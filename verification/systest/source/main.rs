@@ -37,6 +37,7 @@ mod architecture;
 mod architecture;
 mod foreign;
 mod fork;
+mod links;
 mod linux;
 mod media;
 mod memory;
@@ -878,7 +879,7 @@ fn main() -> i32 {
         _ => {}
     }
     println!("starting");
-    let tests: [Test; 77] = [
+    let tests: [Test; 85] = [
         ("starved threads run", test_starved_threads_run),
         ("ipc primitives", test_ipc_primitives),
         ("short sleeps", test_short_sleeps),
@@ -913,6 +914,14 @@ fn main() -> i32 {
         ("vfs space", test_vfs_space),
         ("vfs open files", posix::test_vfs_open_files),
         ("vfs shared memory", posix::test_vfs_shared_memory),
+        ("vfs symbolic links", links::test_symbolic_links),
+        ("vfs files of several names", links::test_names_of_files),
+        ("vfs permission bits and owners", links::test_attributes),
+        ("vfs times", links::test_times_of_files),
+        ("vfs links open nothing", links::test_links_open_nothing),
+        ("vfs links in a confined view", links::test_links_in_a_confined_view),
+        ("walks of trees with links", links::test_walks_and_links),
+        ("programs in a directory by a link", links::test_directory_by_a_link),
         ("programs run from the system image", posix::test_shared_program_pages),
         ("c programs", posix::test_c_programs),
         ("rust programs", posix::test_rust_programs),

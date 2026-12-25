@@ -20,38 +20,6 @@ const MAP_BUDGET: u64 = 256 << 20;
 /// How long a whole file stays mapped once nothing reads it.
 const MAP_IDLE: Duration = Duration::from_secs(2);
 
-/// The permission bits the mount shows, the VFS keeping none.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Modes {
-    /// Of a file that is no program.
-    pub file: u16,
-    /// Of a program: a file the VFS says is one, by its contents (an ELF
-    /// file, shared libraries among them, or a script that starts with
-    /// `#!`).
-    pub program: u16,
-    /// Of a directory.
-    pub directory: u16,
-}
-
-impl Default for Modes {
-    /// 0644, 0755 for programs and for directories.
-    fn default() -> Modes {
-        Modes { file: 0o644, program: 0o755, directory: 0o755 }
-    }
-}
-
-/// What becomes of a `chmod` or a `chown` that asks for what the mount
-/// does not show already (one that asks for what it shows succeeds).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ModeChanges {
-    /// It fails with `EPERM`, as on FAT.
-    Refuse,
-    /// It succeeds and changes nothing, as on FAT mounted `quiet`: for
-    /// programs that copy a file's mode along with it and give up when
-    /// they cannot (Python's `shutil.copy`, `tar`, `rsync`).
-    Ignore,
-}
-
 /// What a mount is told.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
@@ -64,16 +32,15 @@ pub struct Options {
     /// keeps what it read, listings included, and remembers names that are
     /// not there. See the crate's documentation.
     pub stable: bool,
-    /// The owner every file is shown with.
+    /// The guest's user whose files are those of the VFS's one user: the
+    /// files that nobody gave to another, whoever made them.
     pub uid: u32,
-    /// The group every file is shown with.
+    /// And that user's group.
     pub gid: u32,
-    /// The permission bits files are shown with. What cannot be changed
-    /// (a read-only mount, or what the VFS says the connection may only
-    /// read) is shown without its write bits.
-    pub modes: Modes,
-    /// What becomes of a `chmod` or a `chown`.
-    pub mode_changes: ModeChanges,
+    /// The files are that user's alone (and root's): the mount's root is
+    /// shown without a bit for anyone else, and nobody else gets past it,
+    /// whatever the bits of the files below.
+    pub private: bool,
     /// How long the kernel goes by a name it looked up without asking
     /// again.
     pub entry_timeout: Duration,
@@ -100,8 +67,7 @@ impl Options {
             stable: true,
             uid: 0,
             gid: 0,
-            modes: Modes::default(),
-            mode_changes: ModeChanges::Refuse,
+            private: false,
             entry_timeout: STORE_TIMEOUT,
             attr_timeout: STORE_TIMEOUT,
             negative_timeout: STORE_TIMEOUT,
@@ -112,7 +78,7 @@ impl Options {
 
     /// A home directory at `root`, to read and to change, which Veda's
     /// programs change too: shown as user `uid` and group `gid`'s, with
-    /// short timeouts, and changes of mode ignored.
+    /// short timeouts.
     pub fn home(root: impl Into<String>, uid: u32, gid: u32) -> Options {
         Options {
             root: root.into(),
@@ -120,8 +86,7 @@ impl Options {
             stable: false,
             uid,
             gid,
-            modes: Modes::default(),
-            mode_changes: ModeChanges::Ignore,
+            private: false,
             entry_timeout: HOME_TIMEOUT,
             attr_timeout: HOME_TIMEOUT,
             negative_timeout: Duration::ZERO,
@@ -185,7 +150,7 @@ mod tests {
         let home = Options::home("/home/ada", 1000, 1000);
         assert_eq!(home.check(), Ok(()));
         assert!(!home.read_only && !home.stable && home.negative_timeout.is_zero());
-        assert_eq!((home.uid, home.gid, home.mode_changes), (1000, 1000, ModeChanges::Ignore));
+        assert_eq!((home.uid, home.gid), (1000, 1000));
         // A home may be shown read-only; a store may not be changed.
         assert_eq!(Options { read_only: true, ..home.clone() }.check(), Ok(()));
         assert_eq!(Options { read_only: false, ..store }.check(), Err(Unusable::StableButWritable));

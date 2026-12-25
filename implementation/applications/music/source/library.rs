@@ -108,7 +108,7 @@ impl Entry {
 
 /// The audio files in the Music folder (cheap: one directory listing).
 pub fn listing(vfs: &vfs::Client) -> Vec<Entry> {
-    let Ok(Ok(entries)) = vfs.read_dir(music_dir()) else { return Vec::new() };
+    let Ok(Ok(entries)) = vfs.read_dir_followed(music_dir()) else { return Vec::new() };
     entries
         .into_iter()
         .filter(|e| !e.is_dir && files::kind::is_playable_audio(&e.name))

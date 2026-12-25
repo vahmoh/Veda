@@ -127,6 +127,7 @@ pub mod rename {
 pub mod kind {
     pub const MASK: u32 = 0o170000;
     pub const SOCKET: u32 = 0o140000;
+    pub const LINK: u32 = 0o120000;
     pub const REGULAR: u32 = 0o100000;
     pub const DIRECTORY: u32 = 0o040000;
     pub const CHARACTER: u32 = 0o020000;
@@ -352,10 +353,11 @@ impl Attr {
     }
 }
 
-/// What LOOKUP, MKDIR, MKNOD and CREATE answer with, and each entry of a
-/// READDIRPLUS (`struct fuse_entry_out`): a node, and how long the kernel
-/// may go by its name and by its attributes. Node 0 is no node: the name
-/// is not there, which the kernel may remember for `entry_valid` too.
+/// What LOOKUP, MKDIR, MKNOD, SYMLINK, LINK and CREATE answer with, and
+/// each entry of a READDIRPLUS (`struct fuse_entry_out`): a node, and how
+/// long the kernel may go by its name and by its attributes. Node 0 is no
+/// node: the name is not there, which the kernel may remember for
+/// `entry_valid` too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct EntryOut {
     pub nodeid: u64,
@@ -743,6 +745,7 @@ mod tests {
         assert_eq!(kind::entry(kind::DIRECTORY | 0o755), 4);
         assert_eq!(kind::entry(kind::REGULAR | 0o644), 8);
         assert_eq!(kind::entry(kind::SOCKET), 12);
+        assert_eq!(kind::entry(kind::LINK | 0o777), 10);
         assert_eq!(kind::entry(kind::CHARACTER), 2);
     }
 }

@@ -19,7 +19,9 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <ftw.h>
 #include <grp.h>
+#include <limits.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -453,10 +455,6 @@ static void check_files(void)
 		    st.st_mtim.tv_sec == 1000000000 && st.st_mtim.tv_nsec == 500;
 	CHECK("file times", written >= now - 60 && written <= now + 60 && times, "written at %lld, now %lld, set %lld",
 	      (long long)written, (long long)now, (long long)st.st_mtime);
-	/* A file is the user's, who cannot give it away. */
-	CHECK("chown to its owner", chown("notes.txt", getuid(), -1) == 0 && st.st_uid == getuid(), "%s",
-	      strerror(errno));
-	CHECK("chown to another user", chown("notes.txt", 0, 0) < 0 && errno == EPERM, "%s", strerror(errno));
 	f = fopen("notes.txt", "r");
 	char line[64];
 	int lines = 0, last = -1;
@@ -2830,6 +2828,603 @@ static int listing(const char *dir, char *out, size_t cap)
 	return n;
 }
 
+/* Writes TEXT to the file PATH: whether it did. */
+static int put(const char *path, const char *text)
+{
+	int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	int ok = fd >= 0 && write(fd, text, strlen(text)) == (ssize_t)strlen(text);
+	if (fd >= 0)
+		close(fd);
+	return ok;
+}
+
+/* Whether the file PATH holds TEXT, and nothing else. */
+static int holds(const char *path, const char *text)
+{
+	char got[256];
+	int fd = open(path, O_RDONLY);
+	ssize_t n = fd >= 0 ? read(fd, got, sizeof got) : -1;
+	if (fd >= 0)
+		close(fd);
+	return n == (ssize_t)strlen(text) && !memcmp(got, text, n);
+}
+
+/* Whether the symbolic link PATH holds the path TARGET. */
+static int link_holds(const char *path, const char *target)
+{
+	char got[PATH_MAX + 1];
+	ssize_t n = readlink(path, got, sizeof got);
+	return n == (ssize_t)strlen(target) && !memcmp(got, target, n);
+}
+
+/* Whether A and B lead to one file. */
+static int same_file(const char *a, const char *b)
+{
+	struct stat x, y;
+	return !stat(a, &x) && !stat(b, &y) && x.st_dev == y.st_dev && x.st_ino == y.st_ino;
+}
+
+/* How many names the file PATH leads to has, or -1. */
+static int names_of(const char *path)
+{
+	struct stat st;
+	return stat(path, &st) ? -1 : (int)st.st_nlink;
+}
+
+/* The permission bits of what PATH leads to, or -1. */
+static int bits_of(const char *path)
+{
+	struct stat st;
+	return stat(path, &st) ? -1 : (int)(st.st_mode & 07777);
+}
+
+/* Whether the call that returned R failed, with error E. */
+static int refused(long r, int e)
+{
+	return r < 0 && errno == e;
+}
+
+/* Whether the path of the working directory ends with END. */
+static int working_in(const char *end)
+{
+	char now[PATH_MAX];
+	return getcwd(now, sizeof now) && strlen(now) > strlen(end) && !strcmp(now + strlen(now) - strlen(end), end);
+}
+
+static int links_walked;
+
+/* Removes what `nftw` comes to, counting the links. */
+static int remove_walked(const char *path, const struct stat *st, int kind, struct FTW *where)
+{
+	(void)st;
+	(void)where;
+	links_walked += kind == FTW_SL;
+	return remove(path);
+}
+
+/* Symbolic links: what they hold, as it was given; which calls tell of a
+   link and which of what it leads to; what `..` is after one; and where
+   following them ends. All in a directory of their own, `links`, which
+   goes again as a program that knows links removes a tree. */
+static void check_symbolic_links(void)
+{
+	char buf[PATH_MAX + 1], dir[PATH_MAX - 16], path[PATH_MAX];
+	struct stat st, to;
+	if (mkdir("links", 0755) || chdir("links") || !getcwd(dir, sizeof dir)) {
+		CHECK("a directory for links", 0, "there is none");
+		return;
+	}
+	CHECK("what links lead to", put("file", "text") && !mkdir("dir", 0755) && put("dir/inside", "inside"),
+	      "it cannot be made");
+	CHECK("symlink", !symlink("file", "to-file") && !symlink("dir", "to-dir") && !symlink("missing", "nowhere"),
+	      "symlink failed");
+
+	/* What a link holds: as much of it as there is room for, with no NUL
+	   after it. */
+	memset(buf, 'x', sizeof buf);
+	ssize_t n = readlink("to-file", buf, sizeof buf);
+	CHECK("readlink", n == 4 && !memcmp(buf, "filex", 5), "%zd bytes", n);
+	memset(buf, 'x', sizeof buf);
+	n = readlink("to-file", buf, 2);
+	CHECK("readlink with little room", n == 2 && !memcmp(buf, "fix", 3), "%zd bytes", n);
+	int none = refused(readlink("file", buf, 9), EINVAL) && refused(readlink("dir", buf, 9), EINVAL) &&
+		   refused(readlink("missing", buf, 9), ENOENT) && refused(readlink("file/x", buf, 9), ENOTDIR);
+	CHECK("readlink of what is no link", none, "it read one");
+	/* A link holds what it was given, whatever that says. */
+	const char *odd = "no//such/./place/../\303\251 x/";
+	CHECK("a link's path is kept as it is", !symlink(odd, "odd") && link_holds("odd", odd), "it is another");
+	CHECK("a link that holds nothing", refused(symlink("", "empty"), ENOENT), "made");
+	for (int i = 0; i < PATH_MAX; i++)
+		buf[i] = i % 200 == 199 ? '/' : 'a';
+	buf[PATH_MAX] = 0;
+	CHECK("a link that holds too much", refused(symlink(buf, "long"), ENAMETOOLONG), "made");
+	buf[PATH_MAX - 1] = 0;
+	CHECK("a link that holds the longest path", !symlink(buf, "long") && link_holds("long", buf), "it does not");
+
+	/* Of the link, or of what it leads to. */
+	int told = !lstat("to-file", &st) && !stat("to-file", &to);
+	CHECK("lstat tells of a link", told && st.st_mode == (S_IFLNK | 0777) && st.st_size == 4 && st.st_nlink == 1,
+	      "mode %o, size %lld", st.st_mode, (long long)st.st_size);
+	CHECK("stat tells of what it leads to", told && S_ISREG(to.st_mode) && to.st_ino != st.st_ino &&
+	      same_file("to-file", "file") && same_file("to-dir", "dir"), "mode %o", to.st_mode);
+	struct stat at;
+	struct statx stx;
+	int same = !fstatat(AT_FDCWD, "to-file", &at, AT_SYMLINK_NOFOLLOW) && at.st_ino == st.st_ino &&
+		   !fstatat(AT_FDCWD, "to-file", &at, 0) && at.st_ino == to.st_ino &&
+		   !statx(AT_FDCWD, "to-file", AT_SYMLINK_NOFOLLOW, STATX_BASIC_STATS, &stx) &&
+		   stx.stx_ino == st.st_ino && S_ISLNK(stx.stx_mode);
+	CHECK("fstatat and statx tell of either", same, "they do not");
+	CHECK("a slash after a link's name", !lstat("to-dir/", &st) && S_ISDIR(st.st_mode) &&
+	      refused(lstat("to-file/", &st), ENOTDIR), "mode %o", st.st_mode);
+	int nowhere = refused(stat("nowhere", &st), ENOENT) && refused(access("nowhere", F_OK), ENOENT) &&
+		      refused(open("nowhere", O_RDONLY), ENOENT) && !lstat("nowhere", &st) && S_ISLNK(st.st_mode) &&
+		      !faccessat(AT_FDCWD, "nowhere", F_OK, AT_SYMLINK_NOFOLLOW);
+	CHECK("a link that leads nowhere", nowhere, "it leads somewhere");
+
+	/* Files are opened where links lead, the last name's too, unless the
+	   program says that one is none. */
+	CHECK("a file through a link", holds("to-file", "text") && put("to-file", "other") && holds("file", "other") &&
+	      link_holds("to-file", "file"), "not the same file");
+	CHECK("truncate through a link", !truncate("to-file", 3) && holds("file", "oth"), "it did not");
+	CHECK("a directory through a link", listing("to-dir", buf, sizeof buf) == 1 && !strcmp(buf, "inside") &&
+	      holds("to-dir/inside", "inside"), "it lists '%s'", buf);
+	int followed = open("to-dir/inside", O_RDONLY | O_NOFOLLOW);
+	int not = refused(open("to-file", O_RDONLY | O_NOFOLLOW), ELOOP) &&
+		  refused(open("to-dir", O_RDONLY | O_NOFOLLOW), ELOOP) &&
+		  refused(open("nowhere", O_WRONLY | O_CREAT | O_NOFOLLOW, 0644), ELOOP) &&
+		  refused(open("to-dir", O_RDONLY | O_DIRECTORY | O_NOFOLLOW), ENOTDIR);
+	CHECK("O_NOFOLLOW, of the last name alone", not && followed >= 0, "opened one, or none");
+	close(followed);
+	CHECK("O_EXCL at a link", refused(open("nowhere", O_WRONLY | O_CREAT | O_EXCL, 0644), EEXIST) &&
+	      refused(open("to-file", O_WRONLY | O_CREAT | O_EXCL, 0644), EEXIST), "opened one");
+	int taken = refused(mkdir("nowhere", 0755), EEXIST) && refused(symlink("file", "nowhere"), EEXIST) &&
+		    refused(link("file", "nowhere"), EEXIST);
+	CHECK("a link's name is taken", taken && refused(lstat("missing", &st), ENOENT), "it was given again");
+	CHECK("a file made where a link leads", put("nowhere", "new") && holds("missing", "new") &&
+	      link_holds("nowhere", "missing") && !unlink("missing"), "it was not");
+
+	int seen = 0;
+	DIR *d = opendir(".");
+	for (struct dirent *e; d && (e = readdir(d));) {
+		if (!strcmp(e->d_name, "to-file") && e->d_type == DT_LNK && !lstat("to-file", &st) &&
+		    e->d_ino == st.st_ino)
+			seen |= 1;
+		seen |= !strcmp(e->d_name, "to-dir") && e->d_type == DT_LNK ? 2 : 0;
+		seen |= !strcmp(e->d_name, "nowhere") && e->d_type == DT_LNK ? 4 : 0;
+	}
+	if (d)
+		closedir(d);
+	CHECK("links in a listing", seen == 7, "seen %d", seen);
+
+	/* `..` after a link leaves the directory the link leads to, in what a
+	   link holds too, which starts from where the link is. */
+	int made = !mkdir("far", 0755) && !mkdir("far/away", 0755) && put("far/near", "near") &&
+		   put("near", "here") && !symlink("far/away", "jump") && !symlink("jump/../near", "round") &&
+		   !symlink("../near", "far/away/up");
+	CHECK(".. after a link", made && holds("jump/../near", "near") && holds("jump/../../near", "here") &&
+	      same_file("jump/..", "far") && same_file("jump/.", "far/away"), "it is elsewhere");
+	CHECK(".. in a link", holds("round", "near") && holds("jump/up", "near"), "it is elsewhere");
+	CHECK(".. after a link to no directory", refused(stat("to-file/..", &st), ENOTDIR) &&
+	      refused(stat("nowhere/..", &st), ENOENT), "it is somewhere");
+	snprintf(path, sizeof path, "%s/far", dir);
+	CHECK("a link that holds an absolute path", !symlink(path, "absolute") && holds("absolute/near", "near") &&
+	      holds("absolute/away/../../near", "here"), "it leads elsewhere");
+	snprintf(path, sizeof path, "%s/far/near", dir);
+	char *real = realpath("jump/../../round", 0);
+	CHECK("realpath", real && !strcmp(real, path) && !realpath("nowhere", 0) && errno == ENOENT, "'%s'",
+	      real ? real : "none");
+	free(real);
+
+	/* The working directory is where a link led, by its own name. */
+	CHECK("chdir through a link", !chdir("jump") && working_in("/links/far/away") && holds("../near", "near") &&
+	      !chdir("..") && working_in("/links/far") && !chdir(".."), "%s", getcwd(buf, sizeof buf));
+	int fd = open("jump", O_RDONLY | O_DIRECTORY);
+	int near = openat(fd, "../near", O_RDONLY);
+	n = read(near, buf, sizeof buf);
+	CHECK("a directory opened through a link", n == 4 && !memcmp(buf, "near", 4) && !fchdir(fd) &&
+	      working_in("/links/far/away") && !chdir("../.."), "read %zd bytes", n);
+	close(near);
+	n = symlinkat("up", fd, "again") ? -1 : readlinkat(fd, "again", buf, sizeof buf);
+	CHECK("links from a directory's descriptor", n == 2 && !memcmp(buf, "up", 2) &&
+	      holds("far/away/again", "near") && !unlinkat(fd, "again", 0) &&
+	      refused(lstat("far/away/again", &st), ENOENT), "read %zd bytes", n);
+	close(fd);
+
+	/* Round and round; and as many links as a path may lead through, and
+	   one more. */
+	int loops = !symlink("self", "self") && !symlink("ping", "pong") && !symlink("pong", "ping");
+	CHECK("links that lead round", loops && refused(stat("self", &st), ELOOP) &&
+	      refused(open("ping", O_RDONLY), ELOOP) && refused(chdir("pong/x"), ELOOP) && !lstat("self", &st),
+	      "they lead somewhere");
+	int chained = 1;
+	for (int i = 1; i <= 41; i++) {
+		char name[16], next[16];
+		snprintf(name, sizeof name, "chain%d", i);
+		snprintf(next, sizeof next, i == 1 ? "file" : "chain%d", i - 1);
+		chained &= !symlink(next, name);
+	}
+	CHECK("forty links, and one more", chained && holds("chain40", "oth") && refused(stat("chain41", &st), ELOOP),
+	      "too few, or too many");
+
+	/* Moving and removing are about the link, and leave what it leads to. */
+	CHECK("a link to a directory is none", refused(rmdir("to-dir"), ENOTDIR) && refused(unlink("to-dir/"), ENOTDIR),
+	      "removed");
+	CHECK("a link moved", !rename("to-dir", "moved") && link_holds("moved", "dir") &&
+	      holds("moved/inside", "inside") && refused(lstat("to-dir", &st), ENOENT), "it was not");
+	CHECK("a file moved onto a link", put("fresh", "fresh") && !rename("fresh", "to-file") &&
+	      !lstat("to-file", &st) && S_ISREG(st.st_mode) && holds("to-file", "fresh") && holds("file", "oth"),
+	      "mode %o", st.st_mode);
+	CHECK("a link removed", !unlink("moved") && !unlink("nowhere") && holds("dir/inside", "inside"), "or more");
+
+	/* A tree with links in it is walked, and removed, as it is. */
+	int left = chdir("..") || symlink("../file", "links/dir/out") || mkdir("next", 0755) ||
+		   !put("next/kept", "kept") || symlink("../next", "links/next");
+	int gone = !left && !nftw("links", remove_walked, 8, FTW_DEPTH | FTW_PHYS) &&
+		   refused(lstat("links", &st), ENOENT);
+	/* odd, long, jump, round, up, absolute, self, ping, pong, the chain, and
+	   the two just made. */
+	CHECK("a tree with links removed", gone && links_walked == 9 + 41 + 2 && holds("next/kept", "kept"),
+	      "%d links", links_walked);
+	CHECK("what they led to is left", !unlink("next/kept") && !rmdir("next"), "it is not");
+}
+
+/* Files of more than one name (`link`), and how many each has. In a
+   directory of their own, `names`. */
+static void check_names(void)
+{
+	struct stat a, b;
+	char text[8] = { 0 };
+	if (mkdir("names", 0755) || chdir("names")) {
+		CHECK("a directory for names", 0, "there is none");
+		return;
+	}
+	int linked = put("one", "1") && !link("one", "two") && !stat("one", &a) && !stat("two", &b);
+	CHECK("link", linked && a.st_ino == b.st_ino && a.st_dev == b.st_dev && a.st_nlink == 2 && b.st_nlink == 2,
+	      "%d and %d names", names_of("one"), names_of("two"));
+	CHECK("one file by either name", put("two", "both") && holds("one", "both"), "they are two");
+	int not = refused(link("one", "two"), EEXIST) && refused(link("none", "three"), ENOENT) &&
+		  refused(link("one", "none/three"), ENOENT) && refused(link("one", "two/three"), ENOTDIR);
+	CHECK("link where it cannot be", not && names_of("one") == 2, "it was made");
+	CHECK("a directory has one name", !mkdir("folder", 0755) && refused(link("folder", "three"), EPERM), "or two");
+	/* A symbolic link is a file of its own, and is linked itself unless it
+	   is to be followed. */
+	CHECK("another name for a symbolic link", !symlink("one", "soft") && !link("soft", "soft-too") &&
+	      link_holds("soft-too", "one") && !lstat("soft", &a) && a.st_nlink == 2 && names_of("one") == 2,
+	      "%d names", (int)a.st_nlink);
+	CHECK("AT_SYMLINK_FOLLOW", !linkat(AT_FDCWD, "soft", AT_FDCWD, "three", AT_SYMLINK_FOLLOW) &&
+	      !lstat("three", &a) && S_ISREG(a.st_mode) && a.st_nlink == 3 && same_file("one", "three"), "%d names",
+	      names_of("one"));
+	CHECK("one name moved to another of the file", !rename("one", "two") && names_of("one") == 3 &&
+	      same_file("one", "two"), "%d names", names_of("two"));
+	CHECK("a name given to another file", put("four", "4") && !rename("four", "three") && holds("three", "4") &&
+	      names_of("three") == 1 && names_of("one") == 2 && holds("one", "both"), "%d names", names_of("one"));
+	int fd = open("one", O_RDONLY);
+	CHECK("a file with a name left", !unlink("one") && holds("two", "both") && !fstat(fd, &a) && a.st_nlink == 1,
+	      "%d names", names_of("two"));
+	CHECK("a file with none, still open", !unlink("two") && !fstat(fd, &a) && a.st_nlink == 0 &&
+	      read(fd, text, sizeof text) == 4 && !memcmp(text, "both", 4), "%d names", (int)a.st_nlink);
+	close(fd);
+	/* A file is in one file system alone. */
+	char far[64];
+	snprintf(far, sizeof far, "/dev/shm/posix-names-%d", (int)getpid());
+	int apart = refused(link(program, "linked"), EXDEV) && refused(link("three", far), EXDEV) &&
+		    refused(rename("three", far), EXDEV);
+	CHECK("names in another file system", apart && holds("three", "4"), "one was made");
+	CHECK("no symbolic links in the system's", refused(symlink("three", "/system/soft"), EROFS) &&
+	      refused(symlink("three", "/dev/soft"), EROFS) && refused(symlink("three", "/dev/shm/soft"), EROFS) &&
+	      refused(symlink("three", "/dev/null"), EEXIST), "errno %d", errno);
+	if (chdir("..") || nftw("names", remove_walked, 8, FTW_DEPTH | FTW_PHYS))
+		CHECK("the names removed", 0, "some are left");
+}
+
+/* Starts the program PATH as `posix child umask`, which exits with its
+   umask: its exit status, or the error it could not be started with, less
+   than 0. */
+static int umask_of(const char *path)
+{
+	char *argv[] = { "posix", "child", "umask", 0 };
+	pid_t pid;
+	int status = 0, r = posix_spawn(&pid, path, 0, 0, argv, environ);
+	if (r)
+		return -r;
+	return waitpid(pid, &status, 0) == pid && WIFEXITED(status) ? WEXITSTATUS(status) : -ECHILD;
+}
+
+/* Permission bits: a file has those it is made with, less the umask, or is
+   given (`chmod`), and every program sees them. What `access` says goes by
+   them, but nobody is kept from a file: the one user owns them all. */
+static void check_permissions(void)
+{
+	struct stat st;
+	mode_t before = umask(027);
+	CHECK("umask", before == 022 && umask(027) == 027, "%o before", before);
+	int fd = open("made", O_RDWR | O_CREAT | O_EXCL, 0666);
+	CHECK("a file's bits, less the umask", fd >= 0 && bits_of("made") == 0640 && !fstat(fd, &st) &&
+	      st.st_mode == (S_IFREG | 0640), "%o", bits_of("made"));
+	CHECK("a directory's", !mkdir("room", 0777) && bits_of("room") == 0750, "%o", bits_of("room"));
+	umask(0);
+	int all = open("open-to-all", O_WRONLY | O_CREAT, 0666);
+	CHECK("bits with no umask", all >= 0 && bits_of("open-to-all") == 0666 && !mkdir("sticky", 01777) &&
+	      bits_of("sticky") == 01777, "%o and %o", bits_of("open-to-all"), bits_of("sticky"));
+	close(all);
+	umask(022);
+	int again = open("made", O_WRONLY | O_CREAT, 0600);
+	CHECK("a file that is there keeps its bits", again >= 0 && bits_of("made") == 0640, "%o", bits_of("made"));
+	close(again);
+	/* What makes a file writes it, whatever its bits say to others. */
+	int once = open("once", O_WRONLY | O_CREAT | O_EXCL, 0400);
+	CHECK("a file made to be read alone", once >= 0 && write(once, "x", 1) == 1 && bits_of("once") == 0400, "%o",
+	      bits_of("once"));
+	close(once);
+	char file[] = "temporary-XXXXXX", dir[] = "temporary-XXXXXX";
+	int temporary = mkstemp(file);
+	CHECK("temporary files are the user's alone", temporary >= 0 && bits_of(file) == 0600 && mkdtemp(dir) &&
+	      bits_of(dir) == 0700, "%o and %o", bits_of(file), bits_of(dir));
+	close(temporary);
+
+	CHECK("chmod", !chmod("made", 0600) && bits_of("made") == 0600 && !chmod("room", 0711) &&
+	      bits_of("room") == 0711, "%o and %o", bits_of("made"), bits_of("room"));
+	CHECK("fchmod", !fchmod(fd, 07751) && !fstat(fd, &st) && st.st_mode == (S_IFREG | 07751) &&
+	      bits_of("made") == 07751, "%o", bits_of("made"));
+	/* As programs copy a file's bits: all that `stat` says. */
+	CHECK("chmod with a file's type", !stat("once", &st) && !chmod("made", st.st_mode) && bits_of("made") == 0400,
+	      "%o", bits_of("made"));
+	CHECK("chmod of nothing", refused(chmod("none", 0644), ENOENT) && refused(chmod("made/", 0644), ENOTDIR),
+	      "it changed something");
+	CHECK("chmod through a link", !symlink("made", "soft") && !chmod("soft", 0640) && bits_of("made") == 0640 &&
+	      !lstat("soft", &st) && st.st_mode == (S_IFLNK | 0777), "%o", bits_of("made"));
+	CHECK("a link has no bits to change", refused(fchmodat(AT_FDCWD, "soft", 0600, AT_SYMLINK_NOFOLLOW),
+	      EOPNOTSUPP) && bits_of("made") == 0640 && !fchmodat(AT_FDCWD, "made", 0604, AT_SYMLINK_NOFOLLOW) &&
+	      bits_of("made") == 0604, "%o", bits_of("made"));
+	CHECK("bits stay with a file", put("soft", "text") && !link("made", "too") && !rename("made", "moved") &&
+	      bits_of("moved") == 0604 && bits_of("too") == 0604, "%o and %o", bits_of("moved"), bits_of("too"));
+	close(fd);
+
+	int read_alone = !chmod("moved", 0444) && !access("moved", R_OK) && refused(access("moved", W_OK), EACCES) &&
+			 refused(access("moved", R_OK | X_OK), EACCES) &&
+			 refused(faccessat(AT_FDCWD, "moved", W_OK, AT_EACCESS), EACCES);
+	CHECK("access to a file to read alone", read_alone, "%o", bits_of("moved"));
+	CHECK("access by the owner's bits", !chmod("moved", 0077) && refused(access("moved", R_OK), EACCES) &&
+	      !access("moved", F_OK) && !chmod("moved", 0700) && !access("moved", R_OK | W_OK | X_OK), "%o",
+	      bits_of("moved"));
+	CHECK("access to a directory", !access("room", R_OK | W_OK | X_OK), "%o", bits_of("room"));
+	/* Unlike on Linux, which keeps a file from its owner too. */
+	CHECK("nobody is kept from a file", !chmod("moved", 0) && holds("moved", "text") && put("moved", "more") &&
+	      holds("too", "more") && bits_of("too") == 0, "%o", bits_of("moved"));
+	CHECK("bits of the system image", stat("/system", &st) == 0 && (st.st_mode & 07777) == 0555 &&
+	      bits_of(program) == 0555 && refused(chmod(program, 0755), EROFS), "%o and %o", st.st_mode,
+	      bits_of(program));
+
+	/* A child starts with its parent's umask, and has its own. */
+	umask(077);
+	CHECK("a program's umask", umask_of(program) == 077, "%o", umask_of(program));
+	pid_t pid = fork();
+	if (pid == 0)
+		_exit(umask(0) == 077 && umask(0) == 0 ? 0 : 1);
+	int status = -1;
+	int waited = pid > 0 && waitpid(pid, &status, 0) == pid;
+	CHECK("a copy's umask", waited && status == 0, "status %#x", status);
+	pid = vfork();
+	if (pid == 0) {
+		umask(0);
+		_exit(0);
+	}
+	waited = pid > 0 && waitpid(pid, &status, 0) == pid;
+	before = umask(022);
+	CHECK("a umask of its own", waited && before == 077, "%o", before);
+
+	const char *left[] = { "open-to-all", "once", file, "soft", "moved", "too", "room", "sticky", dir };
+	int removed = 0;
+	for (size_t i = 0; i < sizeof left / sizeof *left; i++)
+		removed += !remove(left[i]);
+	CHECK("their files removed", removed == sizeof left / sizeof *left, "%d of them", removed);
+}
+
+/* Copies the file FROM to TO, which is made with the bits MODE: whether it
+   did. */
+static int copy_as(const char *from, const char *to, mode_t mode)
+{
+	char block[65536];
+	int in = open(from, O_RDONLY), out = open(to, O_WRONLY | O_CREAT | O_EXCL, mode);
+	ssize_t n = in < 0 || out < 0 ? -1 : 1;
+	while (n > 0) {
+		n = read(in, block, sizeof block);
+		if (n > 0 && write(out, block, n) != n)
+			n = -1;
+	}
+	if (in >= 0)
+		close(in);
+	if (out >= 0)
+		close(out);
+	return n == 0;
+}
+
+/* What can be run: a program, or a script, whose bits let its owner. One
+   made with the bits most files are made with has not been given any, and
+   can be run too, as nobody on Veda has to say what a program is. */
+static void check_running(void)
+{
+	char line[PATH_MAX + 16];
+	umask(022);
+	CHECK("a copy of a program runs", copy_as(program, "copied", 0666) && bits_of("copied") == 0755 &&
+	      !access("copied", X_OK) && umask_of("copied") == 022, "%o, %d", bits_of("copied"), umask_of("copied"));
+	CHECK("but not with bits that say otherwise", !chmod("copied", 0644) && bits_of("copied") == 0644 &&
+	      refused(access("copied", X_OK), EACCES) && umask_of("copied") == -EACCES, "%o, %d", bits_of("copied"),
+	      umask_of("copied"));
+	CHECK("nor made with them", copy_as(program, "private", 0600) && bits_of("private") == 0600 &&
+	      umask_of("private") == -EACCES && !chmod("private", 0700) && umask_of("private") == 022, "%o, %d",
+	      bits_of("private"), umask_of("private"));
+	/* By the owner's bits: the one user is every file's. */
+	CHECK("nor by others' bits", !chmod("private", 0677) && umask_of("private") == -EACCES, "%d",
+	      umask_of("private"));
+	/* A script's interpreter is given the name the script was run by: here
+	   the mode of `posix child`. */
+	snprintf(line, sizeof line, "#!%s child\n", program);
+	char *argv[] = { "script", 0 };
+	pid_t pid;
+	int status = 0;
+	int r = put("umask", line) ? posix_spawn(&pid, "umask", 0, 0, argv, environ) : -1;
+	int ran = !r && waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 022;
+	CHECK("a script runs", ran && bits_of("umask") == 0755, "%d, status %#x", r, status);
+	r = chmod("umask", 0644) ? -1 : posix_spawn(&pid, "umask", 0, 0, argv, environ);
+	CHECK("but not with bits that say otherwise", r == EACCES, "%d", r);
+	CHECK("a text is no program", put("text", "text") && bits_of("text") == 0644 && umask_of("text") == -EACCES &&
+	      !chmod("text", 0755) && umask_of("text") == -ENOEXEC, "%o, %d", bits_of("text"), umask_of("text"));
+	CHECK("a program through a link", !chmod("copied", 0755) && !symlink("copied", "to-copied") &&
+	      !symlink("to-copied", "to-link") && umask_of("to-link") == 022, "%d", umask_of("to-link"));
+	CHECK("a link to no program", !unlink("copied") && umask_of("to-link") == -ENOENT, "%d", umask_of("to-link"));
+	CHECK("nor is a directory one", umask_of(".") == -EACCES, "%d", umask_of("."));
+	const char *left[] = { "private", "umask", "text", "to-copied", "to-link" };
+	for (size_t i = 0; i < sizeof left / sizeof *left; i++)
+		unlink(left[i]);
+}
+
+/* Owners and groups: a file is its maker's, and is told to be whose a
+   program says from then on (Linux lets an administrator alone say so),
+   which changes nothing else. */
+static void check_owners(void)
+{
+	struct stat st, link;
+	int fd = open("mine", O_RDWR | O_CREAT | O_EXCL, 0644);
+	int own = fd >= 0 && !fstat(fd, &st) && st.st_uid == getuid() && st.st_gid == getgid() &&
+		  !mkdir("ours", 0755) && !stat("ours", &st) && st.st_uid == getuid() && st.st_gid == getgid() &&
+		  !symlink("mine", "soft") && !lstat("soft", &st) && st.st_uid == getuid() && st.st_gid == getgid();
+	CHECK("a new file is its maker's", own, "owner %u, group %u", st.st_uid, st.st_gid);
+	CHECK("chown", !chown("mine", 5, 6) && !stat("mine", &st) && st.st_uid == 5 && st.st_gid == 6, "%u:%u",
+	      st.st_uid, st.st_gid);
+	CHECK("chown of the one alone", !chown("mine", -1, 7) && !stat("mine", &st) && st.st_uid == 5 &&
+	      st.st_gid == 7 && !fchown(fd, 8, -1) && !fstat(fd, &st) && st.st_uid == 8 && st.st_gid == 7, "%u:%u",
+	      st.st_uid, st.st_gid);
+	CHECK("lchown, of a link", !lchown("soft", 9, 10) && !lstat("soft", &link) && link.st_uid == 9 &&
+	      link.st_gid == 10 && !stat("soft", &st) && st.st_uid == 8 && st.st_gid == 7, "%u:%u", st.st_uid,
+	      st.st_gid);
+	CHECK("chown through a link", !chown("soft", 11, 12) && !stat("mine", &st) && st.st_uid == 11 &&
+	      st.st_gid == 12 && !lstat("soft", &link) && link.st_uid == 9, "%u:%u", st.st_uid, st.st_gid);
+	CHECK("another's file is still the user's to change", put("mine", "text") && holds("mine", "text") &&
+	      !chmod("mine", 0600) && bits_of("mine") == 0600 && !chown("mine", getuid(), getgid()), "it is not");
+	CHECK("chown of nothing", refused(chown("none", 5, 6), ENOENT), "it is someone's");
+	close(fd);
+	CHECK("their files removed", !unlink("mine") && !unlink("soft") && !rmdir("ours"), "some are left");
+}
+
+/* Whether time A is after B. */
+static int after(struct timespec a, struct timespec b)
+{
+	return a.tv_sec > b.tv_sec || (a.tv_sec == b.tv_sec && a.tv_nsec > b.tv_nsec);
+}
+
+/* Sets the time of the last change of PATH to the first second of a
+   minute long ago, waits until a later change has a later time, and
+   returns what `stat` says then (`st_mtim` that time, `st_ctim` now). */
+static struct stat aged(const char *path)
+{
+	struct timespec set[2] = { { .tv_nsec = UTIME_OMIT }, { .tv_sec = 1000000020, .tv_nsec = 123456789 } };
+	struct stat st = { 0 };
+	if (utimensat(AT_FDCWD, path, set, 0) || stat(path, &st))
+		CHECK("a time set", 0, "%s", path);
+	usleep(20000);
+	return st;
+}
+
+/* The times of a file: of the last change of its contents, of the last
+   change of what is known of it, and when it was made (`statx`); and what
+   sets them. */
+static void check_times_of_files(void)
+{
+	struct stat was, is;
+	struct statx x, y;
+	time_t now = time(0);
+	int fd = open("timed", O_RDWR | O_CREAT | O_EXCL, 0644);
+	int made = fd >= 0 && !fstat(fd, &is) && !statx(AT_FDCWD, "timed", 0, STATX_BASIC_STATS | STATX_BTIME, &x);
+	CHECK("a new file's times", made && is.st_mtim.tv_sec >= now - 60 && is.st_mtim.tv_sec <= now + 60 &&
+	      is.st_ctim.tv_sec >= now - 60 && is.st_ctim.tv_sec <= now + 60, "%lld and %lld, now %lld",
+	      (long long)is.st_mtim.tv_sec, (long long)is.st_ctim.tv_sec, (long long)now);
+	CHECK("when it was made", made && (x.stx_mask & STATX_BTIME) && x.stx_btime.tv_sec >= now - 60 &&
+	      x.stx_btime.tv_sec <= now + 60, "%lld", (long long)x.stx_btime.tv_sec);
+	was = aged("timed");
+	CHECK("a time set is kept to the nanosecond", was.st_mtim.tv_sec == 1000000020 &&
+	      was.st_mtim.tv_nsec == 123456789 && after(was.st_ctim, is.st_ctim), "%lld.%09ld",
+	      (long long)was.st_mtim.tv_sec, was.st_mtim.tv_nsec);
+	/* What is known of a file changes, and its contents do not. */
+	int bits = !chmod("timed", 0600) && !stat("timed", &is) && after(is.st_ctim, was.st_ctim) &&
+		   !after(is.st_mtim, was.st_mtim);
+	was = aged("timed");
+	int named = !link("timed", "timed-too") && !stat("timed", &is) && after(is.st_ctim, was.st_ctim) &&
+		    !after(is.st_mtim, was.st_mtim);
+	CHECK("a change of its bits, and of its names", bits && named, "%d, %d", bits, named);
+	was = aged("timed");
+	CHECK("a change of its contents", write(fd, "x", 1) == 1 && !stat("timed", &is) &&
+	      after(is.st_mtim, was.st_mtim) && after(is.st_ctim, was.st_ctim), "changed at %lld",
+	      (long long)is.st_mtim.tv_sec);
+	was = aged("timed");
+	CHECK("reading changes none", holds("timed", "x") && !stat("timed", &is) && !after(is.st_mtim, was.st_mtim) &&
+	      !after(is.st_ctim, was.st_ctim), "changed at %lld", (long long)is.st_mtim.tv_sec);
+	CHECK("it was made when it was", !statx(AT_FDCWD, "timed-too", 0, STATX_BTIME, &y) &&
+	      (y.stx_mask & STATX_BTIME) && y.stx_btime.tv_sec == x.stx_btime.tv_sec &&
+	      y.stx_btime.tv_nsec == x.stx_btime.tv_nsec, "%lld", (long long)y.stx_btime.tv_sec);
+	CHECK("futimens, now", !futimens(fd, 0) && !fstat(fd, &is) && after(is.st_mtim, was.st_mtim) &&
+	      is.st_mtim.tv_sec >= now - 60, "%lld", (long long)is.st_mtim.tv_sec);
+	struct timespec both[2] = { { .tv_nsec = UTIME_NOW }, { .tv_nsec = UTIME_NOW } };
+	was = aged("timed");
+	CHECK("UTIME_NOW", !utimensat(AT_FDCWD, "timed", both, 0) && !stat("timed", &is) &&
+	      after(is.st_mtim, was.st_mtim), "%lld", (long long)is.st_mtim.tv_sec);
+
+	/* Neither of the two: nothing is looked at. */
+	struct timespec neither[2] = { { .tv_nsec = UTIME_OMIT }, { .tv_nsec = UTIME_OMIT } };
+	struct timespec wrong[2] = { { 0 }, { .tv_nsec = 1000000000 } };
+	was = aged("timed");
+	CHECK("UTIME_OMIT", !utimensat(AT_FDCWD, "timed", neither, 0) && !utimensat(AT_FDCWD, "none", neither, 0) &&
+	      !stat("timed", &is) && !after(is.st_mtim, was.st_mtim) && !after(is.st_ctim, was.st_ctim),
+	      "a time changed");
+	CHECK("no time", refused(utimensat(AT_FDCWD, "timed", wrong, 0), EINVAL) && !stat("timed", &is) &&
+	      !after(is.st_mtim, was.st_mtim) && refused(utimensat(AT_FDCWD, "none", both, 0), ENOENT), "one was set");
+	/* Through a link, or not. */
+	CHECK("a link's times", !symlink("timed", "soft") && !utimensat(AT_FDCWD, "soft", both, AT_SYMLINK_NOFOLLOW) &&
+	      !stat("timed", &is) && !after(is.st_mtim, was.st_mtim) && !utimensat(AT_FDCWD, "soft", both, 0) &&
+	      !stat("timed", &is) && after(is.st_mtim, was.st_mtim), "%lld", (long long)is.st_mtim.tv_sec);
+
+	/* A directory changes as its entries do, not as what they hold does. */
+	int entered = !mkdir("dated", 0755);
+	was = aged("dated");
+	entered = entered && put("dated/entry", "") && !stat("dated", &is) && after(is.st_mtim, was.st_mtim);
+	was = aged("dated");
+	int written = put("dated/entry", "text") && !stat("dated", &is) && !after(is.st_mtim, was.st_mtim);
+	int renamed = !rename("dated/entry", "dated/other") && !stat("dated", &is) && after(is.st_mtim, was.st_mtim);
+	was = aged("dated");
+	int left = !unlink("dated/other") && !stat("dated", &is) && after(is.st_mtim, was.st_mtim);
+	CHECK("a directory's time", entered && written && renamed && left, "%d %d %d %d", entered, written, renamed,
+	      left);
+	close(fd);
+	CHECK("their files removed", !unlink("timed") && !unlink("timed-too") && !unlink("soft") && !rmdir("dated"),
+	      "some are left");
+}
+
+/* A socket's name in the file system: it has bits as a file has, and may be
+   reached by a link's, which is no name to bind another to. */
+static void check_names_of_sockets(void)
+{
+	struct sockaddr_un a, soft, broken;
+	socklen_t len = unix_addr(&a, "named.sock"), soft_len = unix_addr(&soft, "soft.sock"),
+		  broken_len = unix_addr(&broken, "broken.sock");
+	umask(027);
+	int s = socket(AF_UNIX, SOCK_STREAM, 0), c = socket(AF_UNIX, SOCK_STREAM, 0),
+		t = socket(AF_UNIX, SOCK_STREAM, 0);
+	int bound = !bind(s, (struct sockaddr *)&a, len) && !listen(s, 2);
+	umask(022);
+	CHECK("a socket's bits", bound && bits_of("named.sock") == 0750 && !chmod("named.sock", 0700) &&
+	      bits_of("named.sock") == 0700, "%o", bits_of("named.sock"));
+	CHECK("a socket through a link", !symlink("named.sock", "soft.sock") &&
+	      !connect(c, (struct sockaddr *)&soft, soft_len), "not connected");
+	CHECK("a link's name is no socket's", refused(bind(t, (struct sockaddr *)&soft, soft_len), EADDRINUSE) &&
+	      !symlink("missing", "broken.sock") && refused(bind(t, (struct sockaddr *)&broken, broken_len),
+	      EADDRINUSE) && refused(access("missing", F_OK), ENOENT), "bound");
+	close(s);
+	close(c);
+	close(t);
+	CHECK("their names removed", !unlink("named.sock") && !unlink("soft.sock") && !unlink("broken.sock"),
+	      "some are left");
+}
+
 /* Calls the code at CODE, a function that returns an int. */
 static int run_code(void *code)
 {
@@ -2863,7 +3458,8 @@ static int sandboxed_child(void)
    scratch directory, to write); every service but one (the window
    system's); and processes, the kernel log and new executable memory, but
    for a page made executable before, as a JIT's pool is. Then it tries
-   each thing it gave up, and what it kept. */
+   each thing it gave up, and what it kept. It names its directory by a
+   symbolic link to it: that brings both, the link and where it leads. */
 static int sandboxed(void)
 {
 	char text[1024], dir[1024];
@@ -2876,6 +3472,14 @@ static int sandboxed(void)
 	close(fd);
 	fd = open("outside", O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	close(fd);
+	const char *links[][2] = { { "kept", "to-kept" }, { "before", "kept/in" }, { "../outside", "kept/out" },
+				   { "../made", "kept/make" }, { "/dev/zero", "kept/zero" } };
+	for (int i = 0; i < 5; i++) {
+		unlink(links[i][1]);
+		CHECK("sandbox: a link in it or out of it", !symlink(links[i][0], links[i][1]), "%s: %s", links[i][1],
+		      strerror(errno));
+	}
+	unlink("kept/home");
 	unsigned char forty_two[] = VEDA_CODE_RETURNING(42), forty_three[] = VEDA_CODE_RETURNING(43);
 	unsigned char *pool = mmap(0, VEDA_PAGE_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	CHECK("sandbox: an executable page, before", pool != MAP_FAILED, "mmap failed");
@@ -2885,7 +3489,7 @@ static int sandboxed(void)
 	CHECK("sandbox: code in it runs", run_code(pool) == 42, "it returned something else");
 
 	/* The files. */
-	struct veda_place places[] = { { "/system", 0 }, { "/dev", 0 }, { "/dev/null", 1 }, { "kept", 1 } };
+	struct veda_place places[] = { { "/system", 0 }, { "/dev", 0 }, { "/dev/null", 1 }, { "to-kept", 1 } };
 	int r = veda_confine_files(places, 4);
 	CHECK("sandbox: confining its files", r == 0, "returned %d", r);
 	errno = 0;
@@ -2904,9 +3508,9 @@ static int sandboxed(void)
 	CHECK("sandbox: the root lists the way to its places", listing("/", text, sizeof text) == 3 &&
 	      !strcmp(text, "dev system tmp"), "it lists '%s'", text);
 	listing(dir, text, sizeof text);
-	CHECK("sandbox: its directory lists its place alone", !strcmp(text, "kept"), "it lists '%s'", text);
+	CHECK("sandbox: its directory lists its place alone", !strcmp(text, "kept to-kept"), "it lists '%s'", text);
 	struct stat st;
-	CHECK("sandbox: a directory on the way counts what it shows", stat(dir, &st) == 0 && st.st_size == 1,
+	CHECK("sandbox: a directory on the way counts what it shows", stat(dir, &st) == 0 && st.st_size == 2,
 	      "size %ld", (long)st.st_size);
 	fd = open("/system/tests/c/posix", O_RDONLY);
 	char magic[4] = { 0 };
@@ -2929,6 +3533,17 @@ static int sandboxed(void)
 	/* As a database commits: what it changed is saved as anything is. */
 	CHECK("sandbox: and synced", fsync(fd) == 0, "fsync failed: %s", strerror(errno));
 	close(fd);
+	/* What it may reach is asked of where a link leads, whoever made it. */
+	CHECK("sandbox: a link leads to its own files", holds("kept/in", "kept") && holds("to-kept/in", "kept"),
+	      "it does not");
+	CHECK("sandbox: but not out", refused(open("kept/out", O_RDONLY), ENOENT) &&
+	      refused(open("kept/make", O_WRONLY | O_CREAT, 0644), ENOENT) &&
+	      refused(chmod("kept/out", 0600), ENOENT) && refused(open("kept/zero", O_WRONLY), EACCES) &&
+	      link_holds("kept/out", "../outside"), "it does");
+	CHECK("sandbox: nor does one it makes", !symlink("/home/user", "kept/home") &&
+	      refused(access("kept/home", F_OK), ENOENT) && refused(open("kept/home/Documents", O_RDONLY), ENOENT) &&
+	      refused(link("outside", "kept/stolen"), ENOENT) && refused(link("kept/after", "stolen"), ENOENT),
+	      "it does");
 	errno = 0;
 	CHECK("sandbox: but not moved out", rename("kept/after", "moved") != 0 && errno == ENOENT, "moved it out");
 	int u = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -3007,16 +3622,6 @@ static void check_sandbox(void)
 	      r == 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0, "status %#x", status);
 }
 
-/* Writes TEXT to the file PATH: whether it did. */
-static int put(const char *path, const char *text)
-{
-	int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-	int ok = fd >= 0 && write(fd, text, strlen(text)) == (ssize_t)strlen(text);
-	if (fd >= 0)
-		close(fd);
-	return ok;
-}
-
 /* `posix child borrower LOAN`: confined to the system image and the
    devices, it takes LOAN (hexadecimal), of `lent` in the parent's scratch
    directory, as the browser's network process takes the folder of a page
@@ -3052,6 +3657,8 @@ static int borrower(const char *hex)
 	fd = open("lent/inside/picture", O_RDONLY);
 	CHECK("loan: and what is inside it", fd >= 0, "cannot open lent/inside/picture");
 	close(fd);
+	CHECK("loan: a link leads to what is lent, and no further", holds("lent/in", "picture") &&
+	      refused(open("lent/out", O_RDONLY), ENOENT), "it does not, or further");
 	errno = 0;
 	CHECK("loan: but not changed", open("lent/page.html", O_WRONLY) < 0 && errno == EACCES, "opened it to write");
 	errno = 0;
@@ -3117,13 +3724,18 @@ static void check_loans(void)
 {
 	mkdir("lent", 0755);
 	mkdir("lent/inside", 0755);
+	unlink("lent/in");
+	unlink("lent/out");
+	unlink("to-home");
 	CHECK("loan: files to lend", put("lent/page.html", "page") && put("lent/inside/picture", "picture") &&
-	      put("beside", "beside"), "cannot write them");
+	      put("beside", "beside") && !symlink("inside/picture", "lent/in") && !symlink("../beside", "lent/out") &&
+	      !symlink("/home/user", "to-home"), "cannot make them");
 	unsigned char loan[VEDA_LOAN_SIZE], other[VEDA_LOAN_SIZE];
 	CHECK("loan: of nothing", veda_lend_files("not-there", other) == ENOENT, "it lent it");
 	CHECK("loan: never of the home folder, nor what holds it",
 	      veda_lend_files("/home/user", other) == EACCES && veda_lend_files("/home", other) == EACCES &&
-		      veda_lend_files("/", other) == EACCES, "it lent one");
+		      veda_lend_files("/", other) == EACCES && veda_lend_files("to-home", other) == EACCES,
+	      "it lent one");
 	int r = veda_lend_files("lent", loan);
 	CHECK("loan: made", r == 0, "returned %d", r);
 	r = veda_lend_files("lent", other);
@@ -3671,6 +4283,16 @@ static int child(const char *mode, const char *arg)
 		}
 		return n == 0 ? 0 : 2;
 	}
+	if (!strcmp(mode, "umask"))
+		return umask(0);
+	if (!strcmp(mode, "directory")) {
+		/* Where it works, as it says and as `..` leaves it. */
+		char here[PATH_MAX], out[PATH_MAX];
+		if (!getcwd(here, sizeof here) || chdir("..") || !getcwd(out, sizeof out))
+			return 1;
+		printf("%s %s\n", here, out);
+		return 0;
+	}
 	if (!strcmp(mode, "nice")) {
 		/* Its nice value, from 0 to 39. */
 		return getpriority(PRIO_PROCESS, 0) + 20;
@@ -3858,6 +4480,13 @@ int main(int argc, char **argv)
 	check_semaphores();
 	check_files();
 	check_directories();
+	check_symbolic_links();
+	check_names();
+	check_permissions();
+	check_running();
+	check_owners();
+	check_times_of_files();
+	check_names_of_sockets();
 	check_pipes();
 	check_threads();
 	check_thread_suspension();

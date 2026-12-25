@@ -43,13 +43,15 @@ pub enum Node {
 }
 
 /// What the process was started with, for `/proc/self`: its arguments,
-/// environment and auxiliary vector (as `execve` last gave them), and its
-/// program's path.
+/// environment and auxiliary vector (as `execve` last gave them), its
+/// program's path, and the name it was found by, which a link or a script
+/// may have ([`comm`]).
 pub struct Started {
     pub args: Vec<Vec<u8>>,
     pub env: Vec<Vec<u8>>,
     pub auxv: Vec<u8>,
     pub exe: String,
+    pub name: String,
 }
 
 static STARTED: runtime::sync::Mutex<Option<Started>> = runtime::sync::Mutex::new(None);
@@ -148,14 +150,14 @@ fn own_node(rest: &str, pid: i32) -> Option<Node> {
         "/cmdline" => s.args.iter().flat_map(|a| a.iter().copied().chain([0])).collect(),
         "/environ" => s.env.iter().flat_map(|a| a.iter().copied().chain([0])).collect(),
         "/auxv" => s.auxv.clone(),
-        "/comm" => format!("{}\n", comm(&s.exe)).into_bytes(),
+        "/comm" => format!("{}\n", comm(&s.name)).into_bytes(),
         "/maps" => maps().into_bytes(),
-        "/stat" => own_stat(pid, &s.exe).into_bytes(),
+        "/stat" => own_stat(pid, &s.name).into_bytes(),
         "/statm" => {
             let pages = resident() / abi::PAGE_SIZE as u64;
             format!("{pages} {pages} 0 0 0 {pages} 0\n").into_bytes()
         }
-        "/status" => status(pid, &s.exe).into_bytes(),
+        "/status" => status(pid, &s.name).into_bytes(),
         "/mounts" => mounts().into_bytes(),
         "/mountinfo" => mountinfo().into_bytes(),
         "/limits" => limits().into_bytes(),
@@ -171,9 +173,10 @@ fn system() -> abi::SystemInfo {
     runtime::object::system_info().unwrap_or_default()
 }
 
-/// The program's name, as the kernel cuts it (`TASK_COMM_LEN`).
-fn comm(exe: &str) -> &str {
-    let name = exe.rsplit('/').next().unwrap_or(exe);
+/// The program's name, from the one it was found by, as the kernel cuts it
+/// (`TASK_COMM_LEN`).
+fn comm(name: &str) -> &str {
+    let name = name.rsplit('/').next().unwrap_or(name);
     &name[..name.floor_char_boundary(15)]
 }
 
@@ -291,7 +294,7 @@ fn maps() -> String {
     text
 }
 
-fn own_stat(pid: i32, exe: &str) -> String {
+fn own_stat(pid: i32, name: &str) -> String {
     let ppid = runtime::object::process_self_info().map_or(0, |i| (i.parent_koid & 0x3fff_ffff) as i32);
     let threads = crate::task::live();
     let rss = resident() / abi::PAGE_SIZE as u64;
@@ -299,20 +302,21 @@ fn own_stat(pid: i32, exe: &str) -> String {
     format!(
         "{pid} ({}) R {ppid} {pid} {pid} 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 {threads} 0 0 0 {rss} \
          18446744073709551615 0 0 {stack} 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
-        comm(exe)
+        comm(name)
     )
 }
 
-fn status(pid: i32, exe: &str) -> String {
+fn status(pid: i32, name: &str) -> String {
     let ppid = runtime::object::process_self_info().map_or(0, |i| (i.parent_koid & 0x3fff_ffff) as i32);
     let kb = resident() / 1024;
     format!(
-        "Name:\t{}\nUmask:\t0022\nState:\tR (running)\nTgid:\t{pid}\nPid:\t{pid}\nPPid:\t{ppid}\n\
+        "Name:\t{}\nUmask:\t{:04o}\nState:\tR (running)\nTgid:\t{pid}\nPid:\t{pid}\nPPid:\t{ppid}\n\
          Uid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\nFDSize:\t1024\nVmRSS:\t{kb:>8} kB\n\
          Threads:\t{}\nSigQ:\t0/65536\nCapInh:\t0000000000000000\nCapPrm:\t0000000000000000\n\
          CapEff:\t0000000000000000\nCapBnd:\t000001ffffffffff\nNoNewPrivs:\t1\nSeccomp:\t0\n\
          Cpus_allowed_list:\t0-{}\n",
-        comm(exe),
+        comm(name),
+        posix::host::umask(),
         crate::task::live(),
         system().cpu_count.max(1) - 1
     )

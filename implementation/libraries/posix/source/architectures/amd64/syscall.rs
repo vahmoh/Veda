@@ -25,8 +25,8 @@ pub unsafe fn dispatch(n: usize, a: [usize; 6]) -> Option<SysResult> {
     // them, each call documenting what it requires of them.
     Some(unsafe {
         match n {
-            nr::OPEN => fs::openat(at::FDCWD, a[0], a[1] as u32),
-            nr::CREAT => fs::openat(at::FDCWD, a[0], o::CREAT | o::WRONLY | o::TRUNC),
+            nr::OPEN => fs::openat(at::FDCWD, a[0], a[1] as u32, a[2] as u32),
+            nr::CREAT => fs::openat(at::FDCWD, a[0], o::CREAT | o::WRONLY | o::TRUNC, a[1] as u32),
             nr::STAT => fs::fstatat(at::FDCWD, a[0], a[1], 0),
             nr::LSTAT => fs::fstatat(at::FDCWD, a[0], a[1], at::SYMLINK_NOFOLLOW),
             nr::POLL => {
@@ -38,7 +38,7 @@ pub unsafe fn dispatch(n: usize, a: [usize; 6]) -> Option<SysResult> {
                 Ok(deadline) => io::select(fd0, a[1], a[2], a[3], deadline),
                 Err(e) => Err(e),
             },
-            nr::ACCESS => fs::faccessat(at::FDCWD, a[0], a[1] as u32),
+            nr::ACCESS => fs::faccessat(at::FDCWD, a[0], a[1] as u32, 0),
             nr::PIPE => io::pipe2(a[0], 0),
             nr::DUP2 => io::dup3(fd0, a[1] as i32, 0, true),
             nr::PAUSE => signal::pause(),
@@ -47,15 +47,17 @@ pub unsafe fn dispatch(n: usize, a: [usize; 6]) -> Option<SysResult> {
             // A copy of this process; `vfork`'s, which needs not wait.
             nr::FORK | nr::VFORK => crate::fork::program(),
             nr::RENAME => fs::renameat(at::FDCWD, a[0], at::FDCWD, a[1], 0),
-            nr::MKDIR => fs::mkdirat(at::FDCWD, a[0]),
+            nr::MKDIR => fs::mkdirat(at::FDCWD, a[0], a[1] as u32),
             nr::RMDIR => fs::unlinkat(at::FDCWD, a[0], at::REMOVEDIR),
             nr::UNLINK => fs::unlinkat(at::FDCWD, a[0], 0),
             nr::LINK => fs::linkat(at::FDCWD, a[0], at::FDCWD, a[1], 0),
-            // Veda has no symbolic links, nor device nodes to make.
-            nr::SYMLINK | nr::MKNOD => Err(EPERM),
-            nr::READLINK => fs::readlinkat(at::FDCWD, a[0]),
-            nr::CHMOD => fs::chmodat(at::FDCWD, a[0]),
-            nr::CHOWN | nr::LCHOWN => fs::chownat(at::FDCWD, a[0], a[1] as u32, a[2] as u32),
+            nr::SYMLINK => fs::symlinkat(a[0], at::FDCWD, a[1]),
+            // Veda has no device nodes to make.
+            nr::MKNOD => Err(EPERM),
+            nr::READLINK => fs::readlinkat(at::FDCWD, a[0], a[1], a[2]),
+            nr::CHMOD => fs::fchmodat(at::FDCWD, a[0], a[1] as u32, 0),
+            nr::CHOWN => fs::fchownat(at::FDCWD, a[0], a[1] as u32, a[2] as u32, 0),
+            nr::LCHOWN => fs::fchownat(at::FDCWD, a[0], a[1] as u32, a[2] as u32, at::SYMLINK_NOFOLLOW),
             nr::TIME => time::time(a[0]),
             nr::ARCH_PRCTL => arch_prctl(a[0] as u32, a[1]),
             // The size is a hint, which only has to be positive.

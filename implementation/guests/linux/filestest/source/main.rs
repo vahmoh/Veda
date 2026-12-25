@@ -17,12 +17,13 @@
 //! directory it is in. Without `writable` it then checks that the mount
 //! refuses to be changed. With it, it makes a directory of its own in the
 //! mount's root, and there creates, writes, reads back, renames and removes
-//! files and directories, and removes its directory again. It says
+//! files, directories and links, gives them permission bits and owners (it
+//! is to be run as root), and removes its directory again. It says
 //! `filestest: PASS` when all went well.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
-use std::os::unix::fs::{FileExt, MetadataExt};
+use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt, chown, symlink};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -56,6 +57,8 @@ fn main() {
         _ => return usage(),
     };
     let Some(known) = expected(known) else { return usage() };
+    // New files get the usual bits, whatever started this program.
+    rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
     let mount = Path::new(mount);
     let mut c = Checks::new("filestest");
     reading(&mut c, mount, file, &known);
@@ -218,19 +221,20 @@ fn changing(c: &mut Checks, mount: &Path) {
     // What the VFS keeps of a file besides its bytes.
     let script = dir.join("run.sh");
     let program = fs::write(&script, b"#!/bin/sh\nexit 0\n").and_then(|()| fs::metadata(&script));
-    c.check("a script is a program by what it starts with", program.as_ref().is_ok_and(|m| m.mode() & 0o111 != 0));
-    let same_mode = program.and_then(|m| fs::set_permissions(&script, m.permissions()));
-    c.check("the mode it has can be set", same_mode.is_ok());
+    c.check("a script is a program by what it starts with", program.is_ok_and(|m| m.mode() & 0o111 != 0));
+    let mode = |path: &Path| fs::symlink_metadata(path).map(|m| m.mode() & 0o7777).ok();
+    let given = fs::set_permissions(&script, PermissionsExt::from_mode(0o600));
+    c.check("it has the mode it is given", given.is_ok() && mode(&script) == Some(0o600));
+    let given = fs::set_permissions(&script, PermissionsExt::from_mode(0o755));
+    c.check("and another", given.is_ok() && mode(&script) == Some(0o755));
     let when = SystemTime::UNIX_EPOCH + Duration::new(1_700_000_000, 123_456_789);
     let timed = OpenOptions::new().write(true).open(&script).and_then(|file| {
         file.set_modified(when)?;
         file.metadata()?.modified()
     });
     c.check("a time that is set is the time shown", timed.is_ok_and(|shown| shown == when));
-    let link = std::os::unix::fs::symlink("run.sh", dir.join("link"));
-    c.check("a symbolic link cannot be made", link.is_err_and(|e| e.kind() == ErrorKind::PermissionDenied));
-    let link = fs::hard_link(&script, dir.join("hard"));
-    c.check("nor a hard link", link.is_err_and(|e| e.kind() == ErrorKind::PermissionDenied));
+    owners(c, &script);
+    linking(c, &dir, &script);
 
     // Directories: made, moved with what is in them, removed when empty.
     let (sub, moved) = (dir.join("sub"), dir.join("moved"));
@@ -257,4 +261,54 @@ fn changing(c: &mut Checks, mount: &Path) {
         .and_then(|()| fs::remove_file(&script))
         .and_then(|()| fs::remove_dir(&dir));
     c.check("everything is removed again", cleared.is_ok() && !dir.exists());
+}
+
+/// The owner of the file at `path`, given to root, and back.
+fn owners(c: &mut Checks, path: &Path) {
+    let owners = || fs::metadata(path).map(|m| (m.uid(), m.gid())).ok();
+    let before = owners();
+    let given = chown(path, Some(0), Some(0));
+    c.check("a file is given to root", given.is_ok() && owners() == Some((0, 0)));
+    let (user, group) = before.unwrap_or_default();
+    let back = chown(path, Some(user), Some(group));
+    c.check("and back", back.is_ok() && owners() == before);
+}
+
+/// Links of both kinds in the directory `dir`, to the file `file` in it.
+/// None is left.
+fn linking(c: &mut Checks, dir: &Path, file: &Path) {
+    let link = dir.join("link");
+    let made = symlink("run.sh", &link);
+    c.check("a symbolic link is made", made.is_ok() && fs::read_link(&link).is_ok_and(|t| t == Path::new("run.sh")));
+    c.check("it is one", fs::symlink_metadata(&link).is_ok_and(|m| m.is_symlink() && m.len() == 6));
+    let listed = fs::read_dir(dir).is_ok_and(|entries| {
+        entries.flatten().any(|e| e.file_name() == "link" && e.file_type().is_ok_and(|t| t.is_symlink()))
+    });
+    c.check("and listed as one", listed);
+    let followed = (fs::read(&link).ok(), fs::metadata(&link).map(|m| m.ino()).ok());
+    let directly = (fs::read(file).ok(), fs::metadata(file).map(|m| m.ino()).ok());
+    c.check("it leads to the file", followed == directly && followed.1.is_some());
+    let absolute = dir.join("absolute");
+    let made = symlink(file, &absolute);
+    c.check("and so does one with its whole path", made.is_ok() && fs::read(&absolute).ok() == directly.0);
+    let nowhere = dir.join("nowhere");
+    let made = symlink("nothing", &nowhere);
+    let missing = fs::read(&nowhere).is_err_and(|e| e.kind() == ErrorKind::NotFound);
+    c.check("one may lead nowhere", made.is_ok() && missing);
+    let removed = [&link, &absolute, &nowhere].into_iter().all(|path| fs::remove_file(path).is_ok());
+    c.check("they are removed, and the file stays", removed && fs::read(file).ok() == directly.0);
+
+    // Two names are one file to the guest's kernel at once.
+    let other = dir.join("other");
+    let made = fs::hard_link(file, &other);
+    let names = |path: &Path| fs::metadata(path).map(|m| (m.ino(), m.nlink())).ok();
+    c.check("a file has another name", made.is_ok() && names(file).is_some_and(|(_, links)| links == 2));
+    c.check("which is the same file", names(file) == names(&other));
+    let changed = fs::write(&other, b"#!/bin/true\n");
+    c.check(
+        "what is written by one is read by the other",
+        changed.is_ok() && fs::read(file).is_ok_and(|r| r == b"#!/bin/true\n"),
+    );
+    let removed = fs::remove_file(&other);
+    c.check("and stays when one goes", removed.is_ok() && names(file).is_some_and(|(_, links)| links == 1));
 }
