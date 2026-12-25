@@ -10,8 +10,8 @@ license.workspace = true
 build = "../../libraries/build/source/program.rs"
 
 # The VFS's file systems apart from the service, tested on the host: the
-# in-memory tree, the home directory's snapshots, who may reach what, and
-# /dev/shm's shared memory objects.
+# in-memory tree, the home directory's snapshots, the format that is to
+# replace them, who may reach what, and /dev/shm's shared memory objects.
 [lib]
 path = "source/lib.rs"
 

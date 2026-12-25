@@ -10,6 +10,8 @@
 //! * [`snapshot`]: how `/home` is written to the home disk and read back.
 //! * [`slots`]: the two slots of the home disk that hold its snapshots,
 //!   and when a disk is restored from, started anew or left as it is.
+//! * [`home`]: `/home` kept on its disk, read as it is asked for and saved
+//!   a change at a time. Nothing uses it yet.
 //! * [`access`]: who may reach each account's home and the system services'
 //!   private directories, which places of the namespace stay where they
 //!   are, and how many connections a program may hold.
@@ -31,6 +33,7 @@ extern crate alloc;
 extern crate std;
 
 pub mod access;
+pub mod home;
 pub mod loans;
 pub mod locks;
 pub mod renamed;

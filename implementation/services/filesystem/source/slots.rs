@@ -29,7 +29,7 @@ use proto::fs::FsError;
 use crate::snapshot::{self, ReadError, Samples, Sink, Source};
 use crate::tree::Tree;
 
-const MAGIC: [u8; 8] = *b"VHOMEFS1";
+pub(crate) const MAGIC: [u8; 8] = *b"VHOMEFS1";
 /// The size of the disk's sectors.
 pub const SECTOR: usize = 512;
 /// First sector of slot 0 (the start of the disk is left alone).

@@ -247,6 +247,7 @@ free.
 | [Agentic Mode](documentation/AGENTIC.md) | The workspace where you work by talking or typing to the agent: the conversation, its steps, the stage, and how it is built |
 | [Accounts](documentation/ACCOUNTS.md) | Several people on one computer: accounts, passwords, signing in and out, homes, and who may do what |
 | [Architecture](documentation/ARCHITECTURE.md) | How the system fits together |
+| [A home on its disk](documentation/FILESYSTEM.md) | The file system that is to keep `/home` on its disk instead of in memory: the design, what of it is built and how it is tested |
 | [Installing Veda](documentation/INSTALLING.md) | Installing on a disk, alone or beside Windows and Linux: starting the computer afterwards, GRUB, what is on the disk, how a disk is written safely, and the limits |
 | [The driver VM](documentation/DRIVERVM.md) | The hypervisor, the IOMMU and Linux's drivers |
 | [NVIDIA's cards and CUDA](documentation/NVIDIA.md) | NVIDIA's driver in a virtual machine of its own, fetching it, and running programs on a card; what works and what is still to come |
