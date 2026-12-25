@@ -854,10 +854,12 @@ static pid_t start_child(const char *mode, int *read_end)
 	return pid;
 }
 
-/* Arms ITIMER_REAL for MS milliseconds, once. */
+/* Arms ITIMER_REAL for MS milliseconds from now, then every second: should
+   the machine stand still just then, so that the first alarm comes before
+   the call it is to end, the next one ends it. */
 static int alarm_in_ms(long ms)
 {
-	struct itimerval t = { .it_value = { .tv_sec = ms / 1000, .tv_usec = ms % 1000 * 1000 } };
+	struct itimerval t = { .it_interval = { .tv_sec = 1 }, .it_value = { .tv_usec = ms * 1000 } };
 	return setitimer(ITIMER_REAL, &t, 0);
 }
 
@@ -936,19 +938,26 @@ static void check_asynchronous_signals(void)
 	CHECK("a child has the signals it inherits blocked or ignored from its start", signalled && waited &&
 	      WIFEXITED(status) && WEXITSTATUS(status) == 4, "status %#x", status);
 
-	/* alarm: SIGALRM a second later, which ends pause. */
+	/* alarm: SIGALRM a second later, which ends sigsuspend: blocked until
+	   then, it cannot come before the wait, which nothing else ends. */
 	signal(SIGALRM, on_alarm);
 	alarms = 0;
+	sigset_t alrm;
+	sigemptyset(&alrm);
+	sigaddset(&alrm, SIGALRM);
+	sigprocmask(SIG_BLOCK, &alrm, &before);
 	struct timespec t0, t1;
 	clock_gettime(CLOCK_MONOTONIC, &t0);
 	unsigned left = alarm(1);
-	int paused = pause() == -1 && errno == EINTR;
+	int suspended = sigsuspend(&before) == -1 && errno == EINTR;
 	clock_gettime(CLOCK_MONOTONIC, &t1);
+	sigprocmask(SIG_SETMASK, &before, 0);
 	long ms = ns_between(t0, t1) / 1000000;
-	CHECK("alarm", left == 0 && paused && alarms == 1 && ms >= 900 && ms < 5000, "alarms %d, %ld ms",
+	CHECK("alarm", left == 0 && suspended && alarms == 1 && ms >= 900 && ms < 5000, "alarms %d, %ld ms",
 	      (int)alarms, ms);
 	CHECK("alarm says what is left", alarm(100) == 0 && alarm(0) >= 99, "it did not");
-	/* setitimer: SIGALRM interrupts code that makes no call, periodically. */
+	/* setitimer: SIGALRM interrupts code that makes no call, periodically,
+	   and pause ends with the next. */
 	alarms = 0;
 	give_up = 0;
 	watching = pthread_create(&watchdog, 0, give_up_later, 0) == 0;
@@ -956,10 +965,12 @@ static void check_asynchronous_signals(void)
 	int armed = setitimer(ITIMER_REAL, &every, 0) == 0;
 	while (armed && watching && alarms < 3 && !give_up)
 		;
+	int paused = alarms >= 3 && pause() == -1 && errno == EINTR;
 	struct itimerval off = { 0 }, was;
 	setitimer(ITIMER_REAL, &off, &was);
 	CHECK("setitimer", armed && alarms >= 3 && !give_up && was.it_interval.tv_usec == 20000,
 	      "alarms %d, gave up %d", (int)alarms, (int)give_up);
+	CHECK("a signal ends pause", paused, "alarms %d", (int)alarms);
 	if (watching) {
 		pthread_cancel(watchdog);
 		pthread_join(watchdog, 0);
@@ -976,7 +987,7 @@ static void check_asynchronous_signals(void)
 		alarms = 0;
 		alarm_in_ms(100);
 		n = read(p[0], buf, 1);
-		CHECK("a signal ends a pipe's read", n == -1 && errno == EINTR && alarms == 1, "read %zd (%s), alarms %d",
+		CHECK("a signal ends a pipe's read", n == -1 && errno == EINTR && alarms >= 1, "read %zd (%s), alarms %d",
 		      n, strerror(errno), (int)alarms);
 		/* ... and goes on after one with SA_RESTART, until what comes. */
 		sigaction(SIGALRM, &restart, 0);
@@ -987,7 +998,7 @@ static void check_asynchronous_signals(void)
 		n = writing ? read(p[0], buf, 1) : -1;
 		if (writing)
 			pthread_join(writer, 0);
-		CHECK("SA_RESTART carries a pipe's read on", n == 1 && buf[0] == 'x' && alarms == 1,
+		CHECK("SA_RESTART carries a pipe's read on", n == 1 && buf[0] == 'x' && alarms >= 1,
 		      "read %zd (%s), alarms %d", n, strerror(errno), (int)alarms);
 		close(p[0]);
 		close(p[1]);
@@ -1002,11 +1013,12 @@ static void check_asynchronous_signals(void)
 		alarms = 0;
 		alarm_in_ms(100);
 		n = send(sv[0], chunk, sizeof chunk, 0);
-		CHECK("a signal ends a socket's send", n == -1 && errno == EINTR && alarms == 1,
+		CHECK("a signal ends a socket's send", n == -1 && errno == EINTR && alarms >= 1,
 		      "send %zd (%s), alarms %d", n, strerror(errno), (int)alarms);
 		close(sv[0]);
 		close(sv[1]);
 	}
+	alarm(0);
 	signal(SIGALRM, SIG_DFL);
 	signal(SIGUSR1, SIG_DFL);
 }
@@ -4430,14 +4442,20 @@ static int child(const char *mode, const char *arg)
 	}
 	if (!strcmp(mode, "handle")) {
 		/* Says it is ready once its handler is there, and that it ran
-		   once it has. */
+		   once it has. The signal may come at once, so it stays blocked
+		   until sigsuspend waits for it: handled just before a wait, it
+		   would leave nothing to end that. */
 		struct sigaction sa = { .sa_sigaction = on_async_signal, .sa_flags = SA_SIGINFO };
 		sigemptyset(&sa.sa_mask);
 		sigaction(SIGUSR1, &sa, 0);
+		sigset_t usr1, before;
+		sigemptyset(&usr1);
+		sigaddset(&usr1, SIGUSR1);
+		sigprocmask(SIG_BLOCK, &usr1, &before);
 		if (write(1, "ready", 5) != 5)
 			return 1;
 		while (!async_signal)
-			pause();
+			sigsuspend(&before);
 		return write(1, "handled", 7) == 7 && async_pid == getppid() ? 3 : 2;
 	}
 	if (!strcmp(mode, "inherited")) {
