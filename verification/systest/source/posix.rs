@@ -948,7 +948,10 @@ pub(crate) fn run_with(
             Err(Error::ShouldWait) => {
                 if ours.wait(READABLE | PEER_CLOSED, deadline) == Err(Error::TimedOut) {
                     let _ = process.kill();
-                    return Err(format!("{path} did not finish: {}", String::from_utf8_lossy(&out)));
+                    // Where it stopped, which all of its output may not
+                    // show: the log keeps 4,096 bytes of what is said at once.
+                    let end = String::from_utf8_lossy(&out[out.len().saturating_sub(1000)..]);
+                    return Err(format!("{path} did not finish; its output ends: {end}"));
                 }
             }
             Err(_) => break,
