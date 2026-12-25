@@ -11,7 +11,8 @@
 //!    firmware of a Veda installed since a loader last ran,
 //! 2. read `\VEDA\BOOT.CFG` there, and show the boot menu if it asks for
 //!    one, or if an installed Veda shares the computer with other systems
-//!    ([`menu`]),
+//!    ([`menu`]); and ask for the password of the person's files, if they
+//!    are encrypted ([`unlock`]),
 //! 3. pick and set a graphics mode (of the display's own shape, where the
 //!    firmware gives its EDID) and clear the screen: it stays blank until
 //!    the window system's splash fades in,
@@ -40,9 +41,12 @@ mod architecture;
 mod architecture;
 mod blank;
 mod config;
+mod console;
+mod heap;
 mod installed;
 mod menu;
 mod uefi;
+mod unlock;
 
 /// Logs a formatted line to the serial console (`architecture::serial`).
 #[macro_export]
@@ -147,6 +151,10 @@ impl Buffer {
         unsafe { core::slice::from_raw_parts(self.base as *const u8, len.min(self.len)) }
     }
 
+    fn whole(&self) -> &[u8] {
+        self.bytes(self.len)
+    }
+
     /// The UTF-16 string it holds, without the NUL.
     fn string(&self) -> &[u16] {
         // SAFETY: the buffer's own memory, page-aligned.
@@ -168,6 +176,9 @@ struct Firmware {
     /// Whether the controllers of the computer's disks have been
     /// connected (`installed`), which is done once.
     disks_connected: core::cell::Cell<bool>,
+    /// Whether a password was asked for: the kernel then wipes what the
+    /// firmware used, which may have the keys that were pressed.
+    has_asked: core::cell::Cell<bool>,
 }
 
 impl Firmware {
@@ -832,6 +843,7 @@ fn boot(fw: &Firmware) -> Result<core::convert::Infallible> {
         Some(here) => start_installed(fw, &here)?,
         None => start_from_here(fw)?,
     };
+    let home_key = unlock::home_key(fw, cfg.cmdline());
 
     let (framebuffer, screen) = setup_graphics(fw, cfg.resolution)?;
     log!(
@@ -867,6 +879,7 @@ fn boot(fw: &Firmware) -> Result<core::convert::Infallible> {
     // memory map.
     let boot_info_phys = fw.alloc_zeroed(PAGE, Some(MemoryKind::BootData))?;
     let stack = fw.alloc_zeroed(BOOT_STACK_SIZE, Some(MemoryKind::BootData))?;
+    let home_key = home_key.map(|key| unlock::Handed::new(fw, &key)).transpose()?;
     let (map_bytes, desc_size) = memory_map_size(fw);
     // Head-room for the descriptors created by the allocations below.
     let map_capacity = map_bytes + 16 * desc_size;
@@ -917,6 +930,7 @@ fn boot(fw: &Firmware) -> Result<core::convert::Infallible> {
             return Err("ExitBootServices failed");
         }
     }
+    heap::close();
 
     // Translate, sort and merge the firmware map; loader data is split by
     // the recorded allocations.
@@ -940,7 +954,10 @@ fn boot(fw: &Firmware) -> Result<core::convert::Infallible> {
             continue;
         }
         let (start, end) = (d.physical_start, d.physical_start + d.number_of_pages * PAGE);
-        let kind = convert_type(d.ty);
+        let kind = match convert_type(d.ty) {
+            MemoryKind::Usable if d.ty != mt::CONVENTIONAL && fw.has_asked.get() => MemoryKind::FirmwareLeftovers,
+            kind => kind,
+        };
         if d.ty != mt::LOADER_DATA {
             push(start, end, kind);
             continue;
@@ -996,6 +1013,7 @@ fn boot(fw: &Firmware) -> Result<core::convert::Infallible> {
             paint,
             screen,
             firmware_variables,
+            home_key: home_key.as_ref().map_or(PhysRegion::EMPTY, unlock::Handed::place),
         });
     }
     log!("handing over to the kernel ({} memory regions)", merged);
@@ -1016,6 +1034,8 @@ extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
     log!("Veda boot loader {}", env!("CARGO_PKG_VERSION"));
     // SAFETY: a byte of the loader's own.
     let _ = unsafe { ptr::read_volatile(MARK.as_ptr()) };
+    // SAFETY: the firmware's, until `boot` exits them, which closes it.
+    unsafe { heap::open(st.boot_services) };
     // SAFETY: boot services are valid until ExitBootServices.
     let fw = Firmware {
         image,
@@ -1024,6 +1044,7 @@ extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
         tags: core::cell::RefCell::new(Tags { list: [(0, 0, MemoryKind::Reserved); MAX_TAGS], len: 0 }),
         returns: core::cell::Cell::new(false),
         disks_connected: core::cell::Cell::new(false),
+        has_asked: core::cell::Cell::new(false),
     };
     let Err(err) = boot(&fw);
     log!("fatal: {err}");

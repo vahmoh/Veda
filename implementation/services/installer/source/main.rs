@@ -19,6 +19,9 @@
 //!   thread of its own ([`work`]), one at a time; the service answers
 //!   meanwhile how far it is (`progress`), and takes the word to stop.
 //!   While one runs, the disks are not read for another.
+//! * **A home that is encrypted**, if the person chose it, the installation
+//!   makes with the password they typed. That and the key are wiped as soon
+//!   as they are used, and in no log.
 //! * **Nothing of the firmware's.** Veda runs no firmware code once it
 //!   has started: that the computer starts Veda is the loader's to tell
 //!   it, the next time it runs (`implementation/bootloader`), from what
@@ -28,17 +31,23 @@ mod disk;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use abi::signals;
+use encryption::password;
 use installer::boot::{Carried, Names};
+use installer::home::Encrypted;
 use installer::install::{self, Order, Payload, Watch};
 use installer::survey::{self, Needs, Survey};
 use ipc::WaitSet;
 use proto::init::{ClientIdentity, launcher, power};
-use proto::installer::{Disk, Failure, InstallError, Part, Progress, Request, Stage, installer as api};
+use proto::installer::{
+    Disk, Failure, InstallError, Outcome, Part, Password, Progress, Request, Stage, installer as api,
+};
 use runtime::object::{Channel, Message, Vmo};
 use runtime::println;
 use runtime::sync::Mutex;
+use zeroize::Zeroizing;
 
 use crate::disk::BlockDisk;
 
@@ -128,36 +137,46 @@ impl Watch for Told<'_> {
     }
 }
 
-/// An installation: on the disk served as `service`, as `order` says.
+/// An installation: on the disk served as `service`, as `order` says, with
+/// a home encrypted with `password`, if there is one.
 struct Job {
     id: String,
     service: String,
     order: Order,
+    password: Option<Zeroizing<String>>,
     carried: Carried,
     system: Arc<System>,
     shared: Arc<Shared>,
 }
 
+/// Carries `job` out.
+fn install(job: &mut Job) -> Result<Outcome, Failure> {
+    let gone = || failure(InstallError::NotFound, "The disk is no longer there. Nothing on it was changed.");
+    let mut disk = BlockDisk::connect(&job.service).ok_or_else(gone)?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    installer::fat::set_time(now.as_secs());
+    let mut random = |bytes: &mut [u8]| runtime::object::random_bytes(bytes);
+    let encrypted = job.password.take().map(|password| Encrypted::new(&password, now.as_nanos() as i64, &mut random));
+    let encrypted = encrypted.transpose().map_err(|_| {
+        let why = "There is too little memory to encrypt your files. Nothing on the disk was changed.";
+        failure(InstallError::Unavailable, why)
+    })?;
+    install::install(
+        &mut disk,
+        &job.order,
+        &job.system.payload(),
+        &job.carried,
+        &Names::here(),
+        encrypted.as_ref(),
+        &mut random,
+        &mut Told(&job.shared),
+    )
+}
+
 /// Carries `job` out, and leaves how it ended for the service to tell.
-fn work(job: Job) {
-    let shared = &job.shared;
-    let result = match BlockDisk::connect(&job.service) {
-        Some(mut disk) => {
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-            installer::fat::set_time(now);
-            install::install(
-                &mut disk,
-                &job.order,
-                &job.system.payload(),
-                &job.carried,
-                &Names::here(),
-                &mut |random| runtime::object::random_bytes(random),
-                &mut Told(shared),
-            )
-        }
-        None => Err(failure(InstallError::NotFound, "The disk is no longer there. Nothing on it was changed.")),
-    };
-    let mut progress = shared.progress.lock();
+fn work(mut job: Job) {
+    let result = install(&mut job);
+    let mut progress = job.shared.progress.lock();
     progress.stoppable = false;
     match result {
         Ok(outcome) => {
@@ -236,7 +255,7 @@ impl Service {
         survey::preview(&mut disk, &read, request.mode, request.space, &self.needs)
     }
 
-    fn start(&mut self, request: Request) -> Result<(), Failure> {
+    fn start(&mut self, request: Request, password: Option<Zeroizing<String>>) -> Result<(), Failure> {
         let system = self.ready()?.clone();
         if self.shared.progress.lock().stage == Stage::Done {
             return Err(failure(InstallError::Busy, "Veda is installed: start the computer again."));
@@ -248,11 +267,13 @@ impl Service {
         let order = Order { mode: request.mode, space: request.space, first: request.first, token: request.token };
         self.shared.stop.store(false, Ordering::Relaxed);
         *self.shared.progress.lock() = Progress { stage: Stage::Preparing, stoppable: true, ..Progress::idle() };
-        println!("installing on {} ({:?})", request.disk, request.mode);
+        let home = if password.is_some() { ", its home encrypted" } else { "" };
+        println!("installing on {} ({:?}{home})", request.disk, request.mode);
         let job = Job {
             id: request.disk,
             service,
             order,
+            password,
             carried: self.carried.clone(),
             system,
             shared: self.shared.clone(),
@@ -354,6 +375,14 @@ fn name(read: &mut Disk, id: &str, disk: &BlockDisk) {
     read.model = if disk.info.model.is_empty() { disk.info.serial.clone() } else { disk.info.model.clone() };
 }
 
+/// The password that `sent` holds, if it may lock a home.
+fn received(sent: Password) -> Result<Zeroizing<String>, Failure> {
+    let refused = |why: &str| failure(InstallError::Password, why);
+    let text = sent.take().ok_or_else(|| refused("It cannot be read."))?;
+    password::check(&text).map_err(|why| refused(&why.to_string()))?;
+    Ok(text)
+}
+
 /// A request, from a caller who may install or may not.
 struct Call<'a> {
     service: &'a mut Service,
@@ -377,9 +406,9 @@ impl api::Server for Call<'_> {
         self.service.preview(&request)
     }
 
-    fn start(&mut self, request: Request) -> Result<(), Failure> {
+    fn start(&mut self, request: Request, password: Option<Password>) -> Result<(), Failure> {
         self.allowed()?;
-        self.service.start(request)
+        self.service.start(request, password.map(received).transpose()?)
     }
 
     fn progress(&mut self) -> Progress {

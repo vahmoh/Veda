@@ -137,6 +137,10 @@ fn kernel_main(boot: &'static BootInfo) -> ! {
     memory::phys::init(memmap);
     memory::paging::init_kernel_space(boot);
     let reclaimed = memory::phys::reclaim(memmap, MemoryKind::LoaderReclaimable);
+    let wiped = memory::phys::reclaim(memmap, MemoryKind::FirmwareLeftovers);
+    if wiped > 0 {
+        kinfo!("memory: wiped {} KiB of the firmware's, as a password was typed", wiped >> 10);
+    }
     memory::cow::init();
     memory::discardable::init();
     let (total, free) = memory::phys::stats();

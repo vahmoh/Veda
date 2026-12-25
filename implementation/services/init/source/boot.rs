@@ -108,13 +108,15 @@ fn handles_for_requested(init: &Init, name: &str) -> Vec<(u32, Handle)> {
 }
 
 /// The capabilities a system service is started with.
-fn handles_for(init: &Init, name: &str) -> Vec<(u32, Handle)> {
+fn handles_for(init: &mut Init, name: &str) -> Vec<(u32, Handle)> {
     let mut out = Vec::new();
     match name {
-        // The file system serves the system image, and supplies the files
-        // that programs map a page at a time.
+        // The file system serves the system image, opens the person's files if
+        // they are encrypted, and supplies the files that programs map a
+        // page at a time.
         "filesystem" => {
             out.extend(init.initrd_vmo.0.duplicate(None).ok().map(|h| (role::INITRD, h)));
+            out.extend(init.home_key.take().map(|h| (role::HOME_KEY, h)));
             out.extend(pager_resource(init));
         }
         // The installer writes it to the disk it installs on: a program on

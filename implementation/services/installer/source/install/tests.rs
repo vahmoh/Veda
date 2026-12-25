@@ -8,9 +8,13 @@ use disks::memory::Sparse;
 use disks::{GIB, Guid};
 use proto::installer::Table as Divided;
 
+use encryption::{KEY, Locks};
+use filesystem::home::{BLOCK, Home};
+
 use super::*;
 use crate::fat::Item;
 use crate::fat::tests::read_theirs;
+use crate::home::Partition;
 use crate::survey::survey;
 use crate::survey::tests::{LINUX, disk_with, mark, windows_pc};
 
@@ -87,11 +91,23 @@ fn random() -> impl FnMut(&mut [u8]) {
 }
 
 fn run(disk: &mut Sparse, system: &System, mode: Mode, space: u64, seen: &mut Seen) -> Result<Outcome, Failure> {
+    run_with(disk, system, mode, space, None, seen)
+}
+
+/// The same, with a home that is `encrypted`.
+fn run_with(
+    disk: &mut Sparse,
+    system: &System,
+    mode: Mode,
+    space: u64,
+    encrypted: Option<&Encrypted>,
+    seen: &mut Seen,
+) -> Result<Outcome, Failure> {
     let payload = system.payload();
     let token = survey(disk, &payload.needs(&Names::AMD64)).disk.token;
     let order = Order { mode, space, first: true, token };
     let carried = Carried { resolution: Some((1920, 1080)), words: Vec::new() };
-    install(disk, &order, &payload, &carried, &Names::AMD64, &mut random(), seen)
+    install(disk, &order, &payload, &carried, &Names::AMD64, encrypted, &mut random(), seen)
 }
 
 fn read_file(disk: &mut Sparse, span: Span, path: &str) -> Option<Vec<u8>> {
@@ -367,6 +383,67 @@ fn a_veda_is_installed_anew_and_keeps_its_files() {
     assert!(seen.stages[1..].iter().all(|s| !s.1));
 }
 
+/// The home of whoever chose a password: the loader finds the lock in both
+/// ends of it, the password opens the lock, and the key opens the home.
+/// Neither of the two is anywhere on the disk.
+#[test]
+fn a_password_encrypts_the_home() {
+    const PASSWORD: &str = "correct horse battery";
+    let system = System::new(1);
+    // Others than what the system to install is made of.
+    let mut seed = 1000;
+    let mut random = |buf: &mut [u8]| {
+        seed += 1;
+        buf.copy_from_slice(&bytes(buf.len(), seed));
+    };
+    let encrypted = Encrypted::new(PASSWORD, 1_766_000_000_000_000_000, &mut random).unwrap();
+    let mut key = None;
+    for (mode, space) in [(Mode::Beside, 40 * GIB), (Mode::Whole, 0)] {
+        let mut disk = windows_pc(256, 60);
+        disk.forget();
+        let outcome = run_with(&mut disk, &system, mode, space, Some(&encrypted), &mut Seen::default()).unwrap();
+        assert!(outcome.encrypted);
+        let table = Table::open(&mut disk).unwrap();
+        let home = table.partitions().iter().find(|p| Kind::of(&p.type_guid) == Kind::VedaHome).unwrap().span;
+        // The rest is a Veda like any other.
+        let mut without = disk.clone();
+        without.write(home.first, &[0; 64 * 512]).unwrap();
+        assert_eq!(whole_veda(&mut without, &system).2, home);
+
+        let mut superblock = [0; BLOCK];
+        disk.read(home.first, &mut superblock).unwrap();
+        let locks = Locks::read(Some(&superblock), None).unwrap();
+        let key = key.get_or_insert_with(|| locks.open(PASSWORD).unwrap());
+        let partition = Partition::new(&mut disk, home);
+        let opened = Home::open_with(&partition, partition.blocks(), Some(key)).unwrap();
+        assert!(opened.cover.is_some() && !opened.is_older);
+
+        for span in disk.written() {
+            let mut written = vec![0; span.sectors() as usize * 512];
+            disk.read(span.first, &mut written).unwrap();
+            let has = |secret: &[u8]| written.windows(secret.len()).any(|bytes| bytes == secret);
+            let (parts, _) = key.bytes().as_chunks::<{ KEY / 4 }>();
+            assert!(!has(PASSWORD.as_bytes()) && !parts.iter().any(|part| has(part)), "{span:?}");
+        }
+    }
+}
+
+/// A home that is kept is not encrypted by installing Veda anew, and who
+/// asks for that is told so, before anything is written.
+#[test]
+fn a_home_that_is_kept_is_not_encrypted() {
+    let system = System::new(4);
+    let mut disk = windows_pc(64, 0);
+    assert!(!run(&mut disk, &system, Mode::Whole, 0, &mut Seen::default()).unwrap().encrypted);
+    whole_veda(&mut disk, &system);
+    disk.forget();
+    let refused = run_with(&mut disk, &system, Mode::Renew, 0, Some(&Encrypted::cheap()), &mut Seen::default());
+    let refused = refused.unwrap_err();
+    assert_eq!(refused.error, InstallError::Unsuitable);
+    assert!(refused.detail.contains("stays as it is"), "{refused}");
+    assert!(disk.written().is_empty());
+}
+
 #[test]
 fn the_loader_firmware_falls_back_on_is_renewed_where_it_is_vedas() {
     let (old, new) = (System::new(11), System::new(12));
@@ -396,7 +473,7 @@ fn what_cannot_be_done_is_refused_before_anything_is_written() {
     let carried = Carried::default();
     let go = |disk: &mut Sparse, order: Order, payload: &Payload| {
         disk.forget();
-        let result = install(disk, &order, payload, &carried, &Names::AMD64, &mut random(), &mut Seen::default());
+        let result = install(disk, &order, payload, &carried, &Names::AMD64, None, &mut random(), &mut Seen::default());
         assert!(disk.written().is_empty(), "a refusal writes nothing");
         result.unwrap_err()
     };

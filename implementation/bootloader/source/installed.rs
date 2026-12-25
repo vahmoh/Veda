@@ -170,7 +170,7 @@ impl Firmware {
 
     /// The handles of everything with the protocol `protocol`, in `out`:
     /// how many.
-    fn handles(&self, protocol: &Guid, out: &mut [Handle]) -> usize {
+    pub fn handles(&self, protocol: &Guid, out: &mut [Handle]) -> usize {
         let (mut count, mut handles) = (0usize, ptr::null_mut::<Handle>());
         // SAFETY: the firmware allocates the list of handles.
         let s =
@@ -201,7 +201,7 @@ impl Firmware {
     /// Only the controllers of disks are connected (PCI's mass storage
     /// class, and SD cards' hosts): the others, a network card's among
     /// them, take time and are nothing to a loader.
-    fn connect_disks(&self) {
+    pub fn connect_disks(&self) {
         if self.disks_connected.replace(true) {
             return;
         }
@@ -228,7 +228,7 @@ impl Firmware {
     }
 
     /// The device path of `handle`: where on the computer it is.
-    fn device_path(&self, handle: Handle) -> Option<&'static [u8]> {
+    pub fn device_path(&self, handle: Handle) -> Option<&'static [u8]> {
         let path: *mut u8 = self.protocol(handle, &DEVICE_PATH_PROTOCOL).ok()?;
         // SAFETY: the firmware's device path of a handle of its own.
         unsafe { measured(path) }

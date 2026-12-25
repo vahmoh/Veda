@@ -1,0 +1,141 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# Veda installed on a new disk, with the files encrypted. The installer
+# takes no password that is too short, or that was not typed the same
+# twice. At each start the loader asks for it before anything of the
+# system runs: a wrong one is asked for again, and the right one gives the
+# files back. Whoever goes on without it has a Veda that keeps nothing,
+# and leaves what is on the disk as it is.
+live
+input usb
+target-disk 24576
+requires disk-tools
+fail-on "PANIC"
+wait-serial "menu: Try without installing starts in 10 s" 30
+qmp send-key '{"keys":[{"type":"qcode","data":"down"}]}'
+wait-serial "menu: Install Veda selected" 10
+qmp send-key '{"keys":[{"type":"qcode","data":"ret"}]}'
+wait-serial "menu: Install Veda chosen" 10
+wait-serial "desktop ready" 120
+wait-serial "disk(s) to install on" 120
+wait 3
+shot target/veda/install-encrypted-choose.png
+# E turns it on, which asks for the password. Enter goes to the second
+# field, and takes nothing that is not right yet.
+key e
+wait 1
+type "Correct"
+key ret
+type "Correct"
+key ret
+wait 1
+shot target/veda/install-encrypted-short.png
+key tab
+type " horse 42!"
+key tab
+type " horse 43!"
+key ret
+wait 1
+shot target/veda/install-encrypted-differ.png
+reject-serial "the files will be encrypted"
+key backspace
+key backspace
+type "2!"
+key ret
+wait-serial "install: the files will be encrypted" 10
+wait 2
+shot target/veda/install-encrypted-on.png
+key ret
+wait-serial "install: asked: Install Veda?" 10
+key ret
+wait-serial "installer: installing on veda-target (Whole, its home encrypted)" 20
+wait-serial "installer: Veda is installed on" 600
+wait-serial "install: Veda is installed" 20
+wait 2
+shot target/veda/install-encrypted-done.png
+expect-target-sound
+key ret
+restarted 120
+# The first start, which the stick's loader sees to: a wrong password,
+# and then the right one.
+wait-serial "home: encrypted: waiting for its password" 60
+wait 1
+shot target/veda/install-encrypted-asked.png
+loader-type "Correct horse 43!"
+qmp send-key '{"keys":[{"type":"qcode","data":"ret"}]}'
+wait-serial "home: that was not the password" 30
+wait 1
+shot target/veda/install-encrypted-wrong.png
+loader-type "Correct horse 42!"
+qmp send-key '{"keys":[{"type":"qcode","data":"ret"}]}'
+wait-serial "home: opened with its password" 30
+wait-serial "desktop ready" 180
+expect-serial "of disk veda-target: Veda's home"
+expect-serial "home directory new, on the home disk"
+# Something for the home directory to keep.
+key meta_l
+wait 2
+type "terminal"
+key ret
+wait-serial "started terminal" 30
+wait 4
+type "echo kept > Desktop/Note.txt && logger note-written"
+key ret
+wait-serial "note-written" 20
+wait 5
+# The disk starts Veda by itself, without the stick.
+qmp device_del '{"id":"stick"}'
+wait 2
+reset
+wait-serial "home: encrypted: waiting for its password" 60
+loader-type "Correct horse 42!"
+qmp send-key '{"keys":[{"type":"qcode","data":"ret"}]}'
+wait-serial "home: opened with its password" 30
+wait-serial "desktop ready" 180
+expect-serial "home directory restored from the home disk"
+key meta_l
+wait 2
+type "terminal"
+key ret
+wait-serial "started terminal" 30
+wait 4
+type "grep kept Desktop/Note.txt && logger note-found"
+key ret
+wait-serial "note-found" 20
+# Without the password: the system starts, the note is not there, and what
+# is saved goes nowhere.
+reset
+wait-serial "home: encrypted: waiting for its password" 60
+loader-type "Correct"
+qmp send-key '{"keys":[{"type":"qcode","data":"esc"}]}'
+wait-serial "home: not opened: Veda starts without it" 30
+wait-serial "desktop ready" 180
+expect-serial "home directory in memory"
+key meta_l
+wait 2
+type "terminal"
+key ret
+wait-serial "started terminal" 30
+wait 4
+type "ls Desktop/Note.txt || logger no-note-here; echo lost > Desktop/Note.txt"
+key ret
+wait-serial "no-note-here" 20
+wait 5
+# And the next time it is as it was.
+reset
+wait-serial "home: encrypted: waiting for its password" 60
+loader-type "Correct horse 42!"
+qmp send-key '{"keys":[{"type":"qcode","data":"ret"}]}'
+wait-serial "home: opened with its password" 30
+wait-serial "desktop ready" 180
+expect-serial "home directory restored from the home disk"
+key meta_l
+wait 2
+type "terminal"
+key ret
+wait-serial "started terminal" 30
+wait 4
+type "grep kept Desktop/Note.txt && logger note-kept"
+key ret
+wait-serial "note-kept" 20

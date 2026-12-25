@@ -37,7 +37,7 @@ pub use architecture::{HHDM_BASE, KERNEL_BASE, memory_type};
 pub const BOOTINFO_MAGIC: u64 = u64::from_le_bytes(*b"VEDABOOT");
 
 /// Version of this protocol. Bump on any layout change.
-pub const BOOTINFO_VERSION: u32 = 7;
+pub const BOOTINFO_VERSION: u32 = 8;
 
 /// Maximum length of the kernel command line, in bytes.
 pub const CMDLINE_MAX: usize = 256;
@@ -89,6 +89,10 @@ pub struct BootInfo {
     /// The firmware's variables that an operating system may read, as the
     /// loader read them ([`variables`]); empty if it found none.
     pub firmware_variables: PhysRegion,
+    /// The key to the person's files, if they are encrypted and the person
+    /// typed the password; empty if not. It is in a page of its own, which
+    /// the kernel wipes once it has handed the key on.
+    pub home_key: PhysRegion,
 }
 
 /// How the loader cleared the screen (it paints it black): how long it
@@ -296,12 +300,16 @@ pub enum MemoryKind {
     Unusable = 10,
     /// The firmware's variables ([`variables`]).
     FirmwareVariables = 12,
+    /// RAM that the firmware used until it started Veda, if a password was
+    /// typed: the keys that were pressed may still be there. Free RAM once
+    /// the kernel has wiped it.
+    FirmwareLeftovers = 13,
 }
 
 impl MemoryKind {
     /// RAM that the kernel may hand out once boot-time data is consumed.
     pub const fn is_reclaimable_ram(self) -> bool {
-        matches!(self, MemoryKind::Usable | MemoryKind::LoaderReclaimable)
+        matches!(self, MemoryKind::Usable | MemoryKind::LoaderReclaimable | MemoryKind::FirmwareLeftovers)
     }
 }
 

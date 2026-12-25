@@ -22,8 +22,8 @@ use crate::hardware::resource::Resource;
 use crate::ipc::channel::{self, Message};
 use crate::memory::aspace::{Inherit, Perms};
 use crate::memory::paging::Cache;
-use crate::memory::phys_to_virt;
 use crate::memory::vmo::Vmo;
+use crate::memory::{phys, phys_to_virt};
 use crate::scheduler::process::Process;
 use crate::scheduler::{self, Thread};
 
@@ -157,6 +157,23 @@ pub fn spawn_init(boot: &BootInfo) {
             rights: read_only,
         });
         roles.push(role::FIRMWARE_VARIABLES);
+    }
+    // The key to the person's files: from here on it is init's alone, which
+    // cannot duplicate it, and whoever it is for maps and wipes it.
+    let key = &boot.home_key;
+    if !key.is_empty() {
+        let vmo = Vmo::new_anonymous(4096, Cache::WriteBack).unwrap();
+        // SAFETY: a page that the loader filled for this, in RAM covered by
+        // the direct map, which nothing else uses.
+        let bytes =
+            unsafe { core::slice::from_raw_parts(phys_to_virt(key.base) as *const u8, key.size.min(4096) as usize) };
+        assert!(vmo.write(0, bytes));
+        phys::zero_frames(key.base, 1);
+        handles.push(Handle {
+            object: KObject::Vmo(vmo),
+            rights: Rights(Rights::TRANSFER.0 | Rights::READ.0 | Rights::WRITE.0 | Rights::MAP.0),
+        });
+        roles.push(role::HOME_KEY);
     }
 
     let mut data = Vec::new();

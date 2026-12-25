@@ -65,6 +65,7 @@ fn is_kernel_ram(kind: MemoryKind) -> bool {
             | MemoryKind::Initrd
             | MemoryKind::BootData
             | MemoryKind::FirmwareVariables
+            | MemoryKind::FirmwareLeftovers
     )
 }
 
@@ -167,7 +168,11 @@ pub fn init(map: &[MemoryRegion]) {
         .filter(|r| {
             matches!(
                 r.kind,
-                MemoryKind::Usable | MemoryKind::LoaderReclaimable | MemoryKind::BootData | MemoryKind::AcpiReclaimable
+                MemoryKind::Usable
+                    | MemoryKind::LoaderReclaimable
+                    | MemoryKind::BootData
+                    | MemoryKind::AcpiReclaimable
+                    | MemoryKind::FirmwareLeftovers
             )
         })
         .map(|r| r.end())
@@ -206,8 +211,15 @@ pub fn init(map: &[MemoryRegion]) {
     *ALLOCATOR.lock() = Some(bm);
 }
 
-/// Returns boot-time memory of `kind` to the allocator.
+/// Returns boot-time memory of `kind` to the allocator: wiped, if a
+/// password may be in it.
 pub fn reclaim(map: &[MemoryRegion], kind: MemoryKind) -> u64 {
+    if kind == MemoryKind::FirmwareLeftovers {
+        for r in map.iter().filter(|r| r.kind == kind && r.end() > LOW_RESERVED) {
+            let start = r.base.max(LOW_RESERVED);
+            zero_frames(start, (r.end() - start) / PAGE_SIZE);
+        }
+    }
     let mut guard = ALLOCATOR.lock();
     let bm = guard.as_mut().expect("frame allocator not initialised");
     let mut n = 0;

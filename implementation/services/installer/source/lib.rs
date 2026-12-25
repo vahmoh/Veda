@@ -6,5 +6,6 @@
 
 pub mod boot;
 pub mod fat;
+pub mod home;
 pub mod install;
 pub mod survey;

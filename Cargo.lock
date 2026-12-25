@@ -376,6 +376,8 @@ dependencies = [
  "bootinfo",
  "bootorder",
  "elf",
+ "encryption",
+ "zeroize",
 ]
 
 [[package]]
@@ -1508,11 +1510,13 @@ dependencies = [
 name = "install"
 version = "0.2.0"
 dependencies = [
+ "encryption",
  "gfx",
  "ipc",
  "proto",
  "runtime",
  "ui",
+ "zeroize",
 ]
 
 [[package]]
@@ -1522,11 +1526,14 @@ dependencies = [
  "abi",
  "bootorder",
  "disks",
+ "encryption",
  "fatfs",
+ "filesystem",
  "initrd",
  "ipc",
  "proto",
  "runtime",
+ "zeroize",
 ]
 
 [[package]]

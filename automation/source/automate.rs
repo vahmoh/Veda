@@ -599,6 +599,8 @@ fn run_step(s: &mut Session, x: &mut Extras, step: &Step, disk: &Path, script: &
             s.keyboard()?;
             s.machine.qmp.type_text(text)?
         }
+        // The loader has the firmware's keyboard, before Veda has any.
+        Step::LoaderType(text) => s.machine.qmp.type_text(text)?,
         // Types a secret (an API key) from the environment, so it appears
         // in neither the script nor the logs.
         Step::TypeEnv(name) => {

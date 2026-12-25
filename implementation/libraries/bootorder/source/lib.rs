@@ -16,11 +16,12 @@
 //!   firmware's settings is theirs to decide.
 //! * [`Installed`]: `LOADER.CFG`, which an installation leaves on the EFI
 //!   system partition for the loader.
+//! * [`home`]: the partition an installed Veda keeps its files on.
 //!
 //! Everything here reads bytes that come from a computer's firmware and
 //! disks, which other systems and their people write: it takes none of
 //! them on trust, and no content makes it panic. It uses no memory but
-//! what it is given (the loader has no allocator).
+//! what it is given.
 
 #![no_std]
 
@@ -173,6 +174,16 @@ impl Installed {
     }
 }
 
+/// The partition that a system's kernel command line has it keep its files
+/// on, as the system reads it (`home=<GUID>`); `None` for a live system,
+/// which keeps them in memory, and for one that names no partition.
+pub fn home(cmdline: &str) -> Option<Guid> {
+    if cmdline.split_whitespace().any(|word| word == "live") {
+        return None;
+    }
+    cmdline.split_whitespace().find_map(|word| word.strip_prefix("home=")).and_then(Guid::parse)
+}
+
 /// Whether a loader was started by another system's loader (GRUB's menu,
 /// say) and not by the firmware: by the boot option the firmware says it
 /// started (`current`, the bytes of `Boot####` for `BootCurrent`), the
@@ -283,6 +294,26 @@ mod tests {
         {
             assert_eq!(Installed::parse(none), None, "{none:?}");
         }
+    }
+
+    #[test]
+    fn the_command_line_says_where_the_files_are() {
+        let text = "4606ea6e-27fc-401e-88d6-7cd5b30cce85";
+        let guid = Guid::parse(text);
+        assert!(guid.is_some());
+        assert_eq!(home(&format!("home={text} models.disk=7ce58c75-2b09-4d19-bc29-9898e54b5137 log=debug")), guid);
+        assert_eq!(home(&format!("  log=debug\thome={}\n", text.to_uppercase())), guid);
+        // The first counts, also if it names no partition.
+        assert_eq!(home(&format!("home={text} home={ESP}")), guid);
+        assert_eq!(home(&format!("home=there home={text}")), None);
+        // A live system keeps its files in memory, whatever else it is told.
+        assert_eq!(home(&format!("live home={text}")), None);
+        assert_eq!(home(&format!("home={text} live")), None);
+        assert_eq!(home(&format!("home={text} alive live=1")), guid);
+        for none in ["", "live", "home=", "home", "models.disk=7ce58c75-2b09-4d19-bc29-9898e54b5137"] {
+            assert_eq!(home(none), None, "{none:?}");
+        }
+        assert_eq!(home(&format!("athome={text}")), None);
     }
 
     #[test]

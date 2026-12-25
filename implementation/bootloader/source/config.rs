@@ -72,6 +72,11 @@ fn parse_resolution(v: &str) -> Option<(u32, u32)> {
 }
 
 impl Config {
+    /// The kernel command line.
+    pub fn cmdline(&self) -> &str {
+        core::str::from_utf8(&self.cmdline[..self.cmdline_len]).unwrap_or("")
+    }
+
     /// Adds `word` to the kernel command line; `false` if it has no room
     /// for it, and is as it was.
     pub fn add(&mut self, word: &str) -> bool {

@@ -13,7 +13,8 @@
 //!    system image, into free space; then read back and compared.
 //! 2. The first sectors of what will be Veda's home and model partitions
 //!    are cleared, so that nothing an older system left in that free
-//!    space is taken for a home.
+//!    space is taken for a home. An encrypted home is made there
+//!    ([`Encrypted`]).
 //! 3. A new EFI system partition, where the disk has none, also into free
 //!    space.
 //! 4. Veda's loader and its configuration, into a directory of Veda's own
@@ -47,6 +48,7 @@ use proto::installer::{Failure, InstallError, Mode, Outcome, Stage};
 
 use crate::boot::{self, Carried, Names};
 use crate::fat::{self, FatError, Item};
+use crate::home::Encrypted;
 use crate::survey::{self, Needs};
 
 /// What is installed: the files of the system that installs.
@@ -139,6 +141,8 @@ struct Job<'a, D: Sectors> {
     payload: &'a Payload<'a>,
     carried: &'a Carried,
     names: &'a Names,
+    /// What the home is made with, if it is to be encrypted.
+    encrypted: Option<&'a Encrypted>,
     watch: &'a mut dyn Watch,
     first: bool,
     /// This installation's number, for the loader.
@@ -240,6 +244,17 @@ impl<D: Sectors> Job<'_, D> {
         self.zero(middle, cleared.min(after))?;
         self.zero(span.last + 1 - CLEARED_LAST / sector, CLEARED_LAST)?;
         self.disk.flush().map_err(|e| self.disk_failed(e))
+    }
+
+    /// Makes the partition in `span` a new home's: one that is encrypted, or
+    /// one that Veda finds empty.
+    fn home(&mut self, span: Span) -> Result<(), Failure> {
+        self.clear(span)?;
+        match self.encrypted.map_or(Ok(true), |home| home.make(self.disk, span)) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(self.failure(InstallError::Verify, "Veda's home does not read back as it was written")),
+            Err(e) => Err(self.disk_failed(e)),
+        }
     }
 
     /// Puts Veda's loader and what it reads on the EFI system partition
@@ -351,14 +366,16 @@ fn number(random: &mut dyn FnMut(&mut [u8])) -> u32 {
     u32::from_le_bytes(bytes)
 }
 
-/// Installs `payload` on `disk` as `order` says. `random` fills what it
-/// is given with random bytes, for the GUIDs of the partitions made.
+/// Installs `payload` on `disk` as `order` says, with a new home that is
+/// `encrypted` or is not. `random` fills what it is given with random
+/// bytes, for the GUIDs of the partitions made.
 pub fn install<D: Sectors>(
     disk: &mut D,
     order: &Order,
     payload: &Payload,
     carried: &Carried,
     names: &Names,
+    encrypted: Option<&Encrypted>,
     random: &mut dyn FnMut(&mut [u8]),
     watch: &mut dyn Watch,
 ) -> Result<Outcome, Failure> {
@@ -369,6 +386,10 @@ pub fn install<D: Sectors>(
     let (seen, before, present) = (&survey.disk, &survey.table, &survey.present);
     if seen.token != order.token {
         return Err(Failure::new(InstallError::Changed, UNCHANGED));
+    }
+    if order.mode == Mode::Renew && encrypted.is_some() {
+        let why = "A home that is kept stays as it is, encrypted or not";
+        return Err(Failure::new(InstallError::Unsuitable, format!("{why}. {UNCHANGED}")));
     }
     let guids = Guids { esp: guid(random), system: guid(random), home: guid(random), models: guid(random) };
     let (after, plan) = survey::planned(&survey, order.mode, order.space, &needs, &guids, guid(random))?;
@@ -381,6 +402,7 @@ pub fn install<D: Sectors>(
         payload,
         carried,
         names,
+        encrypted,
         watch,
         first: order.first,
         installation,
@@ -420,7 +442,7 @@ pub fn install<D: Sectors>(
         Mode::Beside => {
             job.state = AS_IT_WAS;
             job.files(&places, random)?;
-            job.clear(places.home.0)?;
+            job.home(places.home.0)?;
             if let Some((models, _)) = places.models {
                 job.clear(models)?;
             }
@@ -444,7 +466,7 @@ pub fn install<D: Sectors>(
             job.zero(last, MIB)?;
             job.disk.flush().map_err(|e| job.disk_failed(e))?;
             job.files(&places, random)?;
-            job.clear(places.home.0)?;
+            job.home(places.home.0)?;
             if let Some((models, _)) = places.models {
                 job.clear(models)?;
             }
@@ -469,6 +491,7 @@ pub fn install<D: Sectors>(
         first: order.first,
         home: places.home.0.sectors() * sector,
         models: places.models.map_or(0, |(span, _)| span.sectors() * sector),
+        encrypted: encrypted.is_some(),
     })
 }
 

@@ -18,7 +18,8 @@
 //! [`installer::Client::start`] carries the request out, if the disk is
 //! still as [`Disk::token`] saw it (else [`InstallError::Changed`]); it
 //! answers at once, and [`installer::Client::progress`] tells how far the
-//! installation is, and how it ended.
+//! installation is, and how it ended. Veda's home is encrypted if it is
+//! given a [`Password`] for it.
 //!
 //! Sizes and places are in bytes.
 
@@ -26,7 +27,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
-use ipc::{enumeration, message, protocol};
+use abi::map_flags::{READ, WRITE};
+use ipc::{Decode, DecodeError, Decoder, Encode, Encoder, enumeration, message, protocol};
+use runtime::Vmo;
+use runtime::vm::Mapping;
+use zeroize::{Zeroize, Zeroizing};
 
 /// The role of the handle the installer is started with: a VMO of the
 /// system image Veda started from, which is what it installs.
@@ -54,6 +59,9 @@ enumeration! {
         Unavailable = 8,
         /// What was written did not read back as it was written.
         Verify = 9,
+        /// The home cannot be encrypted with the password given (the
+        /// detail says why).
+        Password = 10,
     }
 }
 
@@ -69,6 +77,7 @@ impl fmt::Display for InstallError {
             InstallError::Cancelled => "the installation was stopped",
             InstallError::Unavailable => "the installer cannot install from here",
             InstallError::Verify => "what was written to the disk did not read back right",
+            InstallError::Password => "the files cannot be encrypted with this password",
         })
     }
 }
@@ -221,6 +230,47 @@ message! {
     }
 }
 
+/// The password a home is encrypted with, on its way to the installer. It
+/// is in memory that both sides map: a message leaves copies behind, in
+/// both of them and in the kernel.
+pub struct Password(Vmo);
+
+impl Password {
+    pub fn new(text: &str) -> Result<Password, abi::Error> {
+        let page = Mapping::anonymous(abi::PAGE_SIZE)?;
+        // SAFETY: new memory, which nothing else has.
+        let bytes = unsafe { page.as_mut_slice() };
+        bytes.get_mut(..text.len()).ok_or(abi::Error::InvalidArgs)?.copy_from_slice(text.as_bytes());
+        page.vmo().0.duplicate(None).map(|handle| Password(Vmo::from_handle(handle)))
+    }
+
+    /// The password, wiped from the memory it came in; `None` if that holds
+    /// no text.
+    pub fn take(self) -> Option<Zeroizing<String>> {
+        let page = Mapping::new(self.0, abi::PAGE_SIZE, READ | WRITE).ok()?;
+        // SAFETY: whoever sent it has written it, and keeps nothing of it.
+        let bytes = unsafe { page.as_mut_slice() };
+        // What is looked at is a copy, which nobody else can still change.
+        let mut text = Zeroizing::new(bytes.to_vec());
+        bytes.zeroize();
+        let end = text.iter().position(|&byte| byte == 0).unwrap_or(text.len());
+        text.truncate(end);
+        core::str::from_utf8(&text).ok().map(|text| Zeroizing::new(String::from(text)))
+    }
+}
+
+impl Encode for Password {
+    fn encode(self, e: &mut Encoder) {
+        self.0.encode(e);
+    }
+}
+
+impl Decode for Password {
+    fn decode(d: &mut Decoder) -> Result<Password, DecodeError> {
+        Vmo::decode(d).map(Password)
+    }
+}
+
 enumeration! {
     /// How far an installation is.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -260,6 +310,9 @@ message! {
         /// has no partition for them).
         pub home: u64,
         pub models: u64,
+        /// Whether the home was encrypted: Veda asks for the password each
+        /// time it starts.
+        pub encrypted: bool,
     }
 }
 
@@ -291,8 +344,10 @@ protocol! {
         1 => fn disks() -> Result<Vec<Disk>, Failure>;
         /// What the disk would hold after `request`.
         2 => fn preview(request: Request) -> Result<Vec<Part>, Failure>;
-        /// Begins `request`; answers at once.
-        3 => fn start(request: Request) -> Result<(), Failure>;
+        /// Begins `request`, with a home that is encrypted if it is given
+        /// a `password`; answers at once. A home that is kept
+        /// ([`Mode::Renew`]) is as it was, and takes none.
+        3 => fn start(request: Request, password: Option<Password>) -> Result<(), Failure>;
         4 => fn progress() -> Progress;
         /// Stops the installation, if it has not begun to finish
         /// ([`Stage::Finishing`]): the disk is then as it was.
@@ -306,8 +361,6 @@ protocol! {
 mod tests {
     use alloc::string::ToString;
     use alloc::vec;
-
-    use ipc::{Decode, Decoder, Encode, Encoder};
 
     use super::*;
 
@@ -367,7 +420,14 @@ mod tests {
             done: 5,
             total: 9,
             failure: Some(Failure::new(InstallError::Disk, "the disk stopped answering")),
-            outcome: Some(Outcome { systems: vec!["Linux".into()], first: false, grub: true, home: 1, models: 0 }),
+            outcome: Some(Outcome {
+                systems: vec!["Linux".into()],
+                first: false,
+                grub: true,
+                home: 1,
+                models: 0,
+                encrypted: true,
+            }),
         };
         assert_eq!(roundtrip(progress.clone()), progress);
         assert_eq!(roundtrip(Progress::idle()).stage, Stage::Idle);

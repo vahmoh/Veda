@@ -55,6 +55,7 @@ pub const EDID_ACTIVE_PROTOCOL: Guid =
 pub const EDID_DISCOVERED_PROTOCOL: Guid =
     Guid(0x1c0c34f6, 0xd380, 0x41fa, [0xa0, 0x49, 0x8a, 0xd0, 0x6c, 0x1a, 0x66, 0xaa]);
 
+pub const BLOCK_IO_PROTOCOL: Guid = Guid(0x964e5b21, 0x6459, 0x11d2, [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
 pub const DEVICE_PATH_PROTOCOL: Guid =
     Guid(0x09576e91, 0x6d3f, 0x11d2, [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
 pub const PCI_IO_PROTOCOL: Guid = Guid(0x4cf5b200, 0x68b8, 0x4ca5, [0x9e, 0xec, 0xb2, 0x3e, 0x3f, 0x50, 0x02, 0x9a]);
@@ -358,6 +359,34 @@ pub struct LoadedImage {
 pub struct SimpleFileSystem {
     pub revision: u64,
     pub open_volume: unsafe extern "efiapi" fn(*mut SimpleFileSystem, *mut *mut FileProtocol) -> Status,
+}
+
+/// `EFI_BLOCK_IO_PROTOCOL`: a disk, or a partition of one, which counts its
+/// blocks from its own first.
+#[repr(C)]
+pub struct BlockIo {
+    pub revision: u64,
+    pub media: *const BlockIoMedia,
+    pub reset: usize,
+    /// `ReadBlocks(This, MediaId, LBA, BufferSize, Buffer)`.
+    pub read_blocks: unsafe extern "efiapi" fn(*mut BlockIo, u32, u64, usize, *mut u8) -> Status,
+    pub write_blocks: usize,
+    pub flush_blocks: usize,
+}
+
+/// The first fields of `EFI_BLOCK_IO_MEDIA`.
+#[repr(C)]
+pub struct BlockIoMedia {
+    pub media_id: u32,
+    pub removable_media: u8,
+    pub media_present: u8,
+    pub logical_partition: u8,
+    pub read_only: u8,
+    pub write_caching: u8,
+    pub block_size: u32,
+    /// What a buffer has to be aligned to: 0 and 1 are any.
+    pub io_align: u32,
+    pub last_block: u64,
 }
 
 pub const FILE_MODE_READ: u64 = 1;

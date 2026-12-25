@@ -18,14 +18,23 @@
 //! *Install Veda*), which starts it by itself. Elsewhere there is no
 //! installer, and it says how to get there.
 //!
+//! Whoever wants their files encrypted turns that on, and chooses the
+//! password that the computer then asks for as it starts. The window keeps
+//! it until Veda is installed, for another try if one fails, and wipes it.
+//!
 //! Everything works from the keyboard: Up and Down choose the way, Left
 //! and Right the room for Veda, Tab the disk, F to put Veda first or not,
-//! Enter goes on, Esc goes back.
+//! E to encrypt the files or not, Enter goes on, Esc goes back.
 
-use install::{Confirmation, Way, confirmation, disk_name, finished, legend, picture, size, stage_text, ways};
+use encryption::password::MOST;
+use install::{
+    Confirmation, Way, confirmation, disk_name, finished, legend, makes_home, password_hint, picture, size, stage_text,
+    ways,
+};
 use proto::input::keys;
-use proto::installer::{Disk, Failure, InstallError, Mode, Outcome, Owner, Part, Progress, Stage, installer};
+use proto::installer::{Disk, Failure, InstallError, Mode, Outcome, Owner, Part, Password, Progress, Stage, installer};
 use ui::{Align, App, ButtonKind, Color, Font, Icon, Rect, Ui, WindowSpec};
+use zeroize::Zeroizing;
 
 /// How long the installer may take to answer: it reads every disk before
 /// it does.
@@ -60,7 +69,25 @@ enum Page {
 /// A question over the window.
 enum Dialog {
     Confirm { asked: Confirmation, understood: bool },
+    Password(Typed),
     Message { title: &'static str, text: String },
+}
+
+/// A password that is being chosen, typed twice.
+struct Typed {
+    password: Zeroizing<String>,
+    again: Zeroizing<String>,
+    /// Whether the first field still has to be given the keyboard.
+    is_new: bool,
+}
+
+impl Typed {
+    fn new() -> Typed {
+        // Room for all of it from the start: a text that outgrows its
+        // memory leaves a copy there.
+        let text = || Zeroizing::new(String::with_capacity(2 * MOST));
+        Typed { password: text(), again: text(), is_new: true }
+    }
 }
 
 struct Install {
@@ -75,6 +102,8 @@ struct Install {
     mode: Option<Mode>,
     space: u64,
     first: bool,
+    /// What the files are to be encrypted with, if they are to be.
+    password: Option<Zeroizing<String>>,
     /// What the disk would hold, and for which choice that was asked.
     after: Option<Vec<Part>>,
     after_of: Option<(usize, Mode, u64)>,
@@ -115,6 +144,7 @@ impl Install {
             mode: None,
             space: 0,
             first: true,
+            password: None,
             after: None,
             after_of: None,
             dialog: None,
@@ -244,11 +274,31 @@ impl Install {
         };
     }
 
+    /// Turns the encryption of the files on, for which the person chooses a
+    /// password first, or off.
+    fn encrypt(&mut self, on: bool) {
+        self.password = None;
+        if on {
+            self.dialog = Some(Dialog::Password(Typed::new()));
+        } else {
+            println!("the files will not be encrypted");
+        }
+    }
+
     /// Begins the installation the person confirmed.
     fn start(&mut self) {
         let (Some(service), Some(disk), Some(mode)) = (&self.service, self.chosen(), self.mode) else { return };
         println!("asking for Veda on {} ({mode:?})", disk.id);
-        match service.start(install::request(disk, mode, self.space, self.starts_first())) {
+        let password = self.password.as_ref().filter(|_| makes_home(mode)).map(|password| Password::new(password));
+        let password = match password.transpose() {
+            Ok(password) => password,
+            Err(e) => {
+                let why = format!("There is too little memory to encrypt your files ({e}). Nothing was changed.");
+                self.page = Page::Failed(Failure::new(InstallError::Unavailable, why));
+                return;
+            }
+        };
+        match service.start(install::request(disk, mode, self.space, self.starts_first()), password) {
             Ok(Ok(())) => {
                 self.progress = Progress { stage: Stage::Preparing, stoppable: true, ..Progress::idle() };
                 self.next_poll = 0;
@@ -278,6 +328,7 @@ impl Install {
             match (self.progress.stage, self.progress.outcome.take(), self.progress.failure.take()) {
                 (Stage::Done, Some(outcome), _) => {
                     println!("Veda is installed");
+                    self.password = None;
                     self.page = Page::Done(outcome);
                 }
                 (Stage::Failed, _, Some(failure)) => {
@@ -483,6 +534,9 @@ impl Install {
         // Go on.
         let chosen = self.mode.and_then(|mode| offered.iter().find(|way| way.mode == mode && way.offered).cloned());
         let button = Rect::new(area.right() - 150, area.bottom() - 40, 150, 40);
+        if chosen.as_ref().is_some_and(|way| makes_home(way.mode)) {
+            self.encryption(ui, Rect::new(area.x, area.bottom() - 60, button.x - area.x - 24, 60));
+        }
         match &chosen {
             Some(way) => {
                 let erases = way.mode == Mode::Whole && install::holds_something(&disk);
@@ -500,6 +554,24 @@ impl Install {
             }
         }
         self.keys(ui, &disk, &offered);
+    }
+
+    /// The switch that has the files encrypted, and what comes with it.
+    fn encryption(&mut self, ui: &mut Ui, r: Rect) {
+        let t = ui.theme().clone();
+        let mut on = self.password.is_some() || matches!(self.dialog, Some(Dialog::Password(_)));
+        if ui.toggle(Rect::new(r.x, r.y, 42, 22), "encrypt", &mut on) {
+            self.encrypt(on);
+            ui.repaint();
+        }
+        let (x, w) = (r.x + 54, r.w - 54);
+        ui.label(Rect::new(x, r.y, w, 22), "Encrypt my files", Font::Bold, t.font_size, t.text, Align::Left);
+        ui.paragraph(
+            Rect::new(x, r.y + 24, w, r.h - 24),
+            "You type a password each time the computer starts. Without it nobody can read your files, not even you.",
+            t.small_size,
+            t.text_dim,
+        );
     }
 
     /// Opens the question before `disk` is changed the way `way`.
@@ -522,6 +594,8 @@ impl Install {
             self.choose((self.disk.map_or(0, |index| index + 1)) % self.disks.len());
         } else if self.key(ui, keys::F) && self.asks_order() {
             self.first = !self.first;
+        } else if self.key(ui, keys::E) && self.mode.is_some_and(makes_home) {
+            self.encrypt(self.password.is_none());
         } else if let (Some(room), Some(Mode::Beside)) = (&disk.beside, self.mode)
             && (self.key(ui, keys::LEFT) || self.key(ui, keys::RIGHT))
         {
@@ -615,11 +689,62 @@ impl Install {
         }
     }
 
+    /// The question for the password of the files: whether it is taken, once
+    /// there is an answer.
+    fn choosing_password(ui: &mut Ui, typed: &mut Typed) -> Option<bool> {
+        const FIELDS: [&str; 2] = ["password", "again"];
+        ui.modal(500, 282, |ui, card| {
+            let t = ui.theme().clone();
+            let inner = card.inset(24, 20, 24, 20);
+            ui.heading(Rect::new(inner.x, inner.y, inner.w, 26), "Choose a password for your files");
+            ui.paragraph(
+                Rect::new(inner.x, inner.y + 36, inner.w, 44),
+                "Veda asks for it each time the computer starts. If you forget it, your files are lost.",
+                t.font_size,
+                t.text_dim,
+            );
+            if core::mem::take(&mut typed.is_new) {
+                ui.focus_text_input(FIELDS[0]);
+            }
+            let mut y = inner.y + 88;
+            let mut field = |ui: &mut Ui, label: &str, id: &str, text: &mut String| {
+                ui.label(Rect::new(inner.x, y, 110, 34), label, Font::Regular, t.font_size, t.text_dim, Align::Left);
+                let field = ui.secret_input(Rect::new(inner.x + 110, y, inner.w - 110, 34), id, text, "");
+                // One more than a password can have, to be told of it.
+                while text.len() > MOST + 1 {
+                    text.pop();
+                }
+                y += 42;
+                field
+            };
+            let first = field(ui, "Password", FIELDS[0], &mut typed.password);
+            let second = field(ui, "Once more", FIELDS[1], &mut typed.again);
+            if first.submitted || ui.input.key(keys::TAB) {
+                ui.focus_text_input(FIELDS[usize::from(first.focused)]);
+            }
+            let hint = password_hint(&typed.password, &typed.again);
+            if let Some(hint) = &hint {
+                let ink = if hint.is_mistake { t.warning } else { t.text_dim };
+                let r = Rect::new(inner.x + 110, y, inner.w - 110, 20);
+                ui.label(r, &hint.text, Font::Regular, t.small_size, ink, Align::Left);
+            }
+            let cancel = Rect::new(inner.right() - 100, inner.bottom() - 36, 100, 36);
+            let take = Rect::new(cancel.x - 160, cancel.y, 150, 36);
+            let kind = if hint.is_none() { ButtonKind::Primary } else { ButtonKind::Secondary };
+            let is_asked = ui.button_full(take, None, "Use password", kind) || second.submitted;
+            if ui.button(cancel, "Cancel") || ui.input.key(keys::ESC) {
+                return Some(false);
+            }
+            (is_asked && hint.is_none()).then_some(true)
+        })
+    }
+
     /// The question over the window, if one is open.
     fn dialogs(&mut self, ui: &mut Ui) {
         let Some(dialog) = &mut self.dialog else { return };
         let answer = match dialog {
             Dialog::Message { title, text } => ui.message_box(title, text, &["OK"]).map(|_| false),
+            Dialog::Password(typed) => Install::choosing_password(ui, typed),
             Dialog::Confirm { asked, .. } if !asked.erases => {
                 ui.message_box(&asked.title, &asked.text, &[asked.action, "Cancel"]).map(|picked| picked == 0)
             }
@@ -654,11 +779,14 @@ impl Install {
             }),
         };
         let Some(go) = answer else { return };
-        let confirmed = go && matches!(self.dialog, Some(Dialog::Confirm { .. }));
-        self.dialog = None;
         ui.repaint();
-        if confirmed {
-            self.start();
+        match self.dialog.take() {
+            Some(Dialog::Confirm { .. }) if go => self.start(),
+            Some(Dialog::Password(typed)) if go => {
+                println!("the files will be encrypted");
+                self.password = Some(typed.password);
+            }
+            _ => {}
         }
     }
 }

@@ -28,6 +28,7 @@
 //! key-down alt / key-up alt        # hold or release a single key
 //! type "hello world"               # type text (a US keyboard's characters)
 //! type-env ANTHROPIC_API_KEY       # type an environment variable (a secret: in neither script nor log)
+//! loader-type "hello"              # type text at the boot loader, which asks for a password: `type` waits for Veda's keyboard
 //! expect-serial "PASS"             # fail unless the log since the last checkpoint contains the text
 //! reject-serial "panic"            # fail if it does
 //! reject-serial-count "retry" 3    # fail if it holds the text in 3 lines or more
@@ -408,6 +409,8 @@ pub enum Step {
     Type(String),
     /// Types the value of an environment variable.
     TypeEnv(String),
+    /// Types at the boot loader.
+    LoaderType(String),
     ExpectSerial(String),
     RejectSerial(String),
     /// Fail if the log since the last checkpoint holds the text in so
@@ -796,12 +799,12 @@ impl Line {
                 qmp::check_combo(&key)?;
                 if command == "key-down" { Step::KeyDown(key) } else { Step::KeyUp(key) }
             }
-            "type" => {
+            "type" | "loader-type" => {
                 let text = self.text("text")?;
                 if let Some(c) = text.chars().find(|&c| qmp::keys_for(c).is_none()) {
                     return Err(format!("no key types {c:?}"));
                 }
-                Step::Type(text)
+                if command == "type" { Step::Type(text) } else { Step::LoaderType(text) }
             }
             "type-env" => Step::TypeEnv(self.text("variable name")?),
             "expect-serial" => Step::ExpectSerial(self.text("text")?),
@@ -1203,6 +1206,7 @@ mod tests {
             ("key-up ctrl-alt", "takes one key"),
             ("shot a.png later", "not `now`"),
             ("type \"café\"", "no key types 'é'"),
+            ("loader-type \"café\"", "no key types 'é'"),
             ("link wifi off", "unknown card"),
             ("link wired sideways", "unknown state"),
             ("qmp device_del '{\"id\":'", "arguments"),

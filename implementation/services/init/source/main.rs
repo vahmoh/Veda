@@ -150,6 +150,9 @@ pub struct Init {
     /// The firmware's variables (only the device manager's, which gives
     /// them to the driver VM).
     firmware_variables: Option<Vmo>,
+    /// The key to the person's files, until the file system service starts:
+    /// it is that service's alone.
+    home_key: Option<Handle>,
     services: BTreeMap<String, (Channel, u64)>,
     /// Names registered by system services: only system services may
     /// register them again (after a restart).
@@ -829,6 +832,7 @@ fn main() -> i32 {
         framebuffer: runtime::env::take_handle(role::FRAMEBUFFER).map(Vmo::from_handle),
         boot_info: runtime::env::take_handle(role::BOOT_INFO).map(Vmo::from_handle),
         firmware_variables: runtime::env::take_handle(role::FIRMWARE_VARIABLES).map(Vmo::from_handle),
+        home_key: runtime::env::take_handle(role::HOME_KEY),
         services: BTreeMap::new(),
         reserved: BTreeSet::new(),
         pending: BTreeMap::new(),

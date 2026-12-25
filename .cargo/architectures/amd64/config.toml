@@ -20,6 +20,16 @@ rustflags = [
     "--cfg", "curve25519_dalek_backend=\"serial\"",
 ]
 
+# The loader's target is soft-float too. It opens the lock of an encrypted
+# home (implementation/libraries/encryption), with the same crates' portable
+# code.
+[target.x86_64-unknown-uefi]
+rustflags = [
+    "--cfg", "aes_backend=\"soft\"",
+    "--cfg", "chacha20_backend=\"soft\"",
+    "--cfg", "poly1305_backend=\"soft\"",
+]
+
 # Veda's user-space programs: position-independent ELF64 executables for
 # the System V ABI, built for Linux's musl target (whose `core` and `alloc`
 # stable Rust ships hard-float) and linked by LLVM's linker, which Rust

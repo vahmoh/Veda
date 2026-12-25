@@ -18,6 +18,8 @@ bench = false
 bootinfo = { workspace = true }
 bootorder = { workspace = true }
 elf = { workspace = true }
+encryption = { workspace = true }
+zeroize = { workspace = true }
 
 [lints]
 workspace = true

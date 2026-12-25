@@ -25,6 +25,9 @@ proto = { workspace = true }
 ipc = { workspace = true }
 gfx = { workspace = true }
 ui = { workspace = true }
+# What a password of encrypted files can be.
+encryption = { workspace = true }
+zeroize = { workspace = true, features = ["alloc"] }
 
 # `runtime` on Veda's targets alone: its `runtime` feature (the program's
 # entry point, allocator and panic handler) would clash with std's in the

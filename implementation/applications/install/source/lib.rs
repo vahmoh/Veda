@@ -3,13 +3,14 @@
 
 //! What *Install Veda* decides without its window: the ways it offers for
 //! a disk and the one it proposes, the room Veda takes beside what is
-//! there, the picture of a disk, and what it says before it changes a
-//! disk and after.
+//! there, the picture of a disk, what a password for the files lacks, and
+//! what it says before it changes a disk and after.
 //!
 //! The application proposes only what loses nothing. Where the one way
 //! left is to erase a disk that holds something, it proposes none: the
 //! person chooses that, and confirms it.
 
+use encryption::password;
 use proto::installer::{Disk, Mode, Outcome, Owner, Part, Request, Room, Stage, Table};
 
 const MIB: u64 = 1 << 20;
@@ -155,6 +156,37 @@ pub fn request(disk: &Disk, mode: Mode, space: u64, first: bool) -> Request {
         _ => 0,
     };
     Request { disk: disk.id.clone(), mode, space, first, token: disk.token }
+}
+
+/// Whether Veda gets a new home this way, which can be encrypted: one that
+/// is kept stays as it is.
+pub fn makes_home(mode: Mode) -> bool {
+    mode != Mode::Renew
+}
+
+/// What is still to do before a password is taken.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hint {
+    pub text: String,
+    /// Whether it is a mistake, and not only unfinished.
+    pub is_mistake: bool,
+}
+
+/// What `password`, typed a second time as `again`, still lacks to be the
+/// one the files are encrypted with.
+pub fn password_hint(password: &str, again: &str) -> Option<Hint> {
+    let hint = |text: &str, is_mistake| Some(Hint { text: text.into(), is_mistake });
+    if password.is_empty() {
+        return hint("Type a password.", false);
+    }
+    if let Err(unfit) = password::check(password) {
+        return hint(&unfit.to_string(), unfit != password::Unfit::TooShort);
+    }
+    match password.strip_prefix(again) {
+        Some("") => None,
+        Some(_) => hint("Type the same password again.", false),
+        None => hint("The two passwords are not the same.", true),
+    }
 }
 
 /// A stretch of a disk's picture: from `start`, `width` wide, both as
@@ -322,6 +354,11 @@ pub fn finished(outcome: &Outcome) -> Vec<String> {
             listed(systems)
         ),
     });
+    if outcome.encrypted {
+        lines.push(String::from(
+            "Veda asks for the password of your files each time it starts. If you forget it, they are lost.",
+        ));
+    }
     lines.push(String::from(
         "Leave the USB stick in for this restart: Veda's loader on it tells the computer of the Veda on the disk, \
          and starts it. Take the stick out once Veda has started.",
@@ -502,6 +539,31 @@ mod tests {
     }
 
     #[test]
+    fn a_password_is_taken_once_it_is_typed_twice() {
+        let hint = |password, again| password_hint(password, again).map(|hint| (hint.text, hint.is_mistake));
+        let unfinished = |text: &str| Some((text.to_string(), false));
+        let mistake = |text: &str| Some((text.to_string(), true));
+        assert_eq!(hint("", ""), unfinished("Type a password."));
+        assert_eq!(hint("", "anything"), unfinished("Type a password."));
+        assert_eq!(hint("seven c", ""), unfinished("Type at least 8 characters."));
+        assert_eq!(hint("seven c", "seven c"), unfinished("Type at least 8 characters."));
+        assert_eq!(hint("eight ch", ""), unfinished("Type the same password again."));
+        assert_eq!(hint("eight ch", "eight c"), unfinished("Type the same password again."));
+        assert_eq!(hint("eight ch", "eight ch"), None);
+        for again in ["eight cH", "eight ch ", "x"] {
+            assert_eq!(hint("eight ch", again), mistake("The two passwords are not the same."), "{again}");
+        }
+        assert!(hint("passwörter", "passwörter").is_some_and(|(_, is_mistake)| is_mistake));
+        // Whatever it takes the installer takes too, and nothing else.
+        let long = "a".repeat(password::MOST);
+        assert_eq!(hint(&long, &long), None);
+        let longer = "a".repeat(password::MOST + 1);
+        assert_eq!(hint(&longer, &longer), mistake("Type at most 128 characters."));
+
+        assert!(makes_home(Mode::Beside) && makes_home(Mode::Whole) && !makes_home(Mode::Renew));
+    }
+
+    #[test]
     fn a_disks_picture_shows_its_small_parts_too() {
         let pc = windows_pc(60 * GIB);
         let drawn = picture(&pc.parts);
@@ -581,14 +643,23 @@ mod tests {
         assert_eq!(done_fraction(Stage::Copying, 500, 100), done_fraction(Stage::Copying, 100, 100));
         assert!(stage_text(Stage::Finishing).contains("do not switch the computer off"));
 
-        let alone = Outcome { systems: Vec::new(), first: true, grub: false, home: GIB, models: 0 };
+        let alone = Outcome { systems: Vec::new(), first: true, grub: false, home: GIB, models: 0, encrypted: false };
         let told = finished(&alone);
         assert_eq!(told.len(), 2);
         assert_eq!(told[0], "When the computer starts again, it starts Veda.");
         assert!(told[1].contains("Leave the USB stick in"));
+        let told = finished(&Outcome { encrypted: true, ..alone });
+        assert!(told[1].contains("asks for the password of your files each time it starts"));
+        assert_eq!(told.len(), 3);
 
-        let beside =
-            Outcome { systems: vec!["Windows".into(), "Linux".into()], first: true, grub: true, home: 1, models: 1 };
+        let beside = Outcome {
+            systems: vec!["Windows".into(), "Linux".into()],
+            first: true,
+            grub: true,
+            home: 1,
+            models: 1,
+            encrypted: false,
+        };
         let told = finished(&beside);
         assert!(told[0].contains("choose Windows and Linux instead"), "{}", told[0]);
         assert!(told[2].contains("sudo sh /boot/efi/EFI/veda/add-to-grub.sh"));
