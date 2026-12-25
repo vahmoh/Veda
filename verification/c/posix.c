@@ -4235,6 +4235,22 @@ static void check_file_locks(void)
 	unlink("locks.bin");
 }
 
+/* A thread that copies its process: the copy writes to the main thread's
+ * stack, where `at` is. What it writes is its own, unless the two share that
+ * stack; each then still has this thread's to run on. */
+static void *copy_writes(void *at)
+{
+	atomic_int *value = at;
+	pid_t pid = fork();
+	if (pid == 0) {
+		atomic_store(value, 2);
+		_exit(0);
+	}
+	int status = -1;
+	int ended = pid > 0 && waitpid(pid, &status, 0) == pid && status == 0;
+	return ended && atomic_load(value) == 1 ? at : 0;
+}
+
 static int child(const char *mode, const char *arg)
 {
 	if (!strcmp(mode, "sandbox"))
@@ -4297,6 +4313,14 @@ static int child(const char *mode, const char *arg)
 	}
 	if (!strcmp(mode, "umask"))
 		return umask(0);
+	if (!strcmp(mode, "fork-at-once")) {
+		/* Whether a copy made as soon as this program runs has a stack
+		   of its own (systest's `fork::test_at_once`). */
+		atomic_int value = 1;
+		pthread_t t;
+		void *own = 0;
+		return !pthread_create(&t, 0, copy_writes, &value) && !pthread_join(t, &own) && own ? 0 : 1;
+	}
 	if (!strcmp(mode, "directory")) {
 		/* Where it works, as it says and as `..` leaves it. */
 		char here[PATH_MAX], out[PATH_MAX];

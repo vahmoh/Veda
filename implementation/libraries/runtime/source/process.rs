@@ -549,8 +549,8 @@ impl<'a> Spawn<'a> {
         let bias = load_image(&process, elf, true, file, None)?;
 
         // Stack: guard pages, then the stack proper.
-        let stack = Vmo::create(STACK_GUARD + MAIN_STACK)?;
-        let base = vm::map(Some(&process), &stack, 0, STACK_GUARD + MAIN_STACK, 0, map_flags::READ | map_flags::WRITE)?;
+        let rw = map_flags::READ | map_flags::WRITE;
+        let base = vm::allocate(Some(&process), STACK_GUARD + MAIN_STACK, 0, rw)?;
         vm::protect(Some(&process), base, STACK_GUARD, 0)?;
         let sp = abi::entry_stack_pointer(base + STACK_GUARD + MAIN_STACK);
 
@@ -688,6 +688,10 @@ impl<'a> Spawn<'a> {
         let mut img = alloc::vec![0u8; len];
         let sp = elf::initial_stack(top, &self.args, &self.env, &aux, &mut img).map_err(SpawnError::BadElf)?;
         stack.write(STACK_GUARD + size - len, &img)?;
+        // The stack is the program's alone before it runs: while a handle
+        // reaches memory, a process shares it with the copies it makes, and
+        // this one may make its first before this thread runs again.
+        drop(stack);
 
         // Where its main thread's stack is, which only the loader knows
         // (its top and size, without the guard pages).

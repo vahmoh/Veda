@@ -1578,9 +1578,10 @@ the actions every `ui` application offers over the `agentapp` protocol
   a process unmaps gone at once for its threads on every processor; pages
   a program supplies as others need them; discardable pages taken back,
   the oldest first, before any process is ended),
-  copies of processes (copy-on-write: each side's writes its own, shared
-  memory shared, a copy costing memory only as it is written, the handles
-  that move to it, memory kept from it or wiped for it), the
+  copies of processes (copy-on-write: each side's writes its own, however
+  early in a program it is made, shared memory shared, a copy costing
+  memory only as it is written, the handles that move to it, memory kept
+  from it or wiped for it), the
   clocks programs read themselves, the file system, the launcher and what
   it lets an application do (an application spinning on every processor,
   as high as it may, while the services must go on answering), crash

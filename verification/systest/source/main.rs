@@ -523,23 +523,24 @@ fn test_deadlines_interrupt_one_processor() -> TestResult {
     Ok(())
 }
 
-/// A thread on every processor at `priority` that never waits nor makes a
-/// system call, until `stop` is set.
-fn spinners(priority: usize, stop: &Arc<AtomicBool>) -> Result<Vec<runtime::thread::JoinHandle<()>>, String> {
-    (0..runtime::pool::cpus())
-        .map(|_| {
-            let stop = stop.clone();
-            runtime::thread::Builder::new()
-                .name("spinner")
-                .priority(priority)
-                .spawn(move || {
-                    while !stop.load(Ordering::Relaxed) {
-                        core::hint::spin_loop();
-                    }
-                })
-                .map_err(|e| e.to_string())
+/// A thread at `priority` that never waits nor makes a system call, until
+/// `stop` is set.
+fn spinner(priority: usize, stop: &Arc<AtomicBool>) -> Result<runtime::thread::JoinHandle<()>, String> {
+    let stop = stop.clone();
+    runtime::thread::Builder::new()
+        .name("spinner")
+        .priority(priority)
+        .spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                core::hint::spin_loop();
+            }
         })
-        .collect()
+        .map_err(|e| e.to_string())
+}
+
+/// A [`spinner`] at `priority` on every processor.
+fn spinners(priority: usize, stop: &Arc<AtomicBool>) -> Result<Vec<runtime::thread::JoinHandle<()>>, String> {
+    (0..runtime::pool::cpus()).map(|_| spinner(priority, stop)).collect()
 }
 
 /// A thread that wakes outranking a running one runs at once, though the
@@ -872,6 +873,7 @@ fn main() -> i32 {
         Some("unmapped") => return posix::unmapped(),
         Some("foreign") => return foreign::interrupted(),
         Some("paged") => return pagers::interrupted(),
+        Some("fork-at-once") => return fork::at_once(),
         Some("wait") => {
             posix::wait();
             return 0;
@@ -879,7 +881,7 @@ fn main() -> i32 {
         _ => {}
     }
     println!("starting");
-    let tests: [Test; 86] = [
+    let tests: [Test; 87] = [
         ("starved threads run", test_starved_threads_run),
         ("ipc primitives", test_ipc_primitives),
         ("short sleeps", test_short_sleeps),
@@ -903,6 +905,7 @@ fn main() -> i32 {
         ("a page mapped twice in a copied process", fork::test_mapped_twice),
         ("what copies have of memory", fork::test_inherit),
         ("a burst of copies leaves memory free", fork::test_burst),
+        ("programs that copy themselves at once", fork::test_at_once),
         ("unmapped memory on every processor", posix::test_unmapped_on_every_processor),
         ("memory barriers on every processor", posix::test_barrier_on_every_processor),
         ("clocks read in programs", posix::test_clocks),

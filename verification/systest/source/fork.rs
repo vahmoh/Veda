@@ -18,21 +18,27 @@
 //! What the kernel takes for copies is free again once they are gone,
 //! however many were alive at once.
 //!
+//! A program's memory is its own from its first instruction on: one that
+//! copies itself as soon as it runs has a copy with a stack of its own,
+//! though the thread that started it has not run since.
+//!
 //! The copy runs in the middle of this program: it touches neither the
 //! heap nor a lock another thread of this one may have held as it was
 //! made, and talks over a channel with system calls alone.
 
 use alloc::format;
 use alloc::string::{String, ToString};
+use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use abi::{Error, RawHandle, Rights, map_flags, nr, signals};
-use runtime::object::{Channel, Event, Vmo};
+use runtime::object::{Channel, Event, Process, Vmo};
 use runtime::println;
 use runtime::sys::call;
 use runtime::vm;
 
-use crate::{TestResult, check};
+use crate::{TestResult, check, posix, spinner, vfs_client};
 
 const PAGE: usize = abi::PAGE_SIZE;
 /// The private memory the copy has: enough to see that a copy costs
@@ -537,6 +543,66 @@ pub fn test_burst() -> TestResult {
     });
     vm::unmap(None, private, BURST_LEN).map_err(s)?;
     result
+}
+
+/// How many times [`test_at_once`] starts each program.
+const STARTS: usize = 3;
+
+/// Programs that copy themselves as soon as they run ([`at_once`], and the
+/// same in C) have copies with stacks of their own, though the thread that
+/// started them has not run since: it is less urgent than they are, and
+/// loses its processor to each as it starts it, the others being busy. Two
+/// busy threads as urgent as itself go before it whenever the program
+/// waits.
+pub fn test_at_once() -> TestResult {
+    let below = abi::priority::NORMAL - 1;
+    let stop = Arc::new(AtomicBool::new(false));
+    let others = (1..runtime::pool::cpus()).map(|_| abi::priority::NORMAL);
+    let busy: Vec<_> = others.chain([below, below]).map(|priority| spinner(priority, &stop)).collect();
+    let starter = runtime::thread::Builder::new().name("starter").priority(below).spawn(|| {
+        let in_c = vfs_client()?.stat("/system/tests/c/posix".into()).map_err(s)?.is_ok();
+        let ends_well = |what: &str, program: Process| {
+            let code = program.join(runtime::time::now_ns() + 60_000_000_000).map_err(|e| format!("{what}: {e}"))?;
+            check(code == 0, &format!("{what} shared its stack with its copy (exit code {code})"))
+        };
+        for _ in 0..STARTS {
+            ends_well("a program", posix::start_copy("fork-at-once")?)?;
+            if in_c {
+                let (program, _output) =
+                    posix::start_c("/system/tests/c/posix", &["child", "fork-at-once"], "/tmp", &[])?;
+                ends_well("a C program", program)?;
+            }
+        }
+        Ok(())
+    });
+    let result = starter.map_err(s).and_then(|t| t.join().map_err(s)?);
+    stop.store(true, Ordering::Relaxed);
+    for thread in busy {
+        thread?.join().map_err(s)?;
+    }
+    result
+}
+
+/// What a copy of systest that [`test_at_once`] starts does: a thread of it
+/// copies the process, and the copy writes to the main thread's stack. What
+/// it writes is its own (0), unless the two share that stack (1); each then
+/// still has that thread's to run on.
+pub fn at_once() -> i32 {
+    let value = AtomicU32::new(1);
+    let at = &raw const value as usize;
+    let copied = runtime::thread::spawn(move || {
+        // SAFETY: the main thread, whose value it is, waits for this one.
+        let value = unsafe { &*(at as *const AtomicU32) };
+        match runtime::process::fork(&[]) {
+            Ok(Some(copy)) => copy.join(abi::DEADLINE_INFINITE) == Ok(0) && value.load(Ordering::Relaxed) == 1,
+            Ok(None) => {
+                value.store(2, Ordering::Relaxed);
+                end(0)
+            }
+            Err(_) => false,
+        }
+    });
+    i32::from(copied.join() != Ok(true))
 }
 
 /// What a process gave up, its copies have given up: a copy of one that

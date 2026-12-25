@@ -357,7 +357,7 @@ pub fn unmapped() -> i32 {
 }
 
 /// Starts a copy of systest that does `what` (see `main`), as its child.
-fn start_copy(what: &str) -> Result<Process, String> {
+pub(crate) fn start_copy(what: &str) -> Result<Process, String> {
     start_copy_with(&[what])
 }
 
@@ -963,7 +963,7 @@ pub(crate) fn run_with(
 
 /// Starts a program of the C library's (or a Linux program), its output on
 /// the socket that comes with it, with `env` beside its usual environment.
-fn start_c(path: &str, args: &[&str], cwd: &str, env: &[&str]) -> Result<(Process, Socket), String> {
+pub(crate) fn start_c(path: &str, args: &[&str], cwd: &str, env: &[&str]) -> Result<(Process, Socket), String> {
     let fs = vfs_client()?;
     let (vmo, size) = fs.read_file(path.into()).map_err(s)?.map_err(|e| format!("{path}: {e}"))?;
     let image = vm::Mapping::new(vmo, size as usize, map_flags::READ).map_err(s)?;
