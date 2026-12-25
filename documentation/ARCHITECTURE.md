@@ -555,15 +555,19 @@ gives every other device to Linux in [the driver VM](DRIVERVM.md).
   own, named after the partition's GUID: a connection to one reaches that
   partition's sectors and no others, and no other system's partition is
   served at all. One service loop
-  (`proto::block::serve`) checks every request (whole sectors, at most
-  32 KiB, on the disk or the partition). Each has one user
+  (`proto::block::serve`) checks every request (whole sectors, on the
+  disk or the partition), has the disk work on those of every connection
+  at once, and answers each when it is done. A request carries at most 32
+  KiB, or names up to 128 KiB in memory that the client shares with the
+  disk, which nothing then copies. Each has one user
   (`proto::block::may_use`): a home is the VFS's alone, since raw sectors
   would bypass its access rules, the language models' partition the
   models service's, and a disk whole the installer's, which runs only
   while Veda is being installed ([Installing Veda](INSTALLING.md)). A
-  request a device does not finish in time fails
-  and the device is reset, so that no command left to it writes into memory
-  a later one uses.
+  disk that does not answer in time is reset, so that no command left to
+  it writes into memory a later one uses. What waited too long fails, and
+  so does the next flush, as the disk may have lost what was in its cache;
+  the other requests are given to it again.
 - **The VFS** (`filesystem`) serves `/system` read-only from the initrd,
   keeps `/home` and `/tmp` in memory, and has `null`, `zero`, `full`,
   `random` and `urandom` in `/dev`, and in `/dev/shm` shared memory objects:

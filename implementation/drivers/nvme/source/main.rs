@@ -9,18 +9,20 @@
 //! namespace other than the first adds `-n<id>`), so the file system finds
 //! the home disk by its serial number whatever the disk.
 //!
-//! The controller is reset and given an admin queue pair and one I/O queue
-//! pair, and the driver runs a request at a time (the file system issues
-//! one at a time anyway): READ, WRITE and FLUSH, the data in one buffer as
-//! large as the largest transfer, which PRP entries describe (a list past
-//! two pages); a request larger than the controller takes is split.
-//! IDENTIFY gives the serial number and model, the namespaces, and their
-//! sizes and block sizes (512 or 4096 bytes; formats with metadata are not
-//! used). It waits on an MSI-X (or MSI) interrupt when the controller has
-//! one, and polls otherwise. A command that does not finish (or a
-//! controller that reports a fatal error) fails, and the controller is
-//! reset, which drops every command it has, and started again: a command
-//! left to it might otherwise still write into the buffer later ones use.
+//! The controller is reset and given an admin queue pair, for setting it
+//! up, and one I/O queue pair, in which it works on many commands at once
+//! (`queue`): READ, WRITE, FLUSH and, if it has it, DATASET MANAGEMENT,
+//! which tells it what holds nothing any more. It reads and writes the
+//! memory of `proto::block` itself, the client's own where that shares
+//! some, which PRP entries describe (`command`). IDENTIFY gives the serial
+//! number and model, the largest transfer, the namespaces, and their sizes
+//! and block sizes (512 or 4096 bytes; formats with metadata are not used).
+//!
+//! It waits on an MSI-X (or MSI) interrupt when the controller has one, and
+//! polls otherwise. A command that does not finish in time, or a controller
+//! that reports a fatal error, has the controller reset, which drops every
+//! command it has, and started again. The commands that waited too long
+//! fail, and the others are given to it again.
 
 #![no_std]
 #![no_main]
@@ -31,20 +33,25 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use proto::block::{self, BlockError, BlockInfo, MAX_TRANSFER, Served};
+use abi::{PAGE_SIZE, signals};
+use ipc::WaitSet;
+use nvme::command::{self, Entry, LIST};
+use nvme::queue::{Failure, MOST_ENTRIES, Queue, Ring, SUBMISSION};
+use proto::block::{self, BlockError, BlockInfo, Command, Served};
 use proto::pci::{DmaBuffer, Registers, pcidev};
-use runtime::object::{Channel, Interrupt};
+use runtime::object::{Channel, Interrupt, Resource};
 use runtime::println;
+use runtime::time::now_ns;
 
 runtime::entry!(main);
 
 /// The BAR of the controller's registers.
 const REGISTERS: u8 = 0;
-const PAGE: usize = 4096;
 
 /// Registers (NVM Express 2.0, section 3.1).
 mod reg {
     pub const CAP: usize = 0x00;
+    pub const VS: usize = 0x08;
     pub const CC: usize = 0x14;
     pub const CSTS: usize = 0x1C;
     pub const AQA: usize = 0x24;
@@ -59,6 +66,9 @@ const CC_EN: u32 = 1 << 0;
 const CC_IO_ENTRIES: u32 = 6 << 16 | 4 << 20;
 const CSTS_RDY: u32 = 1 << 0;
 const CSTS_CFS: u32 = 1 << 1;
+/// Version 1.2, from which on IDENTIFY takes the number of a structure as a
+/// whole byte. An older controller could take one for another.
+const VERSION_1_2: u32 = 1 << 16 | 2 << 8;
 
 /// Admin commands.
 const ADMIN_CREATE_SQ: u8 = 0x01;
@@ -69,64 +79,34 @@ const FEATURE_QUEUES: u32 = 0x07;
 const IDENTIFY_NAMESPACE: u32 = 0;
 const IDENTIFY_CONTROLLER: u32 = 1;
 const IDENTIFY_NAMESPACES: u32 = 2;
-/// NVM commands.
-const IO_FLUSH: u8 = 0x00;
-const IO_WRITE: u8 = 0x01;
-const IO_READ: u8 = 0x02;
+/// What is particular to a command set, the NVM one (0) here.
+const IDENTIFY_COMMAND_SET: u32 = 6;
 
-/// Entries of each queue.
-const ENTRIES: u16 = 32;
-/// Layout of the DMA memory: the admin queues, the I/O queues, the
-/// identify buffer, the PRP list, the data buffer.
+/// The queue pairs, by their numbers with the controller.
+const ADMIN: usize = 0;
+const IO: usize = 1;
+/// Entries of the admin queues.
+const ADMIN_ENTRIES: u16 = 32;
+/// Layout of the memory shared with the controller: the admin queues, the
+/// I/O queues, the identify buffer, and the lists of the I/O commands.
 const ADMIN_SQ: usize = 0;
-const ADMIN_CQ: usize = PAGE;
-const IO_SQ: usize = 2 * PAGE;
-const IO_CQ: usize = 3 * PAGE;
-const IDENTIFY: usize = 4 * PAGE;
-const PRP_LIST: usize = 5 * PAGE;
-const DATA: usize = 6 * PAGE;
-const MEMORY: usize = DATA + MAX_TRANSFER as usize;
+const ADMIN_CQ: usize = PAGE_SIZE;
+const IO_SQ: usize = 2 * PAGE_SIZE;
+const IO_CQ: usize = 3 * PAGE_SIZE;
+const IDENTIFY: usize = 4 * PAGE_SIZE;
+const LISTS: usize = 5 * PAGE_SIZE;
+const MEMORY: usize = (LISTS + MOST_ENTRIES as usize * LIST).next_multiple_of(PAGE_SIZE);
+const _: () = assert!(MOST_ENTRIES as usize * SUBMISSION <= PAGE_SIZE);
 
-/// How long a command may take.
-const COMMAND_TIMEOUT_NS: u64 = 30_000_000_000;
-
-/// A queue pair: where its entries are, the next submission and the next
-/// completion, whose phase tag tells a new one.
-struct Queue {
-    id: u16,
-    sq: usize,
-    cq: usize,
-    tail: u16,
-    head: u16,
-    phase: bool,
-}
-
-impl Queue {
-    fn new(id: u16, sq: usize, cq: usize) -> Queue {
-        Queue { id, sq, cq, tail: 0, head: 0, phase: true }
-    }
-}
-
-/// Why a command failed: the controller's status (its type and code), no
-/// answer (or a fatal error of the controller's), a queue entry outside the
-/// driver's memory, or a controller given up.
-enum Failure {
-    Status(u16),
-    Timeout,
-    Memory,
-    Gone,
-}
-
-impl core::fmt::Display for Failure {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Failure::Status(s) => write!(f, "status type {}, code {:#04x}", s >> 8, s & 0xFF),
-            Failure::Timeout => f.write_str("no answer"),
-            Failure::Memory => f.write_str("a queue entry outside the driver's memory"),
-            Failure::Gone => f.write_str("the controller is given up"),
-        }
-    }
-}
+/// How long an admin command may take.
+const ADMIN_TIMEOUT_NS: u64 = 30_000_000_000;
+/// How often the controller is looked at while commands are under way: that
+/// it reports no fatal error, and that none has waited too long.
+const LOOK_NS: u64 = 1_000_000_000;
+/// How often its completions are looked for without an interrupt.
+const POLL_NS: u64 = 100_000;
+/// The interrupt's key among what is waited for (see `block::Disks::wait`).
+const INTERRUPT: u64 = u64::MAX;
 
 struct Controller {
     regs: Registers,
@@ -136,13 +116,14 @@ struct Controller {
     irq: Option<Interrupt>,
     /// Bytes between doorbells.
     stride: usize,
-    /// The largest transfer of one command, in bytes.
-    max_transfer: usize,
-    admin: Queue,
-    io: Queue,
+    admin: Ring,
     next_id: u16,
-    /// It did not start again after a command it did not finish: it is
-    /// used no more.
+    io: Queue<DmaBuffer>,
+    /// When it is looked at next (see [`LOOK_NS`]).
+    look_at: u64,
+    /// How often it was reset since it was first started.
+    resets: u64,
+    /// It did not start again after a reset: it is used no more.
     gone: bool,
 }
 
@@ -173,9 +154,9 @@ impl Controller {
 
     /// Waits until `done` holds, up to `timeout_ns`.
     fn wait(&self, timeout_ns: u64, mut done: impl FnMut(&Controller) -> bool) -> bool {
-        let end = runtime::time::now_ns() + timeout_ns;
+        let end = now_ns() + timeout_ns;
         while !done(self) {
-            if runtime::time::now_ns() > end {
+            if now_ns() > end {
                 return false;
             }
             runtime::time::sleep(runtime::time::Duration::from_millis(1));
@@ -183,152 +164,104 @@ impl Controller {
         true
     }
 
-    /// Runs command `cmd` (its sixteen dwords; the identifier is filled in)
-    /// on queue pair `io` (else the admin one) and waits for it: dword 0 of
-    /// its completion.
-    fn run(&mut self, io: bool, mut cmd: [u32; 16]) -> Result<u32, Failure> {
-        if self.gone {
-            return Err(Failure::Gone);
-        }
-        let id = self.next_id;
-        self.next_id = self.next_id.wrapping_add(1);
-        cmd[0] |= (id as u32) << 16;
-        let stride = self.stride;
-        let q = if io { &mut self.io } else { &mut self.admin };
-        let bytes: Vec<u8> = cmd.iter().flat_map(|d| d.to_le_bytes()).collect();
-        self.mem.write(q.sq + q.tail as usize * 64, &bytes).map_err(|_| Failure::Memory)?;
-        q.tail = (q.tail + 1) % ENTRIES;
-        let (qid, tail) = (q.id as usize, q.tail);
-        // The command and its data, before the doorbell.
+    /// Tells the controller of the commands put in queue pair `queue`, up
+    /// to `tail`.
+    fn tell_submitted(&self, queue: usize, tail: u32) {
+        // The commands and their data, before the doorbell.
         self.mem.publish();
-        self.w32(reg::DOORBELLS + 2 * qid * stride, tail as u32);
-        let end = runtime::time::now_ns() + COMMAND_TIMEOUT_NS;
-        let mut spins = 0u32;
-        loop {
-            let q = if io { &mut self.io } else { &mut self.admin };
-            let at = q.cq + q.head as usize * 16;
-            // The completion queue's entry, which the controller writes whole
-            // before it flips the phase tag (in dword 3, with its status and
-            // the command's identifier): read as it is now.
-            let last = self.mem.read32(at + 12).map_err(|_| Failure::Memory)?;
-            let status = last >> 16;
-            if (status & 1 == 1) == q.phase {
-                // The entry's other words and the command's data, after
-                // the phase tag.
-                self.mem.observe();
-                let result = self.mem.read32(at).map_err(|_| Failure::Memory)?;
-                let done_id = last as u16;
-                q.head = (q.head + 1) % ENTRIES;
-                if q.head == 0 {
-                    q.phase = !q.phase;
-                }
-                let head = q.head;
-                self.w32(reg::DOORBELLS + (2 * qid + 1) * stride, head as u32);
-                if done_id != id {
-                    // An answer to a command that timed out before.
-                    continue;
-                }
-                return match (status >> 1) & 0x7FF {
-                    0 => Ok(result),
-                    code => Err(Failure::Status(code as u16)),
-                };
-            }
-            if runtime::time::now_ns() > end || self.r32(reg::CSTS) & CSTS_CFS != 0 {
-                return Err(Failure::Timeout);
-            }
-            spins += 1;
-            match &self.irq {
-                Some(irq) if spins > 50 => {
-                    let _ = irq.wait_irq(runtime::time::now_ns() + 1_000_000);
-                    let _ = irq.ack();
-                }
-                _ if spins > 500 => runtime::time::sleep(runtime::time::Duration::from_millis(1)),
-                _ => core::hint::spin_loop(),
-            }
-        }
+        self.w32(reg::DOORBELLS + 2 * queue * self.stride, tail);
     }
 
-    /// An admin or NVM command: its opcode, namespace, data pointers and
-    /// command dwords 10 to 15.
-    fn command(opcode: u8, namespace: u32, prp: [u64; 2], cdw: [u32; 6]) -> [u32; 16] {
-        let mut c = [0u32; 16];
-        c[0] = opcode as u32;
-        c[1] = namespace;
-        c[6] = prp[0] as u32;
-        c[7] = (prp[0] >> 32) as u32;
-        c[8] = prp[1] as u32;
-        c[9] = (prp[1] >> 32) as u32;
-        c[10..16].copy_from_slice(&cdw);
-        c
+    /// Tells it that the completions of queue pair `queue` were read, up to
+    /// `head`.
+    fn tell_completed(&self, queue: usize, head: u32) {
+        self.w32(reg::DOORBELLS + (2 * queue + 1) * self.stride, head);
+    }
+
+    /// Runs admin command `entry` and waits for it.
+    fn run(&mut self, mut entry: Entry) -> Result<(), Failure> {
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        entry[0] |= u32::from(id) << 16;
+        self.admin.push(&mut self.mem, &entry).map_err(|_| Failure::Unanswered)?;
+        self.tell_submitted(ADMIN, self.admin.tail());
+        let end = now_ns() + ADMIN_TIMEOUT_NS;
+        loop {
+            if let Some(done) = self.admin.pop(&self.mem) {
+                self.tell_completed(ADMIN, self.admin.head());
+                match done.status {
+                    // An answer to a command that timed out before.
+                    _ if done.id != id => continue,
+                    0 => return Ok(()),
+                    status => return Err(Failure::Status(status)),
+                }
+            }
+            if now_ns() > end || self.r32(reg::CSTS) & CSTS_CFS != 0 {
+                return Err(Failure::Unanswered);
+            }
+            let soon = now_ns() + 1_000_000;
+            match &self.irq {
+                Some(irq) => {
+                    let _ = irq.wait_irq(soon);
+                    let _ = irq.ack();
+                }
+                None => runtime::time::sleep_until(soon),
+            }
+        }
     }
 
     /// IDENTIFY: the 4 KiB structure `cns` names (of `namespace`).
     fn identify(&mut self, cns: u32, namespace: u32) -> Result<Vec<u8>, Failure> {
         let buffer = self.mem.phys() + IDENTIFY as u64;
-        self.run(false, Self::command(ADMIN_IDENTIFY, namespace, [buffer, 0], [cns, 0, 0, 0, 0, 0]))?;
-        self.mem.to_vec(IDENTIFY, PAGE).map_err(|_| Failure::Memory)
+        self.run(command::entry(ADMIN_IDENTIFY, namespace, [buffer, 0], [cns, 0, 0, 0, 0, 0]))?;
+        self.mem.to_vec(IDENTIFY, PAGE_SIZE).map_err(|_| Failure::Unanswered)
     }
 
-    /// The data buffer's `len` bytes from page `offset` on as PRP entries:
-    /// the first page, and the second or the list of the others (the
-    /// buffer's list from that page on).
-    fn prp(&self, offset: usize, len: usize) -> [u64; 2] {
-        let first = self.mem.phys() + (DATA + offset) as u64;
-        match len {
-            0..=PAGE => [first, 0],
-            _ if len <= 2 * PAGE => [first, first + PAGE as u64],
-            _ => [first, self.mem.phys() + (PRP_LIST + offset / PAGE * 8) as u64],
+    /// Takes in what the controller has done, and from time to time looks
+    /// whether it still does anything (see [`LOOK_NS`]).
+    fn look(&mut self) {
+        if self.io.reap(&self.mem) {
+            self.tell_completed(IO, self.io.ring().head());
+        }
+        let now = now_ns();
+        if now < self.look_at || !self.io.is_under_way() {
+            return;
+        }
+        self.look_at = now + LOOK_NS;
+        if self.r32(reg::CSTS) & CSTS_CFS != 0 {
+            self.recover("reports a fatal error", now);
+        } else if self.io.is_overdue(now) {
+            self.recover("does not answer", now);
         }
     }
 
-    /// Reads (or writes) `count` blocks of `ns` at `lba`, the data in the
-    /// data buffer, in as many commands as the controller needs (each a
-    /// whole number of pages of the buffer).
-    fn transfer(&mut self, ns: &Namespace, lba: u64, count: usize, write: bool) -> Result<(), BlockError> {
-        let per_command = (self.max_transfer / ns.block_size).max(1);
-        let mut done = 0;
-        while done < count {
-            let n = (count - done).min(per_command);
-            let offset = done * ns.block_size;
-            let opcode = if write { IO_WRITE } else { IO_READ };
-            let start = lba + done as u64;
-            let prp = self.prp(offset, n * ns.block_size);
-            let cmd = Self::command(opcode, ns.id, prp, [start as u32, (start >> 32) as u32, n as u32 - 1, 0, 0, 0]);
-            if let Err(e) = self.run(true, cmd) {
-                let what = if write { "write" } else { "read" };
-                println!("namespace {}: {} of {} blocks at {} failed: {}", ns.id, what, n, start, e);
-                return Err(self.failed(e));
+    /// Resets the controller for `why`, found at time `found`, and starts
+    /// it again with the commands it had, or gives it up if it does not
+    /// start.
+    fn recover(&mut self, why: &str, found: u64) {
+        self.resets += 1;
+        match self.restart() {
+            Ok(()) => {
+                let again = self.io.again(&mut self.mem, found, now_ns());
+                println!("the controller {}: it was reset, and given {} commands again", why, again);
             }
-            done += n;
+            Err(e) => {
+                println!("the controller {} and does not start again ({}): its disks are given up", why, e);
+                self.gone = true;
+                self.io.give_up();
+            }
         }
-        Ok(())
     }
 
-    /// A command failed for `why`: if the controller did not answer, it is
-    /// reset (which drops every command it has, so that none writes into
-    /// the buffer when later ones use it) and started again, or given up if
-    /// it does not start. The request fails either way.
-    fn failed(&mut self, why: Failure) -> BlockError {
-        if matches!(why, Failure::Timeout)
-            && let Err(e) = self.restart()
-        {
-            println!("the controller does not start again ({}): its disks are given up", e);
-            self.gone = true;
-        }
-        BlockError::Io
-    }
-
-    /// Resets the controller and starts it again with fresh queues.
+    /// Resets the controller and starts it again with empty queues.
     fn restart(&mut self) -> Result<(), String> {
         if !self.disable() {
             return Err(String::from("does not reset"));
         }
-        // The queues start again at their first entries, and the
-        // completions there from before must not look new.
-        self.admin = Queue::new(0, ADMIN_SQ, ADMIN_CQ);
-        self.io = Queue::new(1, IO_SQ, IO_CQ);
-        let queues = alloc::vec![0; IDENTIFY - ADMIN_SQ];
-        self.mem.write(ADMIN_SQ, &queues).map_err(|e| format!("its queues: {e}"))?;
+        // What it had finished before it stopped has ended.
+        self.io.reap(&self.mem);
+        self.admin.clear(&mut self.mem).map_err(|e| format!("its queues: {e}"))?;
+        self.io.clear(&mut self.mem).map_err(|e| format!("its queues: {e}"))?;
         start(self)
     }
 
@@ -356,7 +289,8 @@ fn start(c: &mut Controller) -> Result<(), String> {
     }
     let timeout = c.ready_timeout();
     let base = c.mem.phys();
-    let entries = (ENTRIES - 1) as u32;
+    // The sizes of queues are given less one.
+    let entries = u32::from(c.admin.entries()) - 1;
     c.w32(reg::AQA, entries << 16 | entries);
     c.w64(reg::ASQ, base + ADMIN_SQ as u64);
     c.w64(reg::ACQ, base + ADMIN_CQ as u64);
@@ -366,19 +300,16 @@ fn start(c: &mut Controller) -> Result<(), String> {
     }
     // One I/O queue pair, its completions on interrupt entry 0.
     let fail = |what: &str, e: Failure| format!("{what}: {e}");
-    c.run(false, Controller::command(ADMIN_SET_FEATURES, 0, [0, 0], [FEATURE_QUEUES, 0, 0, 0, 0, 0]))
+    c.run(command::entry(ADMIN_SET_FEATURES, 0, [0, 0], [FEATURE_QUEUES, 0, 0, 0, 0, 0]))
         .map_err(|e| fail("cannot have an I/O queue", e))?;
     let interrupts = if c.irq.is_some() { 1 << 1 } else { 0 };
-    let cq = Controller::command(
-        ADMIN_CREATE_CQ,
-        0,
-        [base + IO_CQ as u64, 0],
-        [entries << 16 | 1, interrupts | 1, 0, 0, 0, 0],
-    );
-    c.run(false, cq).map_err(|e| fail("cannot make the I/O completion queue", e))?;
-    let sq =
-        Controller::command(ADMIN_CREATE_SQ, 0, [base + IO_SQ as u64, 0], [entries << 16 | 1, 1 << 16 | 1, 0, 0, 0, 0]);
-    c.run(false, sq).map_err(|e| fail("cannot make the I/O submission queue", e))?;
+    let (id, size) = (IO as u32, u32::from(c.io.ring().entries()) - 1);
+    let cq = [size << 16 | id, interrupts | 1, 0, 0, 0, 0];
+    c.run(command::entry(ADMIN_CREATE_CQ, 0, [base + IO_CQ as u64, 0], cq))
+        .map_err(|e| fail("cannot make the I/O completion queue", e))?;
+    let sq = [size << 16 | id, id << 16 | 1, 0, 0, 0, 0];
+    c.run(command::entry(ADMIN_CREATE_SQ, 0, [base + IO_SQ as u64, 0], sq))
+        .map_err(|e| fail("cannot make the I/O submission queue", e))?;
     Ok(())
 }
 
@@ -406,31 +337,75 @@ fn namespace(c: &mut Controller, id: u32) -> Option<Namespace> {
 struct Nvme {
     c: Controller,
     namespaces: Vec<Namespace>,
+    dma: Resource,
+    /// Commands that were not begun, until it is told that they failed.
+    refused: Vec<u64>,
 }
 
 impl block::Disks for Nvme {
-    fn read(&mut self, disk: usize, lba: u64, count: u32) -> Result<Vec<u8>, BlockError> {
-        let ns = self.namespaces.get(disk).ok_or(BlockError::Invalid)?;
-        self.c.transfer(ns, lba, count as usize, false)?;
-        self.c.mem.to_vec(DATA, count as usize * ns.block_size).map_err(|_| BlockError::Invalid)
+    type Memory = DmaBuffer;
+
+    fn memory(&mut self, bytes: usize) -> Option<DmaBuffer> {
+        DmaBuffer::new(&self.dma, bytes).ok()
     }
 
-    fn write(&mut self, disk: usize, lba: u64, data: &[u8]) -> Result<(), BlockError> {
-        let ns = self.namespaces.get(disk).ok_or(BlockError::Invalid)?;
-        self.c.mem.write(DATA, data).map_err(|_| BlockError::Invalid)?;
-        self.c.transfer(ns, lba, data.len() / ns.block_size, true)
+    fn has_room(&self) -> bool {
+        self.c.gone || self.c.io.has_room()
     }
 
-    fn flush(&mut self, disk: usize) -> Result<(), BlockError> {
-        let ns = self.namespaces.get(disk).ok_or(BlockError::Invalid)?;
-        let cmd = Controller::command(IO_FLUSH, ns.id, [0, 0], [0; 6]);
-        match self.c.run(true, cmd) {
-            Ok(_) => Ok(()),
-            Err(e) => {
-                println!("namespace {}: flush failed: {}", ns.id, e);
-                Err(self.c.failed(e))
-            }
+    fn begin(&mut self, id: u64, disk: usize, command: Command<DmaBuffer>) {
+        let Controller { io, mem, gone, .. } = &mut self.c;
+        let begun = self
+            .namespaces
+            .get(disk)
+            .is_some_and(|ns| !*gone && io.begin(mem, id, (ns.id, ns.block_size), command, now_ns()));
+        if !begun {
+            self.refused.push(id);
         }
+    }
+
+    fn wait(&mut self, others: &mut WaitSet) -> Vec<(u64, u32)> {
+        let c = &mut self.c;
+        if c.io.take_untold() {
+            c.tell_submitted(IO, c.io.ring().tail());
+        }
+        let until = if !self.refused.is_empty() {
+            0
+        } else if !c.io.is_under_way() {
+            abi::DEADLINE_INFINITE
+        } else if c.irq.is_some() {
+            c.look_at
+        } else {
+            now_ns() + POLL_NS
+        };
+        if let Some(irq) = &c.irq {
+            others.add(irq.raw(), signals::SIGNALED, INTERRUPT);
+        }
+        let mut ready = others.wait(until).unwrap_or_default();
+        // Before the completions are taken: one that comes later raises it
+        // again.
+        if let (Some(at), Some(irq)) = (ready.iter().position(|&(key, _)| key == INTERRUPT), &c.irq) {
+            ready.swap_remove(at);
+            let _ = irq.ack();
+        }
+        ready
+    }
+
+    fn ended(&mut self) -> Vec<(u64, Result<(), BlockError>)> {
+        self.c.look();
+        let refused = core::mem::take(&mut self.refused).into_iter().map(|id| (id, Err(BlockError::Io)));
+        let ended = self.c.io.ended().into_iter().map(|done| {
+            let result = done.result.map_err(|why| {
+                println!("namespace {}: {} failed: {}", done.entry[1], command::describe(&done.entry), why);
+                BlockError::Io
+            });
+            (done.id, result)
+        });
+        refused.chain(ended).collect()
+    }
+
+    fn resets(&self) -> u64 {
+        self.c.resets
     }
 }
 
@@ -466,10 +441,11 @@ fn main() -> i32 {
         mem,
         irq: None,
         stride: 4,
-        max_transfer: MAX_TRANSFER as usize,
-        admin: Queue::new(0, ADMIN_SQ, ADMIN_CQ),
-        io: Queue::new(1, IO_SQ, IO_CQ),
+        admin: Ring::new(ADMIN_ENTRIES, ADMIN_SQ, ADMIN_CQ),
         next_id: 0,
+        io: Queue::new(Ring::new(MOST_ENTRIES, IO_SQ, IO_CQ), LISTS),
+        look_at: 0,
+        resets: 0,
         gone: false,
     };
     c.cap = c.r64(reg::CAP);
@@ -481,21 +457,15 @@ fn main() -> i32 {
         println!("register window too small ({} bytes) for doorbells {} bytes apart", c.regs.len(), c.stride);
         return 1;
     }
-    // Queues of `ENTRIES` (CAP.MQES is the most, less one), the NVM
-    // command set (CAP.CSS), 4 KiB pages (CAP.MPSMIN).
+    // I/O queues of as many entries as it takes (CAP.MQES, less one) and are
+    // of use, the NVM command set (CAP.CSS), 4 KiB pages (CAP.MPSMIN).
+    let entries = ((cap & 0xFFFF) + 1).min(MOST_ENTRIES.into()) as u16;
     let mpsmin = (cap >> 48) & 0xF;
-    if (cap & 0xFFFF) + 1 < ENTRIES as u64 || cap & (1 << 37) == 0 || mpsmin != 0 {
+    if entries < 2 || cap & (1 << 37) == 0 || mpsmin != 0 {
         println!("controller at {}: not one this driver takes (capabilities {:#x})", location, cap);
         return 1;
     }
-    // The PRP list: the data buffer's pages after the first.
-    let data = c.mem.phys() + DATA as u64;
-    let list: Vec<u8> =
-        (1..MAX_TRANSFER as usize / PAGE).flat_map(|i| (data + (i * PAGE) as u64).to_le_bytes()).collect();
-    if c.mem.write(PRP_LIST, &list).is_err() {
-        println!("no room for the PRP list");
-        return 1;
-    }
+    c.io = Queue::new(Ring::new(entries, IO_SQ, IO_CQ), LISTS);
     c.irq = proto::pci::enable_msix(&pci).or_else(|| proto::pci::enable_msi(&pci));
     if let Err(why) = start(&mut c) {
         println!("controller at {}: {}", location, why);
@@ -508,14 +478,7 @@ fn main() -> i32 {
     // Identify strings: ASCII, padded with spaces.
     let serial = block::device_text(&controller[4..24]);
     let model = block::device_text(&controller[24..64]);
-    // MDTS: the largest transfer, in pages, as a power of two (0: no limit;
-    // nor is one larger than memory).
-    let mdts = controller[77] as u32;
-    if mdts != 0
-        && let Some(most) = 1usize.checked_shl(mdts).and_then(|pages| pages.checked_mul(PAGE))
-    {
-        c.max_transfer = c.max_transfer.min(most);
-    }
+    let nvm = if c.r32(reg::VS) >= VERSION_1_2 { c.identify(IDENTIFY_COMMAND_SET, 0).ok() } else { None };
     let Ok(list) = c.identify(IDENTIFY_NAMESPACES, 0) else {
         println!("controller at {}: no namespace list", location);
         return 1;
@@ -553,9 +516,10 @@ fn main() -> i32 {
                 model,
                 polling
             );
-            Served { id, info, description }
+            let limits = command::limits(&controller, nvm.as_deref(), info.sector_size);
+            Served { id, info, limits, description }
         })
         .collect();
-    block::serve(&mut Nvme { c, namespaces }, &served);
+    block::serve(&mut Nvme { c, namespaces, dma, refused: Vec::new() }, &served);
     1
 }

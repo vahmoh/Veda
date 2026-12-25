@@ -9,6 +9,11 @@ edition.workspace = true
 license.workspace = true
 build = "../../libraries/build/source/program.rs"
 
+# The driver's commands and queues apart from the controller, tested on the
+# host.
+[lib]
+path = "source/lib.rs"
+
 [[bin]]
 name = "nvme"
 path = "source/main.rs"
@@ -16,9 +21,20 @@ test = false
 bench = false
 
 [dependencies]
-runtime = { workspace = true }
 abi = { workspace = true }
 proto = { workspace = true }
+
+# `runtime` on Veda's targets alone: its `runtime` feature (the program's
+# entry point, allocator and panic handler) would clash with std's in the
+# library's tests on the host ("Library crates" in
+# documentation/CODING.md).
+[target.'cfg(any(target_os = "veda", target_env = "musl"))'.dependencies]
+ipc = { workspace = true }
+runtime = { workspace = true }
+
+# What `proto::block::Memory` is shared as, for the tests' own.
+[dev-dependencies]
+runtime = { workspace = true, default-features = false }
 
 [build-dependencies]
 build = { workspace = true }

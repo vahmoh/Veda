@@ -26,7 +26,7 @@ use alloc::vec::Vec;
 use core::ops::Range;
 use core::ptr::{read_volatile, write_volatile};
 
-use abi::{PAGE_SIZE, map_flags};
+use abi::{PAGE_SIZE, Rights, map_flags};
 use ipc::{IpcError, enumeration, message, protocol, union};
 use runtime::object::{Interrupt, Resource, Vmo};
 use runtime::vm::Mapping;
@@ -615,6 +615,13 @@ impl DmaBuffer {
 
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
+    }
+
+    /// A handle to its memory for another process, which may map it to read
+    /// and write it.
+    pub fn share(&self) -> Result<Vmo, abi::Error> {
+        let rights = Rights::BASIC | Rights::IO | Rights::MAP;
+        self.map.vmo().0.duplicate(Some(rights)).map(Vmo::from_handle)
     }
 
     /// What was written to it so far reaches its device before anything

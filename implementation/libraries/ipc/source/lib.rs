@@ -265,6 +265,7 @@ pub fn decode_event<T: Decode>(mut msg: Message) -> Result<(u32, T), IpcError> {
 /// `vfs::dispatch(&mut impl Server, Message) -> Result<Encoder, IpcError>`,
 /// which gives the answer to a request: its response, or the error response
 /// that refuses a request that cannot be decoded or names no method.
+/// `vfs::request` has the requests themselves.
 #[macro_export]
 macro_rules! protocol {
     (
@@ -332,12 +333,26 @@ macro_rules! protocol {
                     $(#[$mmeta])*
                     pub fn $method(&self, $($arg: $aty),*) -> Result<$ret, $crate::IpcError> {
                         let txid = self.next_txid();
+                        let request = request::$method(txid, $($arg),*);
+                        let mut reply = $crate::call_until(&self.channel, request, txid, self.deadline())?;
+                        let (_, mut d) = $crate::open(&mut reply)?;
+                        Ok(<$ret as $crate::Decode>::decode(&mut d)?)
+                    }
+                )*
+            }
+
+            /// The requests as they are sent, each with its transaction id,
+            /// which its answer has too: for a client that sends some before
+            /// others are answered.
+            pub mod request {
+                use super::*;
+
+                $(
+                    pub fn $method(txid: u32, $($arg: $aty),*) -> $crate::Encoder {
                         #[allow(unused_mut)]
                         let mut e = $crate::Encoder::with_header($ord, txid, $crate::FLAG_REQUEST);
                         $( $crate::Encode::encode($arg, &mut e); )*
-                        let mut reply = $crate::call_until(&self.channel, e, txid, self.deadline())?;
-                        let (_, mut d) = $crate::open(&mut reply)?;
-                        Ok(<$ret as $crate::Decode>::decode(&mut d)?)
+                        e
                     }
                 )*
             }
@@ -357,7 +372,15 @@ macro_rules! protocol {
             /// caller's call fails with `IpcError::Refused`). Fails only
             /// for a message too short to have a header.
             pub fn dispatch<S: Server + ?Sized>(server: &mut S, mut msg: $crate::Message) -> Result<$crate::Encoder, $crate::IpcError> {
-                let (header, mut d) = $crate::open(&mut msg)?;
+                dispatch_from(server, &mut msg)
+            }
+
+            /// As [`dispatch`], but `msg` keeps the request's bytes: a
+            /// server that finds it must wait before it can serve the
+            /// request keeps it, drops this answer, and serves it again
+            /// later, with the handles, which it was given, put back.
+            pub fn dispatch_from<S: Server + ?Sized>(server: &mut S, msg: &mut $crate::Message) -> Result<$crate::Encoder, $crate::IpcError> {
+                let (header, mut d) = $crate::open(msg)?;
                 let answer = (|| -> Result<$crate::Encoder, $crate::IpcError> {
                     match header.ordinal {
                         $(
@@ -649,6 +672,17 @@ mod tests {
         assert_eq!((h.ordinal, h.txid, h.flags), (1, 7, FLAG_RESPONSE));
         let mut d = Decoder::new(&rest, vec![]);
         assert_eq!(String::decode(&mut d).unwrap(), "hi");
+    }
+
+    #[test]
+    fn a_request_can_be_served_again() {
+        let mut body = Encoder::new();
+        String::from("hi").encode(&mut body);
+        let mut msg = request(1, &body.bytes);
+        let first = echo::dispatch_from(&mut Echo, &mut msg).unwrap();
+        let second = echo::dispatch_from(&mut Echo, &mut msg).unwrap();
+        assert_eq!(first.bytes, second.bytes);
+        assert_eq!(answer(msg).0.flags, FLAG_RESPONSE);
     }
 
     #[test]

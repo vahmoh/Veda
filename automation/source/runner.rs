@@ -78,6 +78,7 @@ const HOST_TESTED: &[(&str, &[&str])] = &[
     ("iommu", &[]),
     ("nvidia", &["installer"]),
     ("packages", &["std"]),
+    ("nvme", &[]),
     ("disks", &[]),
     ("bootorder", &[]),
     ("installer", &[]),
