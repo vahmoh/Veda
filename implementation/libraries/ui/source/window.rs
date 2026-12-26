@@ -361,8 +361,14 @@ impl Window {
         let _ = self.display.set_state(self.id, state);
     }
 
-    pub fn set_position(&self, x: i32, y: i32) {
+    pub(crate) fn set_position(&self, x: i32, y: i32) {
         let _ = self.display.set_position(self.id, x, y);
+    }
+
+    /// Has the window hear whether another program's window lies over
+    /// `area` of it (`display::guard`, for the shell's windows).
+    pub(crate) fn guard(&self, area: Rect) {
+        let _ = self.display.guard(self.id, dp::Rect::new(area.x, area.y, area.w as u32, area.h as u32));
     }
 
     /// Keeps the screen from locking for want of input while `awake`, as

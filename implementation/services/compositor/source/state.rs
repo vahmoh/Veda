@@ -19,6 +19,7 @@ use alloc::vec::Vec;
 use abi::signals;
 use compositor::Wm;
 use compositor::outbox::Write;
+use compositor::redraw::Redraw;
 use gfx::{Bitmap, Rect};
 use proto::display::{self as dp, Cursor, DisplayError, LockNotice, SaverNotice, SubsurfaceEvent, WindowEvent};
 use runtime::object::Channel;
@@ -80,6 +81,8 @@ pub(crate) struct Compositor {
     /// How many times the GPU stopped while it composed: it is set up
     /// again after the first few (its renderer ended and started again).
     pub(crate) gpu_losses: u32,
+    /// What its frames lacked for want of memory, to be drawn again.
+    pub(crate) redraw: Redraw,
     /// The channels on which system services watch the lock, and whether
     /// the screen was locked when they were last told.
     pub(crate) lock_watchers: Vec<Channel>,

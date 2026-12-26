@@ -18,6 +18,9 @@
 //!   release with it, while a release whose press went out always follows
 //!   it: a client never sees a key or a button held for ever, nor a release
 //!   without its press. Repeats are dropped as soon as anything waits;
+//! * whether a window is covered where it asks for consent (`Covered`) is
+//!   known before each press that follows it: the latest replaces the one
+//!   before it, unless a press waits between them;
 //! * a volume key the shell hears is a step of the volume each time, kept
 //!   as a press is (and dropped as one is), its repeats as a key's are; so
 //!   is a media key a player hears.
@@ -141,6 +144,14 @@ impl Outbox {
                     self.queue.push_back(ev);
                 }
             }
+            WindowEvent::Covered { .. } => {
+                let press = |e: &WindowEvent| matches!(e, WindowEvent::PointerButton { pressed: true, .. });
+                let last = self.queue.iter().rposition(|e| matches!(e, WindowEvent::Covered { .. }) || press(e));
+                if let Some(i) = last.filter(|&i| !press(&self.queue[i])) {
+                    self.queue.remove(i);
+                }
+                self.queue.push_back(ev);
+            }
             WindowEvent::Configure { .. } | WindowEvent::Focus { .. } | WindowEvent::FrameDone { .. } => {
                 let kind = core::mem::discriminant(&ev);
                 self.queue.retain(|e| core::mem::discriminant(e) != kind);
@@ -232,6 +243,25 @@ mod tests {
                 WindowEvent::Configure { width: 20, height: 10, state: WindowState::Maximized },
                 WindowEvent::CloseRequested {},
             ]
+        );
+    }
+
+    #[test]
+    fn what_covers_a_window_is_known_before_each_press() {
+        let mut o = Outbox::default();
+        let covered = |covered| WindowEvent::Covered { covered };
+        o.push(covered(true));
+        o.push(WindowEvent::PointerMove { x: 1, y: 1 });
+        o.push(covered(false));
+        o.push(button(0, true));
+        o.push(button(0, false));
+        o.push(covered(true));
+        o.push(covered(false));
+        o.push(button(0, true));
+        let moved = WindowEvent::PointerMove { x: 1, y: 1 };
+        assert_eq!(
+            drain(&mut o),
+            [moved, covered(false), button(0, true), button(0, false), covered(false), button(0, true)]
         );
     }
 

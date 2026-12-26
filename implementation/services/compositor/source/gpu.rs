@@ -260,6 +260,11 @@ pub(crate) fn rgba(px: u32) -> [f32; 4] {
     [c(16), c(8), c(0), c(24)]
 }
 
+/// The key of a client's texture (`Gpu::picture`): it holds what the client
+/// shows, or some of what it showed before.
+const CURRENT: u64 = 0;
+const BEHIND: u64 = 1;
+
 /// A texture and its size.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Texture {
@@ -408,6 +413,8 @@ pub(crate) struct Gpu {
     samples: bool,
     said: bool,
     frames: u64,
+    /// The frame being composed lacks something there was no memory for.
+    lacking: bool,
     /// The GPU stopped answering.
     lost: bool,
 }
@@ -616,6 +623,7 @@ fn setup(p: Pictures) -> Result<Gpu, String> {
         samples: true,
         said: false,
         frames: 0,
+        lacking: false,
         lost: false,
     };
     g.warm_up()?;
@@ -637,7 +645,9 @@ impl Gpu {
             return Err(format!("{} cannot draw off the screen", self.renderer));
         }
         let pixel = Bitmap::new(1, 1);
-        let t = self.upload(Slot::Words(u8::MAX), 0, &pixel);
+        let Some(t) = self.upload(Slot::Words(u8::MAX), 0, &pixel) else {
+            return Err(format!("{} has no memory for a texture", self.renderer));
+        };
         self.prepare(fb, Rect::new(0, 0, 16, 16));
         let r = Rect::new(0, 0, 16, 16);
         self.fill(r, 2.0, [0.5; 4]);
@@ -921,12 +931,17 @@ impl Gpu {
 
     /// A texture of `w` x `h` for 32-bit pixels as surfaces keep them
     /// (`0xAARRGGBB`, premultiplied: bytes B, G, R, A), read with red and
-    /// blue swapped back.
-    fn new_texture(&mut self, w: i32, h: i32) -> Texture {
+    /// blue swapped back. `None` if the GPU has no memory for it.
+    fn new_texture(&mut self, w: i32, h: i32) -> Option<Texture> {
         let gl = &mut self.gl;
         let id = gl.gen_texture();
         gl.bind_texture(gl::TEXTURE_2D, id);
+        gl.get_error();
         gl.tex_storage_2d(gl::TEXTURE_2D, 1, gl::RGBA8, w, h);
+        if gl.get_error() == gl::OUT_OF_MEMORY {
+            gl.delete_textures(&[id]);
+            return None;
+        }
         for (p, v) in [
             (gl::TEXTURE_MIN_FILTER, gl::NEAREST),
             (gl::TEXTURE_MAG_FILTER, gl::NEAREST),
@@ -937,7 +952,7 @@ impl Gpu {
         ] {
             gl.tex_parameteri(gl::TEXTURE_2D, p, v as i32);
         }
-        Texture { id, w, h }
+        Some(Texture { id, w, h })
     }
 
     /// Writes `r` of `pixels` (rows `stride` pixels apart) into `t`, at
@@ -988,48 +1003,71 @@ impl Gpu {
         self.textures.get(&slot).filter(|(_, k)| *k == key).map(|(t, _)| *t)
     }
 
+    /// Notes that the frame being composed lacks something there was no
+    /// memory for (see `compositor::redraw`).
+    pub(crate) fn lacks(&mut self) {
+        self.lacking = true;
+    }
+
+    /// Whether the frame composed lacks something, for its composer to ask
+    /// once.
+    pub(crate) fn take_lacking(&mut self) -> bool {
+        core::mem::take(&mut self.lacking)
+    }
+
     /// Puts `b` into the texture in `slot` (made anew if its size
-    /// changed), keyed `key`.
-    pub(crate) fn upload(&mut self, slot: Slot, key: u64, b: &Bitmap) -> Texture {
-        let t = self.sized(slot, b.width.max(1), b.height.max(1));
+    /// changed), keyed `key`. `None` without memory for it: the frame lacks
+    /// it, and the slot stays empty.
+    pub(crate) fn upload(&mut self, slot: Slot, key: u64, b: &Bitmap) -> Option<Texture> {
+        let t = self.sized(slot, b.width.max(1), b.height.max(1))?;
         self.write(t, &b.pixels, b.width, Rect::new(0, 0, b.width, b.height));
         self.textures.insert(slot, (t, key));
-        t
+        Some(t)
     }
 
     /// The texture in `slot`, `w` x `h`: the same as before, or a new one
-    /// (its contents undefined).
-    fn sized(&mut self, slot: Slot, w: i32, h: i32) -> Texture {
-        match self.textures.get(&slot) {
-            Some(&(t, _)) if (t.w, t.h) == (w, h) => t,
-            _ => {
-                self.forget(slot);
-                let t = self.new_texture(w, h);
-                self.textures.insert(slot, (t, 0));
-                t
-            }
+    /// (its contents undefined). `None` without memory for it: the frame
+    /// lacks it.
+    fn sized(&mut self, slot: Slot, w: i32, h: i32) -> Option<Texture> {
+        if let Some(&(t, _)) = self.textures.get(&slot)
+            && (t.w, t.h) == (w, h)
+        {
+            return Some(t);
         }
+        self.forget(slot);
+        let Some(t) = self.new_texture(w, h) else {
+            self.lacks();
+            return None;
+        };
+        self.textures.insert(slot, (t, CURRENT));
+        Some(t)
     }
 
     /// A window's or a subsurface's contents, in `slot`: its texture
     /// brought up to date from its client's buffer `p` where `changed` says
-    /// (all of it if the texture is new or `all`). `None` if all of it was
-    /// to be written and could not be: what the texture holds is not the
-    /// client's (it is written again with the next frame).
+    /// (all of it if the texture is new, was left behind, or `all`). What
+    /// there is no memory for the frame lacks: a new texture (`None`), or
+    /// what changed in one that then shows the client's frame before.
     pub(crate) fn picture(&mut self, slot: Slot, p: &Pixels, all: bool, changed: &[Rect]) -> Option<Texture> {
         let (w, h) = (p.width(), p.height());
-        let fresh = !matches!(self.textures.get(&slot), Some(&(t, _)) if (t.w, t.h) == (w, h));
-        let t = self.sized(slot, w, h);
-        if fresh || all {
-            if !self.write_client(t, p, Rect::new(0, 0, w, h)) {
+        let held = self.textures.get(&slot).filter(|(t, _)| (t.w, t.h) == (w, h)).map(|&(_, key)| key);
+        let t = self.sized(slot, w, h)?;
+        let whole = [Rect::new(0, 0, w, h)];
+        let parts = if all || held != Some(CURRENT) { &whole[..] } else { changed };
+        let mut key = CURRENT;
+        for &r in parts {
+            if !self.write_client(t, p, r) {
+                key = BEHIND;
+            }
+        }
+        if key == BEHIND {
+            self.lacks();
+            if held.is_none() {
                 self.forget(slot);
                 return None;
             }
-        } else {
-            for &r in changed {
-                self.write_client(t, p, r);
-            }
         }
+        self.textures.insert(slot, (t, key));
         Some(t)
     }
 

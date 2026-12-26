@@ -1562,7 +1562,7 @@ impl Shell {
     /// protocol requests of the clients that sent any.
     fn serve(&mut self) {
         if let Some(l) = &self.listener {
-            while let Some((channel, who)) = proto::accept_with_identity(l) {
+            for (channel, who) in proto::accept_waiting(l) {
                 let own = self.clients.iter().filter(|c| c.who.koid == who.koid).count();
                 if self.clients.len() >= MAX_CLIENTS || own >= MAX_CLIENTS_EACH {
                     // Dropped: the client sees the connection closed.
@@ -1579,13 +1579,7 @@ impl Shell {
             let Some(i) = self.clients.iter().position(|c| c.id == id) else { continue };
             let mut client = self.clients.swap_remove(i);
             self.caller = client.who.clone();
-            let alive = loop {
-                match client.channel.read() {
-                    Ok(msg) => self.request(&mut client, msg),
-                    Err(abi::Error::ShouldWait) => break true,
-                    Err(_) => break false,
-                }
-            };
+            let alive = ipc::turn(|| client.channel.read().map(|msg| self.request(&mut client, msg)));
             if alive {
                 self.clients.push(client);
             }
@@ -1594,7 +1588,7 @@ impl Shell {
 
     /// Answers one request of `client`.
     fn request(&mut self, client: &mut Client, msg: Message) {
-        if ipc::Header::parse(&msg.bytes).is_ok_and(|h| h.ordinal == SET_WALLPAPER) {
+        if ipc::Header::of_request(&msg.bytes).is_ok_and(|h| h.ordinal == SET_WALLPAPER) {
             return self.wallpaper_request(client, msg);
         }
         match protocol::dispatch(self, msg) {
@@ -1740,10 +1734,18 @@ impl Shell {
         self.prefs = Self::read_prefs(self.vfs.as_ref(), home.as_deref());
         self.model.agent.thread.clear();
         // Nor are the agent's requests for approval, which only the account
-        // it serves may answer (it withdraws them as the screen locks).
+        // it serves may answer (it withdraws them as the screen locks), and
+        // that account's timers.
         self.model.agent.approvals.clear();
+        self.model.agent.timers.clear();
         self.notes.remove_approvals(self.model.screen);
-        if let Some(a) = &self.agent {
+        if self.model.account.is_some() {
+            // What the agent keeps for this account it tells an interface
+            // that attaches: so the shell's does again. It may be the same
+            // account as before, that the accounts service, starting again,
+            // says is signed in, of which the agent hears nothing.
+            (self.agent, self.next_agent_try) = (None, 0);
+        } else if let Some(a) = &self.agent {
             a.set_voice(self.prefs.voice);
         }
         self.show_mode(self.prefs.mode);

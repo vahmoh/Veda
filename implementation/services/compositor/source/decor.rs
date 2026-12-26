@@ -239,7 +239,13 @@ impl Decor {
                 let key = title_key(w, look);
                 let t = match g.cached(Slot::Title(w.id), key) {
                     Some(t) => Some(t),
-                    None => self.title_bitmap(w, look).map(|b| g.upload(Slot::Title(w.id), key, &b)),
+                    None => {
+                        let bitmap = self.title_bitmap(w, look);
+                        if bitmap.is_none() {
+                            g.lacks();
+                        }
+                        bitmap.and_then(|b| g.upload(Slot::Title(w.id), key, &b))
+                    }
                 };
                 let title = Rect::new(frame.x, frame.y, frame.w, TITLE_HEIGHT);
                 match t {

@@ -663,7 +663,7 @@ impl Lock {
     /// the clients that sent any.
     fn serve(&mut self) {
         if let Some(l) = &self.listener {
-            while let Some((channel, who)) = proto::accept_with_identity(l) {
+            for (channel, who) in proto::accept_waiting(l) {
                 let own = self.clients.iter().filter(|c| c.who.koid == who.koid).count();
                 if self.clients.len() >= MAX_CLIENTS || own >= MAX_CLIENTS_EACH {
                     println!("{} has too many connections; one refused", who.name);
@@ -677,13 +677,7 @@ impl Lock {
         for id in core::mem::take(&mut self.ready) {
             let Some(i) = self.clients.iter().position(|c| c.id == id) else { continue };
             let mut client = self.clients.swap_remove(i);
-            let alive = loop {
-                match client.channel.read() {
-                    Ok(msg) => self.request(&mut client, msg),
-                    Err(abi::Error::ShouldWait) => break true,
-                    Err(_) => break false,
-                }
-            };
+            let alive = ipc::turn(|| client.channel.read().map(|msg| self.request(&mut client, msg)));
             if alive {
                 self.clients.push(client);
             }

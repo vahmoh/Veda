@@ -127,6 +127,11 @@ pub struct Window<M> {
     /// Where its frame shown places its subsurfaces, and what of its buffer
     /// is drawn over them.
     pub placements: Placements,
+    /// Where in its client area it asks for consent (empty: nowhere), and
+    /// whether it was told last that another program's window lies over
+    /// some of it (see `crate::guard`).
+    pub(crate) guarded: Rect,
+    pub(crate) covered: bool,
     /// Events waiting for room on its channel.
     pub(crate) outbox: Outbox,
     /// The state it returns to when it is no longer minimised.
@@ -165,6 +170,8 @@ impl<M> Window<M> {
             headless: false,
             surface: Surface::default(),
             placements: Placements::default(),
+            guarded: Rect::default(),
+            covered: false,
             outbox: Outbox::default(),
             unminimized: WindowState::Normal,
             told: None,

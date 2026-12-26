@@ -443,6 +443,10 @@ union! {
         /// (Shell) the user pressed Super+A: the other of the shell's two
         /// modes (`proto::shell::Mode`).
         16 => ModeKey {},
+        /// (Shell) whether another program's window lies over what the
+        /// window guards ([`display::Client::guard`]), or any part of it:
+        /// sent as that changes, before what is pressed there after it.
+        17 => Covered { covered: bool },
     }
 }
 
@@ -704,6 +708,14 @@ protocol! {
         /// set, and their old ones once the workspace goes. A workspace
         /// without a stage leaves windows the screen between the panels.
         47 => fn set_stage(id: u32, stage: Rect) -> Result<(), DisplayError>;
+        /// The shell only (`Denied` for others): window `id` asks the user
+        /// for consent in `area` of its client area (nowhere if it is
+        /// empty), and hears whether another program's window lies over any
+        /// of it ([`WindowEvent::Covered`]; it is taken not to until the
+        /// window hears so). What the user presses there while one does,
+        /// or just after, may be meant for that window, and may answer
+        /// something other than what they read.
+        48 => fn guard(id: u32, area: Rect) -> Result<(), DisplayError>;
     }
 }
 
@@ -731,6 +743,7 @@ mod tests {
         spec.kind = WindowKind::Workspace;
         assert_eq!(roundtrip(spec.clone()), spec);
         assert_eq!(roundtrip(WindowEvent::ModeKey {}), WindowEvent::ModeKey {});
+        assert_eq!(roundtrip(WindowEvent::Covered { covered: true }), WindowEvent::Covered { covered: true });
     }
 
     #[test]

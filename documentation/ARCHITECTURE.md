@@ -954,9 +954,12 @@ tested on the host.
   a display flips and the GPU can draw into its pictures, the GPU composes
   every frame with OpenGL ES straight into the next picture (`gpu.rs`):
   each window and subsurface is a texture, and the effects are shaders
-  from the processor's formulas. If the GPU fails a read-back check, or
-  later takes two seconds over a frame, the processor composes again (the
-  GPU is set up again once its service is back, three times at most).
+  from the processor's formulas. A picture the GPU has no memory for is
+  left out of the frame, which is drawn again a quarter of a second later,
+  until it is whole (`compositor::redraw`). If the GPU fails a read-back
+  check, or later takes two seconds over a frame, the processor composes
+  again (the GPU is set up again once its service is back, three times at
+  most).
   Elsewhere the processor composes into a back buffer and copies it to the
   screen.
 - **The screen** (`screen.rs`) is the firmware's framebuffer, written in
@@ -994,6 +997,14 @@ tested on the host.
   `device-manager`) report input or attach a display. A process has at most
   64 windows and 16 screens' worth of buffers, and 256 subsurfaces and 64
   screens' worth of theirs.
+- **Questions of consent** (`compositor::guard`). The shell says where one
+  of its windows asks the user to allow something (`display::guard`), and
+  hears whether another program's window lies over any of it
+  (`WindowEvent::Covered`), before what is pressed there since. A click
+  there answers only once the same question has been in its place, with
+  nothing over it, for a second (`ui`'s `guard`): so none is taken from the
+  user that they meant for something else, a window that a program puts
+  over the question and takes away between two clicks, say.
 - **The lock** (`compositor::lock`). While the screen is locked,
   the compositor draws only the lock service's windows (`WindowKind::Lock`,
   above every other layer), over a backdrop of its own until one has drawn
@@ -1144,8 +1155,9 @@ or remove some).
   notifications, which show the application's own tile and name, at most
   five in ten seconds a process.
 - **Notifications** also report crashes (`launcher::watch`) and carry the
-  firewall's questions, whose buttons take clicks only a second after they
-  appear.
+  firewall's questions, whose buttons, like those of the agent's, take a
+  click only once the question can have been read
+  ([The window system](#the-window-system)).
 - **Applications in the background** (headless windows) are left off the
   taskbar, whose agent ring has a running mark under it meanwhile; the
   agent's window previews them (`background`), as mirrors, and a click on

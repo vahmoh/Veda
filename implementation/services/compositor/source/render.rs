@@ -123,6 +123,7 @@ impl Compositor {
         // changed them, and then of where a resting pointer is in them now.
         self.wm.flush_configures();
         self.wm.refresh_hover();
+        self.wm.refresh_guards();
         self.settle();
         self.advance_startup(now);
         self.take_gpu();
@@ -348,6 +349,9 @@ impl Compositor {
         }
         self.screen.gpu_wrote(clip);
         let fence = g.end();
+        if g.take_lacking() {
+            self.redraw.lacked(clip, runtime::time::now_ns());
+        }
         // The GPU's driver takes a frame in a millisecond or two: say when
         // it takes much longer (the first few times, then now and then).
         let took = runtime::time::now_ns() - started;
@@ -416,10 +420,9 @@ impl Compositor {
                 // with each picture.
                 if wm.placed_subsurface(id, p.subsurface).is_some_and(|s| s.mirror.is_some()) {
                     let slot = Slot::Mirror(p.subsurface);
-                    let content = pictures.get(&p.subsurface).map(|pic| match g.cached(slot, pic.serial) {
-                        Some(t) => t,
-                        None => g.upload(slot, pic.serial, &pic.bitmap),
-                    });
+                    let content = pictures
+                        .get(&p.subsurface)
+                        .and_then(|pic| g.cached(slot, pic.serial).or_else(|| g.upload(slot, pic.serial, &pic.bitmap)));
                     layers.push(LayerTexture { rect: p.rect, background: p.background, content });
                     continue;
                 }
@@ -458,7 +461,11 @@ impl Compositor {
                     let titles: Vec<&str> =
                         s.windows.iter().map(|id| wm.window(*id).map_or("", |w| w.title.as_str())).collect();
                     let thumbs = thumbs.as_ref().map_or(&[][..], |(_, t)| t.as_slice());
-                    decor.switcher_bitmap(s, &titles, thumbs).map(|b| g.upload(Slot::Switcher, key, &b))
+                    let bitmap = decor.switcher_bitmap(s, &titles, thumbs);
+                    if bitmap.is_none() {
+                        g.lacks();
+                    }
+                    bitmap.and_then(|b| g.upload(Slot::Switcher, key, &b))
                 }
             };
             if let Some(t) = t {
@@ -473,12 +480,10 @@ impl Compositor {
             && let Some((b, hx, hy)) = decor.cursor(cursor.0)
         {
             let slot = Slot::Cursor(cursor.0 as u32);
-            let t = match g.cached(slot, 1) {
-                Some(t) => t,
-                None => g.upload(slot, 1, b),
-            };
-            let at = Rect::new(cursor.1.0 - hx, cursor.1.1 - hy, t.w, t.h);
-            g.image(t, Rect::new(0, 0, t.w, t.h), at, 1.0, false, None);
+            if let Some(t) = g.cached(slot, 1).or_else(|| g.upload(slot, 1, b)) {
+                let at = Rect::new(cursor.1.0 - hx, cursor.1.1 - hy, t.w, t.h);
+                g.image(t, Rect::new(0, 0, t.w, t.h), at, 1.0, false, None);
+            }
         }
         sampled
     }

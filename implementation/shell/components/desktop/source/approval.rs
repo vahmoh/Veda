@@ -16,10 +16,12 @@
 //! request that expires or is answered elsewhere takes its tick with it,
 //! and the next request, for whatever action, starts unticked.
 //!
-//! As the firewall's questions do, the buttons take clicks only a moment
-//! after a request is first shown: the next request's card appears where
-//! the one just answered was, and the second click of a double click, or
-//! one already on its way, must not answer it.
+//! As with the firewall's questions, a click counts only once the request
+//! has been where it is for a moment, with no other program's window over
+//! it ([`Ui::guard`]): the next request's card appears where the one just
+//! answered was, the cards in the corner move as one goes, and the second
+//! click of a double click, or one already on its way, must not answer
+//! it, nor one that another program had the user make.
 
 use gfx::{Align, Color, Rect};
 use proto::agent::{ApprovalRequest, Risk};
@@ -27,26 +29,22 @@ use shell::agentic::consent;
 use ui::fonts::SharedText;
 use ui::{ButtonKind, Font, Icon, Ui};
 
-use crate::firewall::ARM_NS;
 use crate::{Action, Model, agent};
 
-/// "Always allow" as ticked on one request, and when its buttons start to
-/// take clicks.
+/// "Always allow" as ticked on one request.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Choice {
     /// The request it is for.
     id: u64,
     always: bool,
-    /// [`ARM_NS`] after the request was first shown; 0 before it was.
-    armed_at: u64,
 }
 
 impl Choice {
-    /// The choice on request `id`, shown at `now`: unticked, its buttons
-    /// not armed yet, for a request other than the one it was made on.
-    fn of(&mut self, id: u64, now: u64) -> &mut Choice {
-        if self.id != id || self.armed_at == 0 {
-            *self = Choice { id, always: false, armed_at: now.saturating_add(ARM_NS).max(1) };
+    /// The choice on request `id`: unticked for a request other than the
+    /// one it was made on.
+    fn of(&mut self, id: u64) -> &mut Choice {
+        if self.id != id {
+            *self = Choice { id, always: false };
         }
         self
     }
@@ -135,6 +133,16 @@ pub fn title(ui: &mut Ui, r: Rect, text: &str) -> i32 {
     r.h + 18
 }
 
+/// Draws a tick that goes with the answer to a question of consent. A click
+/// on it counts only where one on the answer would (`armed`:
+/// [`Ui::guard`]): it is part of what the user allows.
+pub fn tick(ui: &mut Ui, r: Rect, label: &str, armed: bool, value: &mut bool) {
+    let mut ticked = *value;
+    if ui.checkbox(r, label, &mut ticked) && armed {
+        *value = ticked;
+    }
+}
+
 /// Draws the mark of `risk` with its right edge at `right`, in the line
 /// that starts at `y`; returns the width it takes.
 fn risk_mark(ui: &mut Ui, risk: Risk, right: i32, y: i32) -> i32 {
@@ -193,19 +201,15 @@ pub fn card(ui: &mut Ui, m: &mut Model, req: &ApprovalRequest, r: Rect, choice: 
         th.text_dim,
     );
     let by = r.bottom() - 44;
-    let now = ui.now();
-    let chosen = choice.of(req.id, now);
+    let armed = ui.guard(ui.id(&format!("approval-{}", req.id)), r);
+    let chosen = choice.of(req.id);
     if req.allow_always {
-        ui.checkbox(Rect::new(r.x + 12, by + 4, 130, 26), "Always allow", &mut chosen.always);
+        tick(ui, Rect::new(r.x + 12, by + 4, 130, 26), "Always allow", armed, &mut chosen.always);
     }
     let more = m.agent.approvals.len().saturating_sub(1);
     if look == Look::Window && more > 0 && !req.allow_always {
         let label = Rect::new(r.x + 14, by + 4, 120, 26);
         ui.label(label, &format!("+{more} more"), Font::Regular, 12.0, th.text_faint, Align::Left);
-    }
-    let armed = now >= chosen.armed_at;
-    if !armed {
-        ui.repaint_at(chosen.armed_at);
     }
     let allow_kind = if armed { ButtonKind::Primary } else { ButtonKind::Secondary };
     let deny = ui.button(Rect::new(r.right() - 186, by, 84, 32), "Deny");

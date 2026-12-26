@@ -49,7 +49,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use abi::{RawHandle, signals};
-use proto::agent::{ActionResult, agent, agentapp};
+use proto::agent::{ActionResult, AgentError, agent, agentapp};
 pub use proto::agent::{ActionSpec, AppAgentInfo, ParamSpec, Presentation, Preview, Risk};
 use runtime::object::{Channel, Event};
 use runtime::sync::{Condvar, Mutex};
@@ -202,7 +202,11 @@ pub fn arg_bool(args: &Value, name: &str) -> Option<bool> {
 /// (language models sometimes send either).
 pub fn arg_list(args: &Value, name: &str) -> Result<Vec<String>, String> {
     let items: Vec<String> = match args.get(name) {
-        Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).map(|s| s.trim().to_string()).collect(),
+        Some(Value::Array(a)) => a
+            .iter()
+            .map(|item| item.as_str().map(|s| s.trim().to_string()))
+            .collect::<Option<_>>()
+            .ok_or_else(|| alloc::format!("'{name}' must be a list of text"))?,
         Some(Value::String(s)) => s.lines().map(|l| l.trim().to_string()).collect(),
         _ => return Err(alloc::format!("missing list argument '{name}'")),
     };
@@ -211,6 +215,17 @@ pub fn arg_list(args: &Value, name: &str) -> Result<Vec<String>, String> {
         return Err(alloc::format!("'{name}' is empty"));
     }
     Ok(items)
+}
+
+/// Reads a list of text, as [`arg_list`], that may be left out: empty if it
+/// is, or is blank. One that cannot be read is an error: it does not stand
+/// for what leaving it out does (which may be everything).
+pub fn arg_opt_list(args: &Value, name: &str) -> Result<Vec<String>, String> {
+    match args.get(name) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::String(s)) if s.trim().is_empty() => Ok(Vec::new()),
+        Some(_) => arg_list(args, name),
+    }
 }
 
 /// Reads an optional whole-number argument (`None` when absent).
@@ -337,6 +352,9 @@ impl<S: AgentServer + ?Sized> agentapp::Server for Dispatch<'_, S> {
     }
 }
 
+/// The agent service refused the program for good.
+struct Denied;
+
 /// An application's link to the agent service.
 pub struct AgentLink {
     channel: Channel,
@@ -347,19 +365,29 @@ pub struct AgentLink {
 impl AgentLink {
     /// Registers with the agent service, if it is running.
     pub fn connect() -> Option<AgentLink> {
+        AgentLink::register().ok()?
+    }
+
+    /// Registers with the agent service: `None` if it is not running, or
+    /// did not take the program now; `Denied` if it never will (the agent
+    /// serves another account than the program's).
+    fn register() -> Result<Option<AgentLink>, Denied> {
         let running = proto::with_registry(|r| r.list().map(|l| l.iter().any(|n| n == agent::NAME)))
             .ok()
             .and_then(|r| r.ok())
             .unwrap_or(false);
         if !running {
-            return None;
+            return Ok(None);
         }
-        let client = agent::Client::new(proto::connect(agent::NAME).ok()?);
+        let (Ok(channel), Ok((ours, theirs))) = (proto::connect(agent::NAME), Channel::create()) else {
+            return Ok(None);
+        };
+        let client = agent::Client::new(channel);
         client.set_timeout(REGISTER_TIMEOUT_NS);
-        let (ours, theirs) = Channel::create().ok()?;
         match client.register_app(theirs) {
-            Ok(Ok(())) => Some(AgentLink { channel: ours, later: None }),
-            _ => None,
+            Ok(Ok(())) => Ok(Some(AgentLink { channel: ours, later: None })),
+            Ok(Err(AgentError::Denied)) => Err(Denied),
+            _ => Ok(None),
         }
     }
 
@@ -415,6 +443,7 @@ impl AgentLink {
 /// Registering waits for the service's answer, and a frame must not wait:
 /// a helper thread registers, retries every few seconds while the service
 /// is not there, and registers again when it went away (init restarts it).
+/// It stops where the agent serves another account than the application's.
 /// The application takes the link between frames ([`Registration::serve`])
 /// and never waits itself; an event-driven loop also waits on
 /// [`Registration::wait_items`] so it wakes for the agent's requests.
@@ -502,15 +531,16 @@ fn register_in_background(shared: &RegistrationSlot, ready: &Event) {
             p = shared.wake.wait(p);
         }
         drop(p);
-        match AgentLink::connect() {
-            Some(link) => {
+        match AgentLink::register() {
+            Ok(Some(link)) => {
                 let mut p = shared.state.lock();
                 p.link = Some(link);
                 p.wanted = false;
                 drop(p);
                 let _ = ready.signal();
             }
-            None => runtime::time::sleep(REGISTER_RETRY),
+            Ok(None) => runtime::time::sleep(REGISTER_RETRY),
+            Err(Denied) => return,
         }
     }
 }
@@ -525,5 +555,20 @@ mod tests {
         assert_eq!((edit.presentation, edit.risk), (Presentation::Background, Risk::Routine));
         let show = Action::new("show_picture", "Shows a picture").foreground().risk(Risk::Sensitive).build();
         assert_eq!((show.presentation, show.risk), (Presentation::Foreground, Risk::Sensitive));
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_read_is_not_one_left_out() {
+        let read = |args: Value| arg_opt_list(&args, "names");
+        for given in [json!({ "names": "a.txt\n\n b.txt " }), json!({ "names": ["a.txt", " b.txt"] })] {
+            assert_eq!(read(given), Ok(alloc::vec!["a.txt".to_string(), "b.txt".to_string()]));
+        }
+        for unsaid in [json!({}), json!({ "names": null }), json!({ "names": " \n" })] {
+            assert_eq!(read(unsaid.clone()), Ok(Vec::new()));
+            assert!(arg_list(&unsaid, "names").is_err());
+        }
+        for unclear in [json!({ "names": 5 }), json!({ "names": ["a.txt", 5] }), json!({ "names": { "1": "a" } })] {
+            assert!(read(unclear.clone()).is_err(), "{unclear}");
+        }
     }
 }

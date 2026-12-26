@@ -213,6 +213,14 @@ impl Host {
         self.dirty = true;
     }
 
+    /// Moves the window to (`x`, `y`) on the screen, and what it asks the
+    /// user with it ([`Ui::guard`]).
+    pub fn set_position(&mut self, x: i32, y: i32) {
+        self.window.set_position(x, y);
+        self.state.guard.moved(runtime::time::now_ns());
+        self.dirty = true;
+    }
+
     /// What to wait on for this window.
     pub fn wait_item(&self) -> WaitItem {
         WaitItem {
@@ -251,6 +259,7 @@ impl Host {
             canvas.track(area);
         }
         self.state.placements.clear();
+        self.state.guard.begin();
         let mut ui = Ui::for_frame(canvas, &mut self.ctx, &mut self.state, &self.input, &quiet);
         ui.window_state = window_state;
         ui.frame_timing = frame_timing;
@@ -268,6 +277,9 @@ impl Host {
         let placements = core::mem::take(&mut self.state.placements);
         if !skip {
             self.present(shown, placements);
+        }
+        if let Some(area) = self.state.guard.end() {
+            self.window.guard(area);
         }
         if cursor != self.cursor {
             self.cursor = cursor;
@@ -341,6 +353,7 @@ impl Host {
                 | WindowEvent::Appearing {} => unhandled.push(ev.clone()),
                 WindowEvent::FrameDone { .. } => {}
                 WindowEvent::Configure { .. } => {}
+                WindowEvent::Covered { covered } => self.state.guard.covered(*covered, runtime::time::now_ns()),
                 _ => self.input.apply(&ev),
             }
             if !matches!(ev, WindowEvent::FrameDone { .. }) {

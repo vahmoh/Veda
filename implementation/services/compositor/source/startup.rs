@@ -510,10 +510,7 @@ impl Startup {
         {
             let Some(words) = words else { continue };
             let slot = Slot::Words(i as u8);
-            let t = match g.cached(slot, 1) {
-                Some(t) => t,
-                None => g.upload(slot, 1, &words.bitmap),
-            };
+            let Some(t) = g.cached(slot, 1).or_else(|| g.upload(slot, 1, &words.bitmap)) else { continue };
             let at = words.rect().translate(0, dy.round() as i32);
             g.image(t, Rect::new(0, 0, t.w, t.h), at, opacity * look.fade * above, false, None);
         }

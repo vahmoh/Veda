@@ -326,6 +326,7 @@ impl<M> Wm<M> {
         match part {
             Part::Client => {
                 let (x, y, clicks) = (x - c.x, y - c.y, self.click_count);
+                self.refresh_guards();
                 self.tell_place(id, c, WindowEvent::PointerButton { x, y, button, pressed: true, clicks });
                 self.drag = Some(Drag::Client { id });
             }

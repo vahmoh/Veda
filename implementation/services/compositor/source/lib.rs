@@ -18,6 +18,8 @@
 //! * [`workspace`]: the shell's workspace under the applications'
 //!   windows, which takes the keyboard when no window has it, and whose
 //!   stage is where windows go while it is on the screen.
+//! * [`guard`]: where a window of the shell's asks the user for consent,
+//!   it hears whether another program's window lies over it.
 //! * [`pointer`] and [`keys`]: the pointer and the keyboard, and the window
 //!   system's shortcuts; [`input`]: input drivers' events, and what each
 //!   holds down; [`keymap`]: the keyboard's layout, modifiers and repeat;
@@ -29,6 +31,8 @@
 //!   the events on their way to it.
 //! * [`clients`]: who each connection is; [`limits`]: what a client may
 //!   ask for, and how much of it.
+//! * [`redraw`]: what a frame lacked for want of memory, and when it is
+//!   drawn again.
 
 #![no_std]
 
@@ -38,6 +42,7 @@ extern crate std;
 
 pub mod buffers;
 pub mod clients;
+pub mod guard;
 pub mod headless;
 pub mod idle;
 pub mod input;
@@ -49,6 +54,7 @@ pub mod media;
 pub mod mirrors;
 pub mod outbox;
 pub mod pointer;
+pub mod redraw;
 pub mod saver;
 pub mod subsurfaces;
 pub mod switcher;

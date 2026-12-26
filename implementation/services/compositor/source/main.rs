@@ -50,6 +50,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use abi::signals;
 use compositor::Wm;
 use compositor::clients::Identity;
+use compositor::redraw::Redraw;
 use gfx::{Rect, Text};
 use ipc::WaitSet;
 use proto::display::{Cursor, display};
@@ -274,6 +275,7 @@ fn main() -> i32 {
         gpu_setup: None,
         gpu_tried: None,
         gpu_losses: 0,
+        redraw: Redraw::default(),
         lock_watchers: Vec::new(),
         told_locked: false,
         saver_watchers: Vec::new(),
@@ -344,6 +346,7 @@ fn main() -> i32 {
         until(comp.wants_frame().then(|| comp.screen.next_frame(comp.last_frame).max(now)));
         until(comp.screen.deadline());
         until(comp.gpu_deadline());
+        until(comp.redraw.deadline());
         until(comp.wm.repeat_deadline());
         until(comp.wm.liveness_deadline());
         until(comp.wm.idle_deadline());
@@ -515,6 +518,9 @@ fn main() -> i32 {
             println!("no input for {} s: the screensaver starts", comp.wm.saver_timeout() / 1_000_000_000);
         }
         comp.settle();
+        if let Some(area) = comp.redraw.take(now) {
+            comp.wm.add_damage(area);
+        }
         // A frame the GPU draws that takes too long.
         if comp.gpu_deadline().is_some_and(|t| now >= t) {
             comp.gpu_signaled(now);

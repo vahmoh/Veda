@@ -2998,3 +2998,77 @@ fn the_shell_hears_its_keys_on_its_workspace() {
     wm.create_window(OTHER, spec(WindowKind::Normal, 300, 200), 7).unwrap();
     assert!(sent_to(&mut wm, ws).contains(&WindowEvent::WindowsChanged {}));
 }
+
+// ---- asking for consent ----------------------------------------------------------------------
+
+#[test]
+fn the_shell_hears_what_lies_over_where_it_asks_for_consent() {
+    let mut wm = wm();
+    let app = desktop(&mut wm);
+    // The agent's window, at the right, with the question at its foot.
+    let panel = wm.create_window(SHELL, spec_at(WindowKind::Panel, Rect::new(900, 200, 360, 500)), 0).unwrap();
+    let ask = dp::Rect::new(14, 300, 332, 150);
+    draw(&mut wm, APP, app, 600, 400);
+    sent(&mut wm);
+    assert_eq!(wm.guard(APP, app, ask), Err(DisplayError::Denied));
+    assert_eq!(wm.guard(IMPOSTOR, panel, ask), Err(DisplayError::Denied));
+    assert_eq!(wm.guard(SHELL, app, ask), Err(DisplayError::NoSuchWindow));
+    assert_eq!(wm.guard(SHELL, panel, ask), Ok(()));
+    let covered = |covered| WindowEvent::Covered { covered };
+    // The application's window lies under the panel, not over it.
+    wm.refresh_guards();
+    assert_eq!(sent_to(&mut wm, panel), []);
+    // Its menu opens over the question, all but the button at its right.
+    wm.focus(Some(app));
+    let menu = wm.create_window(APP, spec_at(WindowKind::Popup, Rect::new(880, 480, 250, 200)), 1).unwrap();
+    draw(&mut wm, APP, menu, 250, 200);
+    wm.refresh_guards();
+    wm.refresh_guards();
+    assert_eq!(sent_to(&mut wm, panel).iter().filter(|e| **e == covered(true)).count(), 1);
+    // It goes, and a click where it was comes before any frame: the shell
+    // hears of the one before the other.
+    wm.destroy_window(menu);
+    wm.pointer_moved(1000, 600);
+    wm.pointer_button(0, true, 3);
+    let heard = sent_to(&mut wm, panel);
+    let at = |what: &dyn Fn(&WindowEvent) -> bool| heard.iter().position(what);
+    let told = at(&|e| *e == covered(false)).expect("told that the menu went");
+    let press = at(&|e| matches!(e, WindowEvent::PointerButton { pressed: true, .. })).expect("pressed");
+    assert!(told < press, "{heard:?}");
+}
+
+#[test]
+fn only_what_is_asked_is_guarded_and_only_from_others() {
+    let mut wm = wm();
+    let app = desktop(&mut wm);
+    draw(&mut wm, APP, app, 600, 400);
+    // The workspace asks beside its stage, over which a window lies.
+    let ws = wm.create_window(SHELL, spec(WindowKind::Workspace, 1280, 800), 0).unwrap();
+    wm.guard(SHELL, ws, dp::Rect::new(20, 500, 300, 150)).unwrap();
+    // The shell's own notification is no other program's.
+    let note = wm.create_window(SHELL, spec_at(WindowKind::Notification, Rect::new(100, 550, 360, 88)), 0).unwrap();
+    draw(&mut wm, SHELL, note, 360, 88);
+    let heard = |wm: &mut Wm<()>| {
+        wm.refresh_guards();
+        let told = sent_to(wm, ws);
+        told.iter().rev().find_map(|e| match e {
+            WindowEvent::Covered { covered } => Some(*covered),
+            _ => None,
+        })
+    };
+    assert_eq!(heard(&mut wm), None);
+    // The window, whose title bar counts too, is dragged over the question.
+    let t = wm.window(app).unwrap().title_rect();
+    wm.pointer_moved(t.x + 60, t.y + 10);
+    wm.pointer_button(0, true, 1);
+    wm.pointer_moved(t.x + 60 - 200, t.y + 10 + 380);
+    assert_eq!(heard(&mut wm), Some(true));
+    wm.pointer_moved(t.x + 60, t.y + 10);
+    assert_eq!(heard(&mut wm), Some(false));
+    // Once it asks nothing, nothing covers it.
+    wm.pointer_moved(t.x + 60 - 200, t.y + 10 + 380);
+    assert_eq!(heard(&mut wm), Some(true));
+    wm.guard(SHELL, ws, dp::Rect::new(0, 0, 0, 0)).unwrap();
+    assert_eq!(heard(&mut wm), Some(false));
+    assert_eq!(heard(&mut wm), None);
+}

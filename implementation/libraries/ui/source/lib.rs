@@ -16,6 +16,8 @@
 //! * [`subsurface`]: the place of a subsurface in a window's frames
 //!   ([`Ui::subsurface`]), a picture of its own that reaches the screen
 //!   without the window's frames, only what is drawn over it costing them.
+//! * [`guard`]: asking the user to allow something, where no other program
+//!   can have them answer ([`Ui::guard`]).
 //! * [`status`]: the network and sound glyphs of the taskbar's tray.
 //!
 //! ```ignore
@@ -36,6 +38,7 @@ pub mod agent;
 pub mod app;
 pub mod file_dialog;
 pub mod fonts;
+pub mod guard;
 pub mod icons;
 pub mod media;
 pub mod menu;

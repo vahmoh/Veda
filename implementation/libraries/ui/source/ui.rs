@@ -303,6 +303,8 @@ pub struct UiState {
     /// What the window's buffers hold where it shows a subsurface
     /// ([`Ui::subsurface`]), and where this frame places its subsurfaces.
     pub(crate) kept: crate::subsurface::Kept,
+    /// What the window asks the user to allow, and where ([`Ui::guard`]).
+    pub(crate) guard: crate::guard::Guard,
     pub(crate) placements: Vec<dp::Placement>,
     /// Frames finished.
     frames: u64,

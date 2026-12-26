@@ -57,9 +57,8 @@ struct View {
     clicked: bool,
     /// An approval request, and "Always allow" as ticked on it.
     approval: Option<(ApprovalRequest, Choice)>,
-    /// A firewall question, "From anywhere" as ticked on it, and when its
-    /// buttons start to take clicks.
-    question: Option<(FirewallQuestion, bool, u64)>,
+    /// A firewall question, and "From anywhere" as ticked on it.
+    question: Option<(FirewallQuestion, bool)>,
 }
 
 impl View {
@@ -73,9 +72,9 @@ impl View {
             chrome::popup_frame(&mut ui.canvas);
             return;
         }
-        if let Some((q, anywhere, armed_at)) = &mut self.question {
+        if let Some((q, anywhere)) = &mut self.question {
             let r = ui.rect();
-            self.clicked |= firewall::card(ui, m, q, r, anywhere, *armed_at);
+            self.clicked |= firewall::card(ui, m, q, r, anywhere);
             chrome::popup_frame(&mut ui.canvas);
             return;
         }
@@ -228,7 +227,7 @@ impl Notifications {
                     hovered: false,
                     clicked: false,
                     approval: None,
-                    question: Some((q.clone(), false, runtime::time::now_ns() + firewall::ARM_NS)),
+                    question: Some((q.clone(), false)),
                 };
                 self.notes.push(Note { host, view, expires: u64::MAX, height });
             }
@@ -296,8 +295,7 @@ impl Notifications {
         for (n, o) in self.notes.iter_mut().zip(origins) {
             if o != n.view.origin {
                 n.view.origin = o;
-                n.host.window.set_position(o.0, o.1);
-                n.host.invalidate();
+                n.host.set_position(o.0, o.1);
             }
         }
     }

@@ -10,18 +10,16 @@
 //!
 //! The answer goes to the network service ([`Action::FirewallAnswer`]),
 //! which takes answers from the shell alone, and only about the
-//! applications it asked about. The buttons take clicks only a moment
-//! after the question appears, so that a click meant for what was under
-//! the pointer just before does not answer it.
+//! applications it asked about. The tick and the buttons take clicks only
+//! once the question has been where it is for a moment, with no other
+//! program's window over it ([`Ui::guard`]), so that a click meant for what
+//! was under the pointer just before does not answer it.
 
 use gfx::Rect;
 use net::{FirewallProtocol, FirewallQuestion, Scope};
 use ui::{ButtonKind, Font, Icon, SharedText, Ui};
 
 use crate::{Action, Model, approval, apps};
-
-/// How long after a question appears its buttons start to take clicks.
-pub const ARM_NS: u64 = 1_000_000_000;
 
 /// The height the card about `q` needs, `width` wide: its title (on one
 /// line or two) and what it says, over the buttons.
@@ -60,10 +58,9 @@ fn wording(m: &Model, q: &FirewallQuestion) -> (String, String) {
 }
 
 /// Draws the question `q` in `r` and handles its buttons: the answer goes
-/// to `m` as [`Action::FirewallAnswer`]. `anywhere` is the tick on it;
-/// the buttons take clicks from `armed_at` on. Returns whether the user
-/// answered.
-pub fn card(ui: &mut Ui, m: &mut Model, q: &FirewallQuestion, r: Rect, anywhere: &mut bool, armed_at: u64) -> bool {
+/// to `m` as [`Action::FirewallAnswer`]. `anywhere` is the tick on it.
+/// Returns whether the user answered.
+pub fn card(ui: &mut Ui, m: &mut Model, q: &FirewallQuestion, r: Rect, anywhere: &mut bool) -> bool {
     let th = ui.theme().clone();
     let (key, glyph) = match m.app(&q.app) {
         Some(app) => (app.id.clone(), apps::icon_for(app)),
@@ -77,11 +74,8 @@ pub fn card(ui: &mut Ui, m: &mut Model, q: &FirewallQuestion, r: Rect, anywhere:
     let top = r.y + 14 + used + 4;
     let by = r.bottom() - 44;
     ui.paragraph(Rect::new(x, top, w, by - 6 - top), &body, 12.5, th.text_dim);
-    ui.checkbox(Rect::new(r.x + 12, by + 4, 136, 26), "From anywhere", anywhere);
-    let armed = ui.now() >= armed_at;
-    if !armed {
-        ui.repaint_at(armed_at);
-    }
+    let armed = ui.guard(ui.id(&format!("firewall-{}", q.app)), r);
+    approval::tick(ui, Rect::new(r.x + 12, by + 4, 136, 26), "From anywhere", armed, anywhere);
     let allow_kind = if armed { ButtonKind::Primary } else { ButtonKind::Secondary };
     let deny = ui.button_full(Rect::new(r.right() - 204, by, 100, 32), None, "Don't allow", ButtonKind::Secondary);
     let allow = ui.button_full(Rect::new(r.right() - 96, by, 84, 32), None, "Allow", allow_kind);
