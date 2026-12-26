@@ -65,6 +65,10 @@ use runtime::sync::Mutex;
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// Longest a lookup may take (the service gives up after ten seconds).
 pub const RESOLVE_TIMEOUT: Duration = Duration::from_secs(15);
+/// Longest the service may take to answer a request, in nanoseconds: it does
+/// so at once, and what takes time (connecting, lookups) is told later, so
+/// that only a service that hangs is given up on.
+const ANSWER_TIMEOUT_NS: u64 = 10_000_000_000;
 
 static CLIENT: Mutex<Option<net::Client>> = Mutex::new(None);
 
@@ -84,11 +88,14 @@ pub(crate) fn with_client<R>(mut f: impl FnMut(&net::Client) -> Result<R, IpcErr
                 return Err(NetError::Unavailable);
             }
             let ch = proto::connect(net::NAME).map_err(|_| NetError::Unavailable)?;
-            *slot = Some(net::Client::new(ch));
+            let client = net::Client::new(ch);
+            client.set_timeout(ANSWER_TIMEOUT_NS);
+            *slot = Some(client);
         }
         match f(slot.as_ref().unwrap()) {
             Ok(r) => return Ok(r),
             Err(IpcError::PeerClosed) => *slot = None,
+            Err(IpcError::Kernel(abi::Error::TimedOut)) => return Err(NetError::TimedOut),
             Err(_) => return Err(NetError::Internal),
         }
     }

@@ -602,7 +602,7 @@ cargo test --lib --manifest-path implementation/ports/.crates/src/smoltcp/Cargo.
 
 What the patches change:
 
-* **smoltcp**: eight changes, each with tests of its own.
+* **smoltcp**: fifteen changes, each with tests of its own.
   * **Unpredictable protocol numbers** (`src/rand.rs`): given
     `Config::random_key`, initial sequence numbers, DHCP and DNS ids, IPv4
     identification and source ports come from ChaCha20, not the
@@ -633,6 +633,56 @@ What the patches change:
   * **Neighbours found at once** (`src/iface/neighbor.rs`): ARP requests
     and Neighbor Solicitations are rate-limited per address (RFC 1122,
     2.3.2.1), not for the whole cache.
+  * **Neighbours that do not answer** (`src/iface/neighbor.rs`,
+    `src/iface/interface`): after three requests a datagram to one is
+    dropped (RFC 4861's `MAX_MULTICAST_SOLICIT`), and the next ones to it at
+    once, until it answers. Released, the first waited for ever, and all
+    that a socket had to send to others behind it.
+  * **Nothing from the network ends the program** (`src/iface/interface`,
+    `src/wire/ndiscoption.rs`): an address is formed only of an advertised
+    prefix that is a /64 of unicast addresses, and only a solicited-node
+    address of the interface's own, all 24 bits and the prefix of it, is a
+    group it is in. Released, any host on the network ended the `network`
+    service with one packet: a router's advertisement of a prefix that can
+    be none, or a multicast query for one of the machine's own addresses.
+    And a solicitation that comes to the address itself (RFC 4861, 7.3.3)
+    is answered. Nor does a TCP segment (`src/socket/tcp.rs`): a listening
+    socket whose peer resets the connection it asked for keeps nothing of
+    that peer's, and a window does not end before its start, as it did once
+    a FIN came behind octets that filled it. Released, a segment half the
+    sequence space away counted as inside such a window, and ended the
+    service: four small ones to an open port did, or one from a server.
+  * **The next deadline** (`src/iface/interface`, `src/iface/slaac.rs`):
+    `Interface::poll_at` is the soonest of the sockets',
+    autoconfiguration's and the multicast reports'. Released,
+    autoconfiguration without a deadline took the sockets' away, so that a
+    lost segment was not sent again; after its last solicitation its
+    deadline was long past, so that the caller polled without rest; and
+    neither a report was due at all, nor the poll that puts what a router
+    said on the interface.
+  * **Transfers that stood still** (`src/socket/tcp.rs`): a FIN alone in
+    flight keeps its retransmission timer through duplicate
+    acknowledgements, a fast retransmission is pending until it has gone
+    out, and a window that closes over data in flight is probed until it
+    opens (RFC 9293, 3.8.6.1). In each case nothing was ever sent again.
+    The probes end with the data they are for: in FIN-WAIT-2, their timer
+    had segments sent without end.
+  * **The end of a stream** (`src/socket/tcp.rs`): a FIN behind octets that
+    are all known already, as the peer sends it again when the
+    acknowledgement of them was lost, is taken; one behind octets that went
+    past the window waits for them, which the stream else ended without.
+    `owes_ack` tells whether an acknowledgement is held back, for
+    `netstack` to let it go out before it forgets a connection.
+  * **Empty datagrams** (`src/storage/packet_buffer.rs`,
+    `src/socket/udp.rs`): `send_packets` and `recv_packets` count datagrams,
+    as the bytes of empty ones add up to nothing; and one that finds no room
+    behind the padding it needs leaves none, which had filled the buffer
+    for good.
+  * **Another network** (`src/iface/slaac.rs`, `src/iface/interface`):
+    `Interface::solicit_routers` asks for routers again when a link comes
+    up; what the routers before gave ends soon unless one gives it again.
+    And a router's route is made beside an IPv4 one, whose presence had
+    kept it out.
   * **Addresses matched as on Linux** (`src/socket/tcp.rs`,
     `src/socket/udp.rs`): a socket bound to the unspecified address of one
     IP version (`0.0.0.0`, `::`) takes the packets to every address of

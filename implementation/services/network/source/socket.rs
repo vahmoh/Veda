@@ -26,8 +26,9 @@
 //! channel before the service closes its end of the kernel socket, so that a
 //! client that finds the stream ended finds the error too. A UDP socket
 //! without credit stops reading its client's datagrams while those it has
-//! not sent yet are many, and writes received datagrams while the channel
-//! has room.
+//! not sent yet are more than so many bytes, and writes received datagrams
+//! while the channel has room. Every UDP socket stops while they are many:
+//! a datagram may be empty, which neither bytes nor credit bound.
 
 use alloc::collections::VecDeque;
 use alloc::string::String;
@@ -44,6 +45,9 @@ use runtime::object::{Channel, Socket};
 /// Bytes of datagrams a UDP client may send ahead of what the stack has
 /// taken.
 pub const UDP_SEND_WINDOW: u32 = 64 * 1024;
+/// Datagrams a UDP socket may have waiting for the stack, however small,
+/// before it stops reading the client's requests.
+const MAX_PENDING: usize = 1024;
 /// Largest received chunk per message.
 const CHUNK: usize = 16 * 1024;
 /// Return send credit once this much accumulated (or the stack's send
@@ -291,13 +295,17 @@ impl Conn {
     }
 
     /// Whether the client must be heard: requests are read only from a
-    /// socket that is not finished, and not from a UDP socket without credit
-    /// while the datagrams it has not sent yet are many.
+    /// socket that is not finished, and not from a UDP socket while the
+    /// datagrams it has not sent yet are many (or, without credit, many
+    /// bytes).
     pub fn wants_requests(&self) -> bool {
-        match &self.kind {
-            Kind::Udp { pending_bytes, metered: false, .. } => !self.done && *pending_bytes < UDP_UNMETERED_WINDOW,
-            _ => !self.done,
-        }
+        let room = match &self.kind {
+            Kind::Udp { pending, pending_bytes, metered, .. } => {
+                pending.len() < MAX_PENDING && (*metered || *pending_bytes < UDP_UNMETERED_WINDOW)
+            }
+            _ => true,
+        };
+        room && !self.done
     }
 
     /// The kernel socket a connection's bytes go on, and what of it to wait
@@ -338,7 +346,7 @@ impl Conn {
     pub fn outlives_channel(&self, stack: &Stack) -> bool {
         match &self.kind {
             Kind::Bytes(b) => b.end.is_some() && !(b.gone && b.shutdown),
-            Kind::Udp { pending, .. } => !pending.is_empty() || stack.udp_send_queue(self.id) > 0,
+            Kind::Udp { pending, .. } => !pending.is_empty() || stack.udp_unsent(self.id) > 0,
             _ => false,
         }
     }
@@ -366,7 +374,7 @@ impl Conn {
     pub fn finished(&self, stack: &Stack) -> bool {
         match &self.kind {
             Kind::Bytes(b) => (b.gone && b.shutdown) || (self.forgotten && (self.done || b.end.is_none())),
-            Kind::Udp { pending, .. } => self.forgotten && pending.is_empty() && stack.udp_send_queue(self.id) == 0,
+            Kind::Udp { pending, .. } => self.forgotten && pending.is_empty() && stack.udp_unsent(self.id) == 0,
             _ => false,
         }
     }

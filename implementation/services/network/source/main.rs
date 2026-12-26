@@ -451,7 +451,7 @@ impl Network {
     // Devices
 
     fn accept_devices(&mut self) {
-        while let Some((ch, who)) = proto::accept_with_identity(&self.dev_listener) {
+        for (ch, who) in proto::accept_waiting(&self.dev_listener) {
             if !may_attach(&who) {
                 println!("{} may not attach network devices; refused", who.name);
                 continue;
@@ -537,7 +537,7 @@ impl Network {
     // Clients
 
     fn accept_clients(&mut self) {
-        while let Some((ch, who)) = proto::accept_with_identity(&self.net_listener) {
+        for (ch, who) in proto::accept_waiting(&self.net_listener) {
             let mine = self.usage.get(&who.koid).map_or(0, |u| u.clients);
             if !room(who.service, self.clients.len(), MAX_CLIENTS, RESERVED_CLIENTS) || mine >= MAX_CLIENTS_PER_PROCESS
             {
@@ -1108,6 +1108,9 @@ impl Network {
         };
         let ready = ws.wait(deadline).unwrap_or_default();
         self.ws = ws;
+        // The stack knows the time from before the wait, minutes ago
+        // perhaps: what it is asked below starts now.
+        self.stack.advance(now_us());
         for d in self.devices.values() {
             if let Some(ring) = &d.link {
                 ring.link.finish_wait();

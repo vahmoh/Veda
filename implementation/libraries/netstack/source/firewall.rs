@@ -60,7 +60,7 @@ use proto::net::{FirewallConfig, FirewallEvent, FirewallProtocol, FirewallReason
 use smoltcp::phy::Medium;
 use smoltcp::wire::{
     Icmpv4Message, Icmpv4Packet, Icmpv6Message, Icmpv6Packet, IpAddress, IpCidr, IpProtocol, Ipv4Packet, Ipv6Packet,
-    TcpPacket, UdpPacket,
+    TcpPacket, UDP_HEADER_LEN, UdpPacket,
 };
 
 use crate::sockets::Binding;
@@ -524,17 +524,17 @@ impl Firewall {
                 self.admit_new(FirewallProtocol::Tcp, number, remote, SocketAddr::new(to, port), place, now)
             }
             IpProtocol::Udp => {
-                let Ok(u) = UdpPacket::new_checked(payload) else {
+                let Some((remote_port, port)) = udp_ports(payload, piece) else {
                     return self.refuse(short, place, number, SocketAddr::new(from, 0), 0, "", now);
                 };
-                let (remote, port) = (SocketAddr::new(from, u.src_port()), u.dst_port());
+                let remote = SocketAddr::new(from, remote_port);
                 if port == 0 {
                     return self.refuse(FirewallReason::Invalid, place, number, remote, port, "", now);
                 }
                 if !on {
                     return true;
                 }
-                let flow = Flow { port, remote: from, remote_port: u.src_port() };
+                let flow = Flow { port, remote: from, remote_port };
                 if let Some(seen) = self.udp.get_mut(&flow)
                     && now.saturating_sub(*seen) < UDP_IDLE_US
                 {
@@ -542,7 +542,7 @@ impl Firewall {
                     return true;
                 }
                 // DHCP's answers to this machine's client.
-                if from.is_ipv4() && u.src_port() == 67 && port == 68 {
+                if from.is_ipv4() && remote_port == 67 && port == 68 {
                     return true;
                 }
                 self.admit_new(FirewallProtocol::Udp, number, remote, SocketAddr::new(to, port), place, now)
@@ -749,13 +749,13 @@ impl Firewall {
             },
             _ => frame,
         };
-        let (protocol, payload, dst) = match ip.first().map(|b| b >> 4) {
+        let (protocol, payload, dst, piece) = match ip.first().map(|b| b >> 4) {
             Some(4) => {
                 let Ok(p) = Ipv4Packet::new_checked(ip) else { return true };
                 if p.frag_offset() != 0 {
                     return true;
                 }
-                (p.next_header(), p.payload(), IpAddr::V4(p.dst_addr()))
+                (p.next_header(), p.payload(), IpAddr::V4(p.dst_addr()), p.more_frags())
             }
             Some(6) => {
                 let Ok(p) = Ipv6Packet::new_checked(ip) else { return true };
@@ -768,7 +768,7 @@ impl Firewall {
                     next = IpProtocol::from(rest[0]);
                     rest = &rest[len..];
                 }
-                (next, rest, IpAddr::V6(p.dst_addr()))
+                (next, rest, IpAddr::V6(p.dst_addr()), false)
             }
             _ => return true,
         };
@@ -786,8 +786,8 @@ impl Firewall {
                 true
             }
             IpProtocol::Udp => {
-                if let Ok(u) = UdpPacket::new_checked(payload) {
-                    remember(&mut self.udp, Flow { port: u.src_port(), remote: dst, remote_port: u.dst_port() }, now);
+                if let Some((port, remote_port)) = udp_ports(payload, piece) {
+                    remember(&mut self.udp, Flow { port, remote: dst, remote_port }, now);
                 }
                 true
             }
@@ -808,6 +808,18 @@ impl Firewall {
             _ => true,
         }
     }
+}
+
+/// The ports a UDP datagram goes from and to, if its header is whole and the
+/// datagram as long as that says. Its first `piece`, of one sent in several,
+/// is shorter: the length is the whole datagram's.
+fn udp_ports(datagram: &[u8], piece: bool) -> Option<(u16, u16)> {
+    let u = match UdpPacket::new_checked(datagram) {
+        Ok(u) => u,
+        Err(_) if piece && datagram.len() >= UDP_HEADER_LEN => UdpPacket::new_unchecked(datagram),
+        Err(_) => return None,
+    };
+    Some((u.src_port(), u.dst_port()))
 }
 
 /// Notes a conversation seen now (the one seen longest ago making room, if

@@ -13,14 +13,16 @@ use alloc::vec::Vec;
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use proto::net::{
-    AddrFamily, Connectivity, DeviceInfo, FirewallConfig, FirewallProtocol, FirewallReason, InterfaceKind, IpConfig,
-    NetError, ResolveResult, Scope, TcpOptions,
+    AddrFamily, AddressOrigin, Connectivity, DeviceInfo, FirewallConfig, FirewallProtocol, FirewallReason,
+    InterfaceKind, IpConfig, NetError, ResolveResult, Scope, TcpOptions,
 };
 use smoltcp::phy::ChecksumCapabilities;
+use smoltcp::time::Duration;
 use smoltcp::wire::{
     DhcpMessageType, DhcpPacket, DhcpRepr, EthernetAddress, EthernetFrame, EthernetProtocol, Icmpv6DstUnreachable,
-    Icmpv6Message, Icmpv6Packet, Icmpv6Repr, IpProtocol, Ipv4Packet, Ipv4Repr, Ipv6Packet, Ipv6Repr, UdpPacket,
-    UdpRepr,
+    Icmpv6Message, Icmpv6Packet, Icmpv6Repr, IpProtocol, Ipv4Packet, Ipv4Repr, Ipv6Packet, Ipv6Repr, MldRepr,
+    NdiscPrefixInfoFlags, NdiscPrefixInformation, NdiscRepr, NdiscRouterFlags, TcpControl, TcpPacket, TcpRepr,
+    TcpSeqNumber, UdpPacket, UdpRepr,
 };
 
 use crate::dns::tests::{encode_name, response};
@@ -178,8 +180,63 @@ impl Net {
 
     fn step(&mut self) {
         self.now += 1000;
+        self.poll_a();
+        self.poll_b();
+        self.carry();
+    }
+
+    fn poll_a(&mut self) {
         self.a.poll(self.now, &mut Cable(self.a_eth, &mut self.a_end));
+    }
+
+    fn poll_b(&mut self) {
         self.b.poll(self.now, &mut Cable(self.b_eth, &mut self.b_end));
+    }
+
+    /// Lets up to `ms` milliseconds pass as they do for the network service:
+    /// a stack runs when a frame came for it (a millisecond on the cable) or
+    /// when its deadline has, and at no other time. What a stack does not
+    /// ask to be woken for never happens then, and one that asks for a time
+    /// gone by, again and again, would keep the service busy: that ends the
+    /// test. Whether `done` came true. (The stacks know the time then, as
+    /// when a request wakes the service.)
+    fn run_by_deadlines(&mut self, ms: u64, mut done: impl FnMut(&mut Net) -> bool) -> bool {
+        let end = self.now + ms * 1000;
+        let mut still = 0;
+        loop {
+            let frame = self.now + 1000;
+            let a_at = if self.a_end.inbox.is_empty() { self.a.next_deadline() } else { Some(frame) };
+            let b_at = if self.b_end.inbox.is_empty() { self.b.next_deadline() } else { Some(frame) };
+            let Some(at) = a_at.into_iter().chain(b_at).min().filter(|&at| at <= end) else {
+                self.pass_to(end);
+                return done(self);
+            };
+            still = if at > self.now { 0 } else { still + 1 };
+            assert!(still < 100, "deadlines gone by at {} µs: {a_at:?}, {b_at:?}", self.now);
+            self.pass_to(self.now.max(at));
+            if a_at.is_some_and(|at| at <= self.now) {
+                self.poll_a();
+            }
+            if b_at.is_some_and(|at| at <= self.now) {
+                self.poll_b();
+            }
+            self.carry();
+            if done(self) {
+                return true;
+            }
+        }
+    }
+
+    /// It is `now`, and the stacks are told, but do not run.
+    fn pass_to(&mut self, now: u64) {
+        self.now = now;
+        self.a.advance(now);
+        self.b.advance(now);
+    }
+
+    /// Takes what the stacks sent to the other end of the cable, as far as
+    /// it goes; the harness's servers answer.
+    fn carry(&mut self) {
         let to_b: Vec<Vec<u8>> = self.a_end.outbox.drain(..).collect();
         if let Some(r) = self.recorded.as_mut() {
             r.extend(to_b.iter().cloned());
@@ -401,6 +458,81 @@ fn ping_events(stack: &mut Stack, id: SockId) -> Vec<PingEvent> {
     out
 }
 
+/// The frame of a TCP segment `control` of a hand-made server at
+/// `SERVER_IP`, from port `from` to port `to` of `a`.
+fn segment(
+    (from, to): (u16, u16),
+    control: TcpControl,
+    seq: TcpSeqNumber,
+    ack: Option<TcpSeqNumber>,
+    window: u16,
+    payload: &[u8],
+) -> Vec<u8> {
+    let tcp = TcpRepr {
+        src_port: from,
+        dst_port: to,
+        control,
+        seq_number: seq,
+        ack_number: ack,
+        window_len: window,
+        window_scale: (control == TcpControl::Syn).then_some(0),
+        max_seg_size: (control == TcpControl::Syn).then_some(1460),
+        sack_permitted: control == TcpControl::Syn,
+        sack_ranges: [None, None, None],
+        timestamp: None,
+        payload,
+    };
+    let caps = ChecksumCapabilities::default();
+    let ip = Ipv4Repr {
+        src_addr: SERVER_IP,
+        dst_addr: CLIENT_IP,
+        next_header: IpProtocol::Tcp,
+        payload_len: tcp.buffer_len(),
+        hop_limit: 64,
+    };
+    let mut frame = vec![0u8; 14 + 20 + tcp.buffer_len()];
+    let mut eth = EthernetFrame::new_unchecked(&mut frame[..]);
+    eth.set_dst_addr(EthernetAddress(CLIENT_MAC));
+    eth.set_src_addr(EthernetAddress(SERVER_MAC));
+    eth.set_ethertype(EthernetProtocol::Ipv4);
+    ip.emit(&mut Ipv4Packet::new_unchecked(&mut frame[14..]), &caps);
+    tcp.emit(&mut TcpPacket::new_unchecked(&mut frame[34..]), &SERVER_IP.into(), &CLIENT_IP.into(), &caps);
+    frame
+}
+
+/// What `take` makes of a frame's TCP segment to port `to`.
+fn segment_to<T>(to: u16, frame: &[u8], take: impl FnOnce(&TcpPacket<&[u8]>) -> T) -> Option<T> {
+    let eth = EthernetFrame::new_checked(frame).ok()?;
+    if eth.ethertype() != EthernetProtocol::Ipv4 {
+        return None;
+    }
+    let ip = Ipv4Packet::new_checked(eth.payload()).ok()?;
+    if ip.next_header() != IpProtocol::Tcp {
+        return None;
+    }
+    let tcp = TcpPacket::new_checked(ip.payload()).ok()?;
+    (tcp.dst_port() == to).then(|| take(&tcp))
+}
+
+/// A connection of `a` to a hand-made server on port 9, whose sequence
+/// numbers start at 1000 and whose window is `window`: the connection, its
+/// local port, and the next number of `a`'s. From here on what `a` sends is
+/// only recorded, and it hears [`segment`]s alone.
+fn connect_to_a_script(n: &mut Net, window: u16) -> (SockId, u16, TcpSeqNumber) {
+    // (The neighbours know each other.)
+    let _ = pair(n, 7);
+    n.recorded = Some(Vec::new());
+    n.dark = true;
+    let s = n.a.tcp_connect("10.0.2.2:9".parse().unwrap(), &TcpOptions::default(), 1).unwrap();
+    n.run(10);
+    let syn = |f: &Vec<u8>| segment_to(9, f, |t| (t.src_port(), t.seq_number() + 1));
+    let (port, next) = n.recorded.as_ref().unwrap().iter().find_map(syn).expect("a SYN");
+    n.arrive_at_a(&segment((9, port), TcpControl::Syn, TcpSeqNumber(1000), Some(next), window, &[]));
+    n.run(10);
+    assert!(matches!(n.a.tcp_view(s).unwrap().state, TcpState::Open { .. }));
+    (s, port, next)
+}
+
 fn qname(q: &[u8]) -> String {
     let mut i = 12;
     let mut parts = Vec::new();
@@ -469,6 +601,61 @@ fn link_local(stack: &Stack) -> Ipv6Addr {
             _ => None,
         })
         .expect("a link-local address")
+}
+
+/// A frame of a neighbour's (link-local address `fe80::9`) to `dst` with an
+/// ICMPv6 message.
+fn icmpv6_frame(dst: Ipv6Addr, hop_limit: u8, message: &Icmpv6Repr) -> Vec<u8> {
+    let src: Ipv6Addr = "fe80::9".parse().unwrap();
+    let mut frame = vec![0u8; 14 + 40 + message.buffer_len()];
+    let mut eth = EthernetFrame::new_unchecked(&mut frame[..]);
+    let d = dst.octets();
+    let to = if dst.is_multicast() { [0x33, 0x33, d[12], d[13], d[14], d[15]] } else { CLIENT_MAC };
+    eth.set_dst_addr(EthernetAddress(to));
+    eth.set_src_addr(EthernetAddress([2, 0, 0, 0, 0, 9]));
+    eth.set_ethertype(EthernetProtocol::Ipv6);
+    let ip = Ipv6Repr {
+        src_addr: src,
+        dst_addr: dst,
+        next_header: IpProtocol::Icmpv6,
+        payload_len: message.buffer_len(),
+        hop_limit,
+    };
+    ip.emit(&mut Ipv6Packet::new_unchecked(&mut frame[14..]));
+    let caps = ChecksumCapabilities::default();
+    message.emit(&src, &dst, &mut Icmpv6Packet::new_unchecked(&mut frame[54..]), &caps);
+    frame
+}
+
+/// A router's advertisement: it is a default router for `lifetime_s`
+/// seconds, and addresses are made of `prefix`.
+fn router_advertisement(lifetime_s: u64, prefix: Option<(&str, u8)>) -> Vec<u8> {
+    let prefix_info = prefix.map(|(prefix, prefix_len)| NdiscPrefixInformation {
+        prefix_len,
+        flags: NdiscPrefixInfoFlags::ON_LINK | NdiscPrefixInfoFlags::ADDRCONF,
+        valid_lifetime: Duration::from_secs(3600),
+        preferred_lifetime: Duration::from_secs(1800),
+        prefix: prefix.parse().unwrap(),
+    });
+    let message = Icmpv6Repr::Ndisc(NdiscRepr::RouterAdvert {
+        hop_limit: 64,
+        flags: NdiscRouterFlags::empty(),
+        router_lifetime: Duration::from_secs(lifetime_s),
+        reachable_time: Duration::ZERO,
+        retrans_time: Duration::ZERO,
+        lladdr: None,
+        mtu: None,
+        prefix_info,
+    });
+    icmpv6_frame("ff02::1".parse().unwrap(), 255, &message)
+}
+
+/// The IPv6 addresses of `a`'s cable that routers' prefixes gave it, and its
+/// default router.
+fn autoconfigured(n: &Net) -> (Vec<IpAddr>, Option<IpAddr>) {
+    let info = n.a.interfaces().into_iter().find(|i| i.name == "eth0").unwrap();
+    let given = info.addresses.iter().filter(|a| a.origin == AddressOrigin::Slaac).map(|a| a.address).collect();
+    (given, info.gateways.into_iter().find(|g| g.is_ipv6()))
 }
 
 #[test]
@@ -1695,4 +1882,554 @@ fn pings_are_answered_only_from_where_allowed() {
         !events.is_empty()
     });
     assert!(matches!(events[0], PingEvent::Reply { seq: 2, .. }), "{events:?}");
+}
+
+/// A frame of anyone's on the network is no way to end the service: a
+/// question about one of this machine's own addresses as if it were a
+/// multicast one, and prefixes no address can be made of.
+#[test]
+fn a_frame_from_the_network_does_not_end_the_stack() {
+    let mut n = Net::new();
+    n.a.set_firewall(FirewallConfig::default());
+    assert!(n.configured());
+    n.run(2_000);
+    let ours = link_local(&n.a);
+    for asked in [ours, "ff02::1:2".parse().unwrap(), Ipv6Addr::UNSPECIFIED] {
+        let query = Icmpv6Repr::Mld(MldRepr::Query {
+            max_resp_code: 100,
+            mcast_addr: asked,
+            s_flag: false,
+            qrv: 2,
+            qqic: 125,
+            num_srcs: 0,
+            data: &[],
+        });
+        for to in [ours, "ff02::1".parse().unwrap()] {
+            n.arrive_at_a(&icmpv6_frame(to, 1, &query));
+        }
+        n.run(500);
+    }
+    for prefix in [("2001:db8::", 129), ("2001:db8::", 255), ("2001:db8::", 0), ("ff02::", 64), ("fe80::", 64)] {
+        n.arrive_at_a(&router_advertisement(1800, Some(prefix)));
+        n.run(10);
+        assert!(autoconfigured(&n).0.is_empty(), "{prefix:?}");
+    }
+    // What a router should say is heard as ever.
+    n.arrive_at_a(&router_advertisement(1800, Some(("2001:db8::", 64))));
+    n.run(10);
+    let (addresses, gateway) = autoconfigured(&n);
+    assert_eq!(addresses.len(), 1);
+    assert_eq!(gateway, Some("fe80::9".parse().unwrap()));
+    assert!(matches!(n.resolve("still.example"), ResolveResult::Found { .. }));
+}
+
+/// On a network without an IPv6 router, nobody ever answers the
+/// solicitations: the stack goes to sleep all the same.
+#[test]
+fn a_network_without_a_router_leaves_the_stack_at_rest() {
+    let mut n = Net::new();
+    assert!(n.run_by_deadlines(10_000, |n| n.a.status().connectivity == Connectivity::Routable));
+    let mut runs = 0;
+    n.run_by_deadlines(120_000, |_| {
+        runs += 1;
+        false
+    });
+    assert!(runs < 100, "{runs} runs in two quiet minutes");
+}
+
+/// A lost SYN goes out again whatever routers said: the stack asks to be
+/// woken for its sockets where nothing else is waited for.
+#[test]
+fn a_lost_connection_request_is_sent_again() {
+    let mut n = Net::new();
+    let (l, _) = n.b.tcp_listen("0.0.0.0:7".parse().unwrap(), false, 4, &TcpOptions::default(), 0).unwrap();
+    n.a.configure(
+        n.a_eth,
+        IpConfig::Static { address: IpAddr::V4(CLIENT_IP), prefix_len: 24, gateway: None, dns: vec![] },
+    )
+    .unwrap();
+    // A router that is no default router and gives no prefix.
+    n.run(10);
+    n.arrive_at_a(&router_advertisement(0, None));
+    n.run(10);
+    // (The neighbours know each other.)
+    let _ = connect(&mut n, "10.0.2.2:7".parse().unwrap());
+    let _ = accept(&mut n, l);
+    n.dark = true;
+    let s = n.a.tcp_connect("10.0.2.2:7".parse().unwrap(), &TcpOptions::default(), 1).unwrap();
+    n.run_by_deadlines(500, |_| false);
+    n.dark = false;
+    let open = |n: &mut Net| matches!(n.a.tcp_view(s).unwrap().state, TcpState::Open { .. });
+    assert!(n.run_by_deadlines(5_000, open), "{:?}", n.a.tcp_view(s));
+}
+
+/// A datagram to a machine that is not there does not keep those behind it,
+/// for others, from going out.
+#[test]
+fn a_silent_neighbour_does_not_hold_up_datagrams_for_others() {
+    let mut n = Net::new();
+    assert!(n.configured());
+    let (ua, _) = n.a.udp_bind("0.0.0.0:0".parse().unwrap(), false, 1).unwrap();
+    let (ub, _) = n.b.udp_bind("0.0.0.0:5000".parse().unwrap(), false, 0).unwrap();
+    n.a.udp_send(ua, "10.0.2.77:5000".parse().unwrap(), b"nobody").unwrap();
+    n.a.udp_send(ua, "10.0.2.2:5000".parse().unwrap(), b"somebody").unwrap();
+    let mut buf = [0u8; 64];
+    let mut got = None;
+    n.run_by_deadlines(5_000, |n| {
+        got = got.or_else(|| udp_recv(&mut n.b, ub, &mut buf));
+        got.is_some()
+    });
+    assert_eq!(got.map(|(len, _)| len), Some(8), "the second datagram never came");
+}
+
+/// Data gets through a bad cable to a reader that is slow, whatever is lost
+/// and whenever the window closes: time passes by the stacks' deadlines, so
+/// that a connection that forgets what it waits for stands still for ever.
+#[test]
+fn transfers_never_stand_still() {
+    for seed in 1..=12u64 {
+        let mut n = Net::new();
+        n.rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        assert!(n.configured());
+        let (sa, sb) = pair(&mut n, 7);
+        // (Of thousands of transfers at these rates one or none runs into
+        // the user timeout, each retransmission of a segment lost.)
+        n.loss = 5 + seed % 3 * 5;
+        let data = pattern(150_000);
+        let (mut sent, mut got, mut closed) = (0, Vec::new(), false);
+        let mut buf = vec![0u8; 8192];
+        for _ in 0..20_000 {
+            if sent < data.len() {
+                sent += n.a.tcp_send(sa, &data[sent..]).unwrap();
+            } else if !closed {
+                n.a.tcp_shutdown(sa);
+                closed = true;
+            }
+            // The reader takes a little now and then, so that the window
+            // closes while segments are on their way.
+            n.run_by_deadlines(40, |_| false);
+            let k = tcp_recv(&mut n.b, sb, &mut buf).unwrap();
+            got.extend_from_slice(&buf[..k]);
+            if n.b.tcp_view(sb).unwrap().eof {
+                break;
+            }
+        }
+        assert!(
+            n.b.tcp_view(sb).unwrap().eof,
+            "seed {seed}: {} of {} bytes, sent {sent}: {:?}",
+            got.len(),
+            data.len(),
+            n.a.tcp_view(sa)
+        );
+        assert!(got == data, "seed {seed}: the data is not what was sent");
+    }
+}
+
+/// An empty datagram is one like any other: the socket it comes to is
+/// ready, and however many come, those after them are heard of too.
+#[test]
+fn empty_datagrams_make_a_socket_ready() {
+    let mut n = Net::new();
+    assert!(n.configured());
+    let (ua, _) = n.a.udp_bind("0.0.0.0:0".parse().unwrap(), false, 1).unwrap();
+    let (ub, _) = n.b.udp_bind("0.0.0.0:5000".parse().unwrap(), false, 0).unwrap();
+    let to_b: SocketAddr = "10.0.2.2:5000".parse().unwrap();
+    // A reader that looks when the stack says there is something, and then
+    // takes all there is.
+    let mut buf = [0u8; 8];
+    let mut got = Vec::new();
+    let mut listen = |n: &mut Net, count: usize| {
+        n.run_until(1_000, |n| {
+            if n.b.take_ready().contains(&ub) {
+                while let Some((len, _)) = udp_recv(&mut n.b, ub, &mut buf) {
+                    got.push(len);
+                }
+            }
+            got.len() >= count
+        });
+        core::mem::take(&mut got)
+    };
+    n.a.udp_send(ua, to_b, b"").unwrap();
+    assert_eq!(listen(&mut n, 1), [0]);
+    for _ in 0..150 {
+        while n.a.udp_send(ua, to_b, b"") == Err(NetError::LimitReached) {
+            n.step();
+        }
+    }
+    n.run(100);
+    n.a.udp_send(ua, to_b, b"news").unwrap();
+    let all = listen(&mut n, usize::MAX);
+    assert_eq!(all.last(), Some(&4), "{} datagrams", all.len());
+    // One more after another that nobody took.
+    n.a.udp_send(ua, to_b, b"").unwrap();
+    assert!(n.run_until(1_000, |n| n.b.take_ready().contains(&ub)));
+    n.a.udp_send(ua, to_b, b"").unwrap();
+    assert!(n.run_until(1_000, |n| n.b.take_ready().contains(&ub)));
+}
+
+/// A socket whose send buffer is full of empty datagrams has room again
+/// once they are sent, and says so; those it has still to send are known.
+#[test]
+fn a_socket_full_of_empty_datagrams_has_room_again() {
+    let mut n = Net::new();
+    assert!(n.configured());
+    let (ua, _) = n.a.udp_bind("0.0.0.0:0".parse().unwrap(), false, 1).unwrap();
+    let to_b: SocketAddr = "10.0.2.2:5000".parse().unwrap();
+    let mut fit = 0;
+    while n.a.udp_send(ua, to_b, b"").is_ok() {
+        fit += 1;
+        assert!(fit <= 1000, "no end to what fits");
+    }
+    assert!(n.a.udp_unsent(ua) > 0);
+    let _ = n.a.take_ready();
+    assert!(n.run_until(1_000, |n| n.a.take_ready().contains(&ua)), "never ready again");
+    assert_eq!(n.a.udp_send(ua, to_b, b""), Ok(()));
+    n.run(10);
+    assert_eq!(n.a.udp_unsent(ua), 0);
+}
+
+/// A machine with a fixed address keeps it while the cable is out, and
+/// waits for nothing meanwhile.
+#[test]
+fn a_fixed_address_outlives_the_link_quietly() {
+    let mut n = Net::new();
+    let address = IpConfig::Static { address: IpAddr::V4(CLIENT_IP), prefix_len: 24, gateway: None, dns: vec![] };
+    n.a.configure(n.a_eth, address).unwrap();
+    n.run(100);
+    n.a.set_link(n.a_eth, false);
+    n.run_by_deadlines(4 * crate::LINK_GRACE_US / 1000, |_| false);
+    let info = n.a.interfaces().into_iter().find(|i| i.name == "eth0").unwrap();
+    assert!(info.addresses.iter().any(|a| a.address == IpAddr::V4(CLIENT_IP)));
+}
+
+/// A connection request that is answered by another (the peer connects at
+/// the same moment, or pretends to) is given up in time as any other.
+#[test]
+fn a_connection_half_made_from_both_sides_times_out() {
+    let mut n = Net::new();
+    assert!(n.configured());
+    // (The neighbours know each other.)
+    let _ = pair(&mut n, 7);
+    n.recorded = Some(Vec::new());
+    n.dark = true;
+    let opts = TcpOptions { connect_timeout_ms: 3_000, ..TcpOptions::default() };
+    let s = n.a.tcp_connect("10.0.2.2:9".parse().unwrap(), &opts, 1).unwrap();
+    n.run(10);
+    let from = n.recorded.take().unwrap().iter().find_map(|f| segment_to(9, f, |t| t.src_port()));
+    let ports = (9, from.expect("a SYN"));
+    n.arrive_at_a(&segment(ports, TcpControl::Syn, TcpSeqNumber(1000), None, 1024, &[]));
+    let failed = |n: &mut Net| matches!(n.a.tcp_view(s).unwrap().state, TcpState::Closed { .. });
+    assert!(n.run_by_deadlines(5_000, failed), "{:?}", n.a.tcp_view(s));
+    assert_eq!(n.a.tcp_view(s).unwrap().state, TcpState::Closed { error: Some(NetError::TimedOut) });
+}
+
+/// Datagrams larger than a frame go in pieces, through the firewall as
+/// without it: one this machine sends opens the way for its answer.
+#[test]
+fn datagrams_larger_than_a_frame_pass_the_firewall() {
+    for guarded in [false, true] {
+        let mut n = Net::new();
+        assert!(n.configured());
+        if guarded {
+            n.a.set_firewall(FirewallConfig::default());
+        }
+        let (ua, _) = n.a.udp_bind("0.0.0.0:0".parse().unwrap(), false, 1).unwrap();
+        let (ub, _) = n.b.udp_bind("0.0.0.0:5000".parse().unwrap(), false, 0).unwrap();
+        let mut buf = vec![0u8; 8192];
+        let (question, answer) = (pattern(2000), pattern(3500));
+        n.a.udp_send(ua, "10.0.2.2:5000".parse().unwrap(), &question).unwrap();
+        let mut got = None;
+        n.run_until(1_000, |n| {
+            got = udp_recv(&mut n.b, ub, &mut buf);
+            got.is_some()
+        });
+        let (len, from) = got.unwrap_or_else(|| panic!("no question (firewall: {guarded})"));
+        assert!(buf[..len] == question);
+        n.b.udp_send(ub, from, &answer).unwrap();
+        let mut got = None;
+        n.run_until(1_000, |n| {
+            got = udp_recv(&mut n.a, ua, &mut buf);
+            got.is_some()
+        });
+        let (len, _) = got.unwrap_or_else(|| panic!("no answer (firewall: {guarded})"));
+        assert!(buf[..len] == answer);
+        // What nobody asked for is refused by its first piece.
+        if guarded {
+            let (uc, port) = n.a.udp_bind("0.0.0.0:0".parse().unwrap(), false, 1).unwrap();
+            n.b.udp_send(ub, SocketAddr::new(IpAddr::V4(CLIENT_IP), port.port()), &answer).unwrap();
+            n.run(500);
+            assert!(udp_recv(&mut n.a, uc, &mut buf).is_none());
+            assert!(n.a.firewall_stats().not_allowed >= 1);
+        }
+    }
+}
+
+/// What a name means is the network's to say: another network, or other
+/// servers, are asked anew, and an answer that was asked for before is not
+/// kept for after.
+#[test]
+fn names_are_asked_for_again_on_another_network() {
+    let mut n = Net::new();
+    assert!(n.configured());
+    let asks = |n: &mut Net, name: &str| {
+        let before = n.dns_queries;
+        assert!(matches!(n.resolve(name), ResolveResult::Found { .. }));
+        n.dns_queries > before
+    };
+    assert!(asks(&mut n, "router.example"));
+    assert!(!asks(&mut n, "router.example"));
+    // The cable goes from one network to another, whose server has the same
+    // address.
+    n.a.set_link(n.a_eth, false);
+    n.a.set_link(n.a_eth, true);
+    assert!(n.configured());
+    assert!(asks(&mut n, "router.example"), "the last network's answer");
+    // Other servers, on a network that stays.
+    n.dhcp.dns = vec![SERVER_IP, Ipv4Addr::new(10, 0, 2, 9)];
+    n.a.renew(n.a_eth).unwrap();
+    assert!(n.run_until(10_000, |n| n.a.status().dns_servers.len() == 2));
+    assert!(asks(&mut n, "router.example"), "the last servers' answer");
+    // Asked before the change, answered after it.
+    n.dns_mode = DnsMode::Silent;
+    let id = n.a.resolve("late.example", AddrFamily::Any).unwrap();
+    n.run(100);
+    n.a.flush_dns_cache();
+    n.dns_mode = DnsMode::Answer;
+    assert!(n.run_until(10_000, |n| matches!(n.a.resolve_result(id), Some(ResolveResult::Found { .. }))));
+    assert!(asks(&mut n, "late.example"), "an answer from before the change");
+}
+
+/// A lookup every server refuses fails when the last one has, not when its
+/// time is up.
+#[test]
+fn a_lookup_all_servers_refuse_fails_at_once() {
+    let mut n = Net::new();
+    assert!(n.configured());
+    n.dns_mode = DnsMode::ServFail;
+    let asked_at = n.now;
+    let id = n.a.resolve("refused.example", AddrFamily::Any).unwrap();
+    let mut result = None;
+    n.run_by_deadlines(20_000, |n| {
+        result = n.a.resolve_result(id);
+        result.is_some()
+    });
+    assert_eq!(result, Some(ResolveResult::Failed { error: NetError::DnsFailure }));
+    assert!(n.now - asked_at < 1_000_000, "after {} µs", n.now - asked_at);
+}
+
+/// Routers are asked for when the link comes up: until then nobody hears
+/// it. What those of an earlier network gave goes soon if they are not on
+/// this one, and stays if they are.
+#[test]
+fn routers_are_asked_for_when_the_link_comes_up() {
+    let mut n = Net::new();
+    n.a.set_link(n.a_eth, false);
+    n.run_by_deadlines(60_000, |_| false);
+    let asks = |n: &mut Net| {
+        n.recorded = Some(Vec::new());
+        n.a.set_link(n.a_eth, true);
+        n.run_by_deadlines(1_000, |_| false);
+        n.recorded.take().unwrap().iter().any(|f| {
+            let solicits = |f: &Vec<u8>| {
+                let eth = EthernetFrame::new_checked(&f[..]).ok()?;
+                let ip = Ipv6Packet::new_checked(eth.payload()).ok()?;
+                let icmp = Icmpv6Packet::new_checked(ip.payload()).ok()?;
+                Some(ip.next_header() == IpProtocol::Icmpv6 && icmp.msg_type() == Icmpv6Message::RouterSolicit)
+            };
+            solicits(f) == Some(true)
+        })
+    };
+    assert!(asks(&mut n), "nobody was asked");
+    let advertisement = router_advertisement(1800, Some(("2001:db8::", 64)));
+    n.arrive_at_a(&advertisement);
+    n.run_by_deadlines(100, |_| false);
+    let given = autoconfigured(&n);
+    assert!(given.0.len() == 1 && given.1.is_some());
+    // The same network again: its router answers, and nothing changes.
+    n.a.set_link(n.a_eth, false);
+    n.run_by_deadlines(5_000, |_| false);
+    assert!(asks(&mut n));
+    n.arrive_at_a(&advertisement);
+    n.run_by_deadlines(60_000, |n| {
+        assert_eq!(autoconfigured(n), given);
+        false
+    });
+    // Another one, without a router.
+    n.a.set_link(n.a_eth, false);
+    n.run_by_deadlines(5_000, |_| false);
+    assert!(asks(&mut n));
+    n.run_by_deadlines(20_000, |_| false);
+    assert_eq!(autoconfigured(&n), (vec![], None));
+}
+
+/// What is asked of a stack that has rested for a minute has all its time:
+/// it starts now, not when the stack last ran.
+#[test]
+fn what_is_asked_after_a_rest_has_its_time() {
+    let mut n = Net::new();
+    assert!(n.configured());
+    let (l, _) = n.b.tcp_listen("0.0.0.0:7".parse().unwrap(), false, 4, &TcpOptions::default(), 0).unwrap();
+    let ping = n.a.ping_open(1).unwrap();
+    let rest = |n: &mut Net| {
+        n.run_by_deadlines(60_000, |_| false);
+    };
+
+    rest(&mut n);
+    let id = n.a.resolve("host.example", AddrFamily::Any).unwrap();
+    let mut result = None;
+    n.run_by_deadlines(5_000, |n| {
+        result = n.a.resolve_result(id);
+        result.is_some()
+    });
+    assert!(matches!(result, Some(ResolveResult::Found { .. })), "{result:?}");
+
+    rest(&mut n);
+    let opts = TcpOptions { connect_timeout_ms: 3_000, ..TcpOptions::default() };
+    let s = n.a.tcp_connect("10.0.2.2:7".parse().unwrap(), &opts, 1).unwrap();
+    let open = |n: &mut Net| matches!(n.a.tcp_view(s).unwrap().state, TcpState::Open { .. });
+    assert!(n.run_by_deadlines(5_000, open), "{:?}", n.a.tcp_view(s));
+    let _ = accept(&mut n, l);
+
+    rest(&mut n);
+    n.a.ping_send(ping, SERVER_IP.into(), 1, 0, 8);
+    let mut events = Vec::new();
+    n.run_by_deadlines(5_000, |n| {
+        events.extend(ping_events(&mut n.a, ping));
+        !events.is_empty()
+    });
+    assert!(matches!(events[..], [PingEvent::Reply { .. }]), "{events:?}");
+}
+
+/// A link that is back within the time an outage may take changes nothing,
+/// however long the stack rested before: the addresses stay, those the
+/// router gives again too, and the connections.
+#[test]
+fn an_outage_is_as_long_as_it_is() {
+    for (rested_ms, down_ms) in [(40_000, 1_000), (0, 5_000), (0, 20_000)] {
+        let mut n = Net::new();
+        assert!(n.configured());
+        let (s, _) = pair(&mut n, 7);
+        let advertisement = router_advertisement(1800, Some(("2001:db8::", 64)));
+        n.arrive_at_a(&advertisement);
+        n.run_by_deadlines(10_000, |_| false);
+        let given = autoconfigured(&n);
+        assert_eq!(given.0.len(), 1);
+        // The last thing for a while.
+        n.poll_a();
+        n.run_by_deadlines(rested_ms, |_| false);
+        n.a.set_link(n.a_eth, false);
+        n.poll_a();
+        n.run_by_deadlines(down_ms, |_| false);
+        n.a.set_link(n.a_eth, true);
+        n.poll_a();
+        n.arrive_at_a(&advertisement);
+        n.run_by_deadlines(60_000, |n| {
+            assert_eq!(autoconfigured(n), given, "rested {rested_ms} ms, down {down_ms} ms");
+            false
+        });
+        let state = n.a.tcp_view(s).unwrap().state;
+        assert!(matches!(state, TcpState::Open { .. }), "rested {rested_ms} ms, down {down_ms} ms: {state:?}");
+    }
+}
+
+/// What a router says is heard at once, also as the last of a burst: the
+/// stack does not wait for something else to wake it.
+#[test]
+fn a_router_at_the_end_of_a_burst_is_heard() {
+    let mut n = Net::new();
+    assert!(n.configured());
+    n.run_by_deadlines(60_000, |_| false);
+    for _ in 0..crate::device::RX_BUDGET {
+        n.arrive_at_a(&[0u8; 60]);
+    }
+    n.arrive_at_a(&router_advertisement(1800, Some(("2001:db8::", 64))));
+    assert!(n.run_by_deadlines(1_000, |n| autoconfigured(n).0.len() == 1));
+}
+
+/// A program that has read to the end closes at once, while the
+/// acknowledgement of what came last is still held back: it goes out all
+/// the same. The peer is not left to send it all again, and to hear that
+/// the connection is reset.
+#[test]
+fn the_last_acknowledgement_goes_out_after_the_close() {
+    let mut n = Net::new();
+    assert!(n.configured());
+    let (sa, sb) = pair(&mut n, 7);
+    n.a.tcp_shutdown(sa);
+    assert!(n.run_until(1_000, |n| n.b.tcp_view(sb).unwrap().eof));
+    n.recorded = Some(Vec::new());
+    // The answer and the FIN go in one segment.
+    assert_eq!(n.b.tcp_send(sb, b"answer"), Ok(6));
+    n.b.close(sb);
+    let mut buf = [0u8; 16];
+    let mut got = 0;
+    assert!(n.run_until(1_000, |n| {
+        got += tcp_recv(&mut n.a, sa, &mut buf).unwrap_or(0);
+        n.a.tcp_view(sa).unwrap().eof
+    }));
+    assert_eq!(got, 6);
+    n.a.close(sa);
+    // (The service runs the stack after each request.)
+    n.poll_a();
+    n.run_by_deadlines(90_000, |_| false);
+    let sent = n.recorded.take().unwrap();
+    assert!(!sent.iter().any(|f| segment_to(7, f, |t| t.rst()) == Some(true)), "the peer sent it all again");
+    assert_eq!(n.a.socket_count(), 0, "the connection is still there");
+}
+
+/// No segment ends the stack, however far its sequence number is from what
+/// the stack expects: neither at a listener, whose last peer reset its
+/// connection, nor behind a FIN that filled the window.
+#[test]
+fn far_segments_do_not_end_the_stack() {
+    let mut n = Net::new();
+    assert!(n.configured());
+    n.a.tcp_listen("0.0.0.0:80".parse().unwrap(), false, 4, &TcpOptions::default(), 0).unwrap();
+    let (s, port, next) = connect_to_a_script(&mut n, 60_000);
+    // Half the sequence space away from one another, the last two at once.
+    let from_another = |control, seq| segment((4000, 80), control, TcpSeqNumber(seq), None, 1000, &[]);
+    for (control, seq) in [(TcpControl::Syn, 0), (TcpControl::Rst, 1)] {
+        n.arrive_at_a(&from_another(control, seq));
+        n.run(1);
+    }
+    for (control, seq) in [(TcpControl::Syn, i32::MAX), (TcpControl::Rst, 0)] {
+        n.arrive_at_a(&from_another(control, seq));
+    }
+    n.run(1);
+
+    // All that the connection's buffer holds, then the FIN.
+    let data = pattern(crate::sockets::TCP_RX_BUFFER);
+    let mut at = TcpSeqNumber(1001);
+    for part in data.chunks(1460) {
+        let last = at + part.len() == TcpSeqNumber(1001) + data.len();
+        let control = if last { TcpControl::Fin } else { TcpControl::None };
+        n.arrive_at_a(&segment((9, port), control, at, Some(next), 60_000, part));
+        at += part.len();
+    }
+    let far = TcpSeqNumber((at + 1).0.wrapping_add(i32::MAX));
+    n.arrive_at_a(&segment((9, port), TcpControl::None, far, Some(next), 60_000, &[]));
+    n.run(20);
+    let mut got = vec![0u8; data.len() + 1];
+    assert_eq!(tcp_recv(&mut n.a, s, &mut got), Ok(data.len()));
+    assert!(got[..data.len()] == data && n.a.tcp_view(s).unwrap().eof);
+}
+
+/// A server takes the last of what it is sent, the FIN too, with its window
+/// closed. There is nothing to say then, until it closes its side as well.
+#[test]
+fn a_closed_window_is_not_probed_for_nothing() {
+    let mut n = Net::new();
+    assert!(n.configured());
+    let (s, port, next) = connect_to_a_script(&mut n, 0);
+    assert_eq!(n.a.tcp_send(s, b"GET"), Ok(3));
+    n.a.tcp_shutdown(s);
+    n.run(100);
+    n.arrive_at_a(&segment((9, port), TcpControl::None, TcpSeqNumber(1001), Some(next + 3 + 1), 0, &[]));
+    n.run(10);
+    n.recorded = Some(Vec::new());
+    n.a_end.room = 1000;
+    n.run_by_deadlines(60_000, |_| false);
+    let sent = n.recorded.take().unwrap().iter().filter_map(|f| segment_to(9, f, |_| ())).count();
+    assert_eq!(sent, 0, "segments with nothing to say");
+    assert!(matches!(n.a.tcp_view(s).unwrap().state, TcpState::Open { .. }));
 }

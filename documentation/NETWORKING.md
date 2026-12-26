@@ -81,8 +81,12 @@ kept for system services, so that applications together cannot use it all.
   on a kernel socket between the program and `network`, whose buffers are
   the flow control, and its channel brings only the connection and its
   failure. UDP datagrams go without credit: `network` reads no more while
-  256 KiB wait to be sent, and still sends, for three seconds at most,
-  those sent before the socket closed.
+  256 KiB or a thousand of them wait to be sent (empty ones have no bytes
+  to count), and still sends, for three seconds at most, those sent before
+  the socket closed.
+* **A neighbour that does not answer** holds nobody up for long: a datagram
+  to it is dropped after three requests for its hardware address, three
+  seconds, and the next ones at once, as if lost on the way.
 * **Closing** a TCP socket delivers all the client sent (it may send only
   what fits the stack's send buffer), then a FIN. The connection finishes
   on its own: it is reset if the peer sends more, and dropped after a
@@ -115,6 +119,11 @@ kept for system services, so that applications together cannot use it all.
 * **Ping** reports why a request failed: no answer in time, or what a
   router said (destination or host unreachable, time to live exceeded) and
   its address, so pings with a small TTL find the routers on the way.
+* **When a link comes up** it may lead to another network: `network` asks
+  for a lease and for routers again (those that know the machine give it
+  the same addresses, which keeps its connections), and forgets the names
+  it looked up, as the servers do when they change: what a name means is
+  for the network's own servers to say.
 * **IPv6 addresses** do not embed the hardware address: their interface
   identifiers, link-local included, are stable privacy identifiers (RFC
   7217) from a secret `network` draws when it starts.
@@ -212,9 +221,10 @@ everything incoming, which no answer would change.
 Until the user answers, nothing from other machines reaches the
 application. The desktop shell asks with a notification that stays until
 it is answered: "Don't allow", or "Allow" from the local network (from
-anywhere, ticked). Its buttons take clicks only a second after it appears,
-so a click aimed at what was there just before, or a window timed to put
-one there, does not answer it.
+anywhere, ticked). Its buttons take clicks only once it has been in its
+place for a second with no other program's window over it, so a click aimed
+at what was there just before, or at a window timed to go away between two,
+does not answer it.
 
 `network` takes answers from the shell alone (`answer_firewall`), only about
 the applications it asked about; an answer sets that application's rule
@@ -289,7 +299,10 @@ are read (they may answer it), nor about system services.
   association.
 * **No downgrades**: a network saved with security is never joined through
   an open access point, nor one saved as WPA3 (or where WPA3 was used once)
-  through an access point offering only WPA2; WEP, TKIP-only WPA,
+  through an access point offering only WPA2, nor through one that names
+  WPA3 in a way that it cannot be used (without the protection of management
+  frames, which it requires), as nobody vouches for what an access point
+  says before it is joined; WEP, TKIP-only WPA,
   Enterprise and OWE networks are listed but never joined. A password is
   never used with an open access point (an open "evil twin" of a protected
   network is neither joined nor saved as open): the desktop and Settings
@@ -428,7 +441,7 @@ libcurl, with OpenSSL of their own ([curl on Veda](CURL.md)).
 | Tests | Cover |
 |-------|-------|
 | `wlan` | Frames, RSN, crypto vectors, handshakes, SAE, the profile and policy modules; station-against-access-point runs with every security type, wrong passwords, hidden networks, replays, deauthentication, silent access points, reconnection, rekeying, and frames forged or altered on the air |
-| `netstack` | Two stacks over a simulated cable: DHCP (renewals, server outages, other clients' acknowledgements), TCP (quiet connections, half closes, closing with data in flight, clients that left), UDP, DNS (unreachable servers included), ICMP and its errors, IPv6, a full link; the firewall, packet by packet and between the stacks (what it lets in and turns away, stealth, pings, replies, fragments, floods, forged packets, the log) |
+| `netstack` | Two stacks over a simulated cable: DHCP (renewals, server outages, other clients' acknowledgements), TCP (quiet connections, half closes, closing with data in flight, clients that left, transfers over a cable that loses, repeats and delays frames, run from one deadline to the next, segments far outside the window), UDP (empty datagrams, silent neighbours), DNS (unreachable servers included, another network's names), ICMP and its errors, IPv6 and its routers, a full link, a stack at rest; the firewall, packet by packet and between the stacks (what it lets in and turns away, stealth, pings, replies, fragments, floods, forged packets, the log) |
 | smoltcp | Its own tests, with Veda's patch |
 | `tls` | Handshakes with an in-memory rustls server: every cipher suite, key exchange group and certificate type, data both ways, closing from either side, key updates, records split down to single bytes, expired, future, misnamed, untrusted and client-only certificates, broken servers, every bit of the server's first flight damaged in turn, session resumption (TLS 1.3 tickets and TLS 1.2 sessions, shared by cloned configurations, isolated between configurations, evicted when full, and a refused ticket falling back to a full handshake); the chains of api.deepgram.com, example.com and www.google.com (captured on 2026-10-03) against the built-in roots |
 | Test vectors | RFC 8439 (the smoltcp port's ChaCha20), RFC 3394, RFC 4493, IEEE 802.11's PSK, PRF, CCMP and SAE vectors; for TLS, RFC 8448's handshake trace, RFC 4231, RFC 8032, the TLS 1.2 PRF and RSA signatures made by OpenSSL; the kernel's generator against its known answers |
@@ -464,8 +477,10 @@ never when an application did.
 The network cards' scripts check against a server on the host
 (`nettest local`) and need no Internet. `systest` checks that a program
 other than Settings may not change the network's configuration or read the
-firewall, and that one other than the desktop shell may not hear or answer
-its questions.
+firewall, that one other than the desktop shell may not hear or answer
+its questions, that a connection asked for after a rest has all the time
+it may take, and that a program that sends datagrams without end, empty
+ones too, keeps nobody else from the network.
 
 ## Limitations and next steps
 

@@ -223,10 +223,11 @@ pub(crate) struct UdpSock {
     pub binding: Binding,
     pub members: Vec<(IfaceId, SocketHandle)>,
     pub owner: u64,
-    /// Bytes of datagrams received, last seen (to tell new arrivals).
+    /// Datagrams received and not taken, last seen (to tell new arrivals:
+    /// their bytes would not, for an empty one has none).
     pub last_rx: usize,
-    /// A datagram did not fit the send buffer when it held this many bytes:
-    /// the socket is ready again once it holds fewer.
+    /// A datagram did not fit the send buffers when they held this many: the
+    /// socket is ready again once they hold fewer.
     pub full_at: Option<usize>,
 }
 
@@ -993,24 +994,26 @@ impl Stack {
             Ok(()) => Ok(()),
             Err(udp::SendError::Unaddressable) => Err(NetError::NoRoute),
             Err(udp::SendError::BufferFull) => {
-                let queued = self.udp_send_queue(id);
+                let unsent = self.udp_unsent(id);
                 if let Some(Entry::Udp(u)) = self.socks.map.get_mut(&id) {
-                    u.full_at = Some(queued);
+                    u.full_at = Some(unsent);
                 }
                 Err(NetError::LimitReached)
             }
         }
     }
 
-    /// Bytes waiting in a UDP socket's send buffers.
-    /// Bytes of datagrams a UDP socket was given and has not sent yet.
-    pub fn udp_send_queue(&self, id: SockId) -> usize {
+    /// Datagrams a UDP socket was given and has not sent yet.
+    pub fn udp_unsent(&self, id: SockId) -> usize {
+        self.udp_sum(id, udp::Socket::send_packets)
+    }
+
+    /// The sum of `of` over the smoltcp sockets of a UDP socket.
+    fn udp_sum(&self, id: SockId, of: fn(&udp::Socket<'static>) -> usize) -> usize {
         match self.socks.map.get(&id) {
-            Some(Entry::Udp(u)) => u
-                .members
-                .iter()
-                .filter_map(|&(iface, h)| Some(self.iface(iface)?.sockets.get::<udp::Socket>(h).send_queue()))
-                .sum(),
+            Some(Entry::Udp(u)) => {
+                u.members.iter().filter_map(|&(iface, h)| Some(of(self.iface(iface)?.sockets.get(h)))).sum()
+            }
             _ => 0,
         }
     }
@@ -1036,21 +1039,12 @@ impl Stack {
             let _ = s.recv();
             // What is left has been seen: a datagram that comes after it,
             // even in the same poll, makes the socket ready.
-            let left: usize = self.udp_recv_queue(id);
+            let left = self.udp_sum(id, udp::Socket::recv_packets);
             if let Some(Entry::Udp(u)) = self.socks.map.get_mut(&id) {
                 u.last_rx = u.last_rx.min(left);
             }
         }
         Some(taken)
-    }
-
-    /// Bytes of the datagrams a UDP socket has received and not given out.
-    fn udp_recv_queue(&self, id: SockId) -> usize {
-        let Some(Entry::Udp(u)) = self.socks.map.get(&id) else { return 0 };
-        u.members
-            .iter()
-            .filter_map(|&(iface, h)| Some(self.iface(iface)?.sockets.get::<udp::Socket>(h).recv_queue()))
-            .sum()
     }
 
     // ---------------------------------------------------------------
@@ -1319,7 +1313,8 @@ impl Stack {
 
     fn maintain_tcp(&mut self, id: SockId, now: u64) {
         let Some(snapshot) = self.with_tcp(id, |s| {
-            (s.state(), s.local_endpoint(), s.remote_endpoint(), s.recv_queue(), s.send_queue(), s.has_timed_out())
+            let (state, timed_out, owes_ack) = (s.state(), s.has_timed_out(), s.owes_ack());
+            (state, timed_out, owes_ack, s.local_endpoint(), s.remote_endpoint(), s.recv_queue(), s.send_queue())
         }) else {
             // No smoltcp socket any more: an orphan has nothing left.
             if matches!(self.socks.map.get(&id), Some(Entry::Tcp(t)) if t.orphan_since.is_some()) {
@@ -1327,7 +1322,7 @@ impl Stack {
             }
             return;
         };
-        let (state, local, remote, rxq, txq, timed_out) = snapshot;
+        let (state, timed_out, owes_ack, local, remote, rxq, txq) = snapshot;
         let Some(Entry::Tcp(t)) = self.socks.map.get_mut(&id) else { return };
         let mut ready = rxq > t.last_rx_queue || txq < t.last_tx_queue;
         if rxq != t.last_rx_queue || txq < t.last_tx_queue {
@@ -1358,8 +1353,12 @@ impl Stack {
             // progress for too long: give up on the connection.
             let stalled = now.saturating_sub(since.max(t.progress_us)) >= ORPHAN_TIMEOUT_US;
             match state {
+                // The peer has not heard yet that all it sent has come (an
+                // acknowledgement is held back for a moment): it would send
+                // it again, to be told that the connection is reset.
+                tcp::State::TimeWait if owes_ack && !stalled => {}
                 // Closed (a reset sent), or waiting out TIME-WAIT with
-                // nothing left to deliver (the peer saw our ACK).
+                // nothing left to say.
                 tcp::State::Closed | tcp::State::TimeWait => self.remove_socket(id),
                 _ if rxq > 0 || stalled => self.abort_orphan(id),
                 _ => {}
@@ -1414,7 +1413,11 @@ impl Stack {
                 }
                 return;
             }
-            tcp::State::SynSent if now >= t.connect_deadline_us => return self.fail_tcp(id, NetError::TimedOut),
+            // Not connected in time, whether nothing answered or the peer
+            // sent a SYN of its own and then nothing.
+            _ if t.phase == Phase::Connecting && now >= t.connect_deadline_us => {
+                return self.fail_tcp(id, NetError::TimedOut);
+            }
             _ if t.idle_timeout_us > 0 && established && now.saturating_sub(t.progress_us) >= t.idle_timeout_us => {
                 return self.fail_tcp(id, NetError::TimedOut);
             }
@@ -1491,9 +1494,8 @@ impl Stack {
     }
 
     fn maintain_udp(&mut self, id: SockId) {
-        let Some(Entry::Udp(u)) = self.socks.map.get(&id) else { return };
-        let rx = self.udp_recv_queue(id);
-        let tx = if u.full_at.is_some() { self.udp_send_queue(id) } else { 0 };
+        let rx = self.udp_sum(id, udp::Socket::recv_packets);
+        let tx = self.udp_unsent(id);
         let Some(Entry::Udp(u)) = self.socks.map.get_mut(&id) else { return };
         // Datagrams arrived, or room to send freed up after a datagram did
         // not fit.
@@ -1635,7 +1637,7 @@ impl Stack {
     pub fn socket_infos(&self, owner: Option<u64>) -> Vec<SocketInfo> {
         let mut out = Vec::new();
         let mine = |o: u64| owner.is_none_or(|w| w == o);
-        for e in self.socks.map.values() {
+        for (&id, e) in &self.socks.map {
             match e {
                 Entry::Tcp(t) if t.orphan_since.is_none() || owner.is_none() => {
                     if !mine(t.owner) {
@@ -1687,8 +1689,8 @@ impl Stack {
                     state: String::new(),
                     owner: u.owner,
                     interface: String::new(),
-                    rx_queued: u.last_rx as u32,
-                    tx_queued: 0,
+                    rx_queued: self.udp_sum(id, udp::Socket::recv_queue) as u32,
+                    tx_queued: self.udp_sum(id, udp::Socket::send_queue) as u32,
                 }),
                 Entry::Ping(p) if mine(p.owner) => out.push(SocketInfo {
                     kind: SocketKind::Ping,

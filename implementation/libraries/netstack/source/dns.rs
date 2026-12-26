@@ -18,6 +18,9 @@
 //!   [`MAX_CNAME_CHAIN`] links); the cached lifetime is the shortest TTL on
 //!   the chain, capped at a day. "Name not found" answers are cached too
 //!   (RFC 2308), using the SOA minimum TTL.
+//! * What a name means is for the network's own servers to say: the cache is
+//!   emptied when a link comes up, which may lead to another network, and
+//!   when the servers asked change.
 //! * Messages are parsed with smoltcp's DNS wire code, which rejects
 //!   compression loops; every length is checked.
 
@@ -136,8 +139,12 @@ struct Query {
 #[derive(Debug)]
 struct Lookup {
     name: String,
+    /// While the lookup is in progress, each has its answer or waits for one
+    /// ([`Attempt`]), and one of them at least waits.
     queries: Vec<Query>,
     deadline_us: u64,
+    /// [`Resolver::flushes`] when it began.
+    flushes: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -149,6 +156,9 @@ struct CacheEntry {
 /// Resolver state (owned by the [`Stack`]).
 pub(crate) struct Resolver {
     cache: BTreeMap<(String, u16), CacheEntry>,
+    /// How often the cache was emptied: an answer asked for before the last
+    /// time is not kept.
+    flushes: u32,
     lookups: BTreeMap<ResolveId, Lookup>,
     results: BTreeMap<ResolveId, ResolveResult>,
     next: ResolveId,
@@ -156,11 +166,13 @@ pub(crate) struct Resolver {
 
 impl Resolver {
     pub fn new() -> Resolver {
-        Resolver { cache: BTreeMap::new(), lookups: BTreeMap::new(), results: BTreeMap::new(), next: 1 }
+        Resolver { cache: BTreeMap::new(), flushes: 0, lookups: BTreeMap::new(), results: BTreeMap::new(), next: 1 }
     }
 
+    /// Empties the cache.
     pub fn flush(&mut self) {
         self.cache.clear();
+        self.flushes = self.flushes.wrapping_add(1);
     }
 
     fn new_id(&mut self) -> ResolveId {
@@ -504,8 +516,8 @@ impl Stack {
             return Ok(id);
         }
         let queries = qtypes.iter().map(|&qtype| Query { qtype, attempt: None, tries: 0, answer: None }).collect();
-        self.dns.lookups.insert(id, Lookup { name, queries, deadline_us: now + LOOKUP_TIMEOUT_US });
-        self.dns_advance(id);
+        let flushes = self.dns.flushes;
+        self.dns_advance(id, Lookup { name, queries, deadline_us: now + LOOKUP_TIMEOUT_US, flushes });
         Ok(id)
     }
 
@@ -567,18 +579,17 @@ impl Stack {
     /// An interface is going away: queries sent through it are abandoned
     /// (their sockets go with it) and asked again elsewhere.
     pub(crate) fn dns_on_iface_removed(&mut self, id: IfaceId) {
-        let mut retry = Vec::new();
-        for (&lid, l) in self.dns.lookups.iter_mut() {
-            for q in &mut l.queries {
-                if q.attempt.as_ref().is_some_and(|a| a.iface == id) {
-                    let a = q.attempt.take().expect("attempt");
+        let on_it = |q: &Query| q.attempt.as_ref().is_some_and(|a| a.iface == id);
+        let ids: Vec<ResolveId> =
+            self.dns.lookups.iter().filter(|(_, l)| l.queries.iter().any(on_it)).map(|(&id, _)| id).collect();
+        for lookup_id in ids {
+            let Some(mut lookup) = self.dns.lookups.remove(&lookup_id) else { continue };
+            for q in lookup.queries.iter_mut().filter(|q| on_it(q)) {
+                if let Some(a) = q.attempt.take() {
                     self.socks.release(Proto::Udp, a.port);
-                    retry.push(lid);
                 }
             }
-        }
-        for lid in retry {
-            self.dns_advance(lid);
+            self.dns_advance(lookup_id, lookup);
         }
     }
 
@@ -592,14 +603,46 @@ impl Stack {
         self.dns.flush();
     }
 
+    /// Goes on with a lookup (which is not in the table meanwhile): asks the
+    /// next server for every query that has no answer and waits for none. It
+    /// is finished when each has its answer, a failure where no server is
+    /// left to ask, or when its time is up.
+    fn dns_advance(&mut self, id: ResolveId, mut lookup: Lookup) {
+        if self.now_us < lookup.deadline_us {
+            self.dns_ask(&mut lookup);
+            if lookup.queries.iter().any(|q| q.answer.is_none()) {
+                self.dns.lookups.insert(id, lookup);
+                return;
+            }
+        }
+        let mut answers = Vec::new();
+        for q in lookup.queries {
+            if let Some(a) = q.attempt {
+                self.dns_close(a);
+            }
+            let answer = q.answer.unwrap_or(Answer::Failed(NetError::TimedOut));
+            if lookup.flushes == self.dns.flushes {
+                self.dns.store(&lookup.name, q.qtype, &answer, self.now_us);
+            }
+            answers.push(answer);
+        }
+        let result = match combine(&lookup.name, &answers) {
+            // A timeout of the whole lookup is a DNS failure to the user,
+            // unless a server said the name does not exist.
+            ResolveResult::Failed { error: NetError::TimedOut } => {
+                ResolveResult::Failed { error: NetError::DnsFailure }
+            }
+            r => r,
+        };
+        self.dns.results.insert(id, result);
+    }
+
     /// Sends the next attempt of every query of a lookup that needs one. A
     /// server that cannot be sent to is passed over at once, so the next
     /// one is asked without waiting; a query runs out of servers after
     /// [`ROUNDS`] rounds through them.
-    fn dns_advance(&mut self, id: ResolveId) {
-        let now = self.now_us;
+    fn dns_ask(&mut self, lookup: &mut Lookup) {
         let servers: Vec<SocketAddr> = self.dns_servers().into_iter().take(3).map(|s| SocketAddr::new(s, 53)).collect();
-        let Some(mut lookup) = self.dns.lookups.remove(&id) else { return };
         for q in &mut lookup.queries {
             if q.answer.is_some() || q.attempt.is_some() {
                 continue;
@@ -613,7 +656,7 @@ impl Stack {
                 let msg = build_query(txid, &lookup.name, q.qtype);
                 match self.dns_send(server, &msg) {
                     Ok((iface, handle, port)) => {
-                        let timeout_at_us = now + (FIRST_TIMEOUT_US << round.min(4));
+                        let timeout_at_us = self.now_us + (FIRST_TIMEOUT_US << round.min(4));
                         q.attempt = Some(Attempt { iface, handle, port, server, txid, timeout_at_us });
                         break;
                     }
@@ -624,7 +667,6 @@ impl Stack {
                 q.answer = Some(Answer::Failed(failure));
             }
         }
-        self.dns.lookups.insert(id, lookup);
     }
 
     /// What arrived for an attempt: an answer, a failure, or nothing yet.
@@ -646,57 +688,22 @@ impl Stack {
     /// Resolver housekeeping: collects answers, handles timeouts, finishes
     /// lookups.
     pub(crate) fn dns_maintain(&mut self) {
-        let now = self.now_us;
         let ids: Vec<ResolveId> = self.dns.lookups.keys().copied().collect();
         for id in ids {
             let Some(mut lookup) = self.dns.lookups.remove(&id) else { continue };
-            let mut retry = false;
             for q in &mut lookup.queries {
                 let Some(attempt) = q.attempt.take() else { continue };
                 match self.dns_receive(&attempt, &lookup.name, q.qtype) {
-                    Some(Ok(answer)) => {
+                    None if self.now_us < attempt.timeout_at_us => q.attempt = Some(attempt),
+                    // A server that failed, or said nothing in time, leaves
+                    // the query to the next.
+                    heard => {
                         self.dns_close(attempt);
-                        q.answer = Some(answer);
+                        q.answer = heard.and_then(Result::ok);
                     }
-                    Some(Err(_)) => {
-                        self.dns_close(attempt);
-                        retry = true;
-                    }
-                    None if now >= attempt.timeout_at_us => {
-                        self.dns_close(attempt);
-                        retry = true;
-                    }
-                    None => q.attempt = Some(attempt),
                 }
             }
-            let done = lookup.queries.iter().all(|q| q.answer.is_some());
-            if done || now >= lookup.deadline_us {
-                for q in &mut lookup.queries {
-                    if let Some(a) = q.attempt.take() {
-                        self.dns_close(a);
-                    }
-                    if q.answer.is_none() {
-                        q.answer = Some(Answer::Failed(NetError::TimedOut));
-                    }
-                    let answer = q.answer.clone().unwrap();
-                    self.dns.store(&lookup.name, q.qtype, &answer, now);
-                }
-                let answers: Vec<Answer> = lookup.queries.iter().filter_map(|q| q.answer.clone()).collect();
-                let result = match combine(&lookup.name, &answers) {
-                    // A timeout of the whole lookup is a DNS failure to the
-                    // user, unless a server said the name does not exist.
-                    ResolveResult::Failed { error: NetError::TimedOut } => {
-                        ResolveResult::Failed { error: NetError::DnsFailure }
-                    }
-                    r => r,
-                };
-                self.dns.results.insert(id, result);
-                continue;
-            }
-            self.dns.lookups.insert(id, lookup);
-            if retry {
-                self.dns_advance(id);
-            }
+            self.dns_advance(id, lookup);
         }
     }
 }

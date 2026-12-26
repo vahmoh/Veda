@@ -1,6 +1,33 @@
 --- a/src/iface/interface/ipv6.rs
 +++ b/src/iface/interface/ipv6.rs
-@@ -611,6 +611,30 @@
+@@ -153,7 +153,11 @@
+                 IpCidr::Ipv6(cidr) if cidr.address() != Ipv6Address::LOCALHOST => {
+                     // Take the lower order 24 bits of the IPv6 address and
+                     // append those bits to FF02:0:0:0:0:1:FF00::/104.
+-                    addr.octets()[14..] == cidr.address().octets()[14..]
++                    // Veda: all 24 of them, and that prefix. (On 16 bits
++                    // alone, the interface's own addresses were groups it
++                    // is in, and a query for one ended the program.)
++                    addr.is_solicited_node_multicast()
++                        && addr.octets()[13..] == cidr.address().octets()[13..]
+                 }
+                 _ => false,
+             }
+@@ -487,7 +491,12 @@
+                         .fill(ip_repr.src_addr.into(), lladdr, self.now);
+                 }
+ 
+-                if self.has_solicited_node(ip_repr.dst_addr) && self.has_ip_addr(target_addr) {
++                // Veda: the solicitation may come to the address itself: from
++                // a neighbor that knows it, and asks whether it is still
++                // there (RFC 4861, 7.3.3).
++                if (self.has_solicited_node(ip_repr.dst_addr) || ip_repr.dst_addr == target_addr)
++                    && self.has_ip_addr(target_addr)
++                {
+                     let advert = Icmpv6Repr::Ndisc(NdiscRepr::NeighborAdvert {
+                         flags: NdiscNeighborFlags::SOLICITED,
+                         target_addr,
+@@ -611,6 +620,30 @@
      }
  }
  
@@ -31,7 +58,7 @@
  impl Interface {
      /// Synchronize the slaac address and router state with the interface state.
      #[cfg(feature = "proto-ipv6-slaac")]
-@@ -622,7 +646,7 @@
+@@ -622,7 +655,7 @@
              .iter()
              .filter_map(|(prefix, prefixinfo)| {
                  if prefixinfo.is_valid(timestamp) {
@@ -40,7 +67,7 @@
                  } else {
                      None
                  }
-@@ -635,7 +659,7 @@
+@@ -635,7 +668,7 @@
              .iter()
              .filter_map(|(prefix, prefixinfo)| {
                  if !prefixinfo.is_valid(timestamp) {
@@ -49,6 +76,33 @@
                  } else {
                      None
                  }
+@@ -685,7 +718,9 @@
+                         (IpCidr::Ipv6(cidr), IpAddress::Ipv6(via_router)) => {
+                             !route.same_route(cidr, via_router)
+                         }
+-                        _ => false,
++                        // Veda: an IPv4 route is another one. (With one in
++                        // the table, no IPv6 route was made.)
++                        _ => true,
+                     }) {
+                         let _ = routes.push(Route {
+                             cidr: route.cidr.into(),
+@@ -707,6 +742,15 @@
+         self.inner.slaac_updated
+     }
+ 
++    /// Veda: look for routers again, as the link was down and may lead to
++    /// another network now. The addresses and routes that routers gave
++    /// before stay for a few seconds, and longer only if one gives them
++    /// again.
++    #[cfg(feature = "proto-ipv6-slaac")]
++    pub fn solicit_routers(&mut self, timestamp: Instant) {
++        self.inner.slaac.restart(timestamp);
++    }
++
+     /// Emit a router solicitation when required by the interface's slaac state machine.
+     #[cfg(feature = "proto-ipv6-slaac")]
+     pub(super) fn ndisc_rs_egress(&mut self, device: &mut (impl Device + ?Sized)) {
 --- a/src/iface/interface/mod.rs
 +++ b/src/iface/interface/mod.rs
 @@ -152,6 +152,9 @@
@@ -139,18 +193,274 @@
      /// Get the socket context.
      ///
      /// The context is needed for some socket methods.
-@@ -1202,7 +1237,7 @@
+@@ -599,6 +634,14 @@
+             return Some(Instant::from_millis(0));
+         }
+ 
++        // Veda: what a router said is not on the interface before the next
++        // poll (nor what has expired off it), which waited for something
++        // else to call for it.
++        #[cfg(feature = "proto-ipv6-slaac")]
++        if self.inner.slaac_enabled && self.inner.slaac.sync_required(timestamp) {
++            return Some(Instant::from_millis(0));
++        }
++
+         #[allow(unused_mut)]
+         let mut res = sockets
+             .items()
+@@ -616,9 +659,19 @@
+             })
+             .min();
+ 
++        // Veda: the soonest of them all. (`Option::min` takes no deadline at
++        // all for the soonest: without one of its own, autoconfiguration
++        // took the sockets' away, and what they waited for never came.)
+         #[cfg(feature = "proto-ipv6-slaac")]
+         if self.inner.slaac_enabled {
+-            res = res.min(self.inner.slaac.poll_at(timestamp));
++            res = res
++                .into_iter()
++                .chain(self.inner.slaac.poll_at(timestamp))
++                .min();
++        }
++        #[cfg(feature = "multicast")]
++        {
++            res = res.into_iter().chain(self.inner.multicast.poll_at()).min();
+         }
+ 
+         res
+@@ -719,6 +772,20 @@
+         enum EgressError {
+             Exhausted,
+             Dispatch,
++            /// Veda: it cannot be sent: there is no way to its destination,
++            /// or no answer from there.
++            Unreachable,
++        }
++
++        /// Veda: a datagram that cannot be sent is dropped, as if lost on
++        /// the way: kept, it would hold up those behind it, to other
++        /// destinations, for good.
++        #[cfg(any(feature = "socket-udp", feature = "socket-icmp"))]
++        fn or_drop(sent: Result<(), EgressError>) -> Result<(), EgressError> {
++            match sent {
++                Err(EgressError::Unreachable) => Ok(()),
++                sent => sent,
++            }
+         }
+ 
+         let mut result = PollResult::None;
+@@ -738,13 +805,18 @@
+                     EgressError::Exhausted
+                 })?;
+ 
+-                inner
++                let sent = inner
+                     .dispatch_ip(t, meta, response, &mut self.fragmenter)
+-                    .map_err(|_| EgressError::Dispatch)?;
+-
+-                result = PollResult::SocketStateChanged;
+-
+-                Ok(())
++                    .map_err(|err| match err {
++                        DispatchError::NeighborPending => EgressError::Dispatch,
++                        DispatchError::NoRoute | DispatchError::NeighborUnreachable => {
++                            EgressError::Unreachable
++                        }
++                    });
++                if !matches!(sent, Err(EgressError::Dispatch)) {
++                    result = PollResult::SocketStateChanged;
++                }
++                sent
+             };
+ 
+             let result = match &mut item.socket {
+@@ -760,17 +832,17 @@
+                 Socket::Icmp(socket) => {
+                     socket.dispatch(&mut self.inner, |inner, response| match response {
+                         #[cfg(feature = "proto-ipv4")]
+-                        (IpRepr::Ipv4(ipv4_repr), IcmpRepr::Ipv4(icmpv4_repr)) => respond(
++                        (IpRepr::Ipv4(ipv4_repr), IcmpRepr::Ipv4(icmpv4_repr)) => or_drop(respond(
+                             inner,
+                             PacketMeta::default(),
+                             Packet::new_ipv4(ipv4_repr, IpPayload::Icmpv4(icmpv4_repr)),
+-                        ),
++                        )),
+                         #[cfg(feature = "proto-ipv6")]
+-                        (IpRepr::Ipv6(ipv6_repr), IcmpRepr::Ipv6(icmpv6_repr)) => respond(
++                        (IpRepr::Ipv6(ipv6_repr), IcmpRepr::Ipv6(icmpv6_repr)) => or_drop(respond(
+                             inner,
+                             PacketMeta::default(),
+                             Packet::new_ipv6(ipv6_repr, IpPayload::Icmpv6(icmpv6_repr)),
+-                        ),
++                        )),
+                         #[allow(unreachable_patterns)]
+                         _ => unreachable!(),
+                     })
+@@ -778,7 +850,11 @@
+                 #[cfg(feature = "socket-udp")]
+                 Socket::Udp(socket) => {
+                     socket.dispatch(&mut self.inner, |inner, meta, (ip, udp, payload)| {
+-                        respond(inner, meta, Packet::new(ip, IpPayload::Udp(udp, payload)))
++                        or_drop(respond(
++                            inner,
++                            meta,
++                            Packet::new(ip, IpPayload::Udp(udp, payload)),
++                        ))
+                     })
+                 }
+                 #[cfg(feature = "socket-tcp")]
+@@ -809,7 +885,7 @@
+ 
+             match result {
+                 Err(EgressError::Exhausted) => break, // Device buffer full.
+-                Err(EgressError::Dispatch) => {
++                Err(EgressError::Dispatch | EgressError::Unreachable) => {
+                     // `NeighborCache` already takes care of rate limiting the neighbor discovery
+                     // requests from the socket. However, without an additional rate limiting
+                     // mechanism, we would spin on every socket that has yet to discover its
+@@ -1130,7 +1206,7 @@
+ 
+         match self.neighbor_cache.lookup(&dst_addr, self.now) {
+             NeighborAnswer::Found(hardware_addr) => return Ok((hardware_addr, tx_token)),
+-            NeighborAnswer::RateLimited => return Err(DispatchError::NeighborPending),
++            NeighborAnswer::RateLimited => return Err(self.neighbor_missing(&dst_addr)),
+             _ => (), // XXX
+         }
+ 
+@@ -1202,8 +1278,20 @@
          }
  
          // The request got dispatched, limit the rate on the cache.
 -        self.neighbor_cache.limit_rate(self.now);
+-        Err(DispatchError::NeighborPending)
 +        self.neighbor_cache.limit_rate(dst_addr, self.now);
-         Err(DispatchError::NeighborPending)
++        Err(self.neighbor_missing(&dst_addr))
++    }
++
++    /// Veda: why a packet to the next hop `neighbor`, whose hardware address
++    /// is not known, is not sent: it waits for the address, or no longer
++    /// does.
++    #[cfg(any(feature = "medium-ethernet", feature = "medium-ieee802154"))]
++    fn neighbor_missing(&self, neighbor: &IpAddress) -> DispatchError {
++        if self.neighbor_cache.is_unreachable(neighbor) {
++            DispatchError::NeighborUnreachable
++        } else {
++            DispatchError::NeighborPending
++        }
      }
  
+     fn flush_neighbor_cache(&mut self) {
+@@ -1436,4 +1524,8 @@
+     /// the neighbor for it yet. Discovery has been initiated, dispatch
+     /// should be retried later.
+     NeighborPending,
++    /// Veda: we do have a route to dispatch this packet, but the neighbor
++    /// for it has not answered for some time. Dispatch may be retried, but
++    /// what can be lost need not wait for it.
++    NeighborUnreachable,
+ }
+--- a/src/iface/interface/multicast.rs
++++ b/src/iface/interface/multicast.rs
+@@ -86,6 +86,31 @@
+             Some(GroupState::Leaving) => false,
+         }
+     }
++
++    /// Veda: when there is next something to send about the groups: the
++    /// ones joined and left are told of at once, a query's reports have
++    /// their own time.
++    pub(crate) fn poll_at(&self) -> Option<crate::time::Instant> {
++        let changed = self.groups.values().any(|s| *s != GroupState::Joined);
++        let changed_at = changed.then_some(crate::time::Instant::ZERO);
++        #[cfg(feature = "proto-ipv4")]
++        let igmp_at = match self.igmp_report_state {
++            IgmpReportState::Inactive => None,
++            IgmpReportState::ToGeneralQuery { timeout, .. }
++            | IgmpReportState::ToSpecificQuery { timeout, .. } => Some(timeout),
++        };
++        #[cfg(not(feature = "proto-ipv4"))]
++        let igmp_at = None;
++        #[cfg(feature = "proto-ipv6")]
++        let mld_at = match self.mld_report_state {
++            MldReportState::Inactive => None,
++            MldReportState::ToGeneralQuery { timeout }
++            | MldReportState::ToSpecificQuery { timeout, .. } => Some(timeout),
++        };
++        #[cfg(not(feature = "proto-ipv6"))]
++        let mld_at = None;
++        changed_at.into_iter().chain(igmp_at).chain(mld_at).min()
++    }
+ }
+ 
+ impl core::fmt::Display for MulticastError {
+@@ -291,6 +316,9 @@
+                             .unwrap();
+                         self.inner.multicast.igmp_report_state = IgmpReportState::Inactive;
+                     }
++                } else {
++                    // Veda: no address to report from: it is not due for ever.
++                    self.inner.multicast.igmp_report_state = IgmpReportState::Inactive;
+                 }
+             }
+             IgmpReportState::ToGeneralQuery {
+@@ -335,6 +363,9 @@
+                                         next_index: next_index + 1,
+                                     };
+                             }
++                        } else {
++                            // Veda: as above.
++                            self.inner.multicast.igmp_report_state = IgmpReportState::Inactive;
+                         }
+                     }
+                     None => {
 --- a/src/iface/interface/tests/ipv6.rs
 +++ b/src/iface/interface/tests/ipv6.rs
-@@ -841,6 +841,56 @@
+@@ -765,10 +765,13 @@
+     );
+ }
+ 
++// Veda: a solicitation comes to the solicited-node address (who has it?) or
++// to the address itself (is it still there?: RFC 4861, 7.3.3).
+ #[rstest]
+-#[case(Medium::Ethernet)]
++#[case(Medium::Ethernet, Ipv6Address::new(0xfdbe, 0, 0, 0, 0, 0, 0, 1).solicited_node())]
++#[case(Medium::Ethernet, Ipv6Address::new(0xfdbe, 0, 0, 0, 0, 0, 0, 1))]
+ #[cfg(feature = "medium-ethernet")]
+-fn test_handle_valid_ndisc_request(#[case] medium: Medium) {
++fn test_handle_valid_ndisc_request(#[case] medium: Medium, #[case] solicited: Ipv6Address) {
+     let (mut iface, mut sockets, _device) = setup(medium);
+ 
+     let mut eth_bytes = vec![0u8; 86];
+@@ -784,20 +787,24 @@
+     });
+     let ip_repr = IpRepr::Ipv6(Ipv6Repr {
+         src_addr: remote_ip_addr,
+-        dst_addr: local_ip_addr.solicited_node(),
++        dst_addr: solicited,
+         next_header: IpProtocol::Icmpv6,
+         hop_limit: 0xff,
+         payload_len: solicit.buffer_len(),
+     });
+ 
+     let mut frame = EthernetFrame::new_unchecked(&mut eth_bytes);
+-    frame.set_dst_addr(EthernetAddress([0x33, 0x33, 0x00, 0x00, 0x00, 0x00]));
++    frame.set_dst_addr(if solicited == local_ip_addr {
++        local_hw_addr
++    } else {
++        EthernetAddress([0x33, 0x33, 0x00, 0x00, 0x00, 0x00])
++    });
+     frame.set_src_addr(remote_hw_addr);
+     frame.set_ethertype(EthernetProtocol::Ipv6);
+     ip_repr.emit(frame.payload_mut(), &ChecksumCapabilities::default());
+     solicit.emit(
+         &remote_ip_addr,
+-        &local_ip_addr.solicited_node(),
++        &solicited,
+         &mut Icmpv6Packet::new_unchecked(&mut frame.payload_mut()[ip_repr.header_len()..]),
+         &ChecksumCapabilities::default(),
+     );
+@@ -841,6 +848,91 @@
      );
  }
  
@@ -204,33 +514,381 @@
 +    );
 +}
 +
++/// Veda: the route of a router's advertisement is made beside IPv4's (which
++/// DHCP gave first, say), once, and goes with its lifetime.
++#[test]
++#[cfg(all(
++    feature = "proto-ipv6-slaac",
++    feature = "medium-ethernet",
++    feature = "proto-ipv4"
++))]
++fn test_slaac_route_beside_an_ipv4_one() {
++    let mut device = crate::tests::TestingDevice::new(Medium::Ethernet);
++    let hw = HardwareAddress::Ethernet(EthernetAddress([0x02, 0x02, 0x02, 0x02, 0x02, 0x02]));
++    let mut config = Config::new(hw);
++    config.slaac = true;
++    let mut iface = Interface::new(config, &mut device, Instant::ZERO);
++    iface
++        .routes_mut()
++        .add_default_ipv4_route(Ipv4Address::new(192, 0, 2, 1))
++        .unwrap();
++    let router = Ipv6Address::new(0xfe80, 0, 0, 0, 0, 0, 0, 1);
++    let lifetime = Duration::from_secs(600);
++    for _ in 0..2 {
++        iface
++            .inner
++            .slaac
++            .process_advertisement(&router, lifetime, None, Instant::ZERO);
++        iface.poll_maintenance(Instant::ZERO);
++        let route = iface.routes().get_default_ipv6_route();
++        assert_eq!(route.unwrap().via_router, router.into());
++        iface.routes_mut().update(|r| assert_eq!(r.len(), 2));
++    }
++    iface.poll_maintenance(Instant::ZERO + lifetime);
++    assert!(iface.routes().get_default_ipv6_route().is_none());
++    assert!(iface.routes().get_default_ipv4_route().is_some());
++}
++
  #[rstest]
  #[case(Medium::Ethernet)]
  #[cfg(feature = "proto-ipv6-slaac")]
+@@ -1128,6 +1220,15 @@
+             .inner
+             .has_solicited_node(Ipv6Address::new(0xff02, 0, 0, 0, 0, 1, 0xff00, 0x0003))
+     );
++    // Veda: of its 24 bits, all count; and no other address that ends in
++    // them is one, the interface's own (unicast) ones least of all.
++    for other in [
++        Ipv6Address::new(0xff02, 0, 0, 0, 0, 1, 0xff01, 0x0002),
++        Ipv6Address::new(0xff05, 0, 0, 0, 0, 0, 0, 0x0002),
++        Ipv6Address::new(0xfe80, 0, 0, 0, 1, 2, 0, 2),
++    ] {
++        assert!(!iface.inner.has_solicited_node(other), "{other}");
++    }
+ }
+ 
+ #[rstest]
+@@ -1829,6 +1930,93 @@
+     }
+ }
+ 
++/// Veda: a query for one of the interface's own addresses, which is no
++/// multicast group, is not reported on (it ended the program, which cannot
++/// write such a report).
++#[test]
++#[cfg(all(feature = "multicast", feature = "medium-ethernet"))]
++fn test_multicast_query_for_a_unicast_address() {
++    let (mut iface, mut sockets, mut device) = setup(Medium::Ethernet);
++    let local = Ipv6Address::new(0xfe80, 0, 0, 0, 0, 0, 0, 1);
++    let remote = Ipv6Address::new(0xfe80, 0, 0, 0, 0, 0, 0, 100);
++    // What it joins at the start is reported.
++    iface.poll(Instant::ZERO, &mut device, &mut sockets);
++    assert!(!recv_all(&mut device, Instant::ZERO).is_empty());
++
++    let query = Icmpv6Repr::Mld(MldRepr::Query {
++        max_resp_code: 0,
++        mcast_addr: local,
++        s_flag: false,
++        qrv: 1,
++        qqic: 60,
++        num_srcs: 0,
++        data: &[0, 0, 0, 0],
++    });
++    let ip_repr = IpRepr::Ipv6(Ipv6Repr {
++        src_addr: remote,
++        dst_addr: local,
++        next_header: IpProtocol::Icmpv6,
++        hop_limit: 1,
++        payload_len: query.buffer_len(),
++    });
++    let mut bytes = vec![0u8; 14 + ip_repr.buffer_len()];
++    let mut frame = EthernetFrame::new_unchecked(&mut bytes);
++    frame.set_dst_addr(EthernetAddress([0x02, 0x02, 0x02, 0x02, 0x02, 0x02]));
++    frame.set_src_addr(EthernetAddress([0x52, 0x54, 0x00, 0x00, 0x00, 0x00]));
++    frame.set_ethertype(EthernetProtocol::Ipv6);
++    ip_repr.emit(frame.payload_mut(), &ChecksumCapabilities::default());
++    query.emit(
++        &remote,
++        &local,
++        &mut Icmpv6Packet::new_unchecked(&mut frame.payload_mut()[ip_repr.header_len()..]),
++        &ChecksumCapabilities::default(),
++    );
++    device.rx_queue.push_back(bytes);
++    let now = Instant::from_secs(1);
++    iface.poll(now, &mut device, &mut sockets);
++    assert_eq!(recv_all(&mut device, now), Vec::<Vec<u8>>::new());
++}
++
++/// Veda: the report a query asks for has its time, as it goes out at no
++/// other occasion: a switch that hears of no listener stops passing on the
++/// solicitations for this interface's address.
++#[test]
++#[cfg(all(feature = "multicast", feature = "medium-ethernet"))]
++fn test_multicast_report_is_sent_in_time() {
++    let (mut iface, mut sockets, mut device) = setup(Medium::Ethernet);
++    // Joined at once, and nothing left to send.
++    assert_eq!(
++        iface.poll_at(Instant::ZERO, &sockets),
++        Some(Instant::ZERO)
++    );
++    iface.poll(Instant::ZERO, &mut device, &mut sockets);
++    recv_all(&mut device, Instant::ZERO);
++    assert_eq!(iface.poll_at(Instant::ZERO, &sockets), None);
++
++    let query = MldRepr::Query {
++        max_resp_code: 1000,
++        mcast_addr: Ipv6Address::UNSPECIFIED,
++        s_flag: false,
++        qrv: 1,
++        qqic: 60,
++        num_srcs: 0,
++        data: &[0, 0, 0, 0],
++    };
++    let ip_repr = Ipv6Repr {
++        src_addr: Ipv6Address::new(0xfe80, 0, 0, 0, 0, 0, 0, 100),
++        dst_addr: IPV6_LINK_LOCAL_ALL_NODES,
++        next_header: IpProtocol::Icmpv6,
++        payload_len: query.buffer_len(),
++        hop_limit: 1,
++    };
++    iface.inner.process_mldv2(ip_repr, query);
++    let due = iface.poll_at(Instant::ZERO, &sockets).unwrap();
++    assert!(due < Instant::from_secs(1), "{due}");
++    iface.poll(due, &mut device, &mut sockets);
++    assert_eq!(recv_all(&mut device, due).len(), 1);
++    assert_eq!(iface.poll_at(due, &sockets), None);
++}
++
+ #[rstest]
+ #[case(Medium::Ethernet)]
+ #[cfg(all(feature = "multicast", feature = "medium-ethernet"))]
+--- a/src/iface/interface/tests/mod.rs
++++ b/src/iface/interface/tests/mod.rs
+@@ -59,6 +59,171 @@
+     Interface::new(config, &mut device, Instant::ZERO);
+ }
+ 
++/// Veda: runs `iface` from one of its deadlines to the next, from `now` on
++/// until it has none, or `end`: the frames it sends, each with its time.
++#[cfg(feature = "medium-ethernet")]
++fn run_by_deadlines(
++    iface: &mut Interface,
++    device: &mut crate::tests::TestingDevice,
++    sockets: &mut SocketSet,
++    mut now: Instant,
++    end: Instant,
++) -> Vec<(Instant, Vec<u8>)> {
++    let mut sent = Vec::new();
++    while now < end {
++        iface.poll(now, device, sockets);
++        sent.extend(recv_all(device, now).into_iter().map(|frame| (now, frame)));
++        match iface.poll_at(now, sockets) {
++            Some(at) => {
++                assert!(at > now, "a deadline in the past: {at} at {now}");
++                now = at;
++            }
++            None => break,
++        }
++    }
++    sent
++}
++
++/// Veda: a datagram to a neighbor that does not answer is dropped after
++/// three requests for its address, and does not hold up those behind it for
++/// good; the next ones to it hold nobody up, until it answers.
++#[test]
++#[cfg(all(
++    feature = "socket-udp",
++    feature = "proto-ipv4",
++    feature = "medium-ethernet"
++))]
++fn test_neighbor_that_does_not_answer() {
++    use crate::socket::udp;
++    use crate::wire::IpEndpoint;
++
++    let (mut iface, mut sockets, mut device) = setup(Medium::Ethernet);
++    let absent = IpEndpoint::new(IpAddress::v4(192, 168, 1, 66), 7);
++    let present = IpEndpoint::new(IpAddress::v4(192, 168, 1, 2), 7);
++    let hardware_addr = HardwareAddress::Ethernet(EthernetAddress([0x52, 0x54, 0, 0, 0, 2]));
++    let buffer =
++        || udp::PacketBuffer::new(vec![udp::PacketMetadata::EMPTY; 4], vec![0; 64]);
++    let handle = sockets.add(udp::Socket::new(buffer(), buffer()));
++    let mut send = |sockets: &mut SocketSet, to: IpEndpoint| {
++        let socket = sockets.get_mut::<udp::Socket>(handle);
++        if !socket.is_open() {
++            socket.bind(68).unwrap();
++        }
++        socket.send_slice(b"hello", to).unwrap();
++    };
++    // The times of the requests for an address, and of the datagrams sent.
++    let times = |sent: &[(Instant, Vec<u8>)], ethertype: EthernetProtocol| -> Vec<i64> {
++        sent.iter()
++            .filter(|(_, f)| EthernetFrame::new_unchecked(&f[..]).ethertype() == ethertype)
++            .map(|(at, _)| at.total_millis())
++            .collect()
++    };
++
++    let start = Instant::ZERO;
++    iface
++        .inner
++        .neighbor_cache
++        .fill(present.addr, hardware_addr, start);
++    for to in [absent, present, absent, present] {
++        send(&mut sockets, to);
++    }
++    let end = Instant::from_secs(30);
++    let sent = run_by_deadlines(&mut iface, &mut device, &mut sockets, start, end);
++    assert_eq!(times(&sent, EthernetProtocol::Arp), [0, 1000, 2000, 3000]);
++    assert_eq!(times(&sent, EthernetProtocol::Ipv4), [3000, 3000]);
++
++    // Asked for once a second at most, it holds up nobody.
++    let later = Instant::from_millis(3500);
++    for to in [absent, present] {
++        send(&mut sockets, to);
++    }
++    let sent = run_by_deadlines(&mut iface, &mut device, &mut sockets, later, end);
++    assert_eq!(times(&sent, EthernetProtocol::Arp), Vec::<i64>::new());
++    assert_eq!(times(&sent, EthernetProtocol::Ipv4), [3500]);
++
++    // Once it answers it is a neighbor like any other: should it leave
++    // again, the next datagram waits for it.
++    let answers = Instant::from_secs(10);
++    iface
++        .inner
++        .neighbor_cache
++        .fill(absent.addr, hardware_addr, answers);
++    send(&mut sockets, absent);
++    let sent = run_by_deadlines(&mut iface, &mut device, &mut sockets, answers, end);
++    assert_eq!(times(&sent, EthernetProtocol::Ipv4), [10_000]);
++    let left = Instant::from_secs(100);
++    send(&mut sockets, absent);
++    let end = Instant::from_secs(130);
++    let sent = run_by_deadlines(&mut iface, &mut device, &mut sockets, left, end);
++    assert_eq!(times(&sent, EthernetProtocol::Arp), [100_000, 101_000, 102_000, 103_000]);
++    assert_eq!(times(&sent, EthernetProtocol::Ipv4), Vec::<i64>::new());
++}
++
++/// Veda: the interface's deadline is the soonest of the sockets' and of
++/// address autoconfiguration's, each of which may have none.
++#[test]
++#[cfg(all(
++    feature = "socket-tcp",
++    feature = "proto-ipv4",
++    feature = "proto-ipv6-slaac",
++    feature = "medium-ethernet"
++))]
++fn test_poll_at_with_and_without_slaac() {
++    use crate::socket::tcp;
++
++    let mut device = crate::tests::TestingDevice::new(Medium::Ethernet);
++    let mut config = Config::new(HardwareAddress::Ethernet(EthernetAddress([2; 6])));
++    config.slaac = true;
++    let mut iface = Interface::new(config, &mut device, Instant::ZERO);
++    iface.update_ip_addrs(|addrs| {
++        for addr in [
++            IpCidr::new(IpAddress::v4(192, 168, 1, 1), 24),
++            IpCidr::new(IpAddress::v6(0xfe80, 0, 0, 0, 0, 0, 0, 1), 64),
++        ] {
++            addrs.push(addr).unwrap();
++        }
++    });
++    let mut sockets = SocketSet::new(vec![]);
++    // No router answers: three solicitations, and nothing more to wait for.
++    let end = Instant::from_secs(60);
++    let sent = run_by_deadlines(&mut iface, &mut device, &mut sockets, Instant::ZERO, end);
++    assert_eq!(sent.last().map(|(at, _)| at.total_millis()), Some(8000));
++    let now = Instant::from_secs(20);
++    assert_eq!(iface.poll_at(now, &sockets), None);
++
++    // One speaks up after all: the next poll makes its route, and is due at
++    // once, not when something else calls for one.
++    let router = Ipv6Address::new(0xfe80, 0, 0, 0, 0, 0, 0, 2);
++    let lifetime = Duration::from_secs(600);
++    iface
++        .inner
++        .slaac
++        .process_advertisement(&router, lifetime, None, now);
++    assert_eq!(iface.poll_at(now, &sockets), Some(Instant::ZERO));
++    iface.poll(now, &mut device, &mut sockets);
++    assert!(iface.routes().get_default_ipv6_route().is_some());
++    assert_eq!(iface.poll_at(now, &sockets), Some(now + lifetime));
++
++    // A SYN that waits for its answer has a deadline all the same.
++    let buffer = || tcp::SocketBuffer::new(vec![0; 64]);
++    let handle = sockets.add(tcp::Socket::new(buffer(), buffer()));
++    let server = IpAddress::v4(192, 168, 1, 2);
++    iface.inner.neighbor_cache.fill(
++        server,
++        HardwareAddress::Ethernet(EthernetAddress([0x52, 0x54, 0, 0, 0, 2])),
++        now,
++    );
++    sockets
++        .get_mut::<tcp::Socket>(handle)
++        .connect(iface.context(), (server, 80), 49152)
++        .unwrap();
++    iface.poll(now, &mut device, &mut sockets);
++    assert_eq!(
++        iface.poll_at(now, &sockets),
++        Some(now + Duration::from_secs(1))
++    );
++}
++
+ #[cfg(feature = "socket-udp")]
+ #[rstest]
+ #[case::ip(Medium::Ip)]
 --- a/src/iface/neighbor.rs
 +++ b/src/iface/neighbor.rs
-@@ -45,7 +45,10 @@
+@@ -41,11 +41,23 @@
+     }
+ }
+ 
++/// Veda: the requests for the address of a neighbor that has not answered.
++#[derive(Debug, Clone, Copy)]
++struct Asked {
++    /// When it was last asked for.
++    at: Instant,
++    /// How many times it has been.
++    requests: u8,
++}
++
+ /// A neighbor cache backed by a map.
  #[derive(Debug)]
  pub struct Cache {
      storage: LinearMap<IpAddress, Neighbor, IFACE_NEIGHBOR_CACHE_COUNT>,
 -    silent_until: Instant,
-+    /// Veda: the addresses asked for lately, each with when it may be asked
-+    /// for again. The rate is limited per address (RFC 1122, 2.3.2.1), so
-+    /// that finding one neighbor does not hold back finding another.
-+    silent_until: LinearMap<IpAddress, Instant, IFACE_NEIGHBOR_CACHE_COUNT>,
++    /// Veda: the addresses asked for lately and not found. The rate is
++    /// limited per address (RFC 1122, 2.3.2.1), so that finding one neighbor
++    /// does not hold back finding another.
++    asked: LinearMap<IpAddress, Asked, IFACE_NEIGHBOR_CACHE_COUNT>,
  }
  
  impl Cache {
-@@ -59,7 +62,7 @@
+@@ -55,11 +67,15 @@
+     /// Neighbor entry lifetime, in milliseconds.
+     pub(crate) const ENTRY_LIFETIME: Duration = Duration::from_millis(60_000);
+ 
++    /// Veda: the requests a neighbor may leave without an answer before it
++    /// counts as unreachable (RFC 4861, MAX_MULTICAST_SOLICIT).
++    const MAX_REQUESTS: u8 = 3;
++
+     /// Create a cache.
      pub fn new() -> Self {
          Self {
              storage: LinearMap::new(),
 -            silent_until: Instant::from_millis(0),
-+            silent_until: LinearMap::new(),
++            asked: LinearMap::new(),
          }
      }
  
-@@ -158,19 +161,34 @@
+@@ -101,6 +117,7 @@
+         debug_assert!(protocol_addr.is_unicast());
+         debug_assert!(hardware_addr.is_unicast());
+ 
++        self.asked.remove(&protocol_addr);
+         let neighbor = Neighbor {
+             expires_at,
+             hardware_addr,
+@@ -158,19 +175,51 @@
              return Answer::Found(hardware_addr);
          }
  
@@ -238,41 +896,58 @@
 -            Answer::RateLimited
 -        } else {
 -            Answer::NotFound
-+        match self.silent_until.get(protocol_addr) {
-+            Some(&until) if timestamp < until => Answer::RateLimited,
++        match self.asked.get(protocol_addr) {
++            Some(asked) if timestamp < asked.at + Self::SILENT_TIME => Answer::RateLimited,
 +            _ => Answer::NotFound,
++        }
++    }
++
++    /// Veda: `protocol_addr` was asked for at `timestamp`: it is not asked
++    /// for again before [`Cache::SILENT_TIME`] has passed.
++    pub(crate) fn limit_rate(&mut self, protocol_addr: IpAddress, timestamp: Instant) {
++        // An address nobody has asked for in an entry's lifetime is asked
++        // for as at first.
++        self.asked
++            .retain(|_, asked| timestamp < asked.at + Self::ENTRY_LIFETIME);
++        let requests = self.asked.get(&protocol_addr).map_or(0, |a| a.requests);
++        let asked = Asked {
++            at: timestamp,
++            requests: requests.saturating_add(1),
++        };
++        if let Err((protocol_addr, asked)) = self.asked.insert(protocol_addr, asked) {
++            // As many addresses as the cache has entries have not been
++            // found: the one asked for the longest ago makes room.
++            let oldest = *self
++                .asked
++                .iter()
++                .min_by_key(|(_, asked)| asked.at)
++                .expect("empty neighbor requests")
++                .0;
++            self.asked.remove(&oldest);
++            let _ = self.asked.insert(protocol_addr, asked);
          }
      }
  
 -    pub(crate) fn limit_rate(&mut self, timestamp: Instant) {
 -        self.silent_until = timestamp + Self::SILENT_TIME;
-+    /// Veda: `protocol_addr` was asked for at `timestamp`: it is not asked
-+    /// for again before [`Cache::SILENT_TIME`] has passed.
-+    pub(crate) fn limit_rate(&mut self, protocol_addr: IpAddress, timestamp: Instant) {
-+        self.silent_until.retain(|_, until| *until > timestamp);
-+        let until = timestamp + Self::SILENT_TIME;
-+        if let Err((protocol_addr, until)) = self.silent_until.insert(protocol_addr, until) {
-+            // As many requests as the cache has entries are outstanding:
-+            // the one that ends soonest makes room.
-+            let soonest = *self
-+                .silent_until
-+                .iter()
-+                .min_by_key(|(_, until)| **until)
-+                .expect("empty neighbor rate limits")
-+                .0;
-+            self.silent_until.remove(&soonest);
-+            let _ = self.silent_until.insert(protocol_addr, until);
-+        }
++    /// Veda: whether `protocol_addr` has left [`Cache::MAX_REQUESTS`]
++    /// without an answer, and been asked for again since: no packet is kept
++    /// waiting for it any more. Asked for once an interval all the same, it
++    /// is found when it is there again.
++    pub(crate) fn is_unreachable(&self, protocol_addr: &IpAddress) -> bool {
++        self.asked
++            .get(protocol_addr)
++            .is_some_and(|asked| asked.requests > Self::MAX_REQUESTS)
      }
  
      pub(crate) fn flush(&mut self) {
 -        self.storage.clear()
 +        self.storage.clear();
-+        self.silent_until.clear();
++        self.asked.clear();
      }
  }
  
-@@ -305,7 +323,7 @@
+@@ -305,7 +354,7 @@
              Answer::NotFound
          );
  
@@ -281,10 +956,37 @@
          assert_eq!(
              cache.lookup(&MOCK_IP_ADDR_1.into(), Instant::from_millis(100)),
              Answer::RateLimited
-@@ -317,6 +335,54 @@
+@@ -317,6 +366,81 @@
      }
  
      #[test]
++    fn test_unreachable() {
++        let mut cache = Cache::new();
++        let addr: IpAddress = MOCK_IP_ADDR_1.into();
++        let ask = |cache: &mut Cache, seconds: i64| {
++            cache.limit_rate(addr, Instant::from_secs(seconds));
++            cache.is_unreachable(&addr)
++        };
++
++        // The fourth request finds the three before it unanswered.
++        assert!(!cache.is_unreachable(&addr));
++        assert_eq!(
++            [0, 1, 2, 3, 4].map(|s| ask(&mut cache, s)),
++            [false, false, false, true, true]
++        );
++        // It answers, and is asked for as at first when it leaves again.
++        cache.fill(addr, HADDR_A, Instant::from_secs(5));
++        assert!(!cache.is_unreachable(&addr));
++        assert_eq!(
++            [70, 71, 72, 73].map(|s| ask(&mut cache, s)),
++            [false, false, false, true]
++        );
++        // As after a while in which nobody asked for it.
++        let later = Instant::from_secs(73) + Cache::ENTRY_LIFETIME;
++        assert!(!ask(&mut cache, later.secs()));
++    }
++
++    #[test]
 +    fn test_hush_per_address() {
 +        let mut cache = Cache::new();
 +
@@ -336,6 +1038,155 @@
      fn test_flush() {
          let mut cache = Cache::new();
  
+--- a/src/iface/slaac.rs
++++ b/src/iface/slaac.rs
+@@ -106,6 +106,24 @@
+         }
+     }
+ 
++    /// Veda: look for routers again (RFC 4861, 6.3.7), as the link was down
++    /// and may lead to another network now. What routers gave before holds
++    /// until the solicitations have had their time, and longer only if a
++    /// router gives it again.
++    pub(crate) fn restart(&mut self, now: Instant) {
++        self.phase = Phase::Start;
++        self.num_solicitations = MAX_RTR_SOLICITATIONS;
++        self.retry_rs_at = now;
++        let end = now + RTR_SOLICITATION_INTERVAL * u32::from(MAX_RTR_SOLICITATIONS);
++        for info in self.prefix.values_mut() {
++            info.valid_until = info.valid_until.min(end);
++            info.preferred_until = info.preferred_until.min(end);
++        }
++        for route in self.routes.iter_mut() {
++            route.valid_until = route.valid_until.min(end);
++        }
++    }
++
+     /// Get whether router advertisement information is updated.
+     ///
+     /// This flags whether new prefixes or routes have been received, or current prefixes and
+@@ -272,28 +290,33 @@
+     }
+ 
+     /// Get the next time the SLAAC state must be polled for updates.
++    ///
++    /// Veda: the time of the next solicitation counts while there is one to
++    /// send, as in `rs_required` (after the last one it is a time long past,
++    /// at which the caller polled again and again); and what routers gave
++    /// expires in every phase.
+     pub(crate) fn poll_at(&self, now: Instant) -> Option<Instant> {
+-        match self.phase {
+-            Phase::Discovering | Phase::Start => Some(self.retry_rs_at),
+-            Phase::Maintaining => {
+-                let prefix_at = self.prefix.values().filter_map(|prefix_info| {
+-                    if prefix_info.is_valid(now) {
+-                        Some(prefix_info.valid_until)
+-                    } else {
+-                        None
+-                    }
+-                });
+-                let routes_at = self.routes.iter().filter_map(|r| {
+-                    if r.is_valid(now) {
+-                        Some(r.valid_until)
+-                    } else {
+-                        None
+-                    }
+-                });
+-                prefix_at.chain(routes_at).min()
++        let solicit_at = match self.phase {
++            Phase::Start | Phase::Discovering if self.num_solicitations > 0 => {
++                Some(self.retry_rs_at)
+             }
+             _ => None,
+-        }
++        };
++        let prefix_at = self.prefix.values().filter_map(|prefix_info| {
++            if prefix_info.is_valid(now) {
++                Some(prefix_info.valid_until)
++            } else {
++                None
++            }
++        });
++        let routes_at = self.routes.iter().filter_map(|r| {
++            if r.is_valid(now) {
++                Some(r.valid_until)
++            } else {
++                None
++            }
++        });
++        prefix_at.chain(routes_at).chain(solicit_at).min()
+     }
+ }
+ 
+@@ -361,6 +384,68 @@
+         assert!(slaac.poll_at(now).is_none());
+     }
+ 
++    /// Veda: nobody answers. Once the last solicitation is out there is
++    /// nothing to wait for (its time, long past, had the caller poll
++    /// without end).
++    #[test]
++    fn test_unanswered_solicitations() {
++        let mut slaac = Slaac::new();
++        for left in (0..MAX_RTR_SOLICITATIONS).rev() {
++            let now = slaac.poll_at(Instant::ZERO).unwrap();
++            assert!(slaac.rs_required(now));
++            slaac.rs_sent(now);
++            assert_eq!(slaac.num_solicitations, left);
++        }
++        assert_eq!(slaac.poll_at(Instant::from_secs(60)), None);
++
++        // A router that comes later is heard, and its lifetimes kept.
++        let now = Instant::from_secs(90);
++        slaac.process_advertisement(&SOURCE, VALID, Some(PREFIX), now);
++        assert_eq!(slaac.poll_at(now), Some(now + VALID));
++    }
++
++    /// Veda: what an advertisement nobody asked for gave ends in time too,
++    /// while the solicitations go on.
++    #[test]
++    fn test_unsolicited_advertisement_expires() {
++        let mut slaac = Slaac::new();
++        let now = Instant::from_secs(1);
++        let short = Duration::from_secs(2);
++        slaac.process_advertisement(&SOURCE, short, None, now);
++        assert_eq!(slaac.phase, Phase::Start);
++        slaac.retry_rs_at = now + RTR_SOLICITATION_INTERVAL;
++        assert_eq!(slaac.poll_at(now), Some(now + short));
++    }
++
++    /// Veda: after the link was down routers are asked for again, and what
++    /// they gave before stays only if one gives it again.
++    #[test]
++    fn test_restart() {
++        let end = RTR_SOLICITATION_INTERVAL * u32::from(MAX_RTR_SOLICITATIONS);
++        for answered in [true, false] {
++            let mut slaac = Slaac::new();
++            let now = Instant::from_secs(1);
++            slaac.rs_sent(now);
++            slaac.process_advertisement(&SOURCE, VALID, Some(PREFIX), now);
++            slaac.update_slaac_state(now);
++            assert!(!slaac.rs_required(now));
++
++            let now = Instant::from_secs(100);
++            slaac.restart(now);
++            assert!(slaac.rs_required(now));
++            // Nothing goes at once.
++            assert!(!slaac.sync_required(now));
++            slaac.rs_sent(now);
++            if answered {
++                slaac.process_advertisement(&SOURCE, VALID, Some(PREFIX), now);
++            }
++            assert_eq!(slaac.sync_required(now + end), !answered);
++            slaac.update_slaac_state(now + end);
++            assert_eq!(slaac.prefix().len(), usize::from(answered));
++            assert_eq!(slaac.routes().len(), usize::from(answered));
++        }
++    }
++
+     #[test]
+     fn test_ra_state() {
+         let mut slaac = Slaac::new();
 --- a/src/rand.rs
 +++ b/src/rand.rs
 @@ -1,27 +1,181 @@
@@ -971,7 +1822,7 @@
                  Some(addr) => ip_repr.dst_addr() == addr,
                  None => true,
              };
-@@ -1705,7 +1759,14 @@
+@@ -1705,7 +1759,19 @@
  
          let window_start = self.remote_seq_no + self.rx_buffer.len();
          let window_end = if let Some(last_ack) = self.remote_last_ack {
@@ -981,13 +1832,98 @@
 +            // never past what the buffer holds. A SYN's window is not
 +            // scaled, and the edge worked out from it as if it were goes
 +            // twice as far: octets past the buffer would be taken into it.
++            // Nor does it end before it starts, as it would once a FIN is
++            // taken in behind octets that filled it: the comparisons below,
++            // modulo 2^32, then find segments half the sequence space away
++            // inside it, and the subtractions panic.
 +            let edge = last_ack + ((self.remote_last_win as usize) << self.remote_win_shift);
 +            let edge = self.remote_max_edge.map_or(edge, |max| max.max(edge));
 +            edge.min(self.remote_seq_no + self.rx_buffer.capacity())
++                .max(window_start)
          } else {
              window_start
          };
-@@ -2289,9 +2350,40 @@
+@@ -1721,6 +1787,15 @@
+                     segment_start == segment_end,
+                     window_start == window_end,
+                 ) {
++                    // Veda: a FIN behind octets that are all known is the
++                    // next in sequence (it counts as an octet, RFC 9293,
++                    // 3.4, and takes no room): the remote sends it so when
++                    // our acknowledgement of the octets was lost.
++                    (false, _)
++                        if repr.control == TcpControl::Fin && segment_end == window_start =>
++                    {
++                        true
++                    }
+                     (true, _) if segment_end == window_start - 1 => {
+                         net_debug!(
+                             "received a keep-alive or window probe packet, will send an ACK"
+@@ -1866,7 +1941,9 @@
+ 
+         // If a FIN is received at the end of the current segment, but
+         // we have a hole in the assembler before the current segment, disregard this FIN.
+-        if control == TcpControl::Fin && window_start < segment_start {
++        // Veda: likewise if the segment goes past the window: the octets
++        // that did not fit come before the FIN.
++        if control == TcpControl::Fin && (window_start < segment_start || window_end < segment_end) {
+             tcp_trace!(
+                 "ignoring FIN because we don't have full data yet. window_start={} segment_start={}",
+                 window_start,
+@@ -1884,9 +1961,15 @@
+             // Here we need to additionally check `listen_endpoint`, because we want to make sure
+             // that SYN-RECEIVED was actually converted from the LISTEN state (another possible
+             // reason is TCP simultaneous open).
++            // Veda: nothing of this remote's is kept for the next one. The
++            // window it was offered above all: until the next is offered
++            // one, its segments would be held against this one, which its
++            // sequence numbers have nothing to do with.
+             (State::SynReceived, TcpControl::Rst) if self.listen_endpoint.port != 0 => {
+                 tcp_trace!("received RST");
+-                self.tuple = None;
++                let listen_endpoint = self.listen_endpoint;
++                self.reset();
++                self.listen_endpoint = listen_endpoint;
+                 self.set_state(State::Listen);
+                 return None;
+             }
+@@ -2116,7 +2199,9 @@
+                         }
+                     );
+ 
+-                    if self.local_rx_dup_acks == 3 {
++                    // Veda: given data to retransmit: a FIN alone in flight
++                    // is the retransmission timer's, which this would stop.
++                    if self.local_rx_dup_acks == 3 && !self.tx_buffer.is_empty() {
+                         self.timer.set_for_fast_retransmit();
+                         net_debug!("started fast retransmit");
+                     }
+@@ -2190,15 +2275,22 @@
+         }
+ 
+         // start/stop the Zero Window Probe timer.
++        // Veda: not in place of the retransmission timer, which what is
++        // still in flight needs: it starts the probes when it expires.
+         if self.remote_win_len == 0
+             && !self.tx_buffer.is_empty()
+-            && (self.timer.is_idle() || ack_len > 0)
++            && (self.timer.is_idle() || (ack_len > 0 && self.timer.is_zero_window_probe()))
+         {
+             let delay = self.rtte.retransmission_timeout();
+             tcp_trace!("starting zero-window-probe timer for t+{}", delay);
+             self.timer.set_for_zero_window_probe(cx.now(), delay);
+         }
+-        if self.remote_win_len != 0 && self.timer.is_zero_window_probe() {
++        // Veda: with every octet acknowledged there is none left to probe
++        // with (in FIN-WAIT-2, the expired timer had a segment sent at each
++        // poll, without end).
++        if (self.remote_win_len != 0 || self.tx_buffer.is_empty())
++            && self.timer.is_zero_window_probe()
++        {
+             tcp_trace!("stopping zero-window-probe timer");
+             self.timer.set_for_idle(cx.now(), self.keep_alive);
+         }
+@@ -2289,9 +2381,40 @@
          }
      }
  
@@ -1029,7 +1965,21 @@
              (_, _) => false,
          }
      }
-@@ -2470,6 +2562,8 @@
+@@ -2380,6 +2503,13 @@
+         }
+     }
+ 
++    /// Veda: whether something came from the remote endpoint that it has not
++    /// been told of: an acknowledgement is due, now or once it has been held
++    /// back for its time (see [set_ack_delay](#method.set_ack_delay)).
++    pub fn owes_ack(&self) -> bool {
++        self.ack_to_transmit()
++    }
++
+     fn ack_to_transmit(&self) -> bool {
+         if let Some(remote_last_ack) = self.remote_last_ack {
+             remote_last_ack < self.remote_seq_no + self.rx_buffer.len()
+@@ -2470,6 +2600,8 @@
          if self.timed_out(cx.now()) {
              // If a timeout expires, we should abort the connection.
              net_debug!("timeout exceeded");
@@ -1038,7 +1988,54 @@
              self.set_state(State::Closed);
          } else if self.timer.should_retransmit(cx.now()) {
              if let Timer::Retransmit { .. } = self.timer {
-@@ -2826,6 +2920,7 @@
+@@ -2508,6 +2640,17 @@
+             // can't actually do anything.
+             self.timer.set_for_idle(cx.now(), self.keep_alive);
+ 
++            // Veda: a window that is closed is probed until it opens (RFC
++            // 9293, 3.8.6.1): the remote's word that it has may be lost, and
++            // nothing else would send the data again.
++            if self.remote_win_len == 0
++                && !self.tx_buffer.is_empty()
++                && !self.pending_fast_retransmit
++            {
++                let delay = self.rtte.retransmission_timeout();
++                self.timer.set_for_zero_window_probe(cx.now(), delay);
++            }
++
+             // Inform RTTE, so that it can avoid bogus measurements.
+             self.rtte.on_retransmit();
+         }
+@@ -2575,6 +2718,7 @@
+         };
+ 
+         let mut is_zero_window_probe = false;
++        let mut is_fast_retransmit = false;
+ 
+         #[cfg_attr(
+             not(feature = "segmentation-offload"),
+@@ -2636,7 +2780,7 @@
+                     repr.seq_number = self.local_seq_no;
+                     repr.payload = self.tx_buffer.get_allocated(0, size);
+ 
+-                    self.pending_fast_retransmit = false;
++                    is_fast_retransmit = true;
+ 
+                     0
+                 } else {
+@@ -2790,6 +2934,11 @@
+         ip_repr.set_payload_len(repr.buffer_len());
+         emit(cx, packet_meta, (ip_repr, repr))?;
+ 
++        // Veda: pending until it is sent, like all else.
++        if is_fast_retransmit {
++            self.pending_fast_retransmit = false;
++        }
++
+         // We've sent something, whether useful data or a keep-alive packet, so rewind
+         // the keep-alive timer.
+         self.timer.rewind_keep_alive(cx.now(), self.keep_alive);
+@@ -2826,6 +2975,7 @@
              .max(repr.seq_number + repr.segment_len());
          self.remote_last_ack = repr.ack_number;
          self.remote_last_win = repr.window_len;
@@ -1046,7 +2043,7 @@
  
          if repr.segment_len() > 0 {
              self.rtte
-@@ -2887,7 +2982,9 @@
+@@ -2887,7 +3037,9 @@
              let timeout_poll_at = match (self.remote_last_ts, self.timeout) {
                  // If we're transmitting or retransmitting data, we need to poll at the moment
                  // when the timeout would expire.
@@ -1057,7 +2054,61 @@
                  // Otherwise we have no timeout.
                  (_, _) => PollAt::Ingress,
              };
-@@ -4754,6 +4851,119 @@
+@@ -3748,6 +3900,53 @@
+         assert_eq!(s.tuple, None);
+     }
+ 
++    /// Veda: a remote that resets the connection it asked for leaves nothing
++    /// behind in the listening socket: neither the window it was offered nor
++    /// its lack of window scaling.
++    #[test]
++    fn test_syn_received_rst_forgets_the_remote() {
++        let listening = || {
++            let mut s = socket_with_buffer_sizes(64, 262143);
++            s.listen(LISTEN_END).unwrap();
++            s
++        };
++        let mut s = listening();
++        send!(s, TcpRepr { control: TcpControl::Syn, seq_number: REMOTE_SEQ, ack_number: None, ..SEND_TEMPL });
++        recv!(
++            s,
++            [TcpRepr {
++                control: TcpControl::Syn,
++                seq_number: LOCAL_SEQ,
++                ack_number: Some(REMOTE_SEQ + 1),
++                window_len: 65535,
++                max_seg_size: Some(BASE_MSS),
++                ..RECV_TEMPL
++            }]
++        );
++        send!(s, TcpRepr { control: TcpControl::Rst, seq_number: REMOTE_SEQ + 1, ack_number: None, ..SEND_TEMPL });
++        assert_eq!(s.listen_endpoint, LISTEN_END);
++        assert_eq!(s.remote_max_edge, None);
++        assert_eq!(s.remote_win_shift, 2);
++        sanity!(s, listening());
++    }
++
++    /// Veda: nor are the next remote's segments held against that window,
++    /// from which they may be half the sequence space away (four segments
++    /// ended the program).
++    #[test]
++    fn test_syn_received_after_rst_far_segment() {
++        let mut s = socket_listen();
++        let syn = TcpRepr { control: TcpControl::Syn, seq_number: TcpSeqNumber(0), ack_number: None, ..SEND_TEMPL };
++        let rst = TcpRepr { control: TcpControl::Rst, seq_number: TcpSeqNumber(1), ack_number: None, ..SEND_TEMPL };
++        send!(s, syn);
++        recv(&mut s, Instant::from_millis(0), |_| ());
++        send!(s, rst);
++        assert_eq!(s.state, State::Listen);
++        send!(s, TcpRepr { seq_number: TcpSeqNumber(i32::MAX), ..syn });
++        send!(s, TcpRepr { seq_number: TcpSeqNumber(0), ..rst });
++        assert_eq!(s.state, State::SynReceived);
++    }
++
+     #[test]
+     fn test_syn_received_no_window_scaling() {
+         let mut s = socket_listen();
+@@ -4754,6 +4953,119 @@
      }
  
      #[test]
@@ -1177,7 +2228,136 @@
      fn test_established_send() {
          let mut s = socket_established();
          // First roundtrip after establishing.
-@@ -5421,6 +5631,8 @@
+@@ -5383,6 +5695,128 @@
+         assert_eq!(s.state, State::Established);
+     }
+ 
++    /// Veda: our acknowledgement of octets is lost, and the remote sends
++    /// them again with its FIN behind them: the FIN is the next in sequence,
++    /// whether or not the window has room for more octets.
++    #[test]
++    fn test_established_fin_behind_known_octets() {
++        let octets = [b'x'; 64];
++        for known in [6, 64] {
++            let mut s = socket_established();
++            send!(
++                s,
++                TcpRepr {
++                    seq_number: REMOTE_SEQ + 1,
++                    ack_number: Some(LOCAL_SEQ + 1),
++                    payload: &octets[..known],
++                    ..SEND_TEMPL
++                }
++            );
++            recv!(
++                s,
++                [TcpRepr {
++                    seq_number: LOCAL_SEQ + 1,
++                    ack_number: Some(REMOTE_SEQ + 1 + known),
++                    window_len: 64 - known as u16,
++                    ..RECV_TEMPL
++                }]
++            );
++            send!(
++                s,
++                TcpRepr {
++                    control: TcpControl::Fin,
++                    seq_number: REMOTE_SEQ + 1,
++                    ack_number: Some(LOCAL_SEQ + 1),
++                    payload: &octets[..known],
++                    ..SEND_TEMPL
++                }
++            );
++            assert_eq!(s.state, State::CloseWait);
++            assert_eq!(s.rx_buffer.len(), known);
++            recv!(
++                s,
++                [TcpRepr {
++                    seq_number: LOCAL_SEQ + 1,
++                    ack_number: Some(REMOTE_SEQ + 1 + known + 1),
++                    window_len: 64 - known as u16,
++                    ..RECV_TEMPL
++                }]
++            );
++        }
++    }
++
++    /// Veda: a FIN behind octets that go past the window waits for them:
++    /// taken in with those that fit, it ended the stream short of its end.
++    #[test]
++    fn test_established_fin_past_the_window() {
++        let mut s = socket_established();
++        let octets = [b'x'; 70];
++        send!(
++            s,
++            TcpRepr {
++                control: TcpControl::Fin,
++                seq_number: REMOTE_SEQ + 1,
++                ack_number: Some(LOCAL_SEQ + 1),
++                payload: &octets,
++                ..SEND_TEMPL
++            }
++        );
++        assert_eq!(s.state, State::Established);
++        recv!(
++            s,
++            [TcpRepr { seq_number: LOCAL_SEQ + 1, ack_number: Some(REMOTE_SEQ + 1 + 64), window_len: 0, ..RECV_TEMPL }]
++        );
++        assert_eq!(s.recv(|octets| (octets.len(), octets.len())), Ok(64));
++        recv!(s, [TcpRepr { seq_number: LOCAL_SEQ + 1, ack_number: Some(REMOTE_SEQ + 1 + 64), ..RECV_TEMPL }]);
++        send!(
++            s,
++            TcpRepr {
++                control: TcpControl::Fin,
++                seq_number: REMOTE_SEQ + 1 + 64,
++                ack_number: Some(LOCAL_SEQ + 1),
++                payload: &octets[64..],
++                ..SEND_TEMPL
++            }
++        );
++        assert_eq!(s.state, State::CloseWait);
++        assert_eq!(s.rx_buffer.len(), 6);
++    }
++
++    /// Veda: a FIN behind octets that fill the window is one past its end.
++    /// The window is empty then, wherever a segment lies: one half the
++    /// sequence space away counted as inside it, and ended the program.
++    #[test]
++    fn test_established_fin_behind_a_full_window() {
++        let octets = [b'x'; 64];
++        let next = REMOTE_SEQ + 1 + 64 + 1;
++        for away in -70..=70 {
++            for len in [0, 1, 6, 64] {
++                let mut s = socket_established();
++                s.remote_has_sack = true;
++                send!(
++                    s,
++                    TcpRepr {
++                        control: TcpControl::Fin,
++                        seq_number: REMOTE_SEQ + 1,
++                        ack_number: Some(LOCAL_SEQ + 1),
++                        payload: &octets,
++                        ..SEND_TEMPL
++                    }
++                );
++                assert_eq!(s.state, State::CloseWait);
++                let far = TcpRepr {
++                    seq_number: TcpSeqNumber(next.0.wrapping_add(i32::MIN).wrapping_add(away)),
++                    ack_number: Some(LOCAL_SEQ + 1),
++                    payload: &octets[..len],
++                    ..SEND_TEMPL
++                };
++                send(&mut s, Instant::from_millis(0), &far);
++                assert_eq!(s.rx_buffer.len(), 64);
++                assert!(s.assembler.is_empty());
++            }
++        }
++    }
++
+     #[test]
+     fn test_established_send_fin() {
+         let mut s = socket_established();
+@@ -5421,6 +5855,8 @@
              }
          );
          assert_eq!(s.state, State::Closed);
@@ -1186,7 +2366,184 @@
      }
  
      #[test]
-@@ -8599,6 +8811,10 @@
+@@ -7327,6 +7763,62 @@
+         recv_nothing!(s);
+     }
+ 
++    /// Veda: a FIN alone in flight has no data to retransmit fast:
++    /// duplicate ACKs leave it to the retransmission timer (which they
++    /// stopped, and the FIN was never sent again).
++    #[test]
++    fn test_triple_duplicate_ack_of_fin() {
++        let mut s = socket_fin_wait_1();
++        let fin = TcpRepr {
++            control: TcpControl::Fin,
++            seq_number: LOCAL_SEQ + 1,
++            ack_number: Some(REMOTE_SEQ + 1),
++            ..RECV_TEMPL
++        };
++        recv!(s, time 0, [fin]);
++        // The ACK before it, and three times the same again.
++        for _ in 0..4 {
++            send!(s, time 100, TcpRepr {
++                seq_number: REMOTE_SEQ + 1,
++                ack_number: Some(LOCAL_SEQ + 1),
++                ..SEND_TEMPL
++            });
++        }
++        recv_nothing!(s, time 999);
++        recv!(s, time 1000, [fin]);
++    }
++
++    /// Veda: a fast retransmission that did not go out (the neighbor's
++    /// address had to be asked for first) is still to be sent.
++    #[test]
++    fn test_fast_retransmit_not_sent() {
++        let mut s = socket_established();
++        let data = TcpRepr {
++            seq_number: LOCAL_SEQ + 1,
++            ack_number: Some(REMOTE_SEQ + 1),
++            payload: &b"abc"[..],
++            ..RECV_TEMPL
++        };
++        s.send_slice(b"abc").unwrap();
++        recv!(s, time 0, [data]);
++        for _ in 0..4 {
++            send!(s, time 100, TcpRepr {
++                seq_number: REMOTE_SEQ + 1,
++                ack_number: Some(LOCAL_SEQ + 1),
++                ..SEND_TEMPL
++            });
++        }
++        s.cx.set_now(Instant::from_millis(100));
++        assert_eq!(s.socket.dispatch(&mut s.cx, |_, _, _| Err(())), Err(()));
++        assert_eq!(s.socket.poll_at(&mut s.cx), PollAt::Now);
++        recv!(s, time 100, [data]);
++        // Lost too, it is sent again in time.
++        assert_eq!(
++            s.socket.poll_at(&mut s.cx),
++            PollAt::Time(Instant::from_millis(1100))
++        );
++    }
++
+     #[test]
+     fn test_retransmit_exponential_backoff() {
+         let mut s = socket_established();
+@@ -8492,6 +8984,113 @@
+         );
+     }
+ 
++    /// Veda: the remote closes its window over data in flight, which is
++    /// lost. The retransmission timer finds nothing it may send, and the
++    /// window is probed from then on (nothing was ever sent again).
++    #[test]
++    fn test_zero_window_probe_after_retransmit_timeout() {
++        let mut s = socket_established();
++        s.send_slice(b"abcdef").unwrap();
++        recv!(s, time 0, [TcpRepr {
++            seq_number: LOCAL_SEQ + 1,
++            ack_number: Some(REMOTE_SEQ + 1),
++            payload: &b"abcdef"[..],
++            ..RECV_TEMPL
++        }]);
++        send!(s, time 100, TcpRepr {
++            seq_number: REMOTE_SEQ + 1,
++            ack_number: Some(LOCAL_SEQ + 1),
++            window_len: 0,
++            ..SEND_TEMPL
++        });
++        recv_nothing!(s, time 1000);
++        let PollAt::Time(probe) = s.socket.poll_at(&mut s.cx) else {
++            panic!("the window is not probed");
++        };
++        recv!(s, time probe.total_millis(), [TcpRepr {
++            seq_number: LOCAL_SEQ + 1,
++            ack_number: Some(REMOTE_SEQ + 1),
++            payload: &b"a"[..],
++            ..RECV_TEMPL
++        }]);
++        send!(s, time probe.total_millis() + 10, TcpRepr {
++            seq_number: REMOTE_SEQ + 1,
++            ack_number: Some(LOCAL_SEQ + 2),
++            window_len: 6,
++            ..SEND_TEMPL
++        });
++        recv!(s, time probe.total_millis() + 10, [TcpRepr {
++            seq_number: LOCAL_SEQ + 2,
++            ack_number: Some(REMOTE_SEQ + 1),
++            payload: &b"bcdef"[..],
++            ..RECV_TEMPL
++        }]);
++    }
++
++    /// Veda: an ACK of part of what is in flight that closes the window
++    /// leaves the rest to the retransmission timer (the probes' took its
++    /// place, and ended when the window opened: what was lost stayed so).
++    #[test]
++    fn test_zero_window_over_data_in_flight() {
++        let mut s = socket_established();
++        s.remote_mss = 6;
++        s.send_slice(b"abcdef123456").unwrap();
++        recv!(s, time 0, Ok(TcpRepr {
++            seq_number: LOCAL_SEQ + 1,
++            ack_number: Some(REMOTE_SEQ + 1),
++            payload: &b"abcdef"[..],
++            ..RECV_TEMPL
++        }));
++        let lost = TcpRepr {
++            seq_number: LOCAL_SEQ + 1 + 6,
++            ack_number: Some(REMOTE_SEQ + 1),
++            payload: &b"123456"[..],
++            ..RECV_TEMPL
++        };
++        recv!(s, time 0, [lost]);
++        for (time, window_len) in [(100, 0), (200, 256)] {
++            send!(s, time time, TcpRepr {
++                seq_number: REMOTE_SEQ + 1,
++                ack_number: Some(LOCAL_SEQ + 1 + 6),
++                window_len,
++                ..SEND_TEMPL
++            });
++        }
++        recv_nothing!(s, time 200);
++        let PollAt::Time(again) = s.socket.poll_at(&mut s.cx) else {
++            panic!("what was lost is not sent again");
++        };
++        recv!(s, time again.total_millis(), [lost]);
++    }
++
++    /// Veda: a closed window is probed for the octets that wait for it to
++    /// open, and no longer: with all acknowledged, the FIN too, the probes'
++    /// timer had a segment sent each time the socket was polled, without
++    /// end.
++    #[test]
++    fn test_zero_window_probe_ends_with_the_octets() {
++        let mut s = socket_established();
++        send!(s, TcpRepr { seq_number: REMOTE_SEQ + 1, ack_number: Some(LOCAL_SEQ + 1), window_len: 0, ..SEND_TEMPL });
++        s.send_slice(b"a").unwrap();
++        s.close();
++        recv!(s, time 1000, [TcpRepr {
++            control: TcpControl::Fin,
++            seq_number: LOCAL_SEQ + 1,
++            ack_number: Some(REMOTE_SEQ + 1),
++            payload: &b"a"[..],
++            ..RECV_TEMPL
++        }]);
++        send!(s, time 1100, TcpRepr {
++            seq_number: REMOTE_SEQ + 1,
++            ack_number: Some(LOCAL_SEQ + 1 + 1 + 1),
++            window_len: 0,
++            ..SEND_TEMPL
++        });
++        assert_eq!(s.state, State::FinWait2);
++        recv_nothing!(s, time 100_000);
++        assert_eq!(s.socket.poll_at(&mut s.cx), PollAt::Ingress);
++    }
++
+     #[test]
+     fn test_zero_window_probe_shift() {
+         let mut s = socket_established();
+@@ -8599,6 +9198,10 @@
              ..RECV_TEMPL
          }));
          assert_eq!(s.state, State::Closed);
@@ -1197,7 +2554,7 @@
      }
  
      #[test]
-@@ -8606,10 +8822,8 @@
+@@ -8606,10 +9209,8 @@
          let mut s = socket_established();
          s.set_timeout(Some(Duration::from_millis(2000)));
          recv_nothing!(s, time 250);
@@ -1210,7 +2567,7 @@
          s.send_slice(b"abcdef").unwrap();
          assert_eq!(s.socket.poll_at(&mut s.cx), PollAt::Now);
          recv!(s, time 255, Ok(TcpRepr {
-@@ -8639,6 +8853,102 @@
+@@ -8639,6 +9240,102 @@
              ..RECV_TEMPL
          }));
          assert_eq!(s.state, State::Closed);
@@ -1313,7 +2670,7 @@
      }
  
      #[test]
-@@ -8686,6 +8996,7 @@
+@@ -8686,6 +9383,7 @@
          }));
          recv_nothing!(s, time 205);
          assert_eq!(s.state, State::Closed);
@@ -1321,7 +2678,7 @@
      }
  
      #[test]
-@@ -8705,6 +9016,7 @@
+@@ -8705,6 +9403,7 @@
              ..RECV_TEMPL
          }));
          assert_eq!(s.state, State::Closed);
@@ -1329,7 +2686,7 @@
      }
  
      #[test]
-@@ -8724,6 +9036,7 @@
+@@ -8724,6 +9423,7 @@
              ..RECV_TEMPL
          }));
          assert_eq!(s.state, State::Closed);
@@ -1337,7 +2694,7 @@
      }
  
      #[test]
-@@ -8740,6 +9053,8 @@
+@@ -8740,6 +9440,8 @@
              ..RECV_TEMPL
          }));
          assert_eq!(s.socket.poll_at(&mut s.cx), PollAt::Ingress);
@@ -1346,7 +2703,7 @@
      }
  
      // =========================================================================================//
-@@ -9547,6 +9862,50 @@
+@@ -9547,6 +10249,50 @@
          assert!(!s.socket.accepts(&mut s.cx, &ip_repr_wrong_dst, &tcp_repr));
      }
  
@@ -1399,11 +2756,27 @@
      // =========================================================================================//
 --- a/src/socket/udp.rs
 +++ b/src/socket/udp.rs
-@@ -474,19 +474,19 @@
+@@ -474,19 +474,35 @@
          self.rx_buffer.payload_bytes_count()
      }
  
 -    pub(crate) fn accepts(&self, cx: &mut Context, ip_repr: &IpRepr, repr: &UdpRepr) -> bool {
++    /// Return the amount of datagrams queued in the transmit buffer.
++    ///
++    /// Veda: an empty one adds nothing to `send_queue`. (See
++    /// [`PacketBuffer::packet_count`].)
++    pub fn send_packets(&self) -> usize {
++        self.tx_buffer.packet_count()
++    }
++
++    /// Return the amount of datagrams queued in the receive buffer.
++    ///
++    /// Veda: an empty one adds nothing to `recv_queue`. (See
++    /// [`PacketBuffer::packet_count`].)
++    pub fn recv_packets(&self) -> usize {
++        self.rx_buffer.packet_count()
++    }
++
 +    pub(crate) fn accepts(&self, _cx: &mut Context, ip_repr: &IpRepr, repr: &UdpRepr) -> bool {
          if self.endpoint.port != repr.dst_port {
              return false;
@@ -1428,7 +2801,7 @@
      }
  
      pub(crate) fn process(
-@@ -544,8 +544,10 @@
+@@ -544,8 +560,10 @@
                  s
              } else {
                  match endpoint.addr {
@@ -1441,7 +2814,7 @@
                          Some(addr) => addr,
                          None => {
                              net_trace!(
-@@ -1015,6 +1017,95 @@
+@@ -1015,6 +1033,95 @@
          assert!(!socket.accepts(cx, &REMOTE_IP_REPR, &udp_repr));
      }
  
@@ -1537,6 +2910,85 @@
      #[rstest]
      #[case::ip(Medium::Ip)]
      #[cfg(feature = "medium-ip")]
+--- a/src/storage/packet_buffer.rs
++++ b/src/storage/packet_buffer.rs
+@@ -71,6 +71,15 @@
+         self.metadata_ring.is_full()
+     }
+ 
++    /// Return the number of packets in the buffer.
++    ///
++    /// Veda: `payload_bytes_count` says nothing of empty packets. (The
++    /// padding before a packet that starts again at the beginning of the
++    /// payload storage counts as one more.)
++    pub fn packet_count(&self) -> usize {
++        self.metadata_ring.len()
++    }
++
+     // There is currently no enqueue_with() because of the complexity of managing padding
+     // in case of failure.
+ 
+@@ -94,11 +103,14 @@
+         if window < size {
+             return Err(Full);
+         } else if contig_window < size {
+-            if window - contig_window < size {
++            if window - contig_window < size || self.metadata_ring.window() < 2 {
+                 // The buffer length is larger than the current contiguous window
+                 // and is larger than the contiguous window will be after adding
+                 // the padding necessary to circle around to the beginning of the
+                 // ring buffer.
++                // Veda: or there is no room for the packet's metadata after
++                // the padding's, which would stay behind alone, a buffer that
++                // is not empty and gives nothing.
+                 return Err(Full);
+             } else {
+                 // Add padding to the end of the ring buffer so that the
+@@ -138,11 +150,14 @@
+         if window < max_size {
+             return Err(Full);
+         } else if contig_window < max_size {
+-            if window - contig_window < max_size {
++            if window - contig_window < max_size || self.metadata_ring.window() < 2 {
+                 // The buffer length is larger than the current contiguous window
+                 // and is larger than the contiguous window will be after adding
+                 // the padding necessary to circle around to the beginning of the
+                 // ring buffer.
++                // Veda: or there is no room for the packet's metadata after
++                // the padding's, which would stay behind alone, a buffer that
++                // is not empty and gives nothing.
+                 return Err(Full);
+             } else {
+                 // Add padding to the end of the ring buffer so that the
+@@ -298,6 +313,28 @@
+         assert_eq!(buffer.metadata_ring.len(), 0);
+     }
+ 
++    /// Veda: what needs a padding first and finds no room for both leaves
++    /// none behind.
++    #[test]
++    fn test_no_padding_without_its_packet() {
++        let mut buffer = buffer();
++        for _ in 0..3 {
++            assert!(buffer.enqueue(4, ()).is_ok());
++        }
++        assert!(buffer.dequeue().is_ok());
++        assert!(buffer.enqueue(2, ()).is_ok());
++        // Two bytes are free at the end now and four at the start.
++        assert_eq!(buffer.packet_count(), 3);
++        assert_eq!(buffer.enqueue(4, ()), Err(Full));
++        assert_eq!(buffer.enqueue_with_infallible(4, (), |_| 4), Err(Full));
++        assert_eq!(buffer.packet_count(), 3);
++        for _ in 0..3 {
++            assert!(!buffer.is_empty());
++            assert!(buffer.dequeue().is_ok());
++        }
++        assert!(buffer.is_empty());
++    }
++
+     #[test]
+     fn test_padding_with_large_payload() {
+         let mut buffer = buffer();
 --- a/src/wire/icmpv4.rs
 +++ b/src/wire/icmpv4.rs
 @@ -4,7 +4,7 @@
@@ -1659,3 +3111,58 @@
 +        }
 +    }
  }
+--- a/src/wire/ndiscoption.rs
++++ b/src/wire/ndiscoption.rs
+@@ -405,9 +405,16 @@
+ impl PrefixInformation {
+     /// Validates the prefix information option against check a, b, c in
+     /// <https://www.rfc-editor.org/rfc/rfc4862#section-5.5.3>
++    ///
++    /// Veda: and d: an address is formed with an interface identifier of 64
++    /// bits, so the prefix has the other 64. Its length is whatever the
++    /// network sent, up to 255, and its addresses must be unicast ones: the
++    /// program ends when it makes an address of another prefix its own.
+     pub fn is_valid_prefix_info(&self) -> bool {
+         self.flags.contains(PrefixInfoFlags::ADDRCONF)
++            && self.prefix_len == 64
+             && !self.prefix.is_link_local()
++            && !self.prefix.is_multicast()
+             && self.preferred_lifetime <= self.valid_lifetime
+     }
+ }
+@@ -689,6 +696,35 @@
+         assert_eq!(&PREFIX_OPT_BYTES[..], &*opt.into_inner());
+     }
+ 
++    /// Veda: only a /64 of unicast addresses makes an address with an
++    /// interface identifier of 64 bits (and only a length up to 128 a
++    /// prefix, which `Ipv6Cidr::new` asserts).
++    #[test]
++    fn test_valid_prefix_info() {
++        let global = PrefixInformation {
++            prefix_len: 64,
++            flags: PrefixInfoFlags::ON_LINK | PrefixInfoFlags::ADDRCONF,
++            valid_lifetime: Duration::from_secs(1000),
++            preferred_lifetime: Duration::from_secs(900),
++            prefix: Ipv6Address::new(0x2001, 0xdb8, 0, 1, 0, 0, 0, 0),
++        };
++        assert!(global.is_valid_prefix_info());
++        for prefix_len in [0, 48, 63, 65, 127, 128, 129, 255] {
++            let other = PrefixInformation {
++                prefix_len,
++                ..global
++            };
++            assert!(!other.is_valid_prefix_info(), "/{prefix_len}");
++        }
++        for prefix in [
++            Ipv6Address::new(0xff02, 0, 0, 0, 0, 0, 0, 1),
++            Ipv6Address::new(0xfe80, 0, 0, 0, 0, 0, 0, 0),
++        ] {
++            let other = PrefixInformation { prefix, ..global };
++            assert!(!other.is_valid_prefix_info(), "{prefix}");
++        }
++    }
++
+     #[test]
+     fn test_short_packet() {
+         assert_eq!(NdiscOption::new_checked(&[0x00, 0x00]), Err(Error));

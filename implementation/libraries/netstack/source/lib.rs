@@ -184,6 +184,17 @@ impl Iface {
         self.v6_addresses().iter().any(|(c, o)| *o == AddressOrigin::Slaac && !c.address().is_loopback())
     }
 
+    /// When the interface loses its IPv4 address, for want of its link or of
+    /// the DHCP server's word that the address is still its own. One the
+    /// user gave it stays.
+    fn address_lost_at(&self) -> Option<u64> {
+        if self.v4.is_none() || matches!(self.config, IpConfig::Static { .. }) {
+            return None;
+        }
+        let since = self.down_since.into_iter().chain(self.reacquiring_since).min()?;
+        Some(since + LINK_GRACE_US)
+    }
+
     fn compute_fingerprint(&self) -> u64 {
         // FNV-1a over the facts the user can see.
         let mut h = 0xcbf2_9ce4_8422_2325u64;
@@ -473,7 +484,7 @@ impl Stack {
 
     /// The link of an interface went up or down.
     pub fn set_link(&mut self, id: IfaceId, up: bool) {
-        let now = self.now_us;
+        let (now, instant) = (self.now_us, self.instant());
         let Some(i) = self.iface_mut(id) else { return };
         if i.link_up == up || i.is_loopback() {
             return;
@@ -482,9 +493,10 @@ impl Stack {
         i.changed = true;
         if up {
             i.down_since = None;
-            // We may have joined a different network: ask for an address
-            // again. (A server that knows us hands back the same address,
-            // which keeps connections alive.)
+            // We may have joined a different network: ask for an address and
+            // for routers again. (Those that know us hand back the same
+            // addresses, which keeps connections alive.) And what names
+            // meant on the last one says nothing of this one.
             if let Some(h) = i.dhcp {
                 i.sockets.get_mut::<dhcpv4::Socket>(h).reset();
                 i.dhcp_track.state = DhcpState::Discovering;
@@ -493,9 +505,20 @@ impl Stack {
                     i.reacquiring_since = Some(now);
                 }
             }
+            i.iface.solicit_routers(instant);
+            self.dns.flush();
         } else {
             i.down_since = Some(now);
         }
+    }
+
+    /// Tells the stack the time (monotonic µs), as [`Stack::poll`] does.
+    /// What is asked of it starts at the time it knows: whoever has waited
+    /// since the last poll tells it first. Or a lookup's time is up before
+    /// it has begun, after a quiet minute, and so are a connection's and
+    /// that of the addresses a router gave.
+    pub fn advance(&mut self, now_us: u64) {
+        self.now_us = now_us.max(self.now_us);
     }
 
     /// Runs the stack: takes in what the interfaces' links received (a
@@ -504,7 +527,7 @@ impl Stack {
     /// the links have room. Call it after socket operations, when a link
     /// has frames or room again, and by [`Stack::next_deadline`].
     pub fn poll(&mut self, now_us: u64, links: &mut dyn Links) {
-        self.now_us = now_us.max(self.now_us);
+        self.advance(now_us);
         let now = self.instant();
         for id in 0..self.ifaces.len() {
             let Some(i) = self.ifaces[id].as_mut() else { continue };
@@ -555,10 +578,8 @@ impl Stack {
                     take(at);
                 }
             }
-            if let Some(since) = i.down_since
-                && i.v4.is_some()
-            {
-                take(since + LINK_GRACE_US);
+            if let Some(at) = i.address_lost_at() {
+                take(at);
             }
         }
         if let Some(t) = self.socks_deadline() {
@@ -658,34 +679,20 @@ impl Stack {
     fn check_link_grace(&mut self, id: IfaceId) {
         let now = self.now_us;
         let i = self.iface_mut(id).unwrap();
-        if i.reacquiring_since.is_some_and(|t| now.saturating_sub(t) >= LINK_GRACE_US) {
-            i.reacquiring_since = None;
-            i.last_dhcp_addr = None;
-            if let Some(old) = apply_v4(i, None) {
-                self.socks_address_lost(IpAddr::V4(old));
-            }
-            return;
-        }
-        let expired = i.down_since.is_some_and(|t| now.saturating_sub(t) >= LINK_GRACE_US);
-        if !expired || i.v4.is_none() {
-            return;
-        }
-        let static_cfg = matches!(i.config, IpConfig::Static { .. });
-        if static_cfg {
+        if i.address_lost_at().is_none_or(|at| now < at) {
             return;
         }
         i.last_dhcp_addr = None;
-        i.reacquiring_since = None;
-        if let Some(old) = apply_v4(i, None) {
-            self.socks_address_lost(IpAddr::V4(old));
-        }
-        if let Some(i) = self.iface_mut(id)
+        // Its client is asking already if it was for the server's word.
+        if i.reacquiring_since.take().is_none()
             && let Some(h) = i.dhcp
         {
             i.sockets.get_mut::<dhcpv4::Socket>(h).reset();
             i.dhcp_track.state = DhcpState::Discovering;
             i.dhcp_track.started_us = now;
-            i.changed = true;
+        }
+        if let Some(old) = apply_v4(i, None) {
+            self.socks_address_lost(IpAddr::V4(old));
         }
     }
 
@@ -955,6 +962,11 @@ impl Stack {
             cmp.changed_s = last.changed_s;
             if *last == cmp {
                 return;
+            }
+            // Other servers may know other names, and the same ones by other
+            // addresses.
+            if last.dns_servers != status.dns_servers {
+                self.dns.flush();
             }
         }
         self.changed_us = self.now_us;

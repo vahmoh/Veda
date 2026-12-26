@@ -73,6 +73,10 @@
 //!   channel has room for it: when the client stops reading, the data waits
 //!   in the stack and TCP's own flow control slows the peer.
 //!
+//! An empty datagram costs no credit: what bounds those is that `network`
+//! reads no more of a UDP socket's requests while a thousand of its
+//! datagrams wait to be sent, so that the client finds its channel full.
+//!
 //! # Sockets that processes share
 //!
 //! Credit belongs to whoever took it off the channel, so a socket that
