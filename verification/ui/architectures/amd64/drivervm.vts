@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
 
 # The driver VM: Veda runs Linux in a virtual machine of its own, on the
-# processor's VMX (which QEMU's KVM gives Veda, nested). Linux finds Veda's
-# platform, starts its second processor on it, runs its first program, and
-# powers the machine off when asked to; no I/O port, MSR or warning on the
+# processor's VMX or SVM (which QEMU's KVM gives Veda, nested). Linux finds
+# Veda's platform, starts its second processor on it, runs its first program,
+# and powers the machine off when asked to; no I/O port, MSR or warning on the
 # way. Its timers end on time, in high-resolution mode on the processors'
 # local APIC timers (implementation/guests/linux/timertest).
 boot-cmdline "driver-virtual-machine.run=timertest driver-virtual-machine.poweroff"

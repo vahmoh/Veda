@@ -4,8 +4,9 @@
 //! Guests of the hypervisor's, each with one virtual processor that runs a
 //! few instructions of 64-bit code: what a guest does to the processor it
 //! is run on ends with it, and none keeps a processor from the rest of the
-//! system, whatever it does with its timer. Where the processor has no VMX
-//! (a virtual machine without nested ones), there is nothing to test.
+//! system, whatever it does with its timer. Where the processor has neither
+//! VMX nor SVM (a virtual machine without nested ones), there is nothing to
+//! test.
 
 use alloc::format;
 use alloc::string::String;

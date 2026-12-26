@@ -178,7 +178,7 @@ CPU's local APIC timer is armed on a vector of its own for the guest's
 deadline, and set back once the guest exits; a virtual processor drops its
 stale translations as it enters (by its ASID); and on processors that do
 not say where the next instruction is (no `NRipSave`), the kernel decodes
-the instruction it traps (`hv::svm`). An exit gives the host's descriptor
+the instruction it traps (`hv::amd64::svm`). An exit gives the host's descriptor
 table its limit back by itself, and a guest reads that it turned its cache
 off because every access of it to `CR0` exits for as long. Such a PC's IOMMU
 is AMD-Vi (see [how a function is given](#how-a-function-is-given)). SVM and AMD-Vi have
@@ -694,6 +694,14 @@ cat /sys/module/kvm_intel/parameters/nested    # Y or 1: it is on
 echo "options kvm_intel nested=1" | sudo tee /etc/modprobe.d/kvm-nested.conf
 sudo modprobe -r kvm_intel && sudo modprobe kvm_intel   # reload it, with no VM running
 ```
+
+Without KVM, QEMU emulates a processor with SVM, and the driver VM starts
+on it, but not reliably. QEMU 10.2 can leave nested paging on as the
+machine's first processor leaves a guest (`cpu_clear_ignne`, which every
+processor calls, changes the first one's flags without a lock), and can
+deliver an interrupt to a guest twice (`helper_vmrun` leaves it pending).
+Now and then the machine then resets, or Linux crashes, as the driver VM
+starts.
 
 ## Testing
 
