@@ -271,13 +271,13 @@ impl Sema<'_> {
             return;
         }
         let sel = self.expr(selector);
-        let sel_scalar = sel.as_ref().and_then(|s| s.ty.as_basic());
-        let int_ty = match sel_scalar {
-            Some(Basic::Scalar(s @ (Scalar::Int | Scalar::Uint))) => Some(s),
+        let int_ty = match sel.as_ref().map(|s| s.ty.as_basic()) {
+            Some(Some(Basic::Scalar(s @ (Scalar::Int | Scalar::Uint)))) => Some(s),
             Some(_) => {
                 error!(self.diags, selector.loc, "a switch's expression must be an integer scalar");
                 None
             }
+            // Its error has been reported.
             None => None,
         };
         let mut clauses: Vec<Clause> = Vec::new();

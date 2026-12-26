@@ -67,6 +67,11 @@ impl Sema<'_> {
             error!(self.diags, loc, "the sequence operator does not apply to arrays in GLSL ES 1.00");
             return None;
         }
+        // A sequence of constant expressions is one itself in 1.00, not in
+        // 3.00.
+        if self.version == Version::V100 && a.constant().is_some() && b.constant().is_some() {
+            return Some(Expr { loc, ..b });
+        }
         let ty = b.ty;
         Some(Expr { kind: H::Sequence(Box::new(a), Box::new(b)), ty, loc })
     }

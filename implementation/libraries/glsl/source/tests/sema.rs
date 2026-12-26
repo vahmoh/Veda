@@ -223,6 +223,10 @@ fn const_needs_a_constant_initialiser() {
     vs_fails("uniform float u; const float x = u; void main() {}", "must be a constant expression");
     vs_fails("float g = sin(1.0); uniform float u; float h = u; void main() {}", "must be a constant expression");
     vs_fails(&body("const float x;"), "needs an initialiser");
+    // A sequence of constant expressions is one in 1.00 only.
+    let sequence = "const float x = (1.0, 2.0); void main() {}";
+    assert_eq!(floats(&constant(&vs(sequence), "x")), [2.0]);
+    vs_fails(&format!("#version 300 es\n{sequence}"), "must be a constant expression");
 }
 
 #[test]
@@ -341,6 +345,8 @@ fn switch_statements() {
     vs_fails(&body3("int x; switch (x) { case 0u: break; }"), "the type of the switch");
     vs_fails(&body3("int x; int y; switch (x) { case y: break; }"), "must be a constant expression");
     vs_fails(&body3("float x; switch (x) { case 0: break; }"), "must be an integer scalar");
+    vs_fails(&body3("int x[2]; switch (x) { case 0: break; }"), "must be an integer scalar");
+    vs_fails(&body3("struct S { int i; } s; switch (s) { case 0: break; }"), "must be an integer scalar");
     vs_fails(&body3("int x; switch (x) { case 0: { case 1: break; } }"), "only appear directly in a switch");
     vs_fails(&body("int x; switch (x) { case 0: break; }"), "reserved word");
 }
@@ -367,6 +373,14 @@ fn qualifiers() {
     vs_fails(&body("uniform float u;"), "local variables can only be qualified 'const'");
     vs("invariant varying vec4 v; varying vec4 w; invariant w; invariant gl_Position; void main() {}");
     vs_fails("uniform vec4 u; invariant u; void main() {}", "cannot be made invariant");
+    // The fragment shader's outputs as well, and in 1.00 its inputs.
+    fs("precision mediump float;\ninvariant varying vec4 v; invariant gl_FragCoord, gl_FragColor; void main() {}");
+    fs("#version 300 es\nprecision mediump float;\ninvariant out vec4 a; void main() {}");
+    fs("#version 300 es\nprecision mediump float;\nout vec4 a; invariant a, gl_FragDepth; void main() {}");
+    fs_fails(
+        "#version 300 es\nprecision mediump float;\ninvariant in vec4 v; void main() {}",
+        "'invariant' only applies to shader outputs",
+    );
     fs_fails(
         "#version 300 es\nprecision mediump float;\nout vec4 a; out vec4 b; void main() {}",
         "needs a layout location",
@@ -434,6 +448,9 @@ fn uniform_blocks() {
         "#version 300 es\nuniform B { vec4 a; float b[2]; } blk; uniform C { mat4 m; }; void main() { gl_Position = blk.a + m[0] + vec4(blk.b[1]); }",
     );
     vs("#version 300 es\nuniform L { vec4 color; } lights[3]; void main() { gl_Position = lights[2].color; }");
+    // A member may repeat the block's own qualifier, and have no other.
+    vs("#version 300 es\nuniform B { uniform mat4 m; vec4 v; }; void main() { gl_Position = m * v; }");
+    vs_fails("#version 300 es\nuniform B { in vec4 v; }; void main() {}", "can only be qualified 'uniform'");
     vs_fails("#version 300 es\nuniform B { vec4 a; } x; uniform B { vec4 c; } y; void main() {}", "declared twice");
     vs_fails("#version 300 es\nuniform B { sampler2D s; }; void main() {}", "cannot be void or samplers");
     vs_fails("#version 300 es\nuniform B { vec4 a; } blk; void main() { blk.a = vec4(1.0); }", "is a uniform");
@@ -461,7 +478,25 @@ fn names_and_scopes() {
     vs_fails(&body("y = 1.0;"), "'y' is not declared");
     vs_fails("void main() { float f = 1.0; f(); }", "'f' is not a function");
     vs(&body("float sin = 1.0;"));
-    vs_fails("float sin; void main() {}", "name of a built-in function");
+    vs(&body3("float sin = 1.0;"));
+}
+
+/// GLSL ES 1.00's built-in functions are in a scope around the global one,
+/// and a function's body has a scope within its parameters'; 3.00's share the
+/// global scope and the parameters'.
+#[test]
+fn es2_nests_two_scopes_more() {
+    let es3 = |src: &str| format!("#version 300 es\n{src}");
+    let variable = "uniform float distance; void main() { gl_Position = vec4(distance); }";
+    vs(variable);
+    vs_fails(&es3(variable), "'distance' is the name of a built-in function");
+    let structure = "struct length { float x; }; void main() { gl_Position = vec4(length(1.0).x); }";
+    vs(structure);
+    vs_fails(&es3(structure), "'length' is the name of a built-in function");
+    vs_fails("float sin; void main() { float x = sin(1.0); }", "'sin' is not a function");
+    let parameter = "float f(float x) { float x = 2.0; return x; } void main() { gl_Position = vec4(f(1.0)); }";
+    vs(parameter);
+    vs_fails(&es3(parameter), "'x' redeclared");
 }
 
 #[test]

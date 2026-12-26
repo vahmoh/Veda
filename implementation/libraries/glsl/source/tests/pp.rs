@@ -86,6 +86,9 @@ fn an_invocation_may_span_lines() {
     let (text, log) = run("#define F(a,b) a+b\nF(1,\n2) x\ny");
     assert!(log.is_empty(), "{log}");
     assert_eq!(text, "1 + 2 x y");
+    // An argument's `__LINE__` is its own line, the macro's that of the
+    // closing parenthesis.
+    assert_eq!(ok("#define L __LINE__\n#define F(a,b) L a __LINE__ b\nF(__LINE__,\n__LINE__\n)"), "5 3 5 4");
     // But a directive inside the arguments is an error.
     fails("#define F(a) a\nF(1\n#define X\n)", "directive inside macro arguments");
 }

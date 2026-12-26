@@ -1075,8 +1075,9 @@ impl Preprocessor<'_> {
     /// Expands tokens from `input` into `out`: running text up to the end
     /// of the line (or across lines inside a macro invocation), or all of a
     /// fixed list. Tokens keep their physical locations; tokens a macro
-    /// produced take its invocation's. `depth` counts the macro arguments
-    /// being expanded around this one.
+    /// produced take its invocation's (those of a function-like macro's body
+    /// its closing parenthesis's, which is the `__LINE__` they see). `depth`
+    /// counts the macro arguments being expanded around this one.
     fn expand(&mut self, input: &mut Input<'_>, out: &mut Vec<PpTok>, depth: usize) {
         let mut stack = Vec::new();
         self.expand_on(input, &mut stack, out, depth);
@@ -1142,7 +1143,7 @@ impl Preprocessor<'_> {
                         out.push(tok);
                         continue;
                     }
-                    let Some(args) = self.collect_args(input, stack, loc) else { return };
+                    let Some((args, end)) = self.collect_args(input, stack, loc) else { return };
                     if !(args.len() == params.len() || (params.is_empty() && args.len() == 1 && args[0].is_empty())) {
                         let n = String::from(self.interner.get(name));
                         let at = self.map(loc);
@@ -1190,7 +1191,7 @@ impl Preprocessor<'_> {
                             }
                             None => {
                                 let mut t = *t;
-                                t.loc = loc;
+                                t.loc = end;
                                 result.push(t);
                             }
                         }
@@ -1207,8 +1208,13 @@ impl Preprocessor<'_> {
     }
 
     /// Collects a function-like macro invocation's arguments, from its `(`
-    /// to the matching `)`.
-    fn collect_args(&mut self, input: &mut Input<'_>, stack: &mut Vec<Context>, loc: Loc) -> Option<Vec<Vec<PpTok>>> {
+    /// to the matching `)`, and where that one is.
+    fn collect_args(
+        &mut self,
+        input: &mut Input<'_>,
+        stack: &mut Vec<Context>,
+        loc: Loc,
+    ) -> Option<(Vec<Vec<PpTok>>, Loc)> {
         let open = self.next(input, stack, true);
         debug_assert!(open.is_some_and(|t| t.is_punct(Punct::LParen)));
         let mut args: Vec<Vec<PpTok>> = vec![Vec::new()];
@@ -1225,7 +1231,7 @@ impl Preprocessor<'_> {
                 PpKind::Punct(Punct::RParen) => {
                     depth -= 1;
                     if depth == 0 {
-                        return Some(args);
+                        return Some((args, t.loc));
                     }
                 }
                 PpKind::Punct(Punct::Comma) if depth == 1 => {

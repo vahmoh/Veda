@@ -3,9 +3,10 @@
 
 //! The semantic checks: from the syntax tree to the checked shader.
 //!
-//! Names are resolved through nested scopes (GLSL ES's rules: a function's
-//! parameters and the top level of its body share one scope, and so do a
-//! loop's header and body); types are checked with no implicit conversions;
+//! Names are resolved through nested scopes (GLSL ES's rules: a loop's
+//! header and body share one scope, and so do a function's parameters and
+//! the top level of its body in 3.00; in 1.00 the body's is nested in the
+//! parameters'); types are checked with no implicit conversions;
 //! qualifiers are checked against the version, the stage and where they
 //! appear, in the order the grammar of each version requires; precision
 //! qualifiers are resolved from the defaults in scope; and constant
@@ -257,9 +258,14 @@ impl Sema<'_> {
                 return false;
             }
         }
-        if global && entry != Entry::Funcs && builtins::is_builtin_name(self.interner.get(name), self.version) {
-            // A variable or structure may hide a built-in function in a
-            // nested scope only.
+        if self.version == Version::V300
+            && global
+            && entry != Entry::Funcs
+            && builtins::is_builtin_name(self.interner.get(name), self.version)
+        {
+            // The built-in functions share 3.00's global scope, so a
+            // variable or structure can hide one in a nested scope only.
+            // 1.00's are in a scope of their own around the global one.
             let t = String::from(self.interner.get(name));
             error!(self.diags, loc, "'{t}' is the name of a built-in function");
             return false;
@@ -482,7 +488,9 @@ impl Sema<'_> {
             },
             QualCtx::LocalVar => matches!(q.storage, None | Some(Storage::Const)),
             QualCtx::Param => true,
-            QualCtx::StructMember | QualCtx::FunctionReturn | QualCtx::BlockMember => q.storage.is_none(),
+            QualCtx::StructMember | QualCtx::FunctionReturn => q.storage.is_none(),
+            // A member may repeat its block's qualifier.
+            QualCtx::BlockMember => matches!(q.storage, None | Some(Storage::Uniform)),
             QualCtx::Block | QualCtx::Defaults => q.storage == Some(Storage::Uniform),
         };
         if !storage_ok {
@@ -492,7 +500,7 @@ impl Sema<'_> {
                 _ => match ctx {
                     QualCtx::LocalVar => "local variables can only be qualified 'const'",
                     QualCtx::StructMember => "structure members cannot have storage qualifiers",
-                    QualCtx::BlockMember => "block members cannot have storage qualifiers",
+                    QualCtx::BlockMember => "block members can only be qualified 'uniform'",
                     QualCtx::FunctionReturn => "a function's return type cannot have storage qualifiers",
                     QualCtx::Block | QualCtx::Defaults => "blocks must be 'uniform' blocks",
                     _ => "this storage qualifier is not allowed here",
@@ -517,15 +525,11 @@ impl Sema<'_> {
             out.interp = None;
             out.centroid = false;
         }
-        if q.invariant {
-            let output = matches!(
-                (self.stage, q.storage),
-                (Stage::Vertex, Some(Storage::Out | Storage::Varying)) | (Stage::Fragment, Some(Storage::Varying))
-            );
-            if !(ctx == QualCtx::GlobalVar && output) {
-                error!(self.diags, loc_of(QualKind::Invariant), "'invariant' only applies to vertex shader outputs");
-                out.invariant = false;
-            }
+        // Outputs of either stage, and 1.00's varyings also where they are
+        // the fragment shader's inputs.
+        if q.invariant && !(ctx == QualCtx::GlobalVar && matches!(q.storage, Some(Storage::Out | Storage::Varying))) {
+            error!(self.diags, loc_of(QualKind::Invariant), "'invariant' only applies to shader outputs");
+            out.invariant = false;
         }
         if q.precision.is_some() && matches!(ctx, QualCtx::Block | QualCtx::Defaults) {
             error!(self.diags, loc_of(QualKind::Precision), "a block cannot have a precision qualifier");
@@ -780,16 +784,12 @@ impl Sema<'_> {
                 Some(Entry::Var(id)) => {
                     let v = &self.vars[id.0 as usize];
                     let output = match v.kind {
-                        VarKind::Output => self.stage == Stage::Vertex,
+                        VarKind::Output => true,
                         VarKind::Input => self.stage == Stage::Fragment && self.version == Version::V100,
-                        VarKind::Builtin(b) => matches!(
-                            b,
-                            BuiltinVar::Position
-                                | BuiltinVar::PointSize
-                                | BuiltinVar::FragCoord
-                                | BuiltinVar::PointCoord
-                                | BuiltinVar::FrontFacing
-                        ),
+                        VarKind::Builtin(b) => {
+                            b.is_output()
+                                || matches!(b, BuiltinVar::FragCoord | BuiltinVar::PointCoord | BuiltinVar::FrontFacing)
+                        }
                         _ => false,
                     };
                     if output {
@@ -1312,8 +1312,16 @@ impl Sema<'_> {
             }
         }
         self.func = Some(FnCtx { ret, loops: 0, switches: 0, calls: BTreeSet::new() });
-        // The body shares the parameters' scope.
+        // The body shares the parameters' scope in 3.00; in 1.00 it has its
+        // own, where a variable may hide a parameter.
+        let nested = self.version == Version::V100;
+        if nested {
+            self.push_scope();
+        }
         let body = self.statements(&f.body);
+        if nested {
+            self.pop_scope();
+        }
         let ctx = self.func.take();
         self.pop_scope();
         let func = &mut self.functions[id.0 as usize];
