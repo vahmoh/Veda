@@ -615,9 +615,12 @@ gives every other device to Linux in [the driver VM](DRIVERVM.md).
   models service's, and a disk whole the installer's, which runs only
   while Veda is being installed ([Installing Veda](INSTALLING.md)). A
   disk that does not answer in time is reset, so that no command left to
-  it writes into memory a later one uses. What waited too long fails, and
-  so does the next flush, as the disk may have lost what was in its cache;
-  the other requests are given to it again.
+  it writes into memory a later one uses. (The device manager resets the
+  disk whose driver ends, for the same reason.) What waited too long
+  fails, and so does the next flush, as the disk may have lost what was in
+  its cache; the other requests are given to it again. An answer that the
+  kernel has no memory for just then is sent again until it has: a client
+  goes by its answers, and the VFS gives up a disk that stops giving them.
 - **The VFS** (`filesystem`) serves `/system` read-only from the initrd,
   `/home` and `/tmp` from the home disk, and has `null`, `zero`, `full`,
   `random` and `urandom` in `/dev`, and in `/dev/shm` shared memory objects:

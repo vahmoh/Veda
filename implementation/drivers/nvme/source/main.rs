@@ -364,7 +364,7 @@ impl block::Disks for Nvme {
         }
     }
 
-    fn wait(&mut self, others: &mut WaitSet) -> Vec<(u64, u32)> {
+    fn wait(&mut self, others: &mut WaitSet, until: u64) -> Vec<(u64, u32)> {
         let c = &mut self.c;
         if c.io.take_untold() {
             c.tell_submitted(IO, c.io.ring().tail());
@@ -372,11 +372,11 @@ impl block::Disks for Nvme {
         let until = if !self.refused.is_empty() {
             0
         } else if !c.io.is_under_way() {
-            abi::DEADLINE_INFINITE
+            until
         } else if c.irq.is_some() {
-            c.look_at
+            until.min(c.look_at)
         } else {
-            now_ns() + POLL_NS
+            until.min(now_ns() + POLL_NS)
         };
         if let Some(irq) = &c.irq {
             others.add(irq.raw(), signals::SIGNALED, INTERRUPT);

@@ -140,7 +140,7 @@ impl Disks for Fake {
         self.under_way.push((id, disk, command));
     }
 
-    fn wait(&mut self, _others: &mut WaitSet) -> Vec<(u64, u32)> {
+    fn wait(&mut self, _others: &mut WaitSet, _until: u64) -> Vec<(u64, u32)> {
         self.waited = true;
         Vec::new()
     }

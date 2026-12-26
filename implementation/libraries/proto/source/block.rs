@@ -37,7 +37,7 @@ use alloc::vec::Vec;
 use abi::{Error, signals};
 use disks::kinds::Kind;
 use disks::{DiskError, Guid, Sectors};
-use ipc::{Bytes, IpcError, WaitSet, enumeration, message, protocol};
+use ipc::{Bytes, Encoder, WaitSet, enumeration, message, protocol};
 use runtime::object::{Channel, Vmo};
 use runtime::println;
 
@@ -327,9 +327,9 @@ pub trait Disks {
     fn begin(&mut self, id: u64, disk: usize, command: Command<Self::Memory>);
 
     /// Waits until a command may have ended or something in `others` is
-    /// ready: what is, as [`WaitSet::wait`] says it. The key `u64::MAX` is
-    /// the driver's own there.
-    fn wait(&mut self, others: &mut WaitSet) -> Vec<(u64, u32)>;
+    /// ready, but not past `until`: what is ready, as [`WaitSet::wait`] says
+    /// it. The key `u64::MAX` is the driver's own there.
+    fn wait(&mut self, others: &mut WaitSet, until: u64) -> Vec<(u64, u32)>;
 
     /// The commands that ended since this was last asked, and how.
     fn ended(&mut self) -> Vec<(u64, Result<(), BlockError>)>;
@@ -386,7 +386,7 @@ impl<D: Disks + ?Sized> Reader<'_, D> {
             if let Some((_, result)) = self.disks.ended().pop() {
                 return result;
             }
-            self.disks.wait(&mut WaitSet::new());
+            self.disks.wait(&mut WaitSet::new(), abi::DEADLINE_INFINITE);
         }
     }
 }
@@ -470,6 +470,10 @@ const CONNECTIONS: u64 = 1 << 32;
 /// driver's. More than its few clients make.
 const MOST_CONNECTIONS: usize = 64;
 
+/// How long an answer the kernel had no memory for waits before it is sent
+/// again.
+const PAUSE_NS: u64 = 1_000_000;
+
 /// How many `read`s and `write`s are under way at once, each with
 /// [`MAX_TRANSFER`] bytes of the driver's memory. Their clients send one at
 /// a time.
@@ -481,9 +485,11 @@ const AREAS: usize = 8;
 /// connections from the one user of each (anyone else's are closed, and
 /// logged), and has the disks do what each asks, checked, on the disk or
 /// the partition it was made to. Requests are taken in while others are
-/// under way, and each is answered when it is done. Returns once it has
-/// neither a service registered nor a connection: at once if none could be
-/// registered.
+/// under way, and each is answered when it is done, or when there is memory
+/// for the answer again: a client goes by its answers, and what the file
+/// system does with a disk that stops giving them is to give it up, until
+/// the system starts again. Returns once it has neither a service registered
+/// nor a connection: at once if none could be registered.
 pub fn serve<D: Disks + ?Sized>(disks: &mut D, served: &[Served]) {
     let areas: Vec<D::Memory> = (0..AREAS).map_while(|_| disks.memory(MAX_TRANSFER as usize)).collect();
     if areas.is_empty() {
@@ -521,20 +527,29 @@ pub fn serve<D: Disks + ?Sized>(disks: &mut D, served: &[Served]) {
     let mut requests = Requests::new(areas);
     let mut channels: BTreeMap<u64, Channel> = BTreeMap::new();
     let mut next = CONNECTIONS;
+    // Answers the kernel had no memory for.
+    let mut unsent: Vec<(u64, Encoder)> = Vec::new();
     // What is under way is waited for even when nobody is left: the disks
     // may still write to memory of this process's.
     while !listeners.is_empty() || !channels.is_empty() || requests.is_under_way() {
         requests.begin(disks);
-        for (key, answer) in requests.answers() {
+        for (key, mut answer) in core::mem::take(&mut unsent).into_iter().chain(requests.answers()) {
             let Some(channel) = channels.get(&key) else { continue };
-            if let Err(e) = answer.send(channel) {
-                // Its client went, or reads no answers. One that misses
-                // some without knowing could not go by the others.
-                if e != IpcError::PeerClosed {
-                    println!("a client is not answered, and its connection closed: {}", e);
+            // What a write that fails takes with it.
+            let handles = core::mem::take(&mut answer.handles);
+            let whole = handles.is_empty();
+            match channel.write(&answer.bytes, handles) {
+                Ok(()) => {}
+                Err(Error::NoMemory) if whole => unsent.push((key, answer)),
+                Err(e) => {
+                    // Its client went, or reads no answers. One that misses
+                    // some without knowing could not go by the others.
+                    if e != Error::PeerClosed {
+                        println!("a client is not answered, and its connection closed: {}", e);
+                    }
+                    channels.remove(&key);
+                    requests.close(key);
                 }
-                channels.remove(&key);
-                requests.close(key);
             }
         }
         let mut ws = WaitSet::new();
@@ -545,14 +560,16 @@ pub fn serve<D: Disks + ?Sized>(disks: &mut D, served: &[Served]) {
             let readable = if requests.takes_more(key) { signals::READABLE } else { 0 };
             ws.add(channel.raw(), readable | signals::PEER_CLOSED, key);
         }
-        let ready = disks.wait(&mut ws);
+        let until =
+            if unsent.is_empty() { abi::DEADLINE_INFINITE } else { runtime::time::now_ns().saturating_add(PAUSE_NS) };
+        let ready = disks.wait(&mut ws, until);
         for (id, result) in disks.ended() {
             requests.ended(id, result, disks.resets());
         }
         for (key, observed) in ready {
             if let Some(listener) = listeners.get(&key) {
                 let offered = &offers[key as usize];
-                while let Some((channel, who)) = crate::accept_with_identity(listener) {
+                for (channel, who) in crate::accept_waiting(listener) {
                     if !may_use(&who, offered.what()) {
                         println!("{} (process {}) may not use {}", who.name, who.koid, service_name(&offered.id));
                     } else if channels.len() == MOST_CONNECTIONS {
