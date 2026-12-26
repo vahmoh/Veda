@@ -91,6 +91,7 @@ const HOST_TESTED: &[(&str, &[&str])] = &[
     ("calculator", &[]),
     ("install", &[]),
     ("paint", &[]),
+    ("settings", &[]),
     ("browser", &[]),
     ("compositor", &[]),
     ("lock", &[]),

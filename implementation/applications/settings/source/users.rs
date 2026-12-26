@@ -19,15 +19,18 @@
 //!
 //! The accounts service hashes passwords slowly on purpose, so the page asks
 //! it from a thread of its own ([`AccountsLink`]) and says what it is doing
-//! meanwhile. What is typed is wiped from memory once it is sent, and as the
-//! page is left. The agent may show the page, and changes nothing on it.
+//! meanwhile. Your own password is wiped from memory once it is sent; what
+//! else is typed in a dialog is kept until the service has done what was
+//! asked, so that it can be asked for again as it was, and wiped then. All
+//! is wiped as the page is left. The agent may show the page, and changes
+//! nothing on it.
 
 use accounts::names;
 use proto::accounts::{
-    Account, AccountsLink, AccountsReply, AccountsRequest, Change, Kind, LinkError, MIN_PASSWORD, NewAccount,
-    REMOVED_ACCOUNTS,
+    Account, AccountsLink, AccountsReply, AccountsRequest, Change, Kind, LinkError, MIN_PASSWORD, REMOVED_ACCOUNTS,
 };
 use proto::input::keys;
+use settings::new_account::{Form, password_problem};
 use ui::{Align, ButtonKind, Color, Font, Icon, MenuItem, Rect, Ui};
 use zeroize::Zeroize;
 
@@ -49,18 +52,7 @@ enum Ask {
 /// A dialog open over the page.
 enum Dialog {
     /// Adding an account.
-    Add {
-        full_name: String,
-        name: String,
-        /// The login name was typed, rather than suggested.
-        name_typed: bool,
-        administrator: bool,
-        password: String,
-        confirm: String,
-        /// Your password.
-        mine: String,
-        error: Option<String>,
-    },
+    Add(Form),
     /// A change of account `uid` (named `full_name`).
     Change {
         uid: u32,
@@ -80,11 +72,7 @@ impl Dialog {
     /// Wipes the passwords typed in it.
     fn wipe(&mut self) {
         match self {
-            Dialog::Add { password, confirm, mine, .. } => {
-                password.zeroize();
-                confirm.zeroize();
-                mine.zeroize();
-            }
+            Dialog::Add(form) => form.wipe(),
             Dialog::Change { new, confirm, mine, .. } => {
                 new.zeroize();
                 confirm.zeroize();
@@ -95,7 +83,7 @@ impl Dialog {
 
     fn set_error(&mut self, e: String) {
         match self {
-            Dialog::Add { error, .. } | Dialog::Change { error, .. } => *error = Some(e),
+            Dialog::Add(Form { error, .. }) | Dialog::Change { error, .. } => *error = Some(e),
         }
     }
 }
@@ -477,16 +465,7 @@ impl UsersPage {
         crate::Settings::section_heading(ui, r.x, y, r.w - 160, "Other accounts");
         let add = Rect::new(r.right() - 150, y - 6, 150, 34);
         if ui.button_full(add, Some(Icon::Plus), "Add account", ButtonKind::Secondary) && self.dialog.is_none() {
-            self.dialog = Some(Dialog::Add {
-                full_name: String::new(),
-                name: String::new(),
-                name_typed: false,
-                administrator: false,
-                password: String::new(),
-                confirm: String::new(),
-                mine: String::new(),
-                error: None,
-            });
+            self.dialog = Some(Dialog::Add(Form::default()));
             self.focus = Some("add-full-name");
         }
         y += 40;
@@ -571,7 +550,7 @@ impl UsersPage {
         let busy = self.busy.is_some();
         let focus = self.focus.take();
         let outcome = match &mut dialog {
-            Dialog::Add { .. } => self.add_dialog(ui, &mut dialog, has_password, busy, focus),
+            Dialog::Add(form) => self.add_dialog(ui, form, has_password, busy, focus),
             Dialog::Change { .. } => self.change_dialog(ui, &mut dialog, has_password, busy, focus),
         };
         match outcome {
@@ -580,7 +559,6 @@ impl UsersPage {
             Outcome::Sent(request, change) => {
                 self.send(request, change);
                 // Open until the service says: its error shows in it.
-                dialog.wipe();
                 self.dialog = Some(dialog);
             }
         }
@@ -590,14 +568,11 @@ impl UsersPage {
     fn add_dialog(
         &mut self,
         ui: &mut Ui,
-        dialog: &mut Dialog,
+        form: &mut Form,
         has_password: bool,
         busy: bool,
         focus: Option<&'static str>,
     ) -> Outcome {
-        let Dialog::Add { full_name, name, name_typed, administrator, password, confirm, mine, error } = dialog else {
-            return Outcome::Cancelled;
-        };
         let accounts = &self.accounts;
         let h = if has_password { 470 } else { 424 };
         ui.modal(480, h, |ui, card| {
@@ -633,23 +608,23 @@ impl UsersPage {
                 submitted |= resp.submitted;
                 resp
             };
-            let resp = field(ui, &mut y, "Full name", "add-full-name", full_name, "As people see it", false);
-            if resp.changed && !*name_typed {
-                *name = names::suggest(full_name, |n| accounts.iter().any(|a| a.name == n));
+            let resp = field(ui, &mut y, "Full name", "add-full-name", &mut form.full_name, "As people see it", false);
+            if resp.changed && !form.name_typed {
+                form.name = names::suggest(&form.full_name, |n| accounts.iter().any(|a| a.name == n));
             }
-            let resp = field(ui, &mut y, "Login name", "add-name", name, "Its name to the system", false);
+            let resp = field(ui, &mut y, "Login name", "add-name", &mut form.name, "Its name to the system", false);
             if resp.changed {
-                *name_typed = !name.is_empty();
+                form.name_typed = !form.name.is_empty();
             }
-            let mut admin = *administrator;
-            ui.checkbox(Rect::new(inner.x + lw, y, fw, 30), "An administrator, who changes the computer", &mut admin);
-            *administrator = admin;
+            let admin = Rect::new(inner.x + lw, y, fw, 30);
+            ui.checkbox(admin, "An administrator, who changes the computer", &mut form.administrator);
             y += 38;
-            field(ui, &mut y, "Password", "add-password", password, "None: anyone may sign in to it", true);
-            field(ui, &mut y, "Confirm", "add-confirm", confirm, "The password again", true);
+            let hint = "None: anyone may sign in to it";
+            field(ui, &mut y, "Password", "add-password", &mut form.password, hint, true);
+            field(ui, &mut y, "Confirm", "add-confirm", &mut form.confirm, "The password again", true);
             if has_password {
                 order.push("add-mine");
-                field(ui, &mut y, "Your password", "add-mine", mine, "Yours, to allow it", true);
+                field(ui, &mut y, "Your password", "add-mine", &mut form.mine, "Yours, to allow it", true);
             }
             if let Some(f) = focused
                 && ui.input.key(keys::TAB)
@@ -657,19 +632,10 @@ impl UsersPage {
             {
                 ui.focus_text_input(order[(i + 1) % order.len()]);
             }
-            let problem = names::full_name(full_name)
-                .err()
-                .filter(|_| !full_name.is_empty())
-                .map(|e| e.to_string())
-                .or_else(|| names::check_name(name).err().filter(|_| !name.is_empty()).map(|e| e.to_string()))
-                .or_else(|| {
-                    (!password.is_empty() || !confirm.is_empty()).then(|| password_problem(password, confirm)).flatten()
-                });
-            let shown = error.clone().or(problem.clone());
-            if let Some(text) = &shown {
-                ui.paragraph(Rect::new(inner.x, y, inner.w, 40), text, t.font_size - 1.0, t.warning);
+            if let Some(text) = form.error.clone().or_else(|| form.problem()) {
+                ui.paragraph(Rect::new(inner.x, y, inner.w, 40), &text, t.font_size - 1.0, t.warning);
             }
-            let ready = !busy && problem.is_none() && !full_name.is_empty() && !name.is_empty();
+            let ready = !busy && form.ready();
             let by = card.bottom() - 58;
             if ui.button(Rect::new(inner.right() - 140 - 10 - 100, by, 100, 36), "Cancel") || ui.input.key(keys::ESC) {
                 return Outcome::Cancelled;
@@ -677,19 +643,12 @@ impl UsersPage {
             let label = if busy { "Adding\u{2026}" } else { "Add account" };
             let kind = if ready { ButtonKind::Primary } else { ButtonKind::Secondary };
             let clicked = ui.button_full(Rect::new(inner.right() - 140, by, 140, 36), None, label, kind);
-            if (clicked || submitted) && ready {
-                *error = None;
-                let account = NewAccount {
-                    full_name: full_name.clone(),
-                    name: name.clone(),
-                    kind: if *administrator { Kind::Administrator } else { Kind::Standard },
-                    password: core::mem::take(password),
-                };
-                println!("users: adding the account {}", account.name);
-                return Outcome::Sent(
-                    AccountsRequest::Create { authorization: core::mem::take(mine), account },
-                    Change::Create,
-                );
+            if (clicked || submitted)
+                && ready
+                && let Some(request) = form.request()
+            {
+                println!("users: adding the account {}", form.name);
+                return Outcome::Sent(request, Change::Create);
             }
             Outcome::Open
         })
@@ -826,9 +785,7 @@ impl UsersPage {
                         (AccountsRequest::Remove { authorization, uid, keep_files: *keep_files }, Change::Remove)
                     }
                     Ask::Password => {
-                        confirm.zeroize();
-                        let new = core::mem::take(new);
-                        (AccountsRequest::SetPassword { uid, authorization, new }, Change::Password)
+                        (AccountsRequest::SetPassword { uid, authorization, new: new.clone() }, Change::Password)
                     }
                 };
                 println!("users: {} the account of user {uid}", button.to_lowercase());
@@ -844,19 +801,6 @@ enum Outcome {
     Open,
     Cancelled,
     Sent(AccountsRequest, Change),
-}
-
-/// What is wrong with a new password typed twice, if anything.
-fn password_problem(new: &str, confirm: &str) -> Option<String> {
-    if new.is_empty() && confirm.is_empty() {
-        None
-    } else if let Err(e) = accounts::password::acceptable(new) {
-        Some(e.to_string())
-    } else if new != confirm {
-        Some("The two new passwords are not the same.".into())
-    } else {
-        None
-    }
 }
 
 /// An account's badge: the accent's gradient for an administrator's, grey
