@@ -781,8 +781,17 @@ impl Vcpu {
         };
         let cr0 = ctx.vmcb.save.cr0 | ctx.cr0_cache;
         let value = match operation {
-            Operation::MoveFromControl { control: 0, gpr } => {
-                ctx.regs[gpr as usize] = cr0;
+            // QEMU, where it emulates the processor, takes a read of any
+            // control register for one of `CR0`.
+            Operation::MoveFromControl { control, gpr } => {
+                let s = &ctx.vmcb.save;
+                ctx.regs[gpr as usize] = match control {
+                    0 => cr0,
+                    2 => s.cr2,
+                    3 => s.cr3,
+                    4 => s.cr4,
+                    _ => return None,
+                };
                 return Some(true);
             }
             Operation::MoveToControl { control: 0, gpr } => ctx.regs[gpr as usize],
