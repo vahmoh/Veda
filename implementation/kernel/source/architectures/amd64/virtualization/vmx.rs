@@ -403,7 +403,7 @@ pub fn caps() -> Result<&'static Caps, &'static str> {
 /// Enters VMX operation on this processor, unless it is in it.
 pub fn enable_here() -> Result<(), &'static str> {
     let p = percpu::current();
-    if p.vmx_on.load(Ordering::Relaxed) {
+    if p.virt_on.load(Ordering::Relaxed) {
         return Ok(());
     }
     let caps = caps()?;
@@ -427,7 +427,7 @@ pub fn enable_here() -> Result<(), &'static str> {
         phys::free(region);
         return Err("vmxon failed");
     }
-    p.vmx_on.store(true, Ordering::Relaxed);
+    p.virt_on.store(true, Ordering::Relaxed);
     Ok(())
 }
 

@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+// SPDX-FileCopyrightText: © 2026 Eavox
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! Virtual processors: a guest's processors, run on Intel VMX.
@@ -48,44 +49,44 @@ use crate::scheduler::{self, Thread, WakeReason};
 use crate::synchronization::{SpinLock, bkl};
 use crate::virtualization::Guest;
 
-const RFLAGS_IF: u64 = 1 << 9;
+pub(super) const RFLAGS_IF: u64 = 1 << 9;
 const BLOCKING_STI: u64 = 1 << 0;
 const BLOCKING_MOV_SS: u64 = 1 << 1;
 const BLOCKING_NMI: u64 = 1 << 3;
 /// Interruption information: valid; types.
-const EVENT_VALID: u64 = 1 << 31;
-const EVENT_ERROR_CODE: u64 = 1 << 11;
-const TYPE_EXTERNAL: u64 = 0;
-const TYPE_NMI: u64 = 2 << 8;
-const TYPE_HARDWARE_EXCEPTION: u64 = 3 << 8;
-const EFER_SCE: u64 = 1 << 0;
-const EFER_LME: u64 = 1 << 8;
-const EFER_LMA: u64 = 1 << 10;
-const EFER_NXE: u64 = 1 << 11;
-const CR0_PE: u64 = 1 << 0;
-const CR0_PG: u64 = 1 << 31;
+pub(super) const EVENT_VALID: u64 = 1 << 31;
+pub(super) const EVENT_ERROR_CODE: u64 = 1 << 11;
+pub(super) const TYPE_EXTERNAL: u64 = 0;
+pub(super) const TYPE_NMI: u64 = 2 << 8;
+pub(super) const TYPE_HARDWARE_EXCEPTION: u64 = 3 << 8;
+pub(super) const EFER_SCE: u64 = 1 << 0;
+pub(super) const EFER_LME: u64 = 1 << 8;
+pub(super) const EFER_LMA: u64 = 1 << 10;
+pub(super) const EFER_NXE: u64 = 1 << 11;
+pub(super) const CR0_PE: u64 = 1 << 0;
+pub(super) const CR0_PG: u64 = 1 << 31;
 /// The power-on value of IA32_PAT.
-const PAT_DEFAULT: u64 = 0x0007_0406_0007_0406;
+pub(super) const PAT_DEFAULT: u64 = 0x0007_0406_0007_0406;
 
-const MSR_TSC: u32 = 0x10;
-const MSR_APIC_BASE: u32 = 0x1B;
+pub(super) const MSR_TSC: u32 = 0x10;
+pub(super) const MSR_APIC_BASE: u32 = 0x1B;
 const MSR_FEATURE_CONTROL: u32 = 0x3A;
-const MSR_BIOS_SIGN_ID: u32 = 0x8B;
-const MSR_MTRR_CAP: u32 = 0xFE;
-const MSR_SYSENTER_CS: u32 = 0x174;
-const MSR_MISC_ENABLE: u32 = 0x1A0;
-const MSR_DEBUGCTL: u32 = 0x1D9;
-const MSR_PAT: u32 = 0x277;
-const MSR_MTRR_DEF_TYPE: u32 = 0x2FF;
-const MSR_CSTAR: u32 = 0xC000_0083;
-const MSR_TSC_AUX: u32 = 0xC000_0103;
+pub(super) const MSR_BIOS_SIGN_ID: u32 = 0x8B;
+pub(super) const MSR_MTRR_CAP: u32 = 0xFE;
+pub(super) const MSR_SYSENTER_CS: u32 = 0x174;
+pub(super) const MSR_MISC_ENABLE: u32 = 0x1A0;
+pub(super) const MSR_DEBUGCTL: u32 = 0x1D9;
+pub(super) const MSR_PAT: u32 = 0x277;
+pub(super) const MSR_MTRR_DEF_TYPE: u32 = 0x2FF;
+pub(super) const MSR_CSTAR: u32 = 0xC000_0083;
+pub(super) const MSR_TSC_AUX: u32 = 0xC000_0103;
 /// The guest's local APIC: at the architectural address, enabled, in
 /// x2APIC mode.
-const APIC_BASE: u64 = 0xFEE0_0000 | (1 << 11) | (1 << 10);
+pub(super) const APIC_BASE: u64 = 0xFEE0_0000 | (1 << 11) | (1 << 10);
 /// MTRRs: write-combining supported, no fixed or variable ranges.
-const MTRR_CAP: u64 = 1 << 10;
+pub(super) const MTRR_CAP: u64 = 1 << 10;
 /// MTRRs on, everything write-back (the EPT's memory types decide).
-const MTRR_DEF_TYPE: u64 = (1 << 11) | 6;
+pub(super) const MTRR_DEF_TYPE: u64 = (1 << 11) | 6;
 
 /// The MSRs the guest reads and writes as it likes: kept in the VMCS
 /// (`SYSENTER_*`, `PAT`, `FS_BASE`, `GS_BASE`) or swapped with the host's
@@ -115,7 +116,7 @@ struct GuestRegs {
     cr2: u64,
 }
 
-const RSP: usize = 4;
+pub(super) const RSP: usize = 4;
 
 unsafe extern "sysv64" {
     /// Enters the guest with `regs` (VMLAUNCH unless `launched`); returns 0
@@ -209,7 +210,7 @@ vk_vmx_exit:
 
 /// What the virtual processor's last exit to the monitor waits for.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Awaiting {
+pub(super) enum Awaiting {
     Nothing,
     /// The hypercall's result, for rax.
     HypercallResult,
@@ -219,14 +220,21 @@ enum Awaiting {
 
 /// State that other threads reach (under the BKL): what raises the
 /// virtual processor's interrupts, and whom to wake.
-struct Shared {
-    lapic: Lapic,
-    nmi: bool,
+pub(super) struct Shared {
+    pub(super) lapic: Lapic,
+    pub(super) nmi: bool,
     /// The thread waiting in the guest's `hlt`.
-    halted: Option<Arc<Thread>>,
+    pub(super) halted: Option<Arc<Thread>>,
     /// The device line each level-triggered vector came from, which the
     /// guest's end-of-interrupt ends.
-    level: [Option<Weak<Interrupt>>; 256],
+    pub(super) level: [Option<Weak<Interrupt>>; 256],
+}
+
+impl Shared {
+    /// As a processor with local APIC id `id` has it at reset.
+    pub(super) fn new(id: u32) -> Shared {
+        Shared { lapic: Lapic::new(id), nmi: false, halted: None, level: [const { None }; 256] }
+    }
 }
 
 /// The guest's registers that only the thread running the virtual
@@ -260,11 +268,11 @@ struct Context {
 const SWAPPED_MSRS: [u32; 6] =
     [cpu::MSR_KERNEL_GS_BASE, cpu::MSR_STAR, cpu::MSR_LSTAR, MSR_CSTAR, cpu::MSR_SFMASK, MSR_TSC_AUX];
 
-pub struct Vcpu {
-    pub koid: u64,
-    pub guest: Arc<Guest>,
+/// The VMX side of a virtual processor.
+pub(super) struct Vcpu {
+    guest: Arc<Guest>,
     /// The local APIC id.
-    pub id: u32,
+    id: u32,
     vpid: u16,
     /// The VMCS and MSR bitmap pages.
     vmcs: u64,
@@ -297,14 +305,14 @@ fn next_vpid() -> u16 {
 }
 
 /// What the run loop does after an exit.
-enum Next {
+pub(super) enum Next {
     Resume,
     /// Back to the monitor, with the exit filled in.
     Monitor,
 }
 
 impl Vcpu {
-    pub fn new(guest: Arc<Guest>, id: u32, state: VcpuState) -> Result<Arc<Vcpu>, Error> {
+    pub fn new(guest: Arc<Guest>, id: u32, state: VcpuState) -> Result<Vcpu, Error> {
         let caps = vmx::caps().map_err(|_| Error::NotSupported)?;
         let fpu = FpuArea::new().ok_or(Error::NoMemory)?;
         let vmcs = phys::alloc_zeroed().ok_or(Error::NoMemory)?;
@@ -314,21 +322,15 @@ impl Vcpu {
             phys::free(vmcs);
             return Err(Error::NoMemory);
         };
-        let vcpu = Arc::new(Vcpu {
-            koid: crate::capability::new_koid(),
-            guest: guest.clone(),
+        let vcpu = Vcpu {
+            guest,
             id,
             vpid: next_vpid(),
             vmcs,
             msr_bitmap,
             running: AtomicBool::new(false),
             in_guest: AtomicU32::new(0),
-            shared: SpinLock::new(Shared {
-                lapic: Lapic::new(id),
-                nmi: false,
-                halted: None,
-                level: [const { None }; 256],
-            }),
+            shared: SpinLock::new(Shared::new(id)),
             ctx: UnsafeCell::new(Context {
                 regs: GuestRegs { gprs: state.gprs, cr2: state.cr2 },
                 initial: Some(state),
@@ -344,11 +346,8 @@ impl Vcpu {
                 mtrr_def_type: MTRR_DEF_TYPE,
                 window: false,
             }),
-        });
+        };
         vcpu.init_msr_bitmap();
-        if !guest.add_vcpu(&vcpu) {
-            return Err(Error::AlreadyExists);
-        }
         Ok(vcpu)
     }
 
@@ -557,7 +556,7 @@ impl Vcpu {
             unsafe { gdt::restore_limit(percpu::current().gdt.get()) };
         }
         // (A CPU that could not enter VMX operation has no VMCS current.)
-        if percpu::current().vmx_on.load(Ordering::Relaxed) {
+        if percpu::current().virt_on.load(Ordering::Relaxed) {
             vmx::vmclear(self.vmcs);
         }
         ctx.launched = false;
@@ -1062,8 +1061,9 @@ impl Vcpu {
     /// names.
     fn send_ipi(&self, ipi: Ipi) {
         for v in self.guest.vcpus() {
+            let Some(other) = v.vmx() else { continue };
             let me = v.id == self.id;
-            let mut s = v.shared.lock();
+            let mut s = other.shared.lock();
             if !s.lapic.is_destination(ipi.destination, me) {
                 continue;
             }
@@ -1075,7 +1075,7 @@ impl Vcpu {
             }
             drop(s);
             if !me {
-                v.kick();
+                other.kick();
             }
         }
     }
@@ -1144,7 +1144,7 @@ fn is_nmi(info: u64) -> bool {
     info & EVENT_VALID != 0 && info & (7 << 8) == TYPE_NMI
 }
 
-fn mask(size: u64) -> u64 {
+pub(super) fn mask(size: u64) -> u64 {
     if size >= 8 { u64::MAX } else { (1 << (size * 8)) - 1 }
 }
 

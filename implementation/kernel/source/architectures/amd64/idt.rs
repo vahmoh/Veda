@@ -23,6 +23,9 @@ pub const HALT_VECTOR: u8 = 0xF3;
 pub const KICK_VECTOR: u8 = 0xF4;
 /// The IOMMU's fault events.
 pub const IOMMU_VECTOR: u8 = 0xF5;
+/// The timer of a CPU while it is a guest's ([`super::timer`]): it makes
+/// the guest exit, and does nothing else.
+pub const VCPU_TIMER_VECTOR: u8 = 0xF6;
 pub const SPURIOUS_VECTOR: u8 = 0xFF;
 
 #[repr(C)]
@@ -135,7 +138,7 @@ pub extern "sysv64" fn trap_dispatch(frame: &mut TrapFrame) {
             return;
         }
         HALT_VECTOR => super::cpu::halt_forever(),
-        KICK_VECTOR => {
+        KICK_VECTOR | VCPU_TIMER_VECTOR => {
             super::apic::eoi();
             return;
         }

@@ -4,8 +4,9 @@
 //! What AMD64 keeps for each CPU, reached through the `GS` segment base
 //! while in the kernel: the scratch slots the entry code uses at fixed
 //! offsets (`gs:[OFFSET]`), the CPU's index, its descriptor tables and its
-//! local APIC's id, its requests for TLB and EPT shootdowns, and the page
-//! tables it has loaded, which say whether a shootdown concerns it.
+//! local APIC's id, its requests for TLB and guest memory shootdowns, when
+//! its timer is due, and the page tables it has loaded, which say whether a
+//! shootdown concerns it.
 
 use core::cell::UnsafeCell;
 use core::mem::{MaybeUninit, offset_of};
@@ -38,13 +39,18 @@ pub(in crate::architecture) struct Local {
     /// Acknowledgement counter for TLB shootdowns.
     pub tlb_flush_done: AtomicU64,
     /// Set by another CPU that wants this one to forget the guests'
-    /// physical address translations it caches (EPT).
-    pub ept_flush_pending: AtomicBool,
+    /// physical address translations it caches (EPT; SVM counts the changes
+    /// instead, `virtualization::svm`).
+    pub guest_mem_flush_pending: AtomicBool,
     /// Set by another CPU that wants this one to go through a memory
     /// barrier (`tlb::barrier_space`), which acknowledging it is.
     pub barrier_pending: AtomicBool,
-    /// This CPU is in VMX operation (it can run virtual processors).
-    pub vmx_on: AtomicBool,
+    /// This CPU can run virtual processors: it is in VMX operation, or has
+    /// SVM on.
+    pub virt_on: AtomicBool,
+    /// When the kernel's timer on this CPU is due, in monotonic nanoseconds
+    /// (`timer`).
+    pub host_timer_deadline_ns: AtomicU64,
     /// The page tables this CPU has loaded (`paging::activate`): the only
     /// user address space whose translations its TLB can hold, as loading
     /// others forgets them (Veda uses no PCIDs). Changed under the BKL.
@@ -72,9 +78,10 @@ const fn new_local(id: u32) -> Local {
         tss: UnsafeCell::new(Tss::new()),
         tlb_flush_pending: AtomicBool::new(false),
         tlb_flush_done: AtomicU64::new(0),
-        ept_flush_pending: AtomicBool::new(false),
+        guest_mem_flush_pending: AtomicBool::new(false),
         barrier_pending: AtomicBool::new(false),
-        vmx_on: AtomicBool::new(false),
+        virt_on: AtomicBool::new(false),
+        host_timer_deadline_ns: AtomicU64::new(u64::MAX),
         loaded_root: AtomicU64::new(0),
     }
 }
