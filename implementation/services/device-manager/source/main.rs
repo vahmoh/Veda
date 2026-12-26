@@ -1603,7 +1603,7 @@ fn main() -> i32 {
             told.say(&coming(&vm));
         }
         let mut closed: Vec<u64> = Vec::new();
-        for (k, observed) in ready {
+        for (k, _) in ready {
             if k == TOLD_DISPLAY || k == TOLD_AUDIO {
                 told.closed(k);
                 continue;
@@ -1626,7 +1626,7 @@ fn main() -> i32 {
                 continue;
             }
             if k == gpu::CLIENT {
-                compute.serve(&mut GpuVm { cards: &cards, vm: &mut gpu_vm, why: gpu_why }, observed);
+                compute.serve(&mut GpuVm { cards: &cards, vm: &mut gpu_vm, why: gpu_why });
                 continue;
             }
             if k & gpio::KEYS != 0 {
@@ -1634,14 +1634,14 @@ fn main() -> i32 {
                 continue;
             }
             let Some(dev) = bound.get(&k) else { continue };
-            if observed & signals::READABLE != 0 {
-                while let Ok(msg) = dev.channel.read() {
-                    let mut s = DeviceSession { mgr: &mgr, dev, key: k };
-                    if let Ok(reply) = pcidev::dispatch(&mut s, msg) {
-                        let _ = reply.send(&dev.channel);
-                    }
+            let is_open = ipc::turn(|| {
+                let msg = dev.channel.read()?;
+                if let Ok(reply) = pcidev::dispatch(&mut DeviceSession { mgr: &mgr, dev, key: k }, msg) {
+                    let _ = reply.send(&dev.channel);
                 }
-            } else if observed & signals::PEER_CLOSED != 0 {
+                Ok(())
+            });
+            if !is_open {
                 closed.push(k);
             }
         }
@@ -1671,7 +1671,10 @@ fn main() -> i32 {
                         ),
                     }
                 } else {
-                    println!("driver for {:04x}:{:04x} exited", b.info.vendor, b.info.device);
+                    // However it ended, what it had its device do goes on
+                    // else, in memory that is others' now.
+                    let how = mgr.config.reset(b.address).unwrap_or("no reset, but its DMA is off");
+                    println!("driver for {:04x}:{:04x} exited: {}", b.info.vendor, b.info.device, how);
                 }
             }
         }

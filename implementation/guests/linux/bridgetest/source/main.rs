@@ -36,10 +36,7 @@ fn main() {
     println!("bridgetest: the registry lists {}", names.join(", "));
     c.check("the registry lists the audio devices' service", names.iter().any(|n| n == "audiodev"));
     c.check("the registry hides the file system", !names.iter().any(|n| n == "vfs"));
-    let denied = Channel::create()
-        .ok()
-        .and_then(|(_, server)| proto::with_registry(|r| r.connect("vfs".into(), server)).ok())
-        .and_then(|r| r.ok());
+    let denied = proto::with_registry(|r| r.connect("vfs".into())).ok().and_then(|r| r.ok());
     c.check("the file system cannot be reached", matches!(denied, Some(Err(_))));
 
     // A message that carries a VMO and an event.

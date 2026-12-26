@@ -9,9 +9,9 @@
 //! Operations are the system calls of their names, carried out on those
 //! handles; handles that messages carry move between the table and Veda's
 //! channels. What the guest makes Veda keep is bounded: its handles, and
-//! its budget (`driver_virtual_machine::ledger`) of Veda's memory (the
-//! VMOs it makes, which commit their pages as they are used, the messages
-//! it sends itself) and of mappings in its window
+//! its budgets (`driver_virtual_machine::ledger`) of Veda's memory (the
+//! VMOs it makes, which commit their pages as they are used, and those it
+//! is given), of messages no one has read and of mappings in its window
 //! (`driver_virtual_machine::window`).
 //!
 //! A wait that cannot finish at once goes on in the waiter thread
@@ -29,7 +29,7 @@ use alloc::collections::{BTreeMap, VecDeque};
 use alloc::vec::Vec;
 use core::mem::ManuallyDrop;
 
-use abi::{Error, RawHandle, Rights, WaitItem, map_flags, signals, vmo_flags};
+use abi::{Error, ObjectType, RawHandle, Rights, WaitItem, map_flags, signals, vmo_flags, vmo_info_flags};
 use driver_virtual_machine::ledger::Ledger;
 use driver_virtual_machine::role::Role;
 use driver_virtual_machine::waits::{self, Pending, Round, Wait};
@@ -42,8 +42,7 @@ use runtime::sync::Mutex;
 use crate::memory::{GuestMemory, Plain};
 use crate::registry::Registry;
 
-/// The most handles a guest holds at a time (those in messages it sent
-/// itself among them).
+/// The most handles a guest holds at a time.
 const MAX_HANDLES: usize = 16384;
 /// The most bytes a VMO the guest makes may have.
 const MAX_VMO: u64 = 1 << 30;
@@ -53,9 +52,13 @@ const VMO_FLAGS: u32 = vmo_flags::WRITE_COMBINING as u32;
 /// The most mappings in the guest's window.
 const MAX_MAPPINGS: u32 = 4096;
 /// The guest's budget of Veda's memory is a quarter of the PC's, and at
-/// least this (a display's pictures and a few contexts of the renderer's,
-/// counted as made and as mapped, on a small machine).
+/// least this (a display's pictures, a few contexts of the renderer's and
+/// what they draw into, on a small machine).
 const MIN_BUDGET: u64 = 512 << 20;
+/// The most bytes of messages the guest wrote that wait to be read, on all
+/// its channels, with what the kernel keeps for them: what its drivers and
+/// the renderer send is small and soon read.
+const MAX_UNREAD: u64 = 64 << 20;
 /// VMOs the guest maps go in this range of its physical address space,
 /// beyond its RAM.
 pub const WINDOW_BASE: u64 = 64 << 30;
@@ -73,8 +76,9 @@ pub struct Bridge {
     registry: Registry,
 }
 
-/// A handle of the guest's: this process's, and the kernel's id of its
-/// object where the ledger may know it (0 elsewhere).
+/// A handle of the guest's: this process's, and, if it is one to a VMO that
+/// another made, which the ledger counts, the kernel's id of that (0 if
+/// not).
 struct Entry {
     handle: Handle,
     koid: u64,
@@ -88,13 +92,9 @@ struct Table {
 }
 
 impl Table {
-    /// Whether `n` more handles fit (those in messages the guest sent
-    /// itself are its too).
+    /// Whether `n` more handles fit.
     fn room(&self, n: usize) -> Result<(), Error> {
-        if self.handles.len() + self.ledger.queued_handles() as usize + n > MAX_HANDLES {
-            return Err(Error::LimitReached);
-        }
-        Ok(())
+        if self.handles.len() + n > MAX_HANDLES { Err(Error::LimitReached) } else { Ok(()) }
     }
 
     fn insert(&mut self, handle: Handle, koid: u64) -> Result<u32, Error> {
@@ -106,6 +106,24 @@ impl Table {
                 return Ok(self.next);
             }
         }
+    }
+
+    /// Takes in a handle that a message brought the guest. If there is no
+    /// room for it, or the memory of the VMO it is to does not fit the
+    /// guest's budget, it is closed.
+    fn receive(&mut self, handle: Handle) -> Result<u32, Error> {
+        let info = handle.basic_info()?;
+        let mut others = 0;
+        if info.object_type == ObjectType::Vmo as u32 {
+            let vmo = view(handle.raw(), Vmo::from_handle).info()?;
+            // What this process made, it made for the guest: the kernel
+            // counts it.
+            if vmo.flags & vmo_info_flags::OWN == 0 {
+                self.ledger.received(runtime::object::made()?, info.koid, vmo.size)?;
+                others = info.koid;
+            }
+        }
+        self.insert(handle, others).inspect_err(|_| self.ledger.let_go(others))
     }
 
     fn entry(&self, id: u32) -> Result<&Entry, Error> {
@@ -120,7 +138,7 @@ impl Table {
     /// told, and the handle is the caller's to drop.
     fn close(&mut self, id: u32) -> Result<Handle, Error> {
         let e = self.handles.remove(&id).ok_or(Error::BadHandle)?;
-        self.ledger.closed(e.koid);
+        self.ledger.let_go(e.koid);
         Ok(e.handle)
     }
 
@@ -178,11 +196,14 @@ fn budget() -> u64 {
 }
 
 impl Bridge {
+    /// The bridge of a guest that has its RAM, and has not run yet: what
+    /// this process makes from now on, it makes for the guest.
     pub fn new(role: Role) -> Result<Bridge, Error> {
         let budget = budget();
         println!("the guest may keep {} MiB of Veda's memory through the bridge", budget >> 20);
+        let ledger = Ledger::new(budget, MAX_UNREAD, MAX_MAPPINGS, runtime::object::made()?);
         Ok(Bridge {
-            table: Mutex::new(Table { next: 0, handles: BTreeMap::new(), ledger: Ledger::new(budget, MAX_MAPPINGS) }),
+            table: Mutex::new(Table { next: 0, handles: BTreeMap::new(), ledger }),
             waits: Mutex::new(Waits { pending: Pending::default(), done: VecDeque::new(), ring: None, head: 0 }),
             wake: Event::create()?,
             windows: Mutex::new(Window::new(WINDOW_BASE..WINDOW_BASE + WINDOW_SIZE)),
@@ -249,7 +270,7 @@ impl Bridge {
         }
     }
 
-    /// A handle the ledger does not know into the guest's table.
+    /// A handle to what is no VMO of another's into the guest's table.
     fn insert(&self, h: Handle) -> Result<u32, Error> {
         self.table.lock().insert(h, 0)
     }
@@ -283,11 +304,9 @@ impl Bridge {
     fn duplicate(&self, r: &mut b::Duplicate) -> Result<(), Error> {
         let mut table = self.table.lock();
         let (raw, koid) = table.entry(r.handle).map(|e| (e.handle.raw(), e.koid))?;
-        table.room(1)?;
         let rights = (r.rights != 0).then_some(Rights(r.rights));
-        let h = view(raw, |h| h).duplicate(rights)?;
-        r.out = table.insert(h, koid)?;
-        table.ledger.duplicated(koid);
+        r.out = table.insert(view(raw, |h| h).duplicate(rights)?, koid)?;
+        table.ledger.used(koid);
         Ok(())
     }
 
@@ -304,19 +323,8 @@ impl Bridge {
         let mut table = self.table.lock();
         table.room(2)?;
         let (a, c) = Channel::create()?;
-        let (ka, kc) = (a.0.basic_info()?.koid, c.0.basic_info()?.koid);
-        let first = table.insert(a.into_handle(), ka)?;
-        match table.insert(c.into_handle(), kc) {
-            Ok(second) => {
-                table.ledger.made_channel(ka, kc);
-                r.out = [first, second];
-                Ok(())
-            }
-            Err(e) => {
-                table.handles.remove(&first);
-                Err(e)
-            }
-        }
+        r.out = [table.insert(a.into_handle(), 0)?, table.insert(c.into_handle(), 0)?];
+        Ok(())
     }
 
     fn channel_write(&self, memory: &GuestMemory, r: &mut b::ChannelWrite) -> Result<(), Error> {
@@ -330,7 +338,7 @@ impl Bridge {
         }
         let ids: Vec<u32> = ids.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect();
         let mut table = self.table.lock();
-        let (channel, channel_koid) = table.entry(r.handle).map(|e| (e.handle.raw(), e.koid))?;
+        let channel = table.raw(r.handle)?;
         // Every handle checked before any moves, as the kernel does.
         for (i, id) in ids.iter().enumerate() {
             if *id == r.handle || ids[..i].contains(id) {
@@ -338,15 +346,14 @@ impl Bridge {
             }
             table.entry(*id)?;
         }
-        // A message to the guest itself is charged; nothing moves if it
-        // does not fit its budget.
-        table.ledger.may_send(channel_koid, r.bytes_len)?;
-        let moved: Vec<Entry> = ids.iter().filter_map(|id| table.handles.remove(id)).collect();
-        let koids: Vec<u64> = moved.iter().map(|e| e.koid).collect();
-        let handles: Vec<Handle> = moved.into_iter().map(|e| e.handle).collect();
+        // Nothing moves if too much waits to be read already. Once written,
+        // the kernel counts the message until it is read.
+        if !table.ledger.may_write(runtime::object::made()?, r.bytes_len as u64) {
+            return Err(Error::LimitReached);
+        }
+        let moved = ids.iter().filter_map(|id| table.close(*id).ok()).collect();
         r.consumed = 1;
-        let written = view(channel, Channel::from_handle).write(&bytes, handles);
-        table.ledger.sent(channel_koid, r.bytes_len, &koids, written.is_ok());
+        let written = view(channel, Channel::from_handle).write(&bytes, moved);
         drop(table);
         // A wait that names a handle that went is over, as if it was closed.
         if self.waits.lock().pending.names_any(&ids) {
@@ -364,30 +371,19 @@ impl Bridge {
         let mut bytes = alloc::vec![0u8; cap_bytes as usize];
         let mut raws = alloc::vec![0 as RawHandle; cap_handles as usize];
         let mut table = self.table.lock();
-        let (raw, channel_koid) = table.entry(r.handle).map(|e| (e.handle.raw(), e.koid))?;
+        let raw = table.raw(r.handle)?;
         match view(raw, Channel::from_handle).read_into(&mut bytes, &mut raws) {
             Ok((n, h)) => {
-                // A message the guest sent itself: its handles were the
-                // guest's already, and are again.
-                let known = table.ledger.read(channel_koid, n as u32, h as u32);
-                // The objects of the ledger's a message may bring back are
-                // known by their ids.
-                let look = table.ledger.knows_any();
-                let mut ids = Vec::with_capacity(h);
-                for &raw in &raws[..h] {
-                    // SAFETY: the kernel gave us this handle.
-                    let handle = unsafe { Handle::from_raw(raw) };
-                    let koid = if look { handle.basic_info().map_or(0, |i| i.koid) } else { 0 };
-                    table.ledger.received(koid);
-                    // A handle that does not fit the table is dropped.
-                    ids.push(table.insert(handle, koid).unwrap_or_else(|_| {
-                        table.ledger.closed(koid);
-                        0
-                    }));
-                }
-                table.ledger.arrived(known);
+                let id_bytes: Vec<u8> = raws[..h]
+                    .iter()
+                    .flat_map(|&raw| {
+                        // SAFETY: the kernel gave us this handle.
+                        let handle = unsafe { Handle::from_raw(raw) };
+                        // The guest gets none (0) for one it cannot have.
+                        table.receive(handle).unwrap_or(0).to_le_bytes()
+                    })
+                    .collect();
                 drop(table);
-                let id_bytes: Vec<u8> = ids.iter().flat_map(|id| id.to_le_bytes()).collect();
                 memory.write(r.bytes, &bytes[..n]);
                 memory.write(r.handles, &id_bytes);
                 r.bytes_len = n as u32;
@@ -410,14 +406,11 @@ impl Bridge {
         }
         let size = r.size.next_multiple_of(PAGE);
         let mut table = self.table.lock();
-        table.room(1)?;
-        if !table.ledger.fits(size) {
+        if !table.ledger.fits(runtime::object::made()?, size) {
             return Err(Error::LimitReached);
         }
         let vmo = Vmo::create_with(size as usize, r.flags as usize)?;
-        let koid = vmo.0.basic_info()?.koid;
-        table.ledger.made_vmo(koid, size)?;
-        r.handle = table.insert(vmo.into_handle(), koid).inspect_err(|_| table.ledger.closed(koid))?;
+        r.handle = table.insert(vmo.into_handle(), 0)?;
         Ok(())
     }
 
@@ -443,24 +436,26 @@ impl Bridge {
         }
     }
 
-    /// Maps a VMO into the window, within the guest's budget.
+    /// Maps a VMO into the window, within the most mappings of the guest's.
+    /// What it maps counts in its budget until it is unmapped.
     fn vmo_map(&self, guest: &Guest, r: &mut b::VmoMap) -> Result<(), Error> {
         if r.len == 0 || !r.len.is_multiple_of(PAGE) || !r.offset.is_multiple_of(PAGE) {
             return Err(Error::InvalidArgs);
         }
         let flags = (r.flags as usize & map_flags::WRITE) | map_flags::READ;
         let mut table = self.table.lock();
-        let vmo = view(table.raw(r.handle)?, Vmo::from_handle);
-        table.ledger.map(r.len)?;
-        let Some(gpa) = self.windows.lock().take(r.len) else {
-            table.ledger.unmapped(r.len);
+        let (raw, koid) = table.entry(r.handle).map(|e| (e.handle.raw(), e.koid))?;
+        let vmo = view(raw, Vmo::from_handle);
+        table.ledger.mapped(koid)?;
+        let Some(gpa) = self.windows.lock().take(r.len, koid) else {
+            table.ledger.unmapped(koid);
             return Err(Error::NoMemory);
         };
         if let Err(e) = guest.map(&vmo, r.offset as usize, r.len as usize, gpa, flags) {
             let mut windows = self.windows.lock();
             windows.unuse(gpa, r.len);
             windows.free(gpa, r.len);
-            table.ledger.unmapped(r.len);
+            table.ledger.unmapped(koid);
             return Err(e);
         }
         r.gpa = gpa;
@@ -471,17 +466,15 @@ impl Bridge {
     /// mapping takes the range, and no other unmapping finds it, until it
     /// is unmapped (or, if it could not be, it is the mapping's again).
     fn vmo_unmap(&self, guest: &Guest, r: &b::VmoMap) -> Result<(), Error> {
-        if !self.windows.lock().unuse(r.gpa, r.len) {
-            return Err(Error::NotFound);
-        }
+        let koid = self.windows.lock().unuse(r.gpa, r.len).ok_or(Error::NotFound)?;
         match guest.unmap(r.gpa, r.len as usize) {
             Ok(()) => {
                 self.windows.lock().free(r.gpa, r.len);
-                self.table.lock().ledger.unmapped(r.len);
+                self.table.lock().ledger.unmapped(koid);
                 Ok(())
             }
             Err(e) => {
-                self.windows.lock().reuse(r.gpa, r.len);
+                self.windows.lock().reuse(r.gpa, r.len, koid);
                 Err(e)
             }
         }

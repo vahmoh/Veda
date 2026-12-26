@@ -1,0 +1,32 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# The driver of the home disk ends while the system runs (1280x800; `-f`:
+# the Terminal counts processes the launcher did not start as the
+# system's). Whatever it had its disk do would go on, in memory that is
+# others' by then: the device manager resets the disk as it does those of
+# the drivers' machine. The system goes on, with the files as they are in
+# memory, and says that they are not being saved.
+boot-cmdline "run=terminal"
+fail-on "PANIC"
+wait-serial "desktop ready" 90
+wait-serial "started terminal" 60
+expect-serial "nvme: disk veda-home at"
+wait 4
+type "echo violet > ~/before.txt"
+key ret
+wait 2
+checkpoint
+type "kill -f nvme"
+key ret
+wait-serial "filesystem: the home disk is gone" 20
+wait-serial "device-manager: driver for 1b36:0010 exited: function-level reset" 20
+# The files are there still, and new ones can be written.
+type "cat ~/before.txt | logger && echo indigo > ~/after.txt && cat ~/after.txt | logger"
+key ret
+wait-serial "terminal: violet" 20
+wait-serial "terminal: indigo" 20
+wait-serial "shell: told the person: Your files are not being saved" 60
+wait 1
+shot target/veda/home-disk-gone.png
+reject-serial "panicked"

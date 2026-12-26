@@ -514,10 +514,18 @@ beyond a bound is refused (`LimitReached`):
 
 | What | Bound |
 |------|-------|
-| Handles | 16384, those in messages it sent itself included |
+| Handles | 16384 |
 | Waits that go on | Their items fit one kernel wait (`abi::WAIT_MANY_MAX`, less the waiter's event); with the finished waits not yet in the ring, at most what the ring holds |
-| Veda's memory | A quarter of the PC's, 512 MiB at least: the VMOs it made (by size, while it or a message on its way to it holds them; pages are committed as used), the messages it sent itself until it reads them, and its window mappings (`driver_virtual_machine::ledger`) |
+| Veda's memory | A quarter of the PC's, 512 MiB at least: the VMOs it made, by their sizes (pages are committed as used), until they are gone, a service that it handed them to included; and those others made, while it has a handle to them, maps them, or has them in a message no one has read (`driver_virtual_machine::ledger`) |
+| Messages | 64 MiB that no one has read yet, with what the kernel keeps for them, on all its channels. They have a bound of their own so that a guest whose programs took all the memory it may still answers Veda and says which keys were pressed |
 | Window mappings | 4096 (`driver_virtual_machine::window`) |
+
+The monitor makes and writes these for the guest, so the kernel counts
+them, as it counts what every process made until it is gone, whoever has it
+by then (`abi::MadeInfo`): nothing leaves the budget by going into a
+channel, whether its other end is the guest's own or that of a service that
+never reads it. A handle that a message brings the guest beyond a bound is
+closed, and the guest gets none in its place.
 
 Closing a handle a wait names ends the wait, so a closed channel's peer
 sees it closed.

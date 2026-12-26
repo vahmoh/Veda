@@ -43,6 +43,8 @@ pub trait Vfs {
     /// Opens a file (`proto::fs::open_flags`, which say whether links are
     /// followed); returns a descriptor of the connection's.
     fn open(&mut self, path: &str, flags: u32) -> Result<u32, Failure>;
+    /// What the open file `fd` is now, whatever has its name.
+    fn stat_open(&mut self, fd: u32) -> Result<Stat, Failure>;
     fn close(&mut self, fd: u32) -> Result<(), Failure>;
     /// Up to `len` (at most `proto::fs::MAX_IO`) bytes at `offset`; fewer
     /// only where the file ends.
@@ -130,6 +132,10 @@ impl Vfs for Remote {
 
     fn open(&mut self, path: &str, flags: u32) -> Result<u32, Failure> {
         answer(self.client.open(path.into(), flags))
+    }
+
+    fn stat_open(&mut self, fd: u32) -> Result<Stat, Failure> {
+        answer(self.client.stat_open(fd))
     }
 
     fn close(&mut self, fd: u32) -> Result<(), Failure> {

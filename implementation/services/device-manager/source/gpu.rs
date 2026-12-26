@@ -154,7 +154,7 @@ impl Service {
     /// anyone else's is closed.
     pub fn accept(&mut self) {
         let Some(listener) = &self.listener else { return };
-        while let Some((channel, who)) = proto::accept_with_identity(listener) {
+        for (channel, who) in proto::accept_waiting(listener) {
             if who.service && who.name == COMPUTE {
                 self.client = Some(channel);
             } else {
@@ -164,14 +164,15 @@ impl Service {
     }
 
     /// Answers what the compute service has asked, with `server`.
-    pub fn serve(&mut self, server: &mut dyn gpuvm::Server, observed: u32) {
+    pub fn serve(&mut self, server: &mut dyn gpuvm::Server) {
         let Some(client) = &self.client else { return };
-        while let Ok(message) = client.read() {
-            if let Ok(reply) = gpuvm::dispatch(server, message) {
+        let is_open = ipc::turn(|| {
+            if let Ok(reply) = gpuvm::dispatch(server, client.read()?) {
                 let _ = reply.send(client);
             }
-        }
-        if observed & signals::PEER_CLOSED != 0 {
+            Ok(())
+        });
+        if !is_open {
             self.client = None;
         }
     }

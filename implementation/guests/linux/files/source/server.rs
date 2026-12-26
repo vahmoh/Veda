@@ -21,9 +21,11 @@
 //! gives a connection a bounded number of descriptors, so the mount holds
 //! no more than [`MAX_DESCRIPTORS`] ([`crate::lru`]): the one unused the
 //! longest is closed to make room, and opened again by its path when it is
-//! next needed. A node whose last name is gone (removed, or moved over,
-//! while open) has no path to open it by: its descriptor is pinned, and is
-//! all that is left of the file.
+//! next needed. A program of Veda's may have put another file there behind
+//! the guest's back: what is opened by a path is the node's file or is not
+//! used ([`Server::open_node`]). A node whose last name is gone (removed, or
+//! moved over, while open) has no path to open it by: its descriptor is
+//! pinned, and is all that is left of the file.
 //!
 //! **Symbolic links** are the kernel's to follow: it asks what one holds
 //! (READLINK), and looks the names in that up one by one. So every call
@@ -549,14 +551,45 @@ impl<V: Vfs> Server<V> {
         {
             return Ok(held.fd);
         }
-        let path = self.path(node)?;
         self.room()?;
         let flags = if write { open_flags::READ | open_flags::WRITE } else { open_flags::READ };
-        let fd = self.open_file(&path, flags)?;
+        let fd = self.open_node(node, flags)?;
         if let Some(old) = self.descriptors.insert(node, Descriptor { fd, write }, 1, now) {
             self.close(old.fd);
         }
         Ok(fd)
+    }
+
+    /// The VFS's descriptor of node `node`'s file, opened with `flags` by a
+    /// name that is the file's still. One that another file has by now, or
+    /// that is gone, is its no more, and the next one is tried: what is meant
+    /// for this file must not reach that one. `ESTALE` if it has none left,
+    /// for which the kernel looks again.
+    fn open_node(&mut self, node: u64, flags: u32) -> Result<u32, Errno> {
+        loop {
+            let path = self.path(node)?;
+            let Some(known) = self.nodes.get(node).map(|n| *n.stat()) else { return Err(Errno::STALE) };
+            match self.vfs.open(&path, flags | open_flags::NO_FOLLOW) {
+                Ok(fd) => {
+                    let opened = self.vfs.stat_open(fd);
+                    if opened.is_ok_and(|stat| nodes::same(&stat, &known)) {
+                        return Ok(fd);
+                    }
+                    self.close(fd);
+                    if let Err(failure) = opened {
+                        return Err(self.failed(failure));
+                    }
+                }
+                // Nothing is there, or no file is.
+                Err(Failure::Fs(
+                    FsError::NotFound | FsError::NotDir | FsError::Loop | FsError::IsDir | FsError::IsSocket,
+                )) => {}
+                Err(failure) => return Err(self.failed(failure)),
+            }
+            if self.nodes.lose_name(node) {
+                self.detached(node);
+            }
+        }
     }
 
     /// The VFS's descriptor of the file at `path`, opened with `flags`:
@@ -708,6 +741,11 @@ impl<V: Vfs> Server<V> {
         if set.valid & changes != 0 {
             self.writable()?;
         }
+        // All but the size is set by the file's path: first of all the names
+        // that another file has by now go, so that none of it is that one's.
+        if set.valid & changes & !wire::set::SIZE != 0 {
+            self.getattr(node)?;
+        }
         let asked = |what, value| (set.valid & what != 0).then_some(value);
         let changes = Attributes {
             mode: asked(wire::set::MODE, set.mode & 0o7777),
@@ -758,8 +796,7 @@ impl<V: Vfs> Server<V> {
         } else {
             // Nothing has it open, so no descriptor is held for it: one for
             // the moment.
-            let path = self.path(node)?;
-            let fd = self.open_file(&path, open_flags::WRITE)?;
+            let fd = self.open_node(node, open_flags::WRITE)?;
             let truncated = self.vfs.truncate(fd, size);
             self.close(fd);
             truncated.map_err(|f| self.failed(f))?;
@@ -838,7 +875,7 @@ impl<V: Vfs> Server<V> {
         };
         // The file is there, made or found: its node, a handle on it, and
         // the descriptor as the node's.
-        let made = self.created(parent, name, &path);
+        let made = self.created(parent, name, fd);
         let (entry, fh) = match made {
             Ok(made) => made,
             Err(errno) => {
@@ -862,10 +899,11 @@ impl<V: Vfs> Server<V> {
         Ok(answer)
     }
 
-    /// The entry of the file CREATE just opened at `path`, and a handle on
-    /// its node.
-    fn created(&mut self, parent: u64, name: &str, path: &str) -> Result<(EntryOut, u64), Errno> {
-        let entry = self.made(parent, name, path)?;
+    /// The entry of the file CREATE just opened as `fd`, and a handle on its
+    /// node. (Its name may be another file's again already.)
+    fn created(&mut self, parent: u64, name: &str, fd: u32) -> Result<(EntryOut, u64), Errno> {
+        let stat = self.vfs.stat_open(fd).map_err(|f| self.failed(f))?;
+        let entry = self.entry(parent, name, stat)?;
         match self.opened(Open::File { node: entry.nodeid, write: true }) {
             Ok(fh) => Ok((entry, fh)),
             Err(errno) => {
@@ -936,7 +974,8 @@ impl<V: Vfs> Server<V> {
     }
 
     /// Up to `size` bytes of node `node`'s file at `offset`, read from the
-    /// VFS in pieces of what one call carries.
+    /// VFS in pieces of what one call carries. All of them or an error: to
+    /// the kernel, a reply with fewer says that the file ends there.
     fn read_pieces(&mut self, node: u64, offset: u64, size: u32, now: u64) -> Result<Vec<u8>, Errno> {
         let fd = self.descriptor(node, false, now)?;
         let size = size.min(wire::MAX_TRANSFER) as usize;
@@ -947,12 +986,7 @@ impl<V: Vfs> Server<V> {
         while bytes.len() < size {
             let wanted = (size - bytes.len()).min(MAX_IO as usize);
             let Some(at) = offset.checked_add(bytes.len() as u64) else { break };
-            let piece = match self.vfs.read(fd, at, wanted as u32) {
-                Ok(piece) => piece,
-                Err(failure) if bytes.is_empty() => return Err(self.failed(failure)),
-                // What was read is given; the next read meets the error.
-                Err(_) => break,
-            };
+            let piece = self.vfs.read(fd, at, wanted as u32).map_err(|f| self.failed(f))?;
             // The VFS gives fewer bytes only where the file ends, and is
             // not taken at its word if it gives more.
             let given = piece.len().min(wanted);
@@ -1339,6 +1373,8 @@ pub(crate) mod tests {
         no_wholes: bool,
         /// A file that is in the way of a new one is gone right after.
         vanishing: bool,
+        /// Reads from here on in a file fail, as where a disk is damaged.
+        damaged_from: Option<u64>,
         /// How often each call was made.
         calls: BTreeMap<&'static str, usize>,
     }
@@ -1357,6 +1393,7 @@ pub(crate) mod tests {
                 failing: None,
                 no_wholes: false,
                 vanishing: false,
+                damaged_from: None,
                 calls: BTreeMap::new(),
             };
             fake.put("/", None);
@@ -1530,6 +1567,12 @@ pub(crate) mod tests {
             Ok(fd)
         }
 
+        fn stat_open(&mut self, fd: u32) -> Result<Stat, Failure> {
+            self.called("stat_open")?;
+            let (inode, _) = *self.fds.get(&fd).ok_or(Failure::Fs(FsError::BadFd))?;
+            Ok(self.stat_of("", inode))
+        }
+
         fn close(&mut self, fd: u32) -> Result<(), Failure> {
             self.called("close")?;
             self.fds.remove(&fd).map(|_| ()).ok_or(FsError::BadFd.into())
@@ -1539,6 +1582,9 @@ pub(crate) mod tests {
             self.called("read")?;
             assert!(len <= MAX_IO, "a read of more than a call carries");
             let (inode, _) = *self.fds.get(&fd).ok_or(Failure::Fs(FsError::BadFd))?;
+            if self.damaged_from.is_some_and(|from| offset + len as u64 > from) {
+                return Err(FsError::Io.into());
+            }
             let data = &self.objects[&inode].data;
             let start = (offset as usize).min(data.len());
             Ok(data[start..(start + len as usize).min(data.len())].to_vec())
@@ -2781,6 +2827,115 @@ pub(crate) mod tests {
         }
         assert_eq!(kernel.fake().fds.len(), 0);
         assert!(kernel.server.handles.is_empty());
+    }
+
+    /// Opens as many more files as the mount keeps descriptors, which takes
+    /// the others' away.
+    fn open_many(kernel: &mut Kernel) {
+        for i in 0..MAX_DESCRIPTORS {
+            kernel.fake().put(&format!("/home/ada/many{i}"), Some(b""));
+            let node = kernel.lookup(ROOT, &format!("many{i}")).unwrap().node;
+            kernel.open(node, O_RDONLY).unwrap();
+        }
+    }
+
+    #[test]
+    fn what_is_written_reaches_no_other_file_that_took_the_name() {
+        let mut kernel = Kernel::home();
+        let notes = kernel.lookup(ROOT, "notes.txt").unwrap().node;
+        let fh = kernel.open(notes, O_RDWR).unwrap();
+        assert_eq!(kernel.write(fh, 0, b"S"), Ok(1));
+        open_many(&mut kernel);
+        // A program of Veda's saves the file anew, as an editor does.
+        kernel.fake().put("/home/ada/notes.txt", Some(b"other notes\n"));
+        assert_eq!(kernel.write(fh, 0, b"mine"), Err(Errno::STALE));
+        assert_eq!(kernel.read(fh, 0, 100), Err(Errno::STALE));
+        let empty = SetattrIn { valid: wire::set::SIZE, ..SetattrIn::default() };
+        assert_eq!(kernel.setattr(notes, empty), Err(Errno::STALE));
+        assert_eq!(kernel.fake().data("/home/ada/notes.txt"), b"other notes\n");
+        // The kernel looks again, and finds the other one.
+        let other = kernel.lookup(ROOT, "notes.txt").unwrap();
+        assert_ne!(other.node, notes);
+        let fh = kernel.open(other.node, O_RDWR).unwrap();
+        assert_eq!(kernel.write(fh, 0, b"mine!"), Ok(5));
+        assert_eq!(kernel.fake().data("/home/ada/notes.txt"), b"mine! notes\n");
+    }
+
+    #[test]
+    fn a_file_is_opened_only_as_what_the_kernel_knows() {
+        let mut kernel = Kernel::home();
+        let notes = kernel.lookup(ROOT, "notes.txt").unwrap().node;
+        let letter = kernel.lookup(ROOT, "Documents").unwrap().node;
+        let letter = kernel.lookup(letter, "letter.txt").unwrap().node;
+        let reading = kernel.open(letter, O_RDONLY).unwrap();
+        for path in ["/home/ada/notes.txt", "/home/ada/Documents/letter.txt"] {
+            kernel.fake().put(path, Some(b"another"));
+        }
+        // The kernel has not looked since: it does by itself, told so.
+        for flags in [O_RDONLY, O_WRONLY, O_WRONLY | wire::open::TRUNCATE] {
+            assert_eq!(kernel.open(notes, flags), Err(Errno::STALE));
+        }
+        let empty = SetattrIn { valid: wire::set::SIZE, ..SetattrIn::default() };
+        assert_eq!(kernel.setattr(notes, empty), Err(Errno::STALE));
+        assert_eq!(kernel.fake().data("/home/ada/notes.txt"), b"another");
+        // What is open to read stays so, and is not opened to write anew.
+        assert_eq!(kernel.open(letter, O_WRONLY), Err(Errno::STALE));
+        assert_eq!(kernel.read(reading, 0, 100).unwrap(), b"Dear Charles,\n");
+        assert_eq!(kernel.fake().data("/home/ada/Documents/letter.txt"), b"another");
+        // No descriptor is left behind.
+        kernel.release(reading);
+        assert_eq!(kernel.fake().fds.len(), 0);
+    }
+
+    #[test]
+    fn attributes_are_given_to_no_other_file_that_took_the_name() {
+        let mut kernel = Kernel::home();
+        let notes = kernel.lookup(ROOT, "notes.txt").unwrap().node;
+        let documents = kernel.lookup(ROOT, "Documents").unwrap().node;
+        let letter = kernel.lookup(documents, "letter.txt").unwrap().node;
+        let fh = kernel.open(letter, O_RDONLY).unwrap();
+        let paths = ["/home/ada/notes.txt", "/home/ada/Documents/letter.txt"];
+        for path in paths {
+            kernel.fake().put(path, Some(b"another"));
+        }
+        let valid = wire::set::MODE | wire::set::UID | wire::set::MTIME;
+        let set = || SetattrIn { valid, mode: 0o600, uid: 7, mtime: (5, 0), ..SetattrIn::default() };
+        assert_eq!(kernel.setattr(notes, set()), Err(Errno::STALE));
+        // One that is open is still there, and shows them.
+        let shown = kernel.setattr(letter, set()).unwrap();
+        assert_eq!((shown.mode & 0o7777, shown.uid), (0o600, 7));
+        for path in paths {
+            let other = kernel.fake().object(path);
+            assert_eq!((other.mode, other.owner), (None, attr::USER), "{path}");
+            assert_ne!(other.modified, 5 * SECOND, "{path}");
+        }
+        kernel.release(fh);
+    }
+
+    #[test]
+    fn a_file_is_reached_by_the_name_it_still_has() {
+        let mut kernel = Kernel::home();
+        let notes = kernel.lookup(ROOT, "notes.txt").unwrap().node;
+        let fh = kernel.open(notes, O_RDWR).unwrap();
+        assert_eq!(kernel.link(notes, ROOT, "copy.txt").unwrap().node, notes);
+        open_many(&mut kernel);
+        kernel.fake().put("/home/ada/copy.txt", Some(b"another"));
+        assert_eq!(kernel.write(fh, 0, b"SOME"), Ok(4));
+        assert_eq!(kernel.fake().data("/home/ada/notes.txt"), b"SOME notes\n");
+        assert_eq!(kernel.fake().data("/home/ada/copy.txt"), b"another");
+    }
+
+    #[test]
+    fn a_read_that_fails_on_the_way_is_no_shorter_file() {
+        let mut kernel = Kernel::home();
+        let len = 3 * MAX_IO as usize;
+        kernel.fake().put("/home/ada/film", Some(&vec![7; len]));
+        kernel.fake().damaged_from = Some(2 * MAX_IO as u64);
+        let film = kernel.lookup(ROOT, "film").unwrap().node;
+        let fh = kernel.open(film, O_RDONLY).unwrap();
+        assert_eq!(kernel.read(fh, 0, len as u32), Err(Errno::IO));
+        // What is in front of the damage can be had by itself.
+        assert_eq!(kernel.read(fh, 0, 2 * MAX_IO).unwrap().len(), 2 * MAX_IO as usize);
     }
 
     #[test]

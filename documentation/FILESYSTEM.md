@@ -450,6 +450,7 @@ FIRST=1000 HISTORIES=2000 WAITING=1000 FORGED=500 cargo test -p filesystem many_
 | That home moved on a disk that reads and writes 18 MB a second | It took three minutes. Everything else waited for it, and nothing gave up or took its settings for lost |
 | A disk of 400 MB filled up, then emptied | A short note could still be saved, files could be removed, and their room came back. A second reader found every block accounted for |
 | A disk that refused four writes and a flush | Veda said that files were not being saved, and tried again. Once the disk took them, all of them were there |
+| The disk's driver ended while Veda ran (`verification/ui/home-disk-gone.vts`) | The disk was reset, so that it wrote to no memory that had become others'. The files stayed as they were in memory, and Veda said that they were not being saved |
 | Veda installed with encrypted files, the password wrong once, then right | Nothing opened, then everything. On the disk, the 7,459 blocks in use were noise, but for the three that say what it is |
 | The password of encrypted files changed in Settings, the machine reset at the moment that was done | The old password opened nothing. With the new one the files were there |
 

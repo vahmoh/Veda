@@ -555,6 +555,9 @@ gives every other device to Linux in [the driver VM](DRIVERVM.md).
   for the devices described below its PCI function, with their resources;
   `cargo automation acpi` shows, on the host, what `device-manager` makes of
   a machine's tables.
+- **A driver that ends**, however it does, has its device reset before
+  anything else, or at least its DMA turned off: what it had its device do
+  would go on otherwise, in memory that is others' by then.
 - **GPIO.** `device-manager` drives the GPIO pins of a driver's devices on
   its behalf, and no others (`gpio`: Intel's Tiger Lake-LP pads, which Alder
   Lake-P kept), refusing pads the firmware owns or locked. It raises each

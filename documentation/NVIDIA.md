@@ -279,7 +279,10 @@ back to plain ASCII, so a locale the GPU VM does not have is replaced by
   GPU VM mounts it at the home's own path, so a path means the same file
   on both sides, and so does a symbolic link; the program starts in the
   directory the command was started in. Files are read and written
-  through Veda's file system, with its permissions.
+  through Veda's file system, with its permissions. What a program writes
+  to a file it has open reaches that file or none: where a program of
+  Veda's has put another in its place meanwhile (an editor that saves), it
+  is told so (`ESTALE`).
 * **In a place of its own.** Each program has its own process namespace
   (it sees no other program's processes, and whatever it leaves behind
   ends with it), and its own `/tmp` and `/dev/shm`. The driver's files
