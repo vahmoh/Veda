@@ -260,10 +260,9 @@ impl Worker {
         let why = loop {
             match link.hear(LOOK) {
                 Heard::Line(line) if speech::heard(&line) == speech::Heard::Ready => return Ok(link),
-                Heard::Line(_) => {}
                 Heard::Ended => break format!("the listener ended while it loaded its models: {}", link.log()),
-                Heard::Nothing if Instant::now() < until => {}
-                Heard::Nothing => break "the listener took too long to load its models".to_string(),
+                Heard::Line(_) | Heard::Nothing if Instant::now() < until => {}
+                Heard::Line(_) | Heard::Nothing => break "the listener took too long to load its models".to_string(),
             }
         };
         link.stop();
@@ -300,9 +299,14 @@ impl Worker {
             ws.add(caller.raw(), signals::READABLE | signals::PEER_CLOSED, CALLER_KEY);
             ws.add(self.heard.raw(), signals::SIGNALED, PROGRAM_KEY);
             let _ = ws.wait(runtime::time::deadline_after(LOOK));
-            // What the program said.
+            // What the program said, so much of it that the caller is heard
+            // too; the rest in the next turn.
             let _ = self.heard.clear();
-            loop {
+            for said in 0.. {
+                if said == ipc::CLIENT_BUDGET {
+                    let _ = self.heard.signal();
+                    break;
+                }
                 let line = match link.hear(Duration::ZERO) {
                     Heard::Line(line) => line,
                     Heard::Ended => return lost(link),
@@ -328,8 +332,8 @@ impl Worker {
                     _ => {}
                 }
             }
-            // What the caller sent.
-            loop {
+            // What the caller sent, the listener's words between it.
+            for _ in 0..ipc::CLIENT_BUDGET {
                 let message = match caller.read() {
                     Ok(message) => message,
                     Err(abi::Error::ShouldWait) => break,

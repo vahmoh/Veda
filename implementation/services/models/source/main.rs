@@ -932,7 +932,7 @@ impl Service {
     /// Accepts connections, as many as allowed.
     fn accept(&mut self) {
         let Some(l) = &self.listener else { return };
-        while let Some((channel, who)) = proto::accept_with_identity(l) {
+        for (channel, who) in proto::accept_waiting(l) {
             let own = self.clients.iter().filter(|c| c.who.koid == who.koid).count();
             if self.clients.len() >= MAX_CLIENTS || own >= MAX_CLIENTS_EACH {
                 println!("{} has too many connections; one refused", who.name);
@@ -948,13 +948,7 @@ impl Service {
     fn serve(&mut self, id: u64) {
         let Some(i) = self.clients.iter().position(|c| c.id == id) else { return };
         let client = self.clients.swap_remove(i);
-        let alive = loop {
-            match client.channel.read() {
-                Ok(msg) => self.request(&client, msg),
-                Err(abi::Error::ShouldWait) => break true,
-                Err(_) => break false,
-            }
-        };
+        let alive = ipc::turn(|| client.channel.read().map(|msg| self.request(&client, msg)));
         if alive {
             self.clients.push(client);
         }
@@ -962,7 +956,7 @@ impl Service {
 
     /// Answers one request.
     fn request(&mut self, client: &Client, mut msg: Message) {
-        let Ok(header) = ipc::Header::parse(&msg.bytes) else { return };
+        let Ok(header) = ipc::Header::of_request(&msg.bytes) else { return };
         let later = [FETCH, CHAT, LOAD, UNLOAD, FETCH_CUDA, FETCH_SPEECH, LOAD_SPEECH, LISTEN];
         if !later.contains(&header.ordinal) {
             match protocol::dispatch(&mut Call(self, &client.who), msg) {

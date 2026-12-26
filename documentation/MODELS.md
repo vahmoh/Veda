@@ -525,7 +525,11 @@ the person.
   ([Agent](AGENT.md#consent-and-safety)).
 * **The engine's output** is read as untrusted: a line that is not the
   protocol is no answer. So is the listener's, and sound that is not the
-  voice's kind of sound is not passed on.
+  voice's kind of sound is not passed on. Sixteen lines wait to be read at
+  most, and the program waits to say the next. One that says nothing of an
+  answer for ten minutes, or whose answer nobody wants any more, is told to
+  stop, and is ended if it has not fifteen seconds later, whatever else it
+  says (`models::patience`): the next to ask would wait for it otherwise.
 * **The models of speech** are checked as a model file is, and parsed by
   programs that hold nothing else. What the listener hears is text, as
   what a model says is.
@@ -612,10 +616,10 @@ the person.
 On the host (`cargo automation test`): the catalogue, what suits a
 computer, the model disk's format and its recovery, the readers of xz and
 tar, the folder the engine keeps and its packing, the requests the engine
-is sent, the agent's conversation (`agent::local`), the `model` command's
-arguments, what the voice is asked and what the listener is told and
-says (`models::speech`), the sentences and recordings of `model say` and
-`model hear`.
+is sent and how long it is waited for, the agent's conversation
+(`agent::local`), the `model` command's arguments, what the voice is asked
+and what the listener is told and says (`models::speech`), the sentences
+and recordings of `model say` and `model hear`.
 
 In QEMU (`cargo automation script FILE`):
 

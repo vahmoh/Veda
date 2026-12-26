@@ -110,6 +110,13 @@ fn parent(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(parent, _)| parent)
 }
 
+/// How many bytes the folder, which holds `held`, does once a file in it
+/// that has `before` has `after`: any number, as the engine asks for it.
+fn held_once(held: u64, before: u64, after: u64) -> Result<u64, Refused> {
+    let others = held - before;
+    others.checked_add(after).filter(|&bytes| bytes <= MAX_BYTES).ok_or(Refused::Full)
+}
+
 impl Folder {
     fn is_folder(&self, path: &str) -> bool {
         path.is_empty() || matches!(self.nodes.get(path), Some((_, Node::Folder)))
@@ -235,14 +242,11 @@ impl Folder {
     pub fn resize(&mut self, path: &str, len: u64, now: u64) -> Result<(), Refused> {
         let held = self.bytes;
         let (data, modified) = self.file(path)?;
-        let before = data.len() as u64;
-        if len > before && held - before + len > MAX_BYTES {
-            return Err(Refused::Full);
-        }
+        let holds = held_once(held, data.len() as u64, len)?;
         data.resize(len as usize, 0);
         data.shrink_to_fit();
         *modified = now;
-        self.bytes = held - before + len;
+        self.bytes = holds;
         self.changed = true;
         Ok(())
     }
@@ -255,15 +259,13 @@ impl Folder {
         let (data, modified) = self.file(path)?;
         let before = data.len() as u64;
         let after = before.max(end);
-        if held - before + after > MAX_BYTES {
-            return Err(Refused::Full);
-        }
+        let holds = held_once(held, before, after)?;
         if after > before {
             data.resize(after as usize, 0);
         }
         data[offset as usize..end as usize].copy_from_slice(bytes);
         *modified = now;
-        self.bytes = held - before + after;
+        self.bytes = holds;
         self.changed = true;
         Ok(())
     }
@@ -309,13 +311,6 @@ impl Folder {
         if !self.is_folder(parent(to)) {
             return Err(Refused::NotFound);
         }
-        match self.nodes.get(to) {
-            None => {}
-            Some(_) if !replace => return Err(Refused::Exists),
-            Some((_, Node::Folder)) if !moved_folder => return Err(Refused::IsFolder),
-            Some((_, Node::File { .. })) if moved_folder => return Err(Refused::NotFolder),
-            Some(_) => self.remove(to)?,
-        }
         let inside = format!("{from}/");
         let moved: Vec<String> =
             self.nodes.keys().filter(|path| *path == from || path.starts_with(&inside)).cloned().collect();
@@ -323,6 +318,13 @@ impl Folder {
         let deeper = to.split('/').count().saturating_sub(from.split('/').count());
         if moved.iter().any(|path| path.split('/').count() + deeper > MAX_DEPTH) {
             return Err(Refused::Invalid);
+        }
+        match self.nodes.get(to) {
+            None => {}
+            Some(_) if !replace => return Err(Refused::Exists),
+            Some((_, Node::Folder)) if !moved_folder => return Err(Refused::IsFolder),
+            Some((_, Node::File { .. })) if moved_folder => return Err(Refused::NotFolder),
+            Some(_) => self.remove(to)?,
         }
         for path in moved {
             if let Some(node) = self.nodes.remove(&path) {
@@ -528,6 +530,10 @@ mod tests {
         folder.make_folder("a/b/c").unwrap();
         folder.make_folder("a/b/c/d").unwrap();
         assert_eq!(folder.rename("two", "a/b/c/d/two", false), Err(Refused::Invalid));
+        // What it was to replace is still there.
+        folder.make_folder("a/b/c/d/e").unwrap();
+        assert_eq!(folder.rename("two", "a/b/c/d/e", true), Err(Refused::Invalid));
+        folder.remove("a/b/c/d/e").unwrap();
         assert_eq!(folder.rename("two", "a/b", true), Err(Refused::NotEmpty));
         folder.rename("two", "a/b/c/d", true).unwrap();
         assert_eq!(folder.read("a/b/c/d/9/a8fe", 0, 1), Ok(&[7u8][..]));
@@ -542,6 +548,15 @@ mod tests {
         assert_eq!(folder.resize("large", MAX_BYTES + 1, 1), Err(Refused::Full));
         assert_eq!(folder.write("large", u64::MAX, b"1", 1), Err(Refused::Full));
         assert_eq!(folder.bytes(), 0);
+        // Nor where the sum of its files' bytes would go round.
+        folder.create("small", 1).unwrap();
+        folder.write("small", 0, b"some", 1).unwrap();
+        for all_but in 0..8 {
+            assert_eq!(folder.resize("large", u64::MAX - all_but, 1), Err(Refused::Full));
+            assert_eq!(folder.write("large", u64::MAX - 1 - all_but, b"1", 1), Err(Refused::Full));
+        }
+        assert_eq!((folder.bytes(), folder.about("large").map(|a| a.size)), (4, Some(0)));
+        folder.remove("small").unwrap();
         folder.make_folder("many").unwrap();
         for i in 0..MAX_FILES - 2 {
             folder.create(&format!("many/{i}"), 1).unwrap();

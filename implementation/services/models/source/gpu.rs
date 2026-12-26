@@ -47,7 +47,7 @@ use proto::fs::{
 };
 use proto::models::{Failure, ModelsError};
 use proto::password::Password;
-use runtime::object::{Channel, Handle, Vmo};
+use runtime::object::{Channel, Handle, Message, Vmo};
 use runtime::println;
 use sha2::{Digest, Sha256};
 
@@ -859,47 +859,36 @@ impl Gpu {
         Ok(Gpu { stream: ours, partial: Vec::new(), lines: VecDeque::new(), log: VecDeque::new(), ended: None })
     }
 
-    /// Takes what the program has said so far.
-    fn take(&mut self) {
-        while self.ended.is_none() {
-            let mut message = match self.stream.read() {
-                Ok(message) => message,
-                Err(abi::Error::ShouldWait) => return,
-                Err(_) => {
-                    let problem = "the GPU VM ended".to_string();
-                    self.ended = Some(Ended { status: 0, signal: 0, problem });
-                    return;
+    /// Takes `message`, what the program said next or what became of it.
+    fn take(&mut self, message: &mut Message) {
+        let Ok((header, mut d)) = ipc::open(message) else { return };
+        match header.ordinal {
+            stream::OUTPUT => {
+                let Ok(Bytes(bytes)) = <Bytes as ipc::Decode>::decode(&mut d) else { return };
+                self.partial.extend_from_slice(&bytes);
+                while let Some(end) = self.partial.iter().position(|&b| b == b'\n') {
+                    let line: Vec<u8> = self.partial.drain(..=end).collect();
+                    self.lines.push_back(String::from_utf8_lossy(&line).into_owned());
                 }
-            };
-            let Ok((header, mut d)) = ipc::open(&mut message) else { continue };
-            match header.ordinal {
-                stream::OUTPUT => {
-                    let Ok(Bytes(bytes)) = <Bytes as ipc::Decode>::decode(&mut d) else { continue };
-                    self.partial.extend_from_slice(&bytes);
-                    while let Some(end) = self.partial.iter().position(|&b| b == b'\n') {
-                        let line: Vec<u8> = self.partial.drain(..=end).collect();
-                        self.lines.push_back(String::from_utf8_lossy(&line).into_owned());
-                    }
-                    // A line longer than any of the protocol's is none.
-                    if self.partial.len() > models::wire::MAX_LINE {
-                        self.partial.clear();
-                    }
+                // A line longer than any of the protocol's is none.
+                if self.partial.len() > models::wire::MAX_LINE {
+                    self.partial.clear();
                 }
-                stream::ERRORS => {
-                    let Ok(Bytes(bytes)) = <Bytes as ipc::Decode>::decode(&mut d) else { continue };
-                    for line in String::from_utf8_lossy(&bytes).lines().filter(|l| !l.trim().is_empty()) {
-                        if self.log.len() == LOG_LINES {
-                            self.log.pop_front();
-                        }
-                        self.log.push_back(line.chars().take(200).collect());
-                    }
-                }
-                stream::ENDED => {
-                    let ended = <Ended as ipc::Decode>::decode(&mut d);
-                    self.ended = Some(ended.unwrap_or(Ended { status: 0, signal: 0, problem: String::new() }));
-                }
-                _ => {}
             }
+            stream::ERRORS => {
+                let Ok(Bytes(bytes)) = <Bytes as ipc::Decode>::decode(&mut d) else { return };
+                for line in String::from_utf8_lossy(&bytes).lines().filter(|l| !l.trim().is_empty()) {
+                    if self.log.len() == LOG_LINES {
+                        self.log.pop_front();
+                    }
+                    self.log.push_back(line.chars().take(200).collect());
+                }
+            }
+            stream::ENDED => {
+                let ended = <Ended as ipc::Decode>::decode(&mut d);
+                self.ended = Some(ended.unwrap_or(Ended { status: 0, signal: 0, problem: String::new() }));
+            }
+            _ => {}
         }
     }
 }
@@ -916,16 +905,33 @@ impl Link for Gpu {
     fn hear(&mut self, within: Duration) -> Heard {
         let until = runtime::time::deadline_after(runtime::time::Duration::from_nanos(within.as_nanos() as u64));
         loop {
-            self.take();
+            // The next is taken once the lines of the last are: what the
+            // program goes on to say waits in the channel, which holds so
+            // much and no more.
             if let Some(line) = self.lines.pop_front() {
                 return Heard::Line(line);
             }
             if self.ended.is_some() {
                 return Heard::Ended;
             }
-            let readable = signals::READABLE | signals::PEER_CLOSED;
-            if self.stream.wait(readable, until).is_err() {
-                return Heard::Nothing;
+            match self.stream.read() {
+                Ok(mut message) => {
+                    self.take(&mut message);
+                    // It may have said nothing that is a line for long.
+                    if self.lines.is_empty() && self.ended.is_none() && runtime::time::now_ns() >= until {
+                        return Heard::Nothing;
+                    }
+                }
+                Err(abi::Error::ShouldWait) => {
+                    let readable = signals::READABLE | signals::PEER_CLOSED;
+                    if self.stream.wait(readable, until).is_err() {
+                        return Heard::Nothing;
+                    }
+                }
+                Err(_) => {
+                    let problem = "the GPU VM ended".to_string();
+                    self.ended = Some(Ended { status: 0, signal: 0, problem });
+                }
             }
         }
     }

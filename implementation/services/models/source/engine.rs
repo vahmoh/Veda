@@ -37,12 +37,13 @@ use std::os::unix::fs::FileExt;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use abi::signals;
 use ipc::IpcError;
 use models::catalogue::Entry;
 use models::fit::Plan;
+use models::patience::{Next, Patience};
 use models::wire::{self, Events, Said};
 use proto::models::{Engine as EngineState, Failure, ModelsError, Placement, chat};
 use runtime::object::{Channel, Event};
@@ -58,8 +59,16 @@ pub const LOAD_TIME: Duration = Duration::from_secs(600);
 const QUIET_TIME: Duration = Duration::from_secs(600);
 /// How long the engine has to end an answer it was told to stop.
 pub const STOP_TIME: Duration = Duration::from_secs(15);
+/// How long it has to say whether it is ready.
+const HEALTH_TIME: Duration = Duration::from_secs(30);
 /// How often what waits on the engine looks at who is waiting for it.
 pub const LOOK: Duration = Duration::from_millis(200);
+/// How long a program has to end once its input has.
+const END_TIME: Duration = Duration::from_secs(5);
+/// The most lines a program has said that wait to be heard: it says the
+/// next once there is room, so that one that talks without end takes no
+/// more memory than these do.
+const LINES_WAITING: usize = 16;
 /// How long a caller may leave an answer's pieces unread before the
 /// answer is stopped.
 const UNREAD_TIME: Duration = Duration::from_secs(30);
@@ -202,11 +211,16 @@ impl Link for Native {
     /// that does not within a few seconds is ended.
     fn stop(&mut self) {
         self.input = None;
-        for _ in 0..25 {
+        let until = Instant::now() + END_TIME;
+        while Instant::now() < until {
             if matches!(self.child.try_wait(), Ok(Some(_)) | Err(_)) {
                 return;
             }
-            std::thread::sleep(LOOK);
+            // What it still says is for nobody, but it could not end if it
+            // waited to say it.
+            if matches!(self.hear(LOOK), Heard::Ended) {
+                std::thread::sleep(LOOK / 10);
+            }
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -305,7 +319,7 @@ pub fn spawn(mut command: Command, program: &str, heard: Option<Arc<Event>>) -> 
         let _ = child.kill();
         return Err(engine_failure("the engine started without its pipes"));
     };
-    let (tell, said) = mpsc::channel();
+    let (tell, said) = mpsc::sync_channel(LINES_WAITING);
     let reading =
         std::thread::Builder::new().name("models-engine-output".into()).stack_size(256 << 10).spawn(move || {
             let mut output = BufReader::new(output);
@@ -367,26 +381,33 @@ struct Worker {
 /// answers "loading" until its model is loaded. The number of the next
 /// request, or why it never was ready, in words.
 pub fn until_ready(link: &mut dyn Link) -> Result<u64, String> {
-    let until = std::time::Instant::now() + LOAD_TIME;
+    let until = Instant::now() + LOAD_TIME;
     let mut next = 1u64;
     loop {
         if !link.say(&wire::request(next, wire::HEALTH, None)) {
             return Err(format!("the engine ended while it loaded the model: {}", link.log()));
         }
-        let answered = loop {
-            match link.hear(Duration::from_secs(30)) {
-                Heard::Line(line) => match wire::said(&line) {
-                    Said::Whole { id, status, .. } if id == next => break Ok(status),
-                    _ => {}
-                },
-                Heard::Ended => break Err(format!("the engine ended while it loaded the model: {}", link.log())),
-                Heard::Nothing => break Err("the engine does not answer".into()),
+        let asked = Instant::now();
+        let status = loop {
+            match link.hear(LOOK) {
+                Heard::Line(line) => {
+                    if let Said::Whole { id, status, .. } = wire::said(&line)
+                        && id == next
+                    {
+                        break status;
+                    }
+                }
+                Heard::Ended => return Err(format!("the engine ended while it loaded the model: {}", link.log())),
+                Heard::Nothing => {}
+            }
+            if asked.elapsed() >= HEALTH_TIME {
+                return Err("the engine does not answer".into());
             }
         };
         next += 1;
-        match answered? {
+        match status {
             200 => return Ok(next),
-            _ if std::time::Instant::now() < until => std::thread::sleep(LOOK),
+            _ if Instant::now() < until => std::thread::sleep(LOOK),
             _ => return Err("the engine took too long to load the model".into()),
         }
     }
@@ -570,25 +591,18 @@ impl Worker {
         // Why the engine is heard no more, once it is not.
         let why = if running.link.say(&wire::request(id, wire::CHAT, Some(body))) {
             let mut events = Events::default();
-            let mut stopped = false;
-            let (mut quiet, mut stopping) = (Duration::ZERO, Duration::ZERO);
+            let mut patience = Patience::new(QUIET_TIME, STOP_TIME, Instant::now());
             loop {
-                match running.link.hear(LOOK) {
-                    Heard::Nothing => {
-                        quiet += LOOK;
-                        if !stopped && (closed(answer) || quiet >= QUIET_TIME) {
-                            stopped = true;
-                            running.link.say(&wire::cancel(id));
-                        }
-                        // An engine that does not end an answer it was
-                        // told to stop is not one to ask the next of.
-                        if stopped {
-                            stopping += LOOK;
-                        }
-                        if stopping >= STOP_TIME {
-                            break "the engine does not answer".to_string();
-                        }
+                match patience.next(Instant::now(), !closed(answer)) {
+                    Next::Hear => {}
+                    Next::Stop => {
+                        patience.stop(Instant::now());
+                        running.link.say(&wire::cancel(id));
                     }
+                    Next::End => break "the engine does not answer".to_string(),
+                }
+                match running.link.hear(LOOK) {
+                    Heard::Nothing => {}
                     Heard::Ended => break format!("the engine ended: {}", running.link.log()),
                     Heard::Line(line) => match wire::said(&line) {
                         Said::Whole { id: of, status, data } if of == id => {
@@ -603,18 +617,18 @@ impl Worker {
                             return;
                         }
                         Said::Piece { id: of, text, .. } if of == id => {
-                            quiet = Duration::ZERO;
                             begin(&self.board, Ok(()));
                             for payload in events.push(&text) {
-                                if !stopped && !deliver_piece(answer, &payload) {
-                                    stopped = true;
+                                if !patience.is_stopped() && !deliver_piece(answer, &payload) {
+                                    patience.stop(Instant::now());
                                     running.link.say(&wire::cancel(id));
                                 }
                             }
+                            patience.said(Instant::now());
                         }
                         Said::Done { id: of } if of == id => {
                             begin(&self.board, Ok(()));
-                            if !stopped {
+                            if !patience.is_stopped() {
                                 deliver(answer, chat::DONE, ());
                             }
                             return;

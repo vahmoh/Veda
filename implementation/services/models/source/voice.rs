@@ -27,8 +27,9 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use models::patience::{Next, Patience};
 use models::speech::{self, File, Pace};
 use models::wire::{self, Said};
 use proto::models::{Engine as EngineState, Failure, ModelsError, SOUND_BYTES, VOICE_RATE, voice};
@@ -249,62 +250,56 @@ impl Worker {
         running.next += 1;
         // Why the engine is heard no more, once it is not.
         let why = if running.link.say(&wire::request(id, speech::SPEECH, Some(body))) {
-            // The caller is told once that it is over; `stopped` once
-            // nothing more is to be told them.
-            let mut stopped = false;
-            let (mut waited, mut stopping) = (Duration::ZERO, Duration::ZERO);
+            // The caller is told once that it is over, and nothing more
+            // once the voice is stopped. It has its time for all of the
+            // sentence.
+            let mut patience = Patience::new(SENTENCE_TIME, STOP_TIME, Instant::now());
             loop {
-                match running.link.hear(LOOK) {
-                    Heard::Nothing => {
-                        waited += LOOK;
-                        if !stopped && (engine::closed(sound) || waited >= SENTENCE_TIME) {
-                            stopped = true;
-                            running.link.say(&wire::cancel(id));
-                        }
-                        // An engine that does not end a sentence it was
-                        // told to stop is not one to ask the next of.
-                        if stopped {
-                            stopping += LOOK;
-                        }
-                        if stopping >= STOP_TIME {
-                            break "the voice does not answer".to_string();
-                        }
+                match patience.next(Instant::now(), !engine::closed(sound)) {
+                    Next::Hear => {}
+                    Next::Stop => {
+                        patience.stop(Instant::now());
+                        running.link.say(&wire::cancel(id));
                     }
+                    Next::End => break "the voice does not answer".to_string(),
+                }
+                match running.link.hear(LOOK) {
+                    Heard::Nothing => {}
                     Heard::Ended => break format!("the voice ended: {}", running.link.log()),
                     Heard::Line(line) => match wire::said(&line) {
                         // No sound, but words: why there is none.
                         Said::Whole { id: of, status, data } if of == id => {
                             let error =
                                 if (400..500).contains(&status) { ModelsError::Invalid } else { ModelsError::Answer };
-                            if !stopped {
+                            if !patience.is_stopped() {
                                 engine::deliver(sound, voice::FAILED, Failure::new(error, wire::error_of(&data)));
                             }
                             return;
                         }
                         Said::Sound { id: of, kind, bytes, whole, .. } if of == id => {
-                            if !stopped && wire::sample_rate(&kind) != Some(VOICE_RATE) {
-                                stopped = true;
+                            if !patience.is_stopped() && wire::sample_rate(&kind) != Some(VOICE_RATE) {
+                                patience.stop(Instant::now());
                                 let failure = Failure::new(ModelsError::Answer, "what the voice made is not its sound");
                                 engine::deliver(sound, voice::FAILED, failure);
                                 if !whole {
                                     running.link.say(&wire::cancel(id));
                                 }
                             }
-                            if !stopped && !hand_on(sound, &pace.sound(&bytes)) {
-                                stopped = true;
+                            if !patience.is_stopped() && !hand_on(sound, &pace.sound(&bytes)) {
+                                patience.stop(Instant::now());
                                 if !whole {
                                     running.link.say(&wire::cancel(id));
                                 }
                             }
                             if whole {
-                                if !stopped && hand_on(sound, &pace.end()) {
+                                if !patience.is_stopped() && hand_on(sound, &pace.end()) {
                                     engine::deliver(sound, voice::DONE, ());
                                 }
                                 return;
                             }
                         }
                         Said::Done { id: of } if of == id => {
-                            if !stopped && hand_on(sound, &pace.end()) {
+                            if !patience.is_stopped() && hand_on(sound, &pace.end()) {
                                 engine::deliver(sound, voice::DONE, ());
                             }
                             return;

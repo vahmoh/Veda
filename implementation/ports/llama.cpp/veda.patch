@@ -22,7 +22,7 @@
                      {
 --- a/ggml/src/ggml-cpu/ops.cpp
 +++ b/ggml/src/ggml-cpu/ops.cpp
-@@ -7566,6 +7566,157 @@
+@@ -7566,6 +7566,158 @@
      }
  }
  
@@ -51,6 +51,7 @@
 +    const ggml_tensor * src    = dst->src[1];
 +    if (dst->op != GGML_OP_CONV_2D || kernel->ne[1] != 1 || src->ne[1] != 1 || dst->ne[1] != 1 || dst->ne[3] != 1 ||
 +        ggml_get_op_params_i32(dst, 0) != 1 || ggml_get_op_params_i32(dst, 3) != 0 || !ggml_is_contiguous(kernel) ||
++        (kernel->type != GGML_TYPE_F16 && kernel->type != GGML_TYPE_F32) ||
 +        src->type != GGML_TYPE_F32 || src->nb[0] != sizeof(float) || dst->nb[0] != sizeof(float)) {
 +        return false;
 +    }
@@ -180,7 +181,7 @@
  void ggml_compute_forward_conv_2d(
          const ggml_compute_params * params,
          ggml_tensor * dst) {
-@@ -7573,6 +7724,14 @@
+@@ -7573,6 +7725,14 @@
      const ggml_tensor * src0 = dst->src[0];
      const ggml_tensor * src1 = dst->src[1];
  
@@ -238,7 +239,7 @@
  // a [T, C] and b [T, C] -> [2T, C] with a on the even steps
  ggml_tensor * mtmd_graph_kokoro::interleave(ggml_tensor * a, ggml_tensor * b) const {
      const int64_t n_t = a->ne[0], n_ch = a->ne[1];
-@@ -98,17 +94,79 @@
+@@ -98,17 +94,80 @@
      return ggml_scale(ctx0, ggml_add(ctx0, r, sc), (float) M_SQRT1_2);
  }
  
@@ -281,6 +282,7 @@
 +                               int ith, int nth, void *) {
 +    GGML_ASSERT(x->type == GGML_TYPE_F32 && x->nb[0] == sizeof(float) && style->type == GGML_TYPE_F32 && alpha->type == GGML_TYPE_F32);
 +    const int64_t n_t = x->ne[0], n_ch = x->ne[1];
++    GGML_ASSERT(ggml_nelements(style) >= 2 * n_ch && ggml_nelements(alpha) >= n_ch);
 +    const float * scale = (const float *) style->data;
 +    for (int64_t c = n_ch * ith / nth; c < n_ch * (ith + 1) / nth; c++) {
 +        const float * in  = (const float *) ((const char *) x->data + c * x->nb[1]);
@@ -322,7 +324,7 @@
          xt = conv(name + ".convs2." + js, xt, 1, (k - 1) / 2, 1);
          x = ggml_add(ctx0, xt, x);
      }
-@@ -262,44 +320,59 @@
+@@ -262,44 +321,59 @@
      return 1.0f / (1.0f + expf(-x));
  }
  
