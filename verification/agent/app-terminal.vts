@@ -138,6 +138,24 @@ agent-expect "has changed since it was asked about" 20
 agent-call use_app '{"app":"terminal","action":"run_command","arguments":{"command":"ls ~ ~/agent"}}' 30
 agent-result "Documents"
 agent-result "note.txt"
+# A command the user started is theirs: the agent does not stop it unasked.
+agent-call window '{"operation":"focus","window":"terminal"}' 30
+wait 2
+type "sleep 50"
+key ret
+wait 2
+agent-call use_app '{"app":"terminal","action":"interrupt"}' 30
+agent-result "stop_command stops it, once they allow it"
+agent-call use_app '{"app":"terminal","action":"stop_command","arguments":{"command":"sleep 50"}}' 30
+agent-result waiting_for_approval
+wait-serial "approval 7 requested" 10
+wait 2
+agent-mark
+click 0.9375 0.8275
+wait-serial "approval 7 allowed" 10
+agent-expect "it was done" 20
+agent-call use_app '{"app":"terminal","action":"read_output"}' 30
+agent-result '"running":null,"last_exit_status":130'
 # The agent's window closed, the Terminal shows what the agent did.
 click 0.825 0.97
 wait 2

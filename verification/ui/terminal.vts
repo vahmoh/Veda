@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-only
 
 # Terminal (1280x800 with the taskbar): file commands with && chaining,
-# redirection, pipes and wildcards; df; links and permission bits; error
-# handling; Tab completion; the history (Up and Ctrl+R); starting and
-# ending programs; mouse selection with the clipboard; scrolling and the
-# context menu; exit. Results are checked with the shell's `logger`
-# command, which writes to the serial log.
+# redirection, pipes and wildcards; df; links and permission bits; a copy
+# interrupted; error handling; Tab completion; the history (Up and Ctrl+R);
+# starting and ending programs; mouse selection with the clipboard;
+# scrolling and the context menu; exit. Results are checked with the
+# shell's `logger` command, which writes to the serial log.
 boot-cmdline "run=terminal"
 wait-serial "desktop ready" 90
 wait-serial "started terminal" 60
@@ -33,6 +33,15 @@ wait-serial "terminal: vsh-links-ok" 30
 type "ln -s ../a a/up && mkdir c && ln -s ../a c/way && cp -r c d && readlink d/way | grep ../a && ls d/way/ | grep hard && rm -r c d && ls a | grep hard && rm a/up && logger vsh-trees-ok"
 key ret
 wait-serial "terminal: vsh-trees-ok" 30
+# Ctrl+C stops a copy of the whole system on its way: not all of it is
+# there, whichever folder it began with.
+type "cp -r /system big"
+key ret
+key ctrl-c
+type "logger vsh-stopped-$?; ls big/apps/terminal.app big/bin/terminal big/wallpapers/Aurora.jpg || logger vsh-interrupt-ok"
+key ret
+wait-serial "terminal: vsh-stopped-130" 30
+wait-serial "terminal: vsh-interrupt-ok" 30
 # Errors set the exit status, so || runs the second command.
 type "cat missing.txt || nosuchcommand || logger vsh-errors-ok"
 key ret

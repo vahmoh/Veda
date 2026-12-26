@@ -24,6 +24,8 @@
 mod session;
 mod system;
 
+use core::ops::ControlFlow;
+
 use proto::fs::{DirEntry, MAX_IO, file, open_flags};
 use terminal::permissions::{self, Change};
 use terminal::screen::{Style, color};
@@ -32,7 +34,7 @@ use terminal::text::{Counts, LastLines, LineSplitter, is_binary, trim_line_end};
 use crate::shell::{Io, Shell, Stdin};
 use files::Error;
 use files::format::{format_time, human_size};
-use files::fs::{Attributes, FsError, Stat};
+use files::fs::{Attributes, FsError, Progress, Stat};
 use files::home;
 use files::kind::{EDITOR, FILES, FileKind, default_app, file_kind};
 use files::path::{SYSTEM, display_path, extension, file_name, glob_match, is_read_only, join, parent};
@@ -1415,6 +1417,12 @@ fn protected(sh: &Shell, path: &str, st: &Stat) -> bool {
     places.contains(&path) || (st.is_dir && places.iter().any(|place| sh.fs.stat(place).is_ok_and(same)))
 }
 
+/// What a walk over a tree asks after each item: whether to go on. It
+/// stops where it is once the command should (Ctrl+C).
+fn until_interrupted(sh: &Shell) -> impl FnMut(&str, Progress) -> ControlFlow<()> {
+    move |_, _| if sh.interrupted() { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
+}
+
 fn cmd_rm(sh: &mut Shell, io: &mut Io, args: &[String]) -> i32 {
     // Asking first (`-i`) is not offered: an option that did nothing would
     // delete what the user meant to be asked about.
@@ -1430,6 +1438,9 @@ fn cmd_rm(sh: &mut Shell, io: &mut Io, args: &[String]) -> i32 {
     let force = opts.contains(&'f');
     let mut status = 0;
     for p in &paths {
+        if sh.interrupted() {
+            break;
+        }
         let abs = sh.resolve(p);
         let st = match sh.fs.stat_link(&abs) {
             Ok(s) => s,
@@ -1449,9 +1460,15 @@ fn cmd_rm(sh: &mut Shell, io: &mut Io, args: &[String]) -> i32 {
             continue;
         }
         // `-d` removes a folder only if it is empty.
-        let r = if st.is_dir && recursive { sh.fs.remove_all(&abs) } else { sh.fs.remove(&abs) };
-        if let Err(e) = r {
-            status = io.error(&args[0], &format!("{p}: {e}"));
+        let r = if st.is_dir && recursive {
+            sh.fs.remove_all_with(&abs, &mut until_interrupted(sh)).map(|_| ())
+        } else {
+            sh.fs.remove(&abs)
+        };
+        match r {
+            Ok(()) => {}
+            Err(Error::Cancelled) => break,
+            Err(e) => status = io.error(&args[0], &format!("{p}: {e}")),
         }
     }
     status
@@ -1476,6 +1493,9 @@ fn cmd_cp(sh: &mut Shell, io: &mut Io, args: &[String]) -> i32 {
     }
     let mut status = 0;
     for s in sources {
+        if sh.interrupted() {
+            break;
+        }
         let src = sh.resolve(s);
         // With `-r` a link is copied as one; without, the file it leads to.
         let st = match if recursive { sh.fs.stat_link(&src) } else { sh.fs.stat(&src) } {
@@ -1497,12 +1517,13 @@ fn cmd_cp(sh: &mut Shell, io: &mut Io, args: &[String]) -> i32 {
         }
         let r = match there {
             Ok(t) if !t.is_dir && !st.is_dir && !st.symlink => sh.fs.read(&src).and_then(|d| sh.fs.write(&target, &d)),
-            _ if recursive => sh.fs.copy(&src, &target),
+            _ if recursive => sh.fs.copy_with(&src, &target, &mut until_interrupted(sh)).map(|_| ()),
             _ => sh.fs.copy_file(&src, &target),
         };
         match r {
             Ok(()) if verbose => io.println(&format!("'{s}' -> '{}'", display_path(&target))),
             Ok(()) => {}
+            Err(Error::Cancelled) => break,
             Err(e) => status = io.fs_error(&args[0], s, &e),
         }
     }
@@ -1525,6 +1546,9 @@ fn cmd_mv(sh: &mut Shell, io: &mut Io, args: &[String]) -> i32 {
     }
     let mut status = 0;
     for s in sources {
+        if sh.interrupted() {
+            break;
+        }
         let src = sh.resolve(s);
         let st = match sh.fs.stat_link(&src) {
             Ok(st) => st,
@@ -1545,10 +1569,12 @@ fn cmd_mv(sh: &mut Shell, io: &mut Io, args: &[String]) -> i32 {
         // that if the move fails, the file is still there.
         let moved = match sh.fs.stat_link(&target) {
             Ok(t) if !t.is_dir && !st.is_dir => sh.fs.replace(&src, &target),
-            _ => sh.fs.move_to(&src, &target),
+            _ => sh.fs.move_to_with(&src, &target, &mut until_interrupted(sh)).map(|_| ()),
         };
-        if let Err(e) = moved {
-            status = io.fs_error(&args[0], s, &e);
+        match moved {
+            Ok(()) => {}
+            Err(Error::Cancelled) => break,
+            Err(e) => status = io.fs_error(&args[0], s, &e),
         }
     }
     status

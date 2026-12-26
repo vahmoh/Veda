@@ -77,7 +77,9 @@ share its terminal.
 - **Redirections and pipes**: `<`, `>`, `>>`, `2>`, `2>>`, `&>`, `2>&1`,
   `|` and `|&` (errors too) work with programs and built-in commands. The
   shell runs a pipeline's commands one after the other, and a pipe holds
-  at most 16 MiB of what one passes the next.
+  at most 16 MiB of what one passes the next: a command that was not
+  passed all of it leaves `$?` at 1 at least, whatever it says itself, so
+  that what follows an `&&` does not run on half of the data.
 
 ## How it works
 

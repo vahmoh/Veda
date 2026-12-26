@@ -26,6 +26,11 @@
 //! such a line runs only if this was said of it, in the folder it is in
 //! ([`Terminal::warned`]).
 //!
+//! A command the agent started it may stop as it likes. One the user
+//! started is theirs: stopping it can lose what it was doing, so they are
+//! asked, about the command by its line, and nothing is stopped if another
+//! runs by then.
+//!
 //! Command lines read back by the agent have Wi-Fi passwords hidden, as in
 //! the command history.
 //!
@@ -111,7 +116,11 @@ pub fn info() -> AppAgentInfo {
             )
             .param("seconds", "integer", "How long to wait at most (20 by default, at most 25)", false)
             .build(),
-            Action::new("interrupt", "Stops the command that is running, like Ctrl+C").build(),
+            Action::new("interrupt", "Stops the command that is running, like Ctrl+C, if the agent started it").build(),
+            Action::new("stop_command", "Stops a command the user started, like Ctrl+C")
+                .param("command", "string", "The command line that is running, as read_app tells it", true)
+                .risk(Risk::Destructive)
+                .build(),
             Action::new("clear_screen", "Clears the terminal's screen, like Ctrl+L (the command history stays)")
                 .build(),
             Action::new("set_text_size", "Changes the size of the terminal's text")
@@ -180,6 +189,15 @@ impl Terminal {
     /// one runs).
     fn folder(&self) -> String {
         show_path(self.shell.as_ref().map_or(self.cwd.as_str(), |s| s.cwd.as_str()))
+    }
+
+    /// What the agent can do about the command that runs.
+    fn can_do(&self) -> String {
+        let stops = match &self.job {
+            Some(job) if !job.is_agents => "stop_command stops it, once the user allows it",
+            _ => "interrupt stops it",
+        };
+        format!("wait_for_command waits for it, read_output shows what it prints, {stops}")
     }
 
     /// The command running and for how long, or null.
@@ -259,10 +277,7 @@ impl Terminal {
             v["exit_status"] = json!(self.last_status);
             v["folder"] = json!(self.folder());
         } else {
-            v["note"] = json!(
-                "it is still running: wait_for_command waits for it, read_output shows what it prints, interrupt \
-                 stops it"
-            );
+            v["note"] = json!(format!("it is still running: {}", self.can_do()));
         }
         Some(Ok(v))
     }
@@ -324,11 +339,7 @@ impl Terminal {
             return Err(format!("the command is longer than {MAX_COMMAND} characters; run it in shorter steps"));
         }
         if let Some(job) = &self.job {
-            return Err(format!(
-                "\u{201c}{}\u{201d} is still running: wait_for_command waits for it, read_output shows what it prints, \
-                 interrupt stops it",
-                job.shown
-            ));
+            return Err(format!("\u{201c}{}\u{201d} is still running: {}", job.shown, self.can_do()));
         }
         Ok(command)
     }
@@ -361,6 +372,9 @@ impl Terminal {
                 self.line.set(command);
                 // As Enter does: the line is echoed and starts.
                 self.submit();
+                if let Some(job) = &mut self.job {
+                    job.is_agents = true;
+                }
                 let from = self.echoes.back().map_or(self.screen.end(), |(line, _)| line + 1);
                 self.line = typed;
                 // The window goes on while it runs: the agent has its
@@ -393,10 +407,19 @@ impl Terminal {
                 }
                 Ok(v)
             }
-            "interrupt" => {
-                let Some(shown) = self.job.as_ref().map(|j| j.shown.clone()) else {
+            "interrupt" | "stop_command" => {
+                let Some(job) = &self.job else {
                     return Err("no command is running in the terminal".into());
                 };
+                let shown = job.shown.clone();
+                if action == "interrupt" && !job.is_agents {
+                    return Err(format!(
+                        "the user started \u{201c}{shown}\u{201d}: stop_command stops it, once they allow it"
+                    ));
+                }
+                if action == "stop_command" && arg_str(args, "command")?.trim() != shown.trim() {
+                    return Err(format!("another command is running: \u{201c}{shown}\u{201d}"));
+                }
                 self.interrupt();
                 let stopped = self.wait_for_job(STOP_WAIT_NS);
                 let mut v = json!({ "command": shown, "stopped": stopped });

@@ -207,6 +207,8 @@ pub struct Job {
     pub shown: String,
     /// When it started (monotonic nanoseconds).
     pub started: u64,
+    /// The agent started it, not the user.
+    pub is_agents: bool,
     thread: JoinHandle<()>,
     /// The shell, while the command does not have it.
     shell: Arc<Mutex<Option<Shell>>>,
@@ -231,7 +233,10 @@ impl Job {
             out2.wake();
         });
         match thread {
-            Ok(thread) => Some(Job { shown, started: runtime::time::now_ns(), thread, shell: slot, done }),
+            Ok(thread) => {
+                let started = runtime::time::now_ns();
+                Some(Job { shown, started, is_agents: false, thread, shell: slot, done })
+            }
             Err(_) => {
                 *shell = slot.lock().take();
                 None

@@ -3,14 +3,14 @@
 
 //! The running processes, and which of them are the system's.
 //!
-//! An application is a process the launcher started as one
-//! (`TaskInfo::is_app`), or one an application started (a program run in
-//! the Terminal); the system's are its services, what they started (the
-//! drivers), and a process whose ancestry is lost (its parent ended). This
-//! is how `init` decides who may end what, so the Terminal's `kill` and
-//! Task Manager tell the user the same. When the launcher cannot be asked,
-//! every process counts as the system's: ending one then takes the user's
-//! explicit word.
+//! An application is a process the launcher started as one, or what one
+//! that has ended left running (`TaskInfo::is_app`), or a process that an
+//! application started (a program run in the Terminal). The system's are its
+//! services, what they started (the drivers), and a process whose ancestry
+//! is not known. This is how `init` decides who may end what, so the
+//! Terminal's `kill` and Task Manager tell the user the same. When the
+//! launcher cannot be asked, every process counts as the system's: ending
+//! one then takes the user's explicit word.
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
@@ -100,8 +100,8 @@ mod tests {
     fn applications_and_what_they_started() {
         // init (1) started filesystem (2), device-manager (3), the Terminal
         // (10) as an application; device-manager started a driver (4); the
-        // Terminal a program (11), which started another (12). 20's parent
-        // has ended.
+        // Terminal a program (11), which started another (12). Nothing is
+        // known of 20's parent.
         let procs = [p(1, 0), p(2, 1), p(3, 1), p(4, 3), p(10, 1), p(11, 10), p(12, 11), p(20, 99)];
         let c = Classifier::new(&procs, [10]);
         for system in [1, 2, 3, 4, 20, 404] {

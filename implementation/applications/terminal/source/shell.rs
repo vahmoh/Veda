@@ -696,10 +696,14 @@ impl Shell {
         }
     }
 
+    /// Runs the commands of a pipeline, one after another, and returns the
+    /// exit status: the last command's, but for one that did not get all
+    /// the one before it wrote, whose work is not what was asked for
+    /// whatever it says: what `&&` leads to does not run then.
     fn run_pipeline(&mut self, cmds: Vec<Command>, out: &Output) -> i32 {
         let n = cmds.len();
         let mut piped: Option<Vec<u8>> = None;
-        let mut status = 0;
+        let (mut status, mut cut) = (0, false);
         for (i, cmd) in cmds.into_iter().enumerate() {
             if self.interrupted() {
                 return INTERRUPTED;
@@ -722,7 +726,8 @@ impl Shell {
                 match self.run_program(&path, &args, &routes, files, input, stdin_path, out) {
                     Ok((s, captured)) => {
                         status = s;
-                        piped = captured;
+                        cut |= captured.as_ref().is_some_and(Capture::cut);
+                        piped = captured.map(Capture::into_bytes);
                     }
                     Err(s) => return s,
                 }
@@ -767,6 +772,7 @@ impl Shell {
                 && let Some(name) = args.first()
             {
                 pipe_cut(out, name);
+                cut = true;
             }
             if routes.out == Sink::Pipe || routes.err == Sink::Pipe {
                 piped = Some(pipe.into_bytes());
@@ -775,7 +781,7 @@ impl Shell {
                 break;
             }
         }
-        status
+        if cut && status == 0 { 1 } else { status }
     }
 
     /// Opens the files a command's redirections name: those written to
@@ -846,7 +852,7 @@ impl Shell {
         piped: Option<Vec<u8>>,
         stdin_path: Option<String>,
         out: &Output,
-    ) -> Result<(i32, Option<Vec<u8>>), i32> {
+    ) -> Result<(i32, Option<Capture>), i32> {
         let Some(console) = self.console.clone() else {
             out.styled("vsh: programs cannot run here (no terminal)\n", Style::ERROR);
             return Err(1);
@@ -907,7 +913,7 @@ impl Shell {
                     pipe_cut(out, &args[0]);
                 }
                 let capturing = routes.out == Sink::Pipe || routes.err == Sink::Pipe;
-                Ok((ended.status, capturing.then(|| ended.captured.into_bytes())))
+                Ok((ended.status, capturing.then_some(ended.captured)))
             }
             Err(msg) => {
                 out.finish_line();
