@@ -140,8 +140,8 @@ pub struct Browser {
     copied: Option<String>,
     /// The window state to ask for at the next frame.
     want_state: Option<WindowState>,
-    /// The window comes to the front at the next frame: another program
-    /// gave the browser something to open.
+    /// The window comes to the front at the next frame
+    /// ([`Browser::come_forward`]).
     want_front: bool,
     /// The window's state as the browser last saw it, and the one it had
     /// before it was full screen, which it has again after.
@@ -301,7 +301,7 @@ impl Browser {
         self.tabs.iter_mut().find(|t| t.view == Some(view))
     }
 
-    fn index_of(&self, view: ViewId) -> Option<usize> {
+    pub fn index_of(&self, view: ViewId) -> Option<usize> {
         self.tabs.position(|t| t.view == Some(view))
     }
 
@@ -356,10 +356,10 @@ impl Browser {
         self.focus_address(None);
     }
 
-    /// The user closes tab `i`. Its page is asked first: one that would
-    /// lose what the user did there asks whether to leave it
-    /// ([`engine::Dialog::Leave`]), and the tab closes when the engine says
-    /// the page may go ([`Event::Close`]: at once where the page has
+    /// The user, or the agent, closes tab `i`. Its page is asked first: one
+    /// that would lose what the user did there asks them whether to leave
+    /// it ([`engine::Dialog::Leave`]), and the tab closes when the engine
+    /// says the page may go ([`Event::Close`]: at once where the page has
     /// nothing to say or does not answer), not where the user stays. A tab
     /// with no page of the engine's closes at once.
     pub fn close_tab(&mut self, i: usize) {
@@ -368,14 +368,42 @@ impl Browser {
                 if !self.closing.contains(&view) {
                     self.closing.push(view);
                 }
-                self.engine.try_close(view);
+                self.ask_to_close(view);
             }
             None => self.drop_tab(i),
         }
     }
 
+    /// Asks the page of `view` whether it may close. One that waits for the
+    /// answer to a dialog hears of nothing else before it has it, and the
+    /// engine closes a page that does not answer: so what it asked is
+    /// answered first, as if dismissed. But one that asks whether to leave
+    /// it asks this already: its tab is shown, for the user to answer.
+    fn ask_to_close(&mut self, view: ViewId) {
+        if self.asks_to_leave(view) {
+            if let Some(i) = self.index_of(view) {
+                self.show_tab(i);
+            }
+            return;
+        }
+        let dialog = |modal: &Modal| matches!(modal, Modal::Dialog { .. });
+        let (mut dialogs, others): (VecDeque<_>, _) =
+            std::mem::take(&mut self.asks).into_iter().partition(|(v, modal)| *v == view && dialog(modal));
+        self.asks = others;
+        if self.asking == Some(view)
+            && let Some(up) = self.modal.take_if(|modal| dialog(modal))
+        {
+            self.asking = None;
+            dialogs.push_front((view, up));
+        }
+        for (_, modal) in dialogs {
+            self.dismiss(modal);
+        }
+        self.engine.try_close(view);
+    }
+
     /// Tab `i` closes, whatever its page would say (the page closed itself,
-    /// agreed to be closed, or the agent closes it).
+    /// or agreed to be closed).
     pub fn drop_tab(&mut self, i: usize) {
         let Some(tab) = self.tabs.close(i) else { return };
         if let Some(view) = tab.view {
@@ -1096,6 +1124,13 @@ impl Browser {
         self.asks.iter().any(|(v, _)| *v == view)
     }
 
+    /// Whether the page of `view` asks the user whether to leave it, now or
+    /// once they come to its tab.
+    pub fn asks_to_leave(&self, view: ViewId) -> bool {
+        let now = self.asking == Some(view) && self.modal.as_ref().is_some_and(Modal::leaves);
+        now || self.asks.iter().any(|(v, modal)| *v == view && modal.leaves())
+    }
+
     /// Answers what a page asked as if the user had dismissed it.
     fn dismiss(&mut self, modal: Modal) {
         match modal {
@@ -1121,6 +1156,12 @@ impl Browser {
         self.asking = Some(view);
         self.modal = Some(modal);
         true
+    }
+
+    /// The window comes to the front at the next frame, as it is (maximised,
+    /// if it is): there is something in it for the user.
+    pub fn come_forward(&mut self) {
+        self.want_front = true;
     }
 
     /// Shows a window of the browser's own (its history, its settings). What
@@ -1777,9 +1818,7 @@ impl App for Browser {
                 self.open(Some(u), false, false, true);
                 self.focus = Focus::Page;
             }
-            // The window comes to the front, as it is (maximised, if it
-            // is).
-            self.want_front = true;
+            self.come_forward();
         }
     }
 
@@ -1794,7 +1833,7 @@ impl App for Browser {
             return true;
         }
         for view in &views {
-            self.engine.try_close(*view);
+            self.ask_to_close(*view);
         }
         self.quitting = Some((views, Self::now()));
         false

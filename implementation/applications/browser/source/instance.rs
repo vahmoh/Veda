@@ -13,6 +13,8 @@ use ipc::Channel;
 const NAME: &str = "browser";
 /// The ordinal of a request to open addresses.
 const OPEN: u32 = 1;
+/// The most browsers started later that are heard at a time.
+const MAX_CLIENTS: usize = 16;
 
 pub enum Claim {
     /// This is the browser: it serves the others.
@@ -53,24 +55,21 @@ impl Instance {
     /// The requests that came: each the addresses to open (none: a new
     /// tab).
     pub fn requests(&mut self) -> Vec<Vec<String>> {
-        while let Some(client) = proto::accept(&self.listener) {
-            self.clients.push(client);
+        for (client, _) in proto::accept_waiting(&self.listener) {
+            if self.clients.len() < MAX_CLIENTS {
+                self.clients.push(client);
+            }
         }
         let mut out = Vec::new();
+        // Each says one thing, then goes.
         self.clients.retain(|client| {
-            while let Ok(msg) = client.read() {
-                if let Ok((OPEN, urls)) = ipc::decode_event::<Vec<String>>(msg) {
+            ipc::turn(|| {
+                if let Ok((OPEN, urls)) = ipc::decode_event::<Vec<String>>(client.read()?) {
                     out.push(urls);
                 }
-            }
-            // Each says one thing, then goes.
-            !peer_closed(client)
+                Ok(())
+            })
         });
         out
     }
-}
-
-fn peer_closed(channel: &Channel) -> bool {
-    let mut item = [abi::WaitItem { handle: channel.raw(), signals: signals::PEER_CLOSED, ..Default::default() }];
-    runtime::object::wait_many(&mut item, 0).is_ok() && item[0].observed & signals::PEER_CLOSED != 0
 }

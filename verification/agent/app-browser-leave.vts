@@ -1,0 +1,55 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# The agent closes a tab of the browser in which the user has written half a
+# letter (the host's `/letter`), with the script as its language model: the
+# page asks the user whether to leave it, and the tab stays until they have
+# answered. Told to close it again meanwhile, the agent hears the same, and
+# the browser, behind another window by then, comes to the front with the
+# question. The user stays, and the letter is there; asked once more, they
+# leave, and the tab closes.
+web-server
+memory 2048
+requires web
+fail-on "PANIC"
+wait-serial "desktop ready" 120
+agent-connected 120
+agent-call app_actions '{"app":"browser"}' 60
+# It started in the background, as the applications the agent needs do, and
+# the user writes in its window: it comes to the front.
+agent-call open_app '{"app":"browser"}' 30
+agent-result brought_to_front
+agent-call use_app '{"app":"browser","action":"open","arguments":{"address":"http://{web}/letter","new_tab":true}}' 30
+agent-call use_app '{"app":"browser","action":"read_page"}' 60
+agent-result '"title":"A letter"'
+click 0.5 0.5
+type "Dear Ada"
+wait 2
+agent-call use_app '{"app":"browser","action":"read_page"}' 60
+agent-result '"title":"Letter: Dear Ada"'
+agent-call use_app '{"app":"browser","action":"close_tab","arguments":{"index":2}}' 30
+agent-result "asks the user whether to leave it"
+agent-result '"tabs":2'
+# Asked again, with another window in front of the question.
+agent-call open_app '{"app":"calculator"}' 30
+wait 2
+agent-call use_app '{"app":"browser","action":"close_tab","arguments":{"index":2}}' 30
+agent-result "asks the user whether to leave it"
+agent-result '"tabs":2'
+wait 2
+shot target/veda/agent-app-browser-leave.png
+# The user stays (Esc): the page answers again, the letter in it.
+key esc
+wait 2
+agent-call use_app '{"app":"browser","action":"read_page"}' 60
+agent-result '"title":"Letter: Dear Ada"'
+# And leaves (Enter): the tab has closed, and a new one is the second.
+agent-call use_app '{"app":"browser","action":"close_tab","arguments":{"index":2}}' 30
+agent-result "asks the user whether to leave it"
+wait 2
+key ret
+wait 2
+agent-call use_app '{"app":"browser","action":"new_tab"}' 30
+agent-result '"tabs":2'
+reject-serial "page stopped working"
+reject-serial "browser crashed"

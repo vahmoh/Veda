@@ -18,6 +18,8 @@ const MAX_TEXT: usize = 20_000;
 const SCRIPT_TIMEOUT_NS: u64 = 3_000_000_000;
 /// How long it waits for the shown page to load before reading it (ns).
 const LOAD_TIMEOUT_NS: u64 = 15_000_000_000;
+/// How long it waits for a page to say whether its tab may close (ns).
+const CLOSE_TIMEOUT_NS: u64 = 5_000_000_000;
 
 pub fn info() -> AppAgentInfo {
     agent::info(
@@ -41,9 +43,13 @@ pub fn info() -> AppAgentInfo {
             Action::new("switch_tab", "Shows a tab")
                 .param("index", "integer", "Its number, from 1 at the left", true)
                 .build(),
-            Action::new("close_tab", "Closes a tab (Ctrl+Shift+T opens it again)")
-                .param("index", "integer", "Its number, from 1 (the shown one by default)", false)
-                .build(),
+            Action::new(
+                "close_tab",
+                "Closes a tab (Ctrl+Shift+T opens it again). A page that would lose what was done there, such as a \
+                 form half filled in, asks the user first.",
+            )
+            .param("index", "integer", "Its number, from 1 (the shown one by default)", false)
+            .build(),
             Action::new("read_page", "Reads the shown page's text (its title, address and words), once it has loaded")
                 .build(),
             Action::new("find", "Finds text in the page and marks it, and says how many times it is there")
@@ -142,6 +148,32 @@ fn wait_engine(b: &Browser, deadline: u64) -> bool {
     true
 }
 
+/// Closes tab `i` as the user would: what they did in its page is theirs to
+/// lose, so a page that says it would be lost asks them. What the agent is
+/// told says which it came to.
+fn close_tab(b: &mut Browser, i: usize) -> Value {
+    let view = b.tabs.get(i).and_then(|t| t.view);
+    b.close_tab(i);
+    let Some(view) = view else { return json!({ "tabs": b.tabs.len() }) };
+    let deadline = runtime::time::now_ns() + CLOSE_TIMEOUT_NS;
+    b.engine_events();
+    while b.index_of(view).is_some() && !b.asks_to_leave(view) && wait_engine(b, deadline) {
+        b.engine_events();
+    }
+    let mut v = json!({ "tabs": b.tabs.len() });
+    if b.asks_to_leave(view) {
+        // Behind other windows, or in the background, nobody would see it.
+        b.come_forward();
+        v["note"] = json!(
+            "the tab is still open: what was done in its page would be lost, so the page asks the user whether to \
+             leave it, which only they can answer"
+        );
+    } else if b.index_of(view).is_some() {
+        v["note"] = json!("the tab is still open: it closes once its page, which has not answered yet, may go");
+    }
+    v
+}
+
 pub fn invoke(b: &mut Browser, action: &str, args: &Value) -> Result<Value, String> {
     match action {
         "open" => {
@@ -188,10 +220,7 @@ pub fn invoke(b: &mut Browser, action: &str, args: &Value) -> Result<Value, Stri
         }
         "close_tab" => {
             let i = tab_index(b, arg_opt_int(args, "index")?)?;
-            // The agent's word closes it: no page is asked, as none could
-            // be answered.
-            b.drop_tab(i);
-            Ok(json!({ "tabs": b.tabs.len() }))
+            Ok(close_tab(b, i))
         }
         "read_page" => {
             wait_loaded(b, LOAD_TIMEOUT_NS);

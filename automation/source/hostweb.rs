@@ -65,6 +65,15 @@ const ASKS: &str = "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf
 <script>setTimeout(() => { alert('A word from the page behind'); \
 document.getElementById('state').textContent = 'Asked and answered.'; }, 3000);</script>\n</body></html>\n";
 
+/// A letter the user writes (`/letter`): the page's title says what is
+/// written, and once something is, the page asks the user before it goes.
+const LETTER: &str = "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>A letter</title></head>\n\
+<body><textarea id=\"letter\" style=\"position:fixed;inset:0;width:100%;height:100%;font-size:4vw\"></textarea>\n\
+<script>const letter = document.getElementById('letter');\n\
+letter.oninput = () => { document.title = 'Letter: ' + letter.value; };\n\
+addEventListener('beforeunload', (e) => { if (letter.value) { e.preventDefault(); e.returnValue = true; } });\n\
+</script>\n</body></html>\n";
+
 /// How long `/never` keeps a browser waiting before the connection closes
 /// with nothing said.
 const NEVER: Duration = Duration::from_secs(45);
@@ -994,8 +1003,8 @@ fn package_files() -> &'static std::collections::BTreeMap<String, Vec<u8>> {
 }
 
 /// Answers one request: `GET /hello`, the browser's pages (`/page`,
-/// `/second`, `/away`, `/asks`, `/zone`, `/cookie`, `/preferences`, `/scripts`, `/video`,
-/// `/audio`, `/mse`, `/webaudio`, `/webaudio-stream`, `/upload`,
+/// `/second`, `/away`, `/asks`, `/letter`, `/zone`, `/cookie`,
+/// `/preferences`, `/scripts`, `/video`, `/audio`, `/mse`, `/webaudio`, `/webaudio-stream`, `/upload`,
 /// `/storage`, `/hog`, `/webgl`, `/wasm-memory`),
 /// their media (`/media/countdown.webm`, `/media/tone.wav`), a file to
 /// download (`/files/veda-download.txt`), a PDF (`/files/veda.pdf`), the
@@ -1040,6 +1049,7 @@ fn answer(mut stream: TcpStream) {
         b"/second" => Some((html, SECOND.as_bytes().into())),
         b"/away" => Some((html, AWAY.as_bytes().into())),
         b"/asks" => Some((html, ASKS.as_bytes().into())),
+        b"/letter" => Some((html, LETTER.as_bytes().into())),
         b"/zone" => Some((html, ZONE.as_bytes().into())),
         b"/cookie" => Some((html, COOKIE.as_bytes().into())),
         b"/preferences" => Some((html, PREFERENCES.as_bytes().into())),
@@ -1165,6 +1175,7 @@ mod tests {
             ("/second", "The link was followed."),
             ("/away", "location.href = '/never'"),
             ("/asks", "A word from the page behind"),
+            ("/letter", "addEventListener('beforeunload'"),
             ("/zone", "Zone "),
             ("/cookie", "seen=yes"),
             ("/preferences", "prefers-reduced-motion"),
