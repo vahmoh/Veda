@@ -7,8 +7,11 @@
 //! to pass handles across FFI or protocol boundaries.
 
 use alloc::vec::Vec;
+use core::mem::MaybeUninit;
 
-use abi::{Error, HandleBasicInfo, ProcessInfo, RawHandle, Rights, ThreadInfo, WaitItem, info_topic, nr};
+use abi::{
+    Error, HandleBasicInfo, ObjectType, PAGE_SIZE, ProcessInfo, RawHandle, Rights, ThreadInfo, WaitItem, info_topic, nr,
+};
 
 use crate::sys::{self, call, call2};
 
@@ -61,6 +64,12 @@ impl Handle {
     /// Sets/clears user signals on the object.
     pub fn signal(&self, clear: u32, set: u32) -> Result<(), Error> {
         call(nr::OBJECT_SIGNAL, [self.0 as usize, clear as usize, set as usize, 0, 0, 0]).map(|_| ())
+    }
+
+    /// Whether it is one to an object of type `to`, with at least `rights`:
+    /// what whoever was sent it asks before counting on that.
+    pub fn is_to(&self, to: ObjectType, rights: Rights) -> bool {
+        self.basic_info().is_ok_and(|info| info.is_to(to, rights))
     }
 
     pub fn basic_info(&self) -> Result<HandleBasicInfo, Error> {
@@ -249,10 +258,13 @@ impl Channel {
     /// Reads one message of any size without blocking. The buffers are
     /// sized for most messages ([`READ_BYTES`], [`READ_HANDLES`]); a larger
     /// one takes a second read into buffers of exactly its size. Neither is
-    /// cleared first: they are filled from what the kernel writes.
+    /// cleared first: they are filled from what the kernel writes. Memory
+    /// for them is waited for when there is none: a service would else take
+    /// the client whose message it cannot read for one that has gone.
     pub fn read(&self) -> Result<Message, Error> {
         let mut bytes: Vec<u8> = Vec::with_capacity(READ_BYTES);
         let mut raws: Vec<RawHandle> = Vec::with_capacity(READ_HANDLES);
+        let mut touched = false;
         loop {
             let (byte_room, handle_room) = (bytes.capacity(), raws.capacity());
             let mut actual = [0u32; 2];
@@ -289,6 +301,15 @@ impl Channel {
                     // The message stays queued: room for all of it.
                     bytes.reserve_exact(n);
                     raws.reserve_exact(h);
+                    touched = false;
+                }
+                Err(Error::NoMemory) if !touched => {
+                    // It stays queued here too. The kernel refuses a call
+                    // the pages it finds no memory for, but makes room for
+                    // those a program touches itself.
+                    touched = true;
+                    touch(bytes.spare_capacity_mut());
+                    touch(raws.spare_capacity_mut());
                 }
                 Err(e) => return Err(e),
             }
@@ -308,6 +329,16 @@ impl Channel {
                 other => return other,
             }
         }
+    }
+}
+
+/// Writes to every page of `buffer`, so that the system has provided each.
+fn touch<T: Default>(buffer: &mut [MaybeUninit<T>]) {
+    let a_page = (PAGE_SIZE / size_of::<T>()).max(1);
+    let last = buffer.len().checked_sub(1);
+    for i in (0..buffer.len()).step_by(a_page).chain(last) {
+        // SAFETY: a place in the buffer, which holds nothing yet.
+        unsafe { buffer[i].as_mut_ptr().write_volatile(T::default()) };
     }
 }
 
@@ -409,7 +440,17 @@ impl Socket {
     /// Stops writing from this endpoint (the peer reads the end of the
     /// stream once it has read what is buffered).
     pub fn shutdown(&self) -> Result<(), Error> {
-        call(nr::SOCKET_SHUTDOWN, [self.raw() as usize, 0, 0, 0, 0, 0]).map(|_| ())
+        self.stop(abi::shutdown_flags::WRITE)
+    }
+
+    /// Stops reading at this endpoint, once what is buffered is read (the
+    /// peer's writes fail).
+    pub fn shutdown_read(&self) -> Result<(), Error> {
+        self.stop(abi::shutdown_flags::READ)
+    }
+
+    fn stop(&self, what: u32) -> Result<(), Error> {
+        call(nr::SOCKET_SHUTDOWN, [self.raw() as usize, what as usize, 0, 0, 0, 0]).map(|_| ())
     }
 
     /// Bytes buffered for reading here, and bytes a write would accept now.
@@ -466,6 +507,14 @@ impl Vmo {
 
     pub fn size(&self) -> Result<usize, Error> {
         call(nr::VMO_GET_SIZE, [self.raw() as usize, 0, 0, 0, 0, 0])
+    }
+
+    /// Its size, what is committed of it, and whether this process made it.
+    pub fn info(&self) -> Result<abi::VmoInfo, Error> {
+        let mut info = abi::VmoInfo::default();
+        let len = size_of_val(&info);
+        call(nr::OBJECT_INFO, [self.raw() as usize, info_topic::VMO, &mut info as *mut _ as usize, len, 0, 0])?;
+        Ok(info)
     }
 
     /// A VMO for `size` bytes (rounded up to pages) of this physical VMO's
@@ -544,6 +593,19 @@ impl Pager {
     /// cannot be had (`pager_fail`).
     pub fn fail(&self, key: u64, offset: u64, len: u64) -> Result<(), Error> {
         call(nr::PAGER_FAIL, [self.raw() as usize, key as usize, offset as usize, len as usize, 0, 0]).map(|_| ())
+    }
+
+    /// The bytes of the memory of `key` from `offset` on are `data` now, in
+    /// its pages that are there too (`pager_update`).
+    pub fn update(&self, key: u64, offset: u64, data: &[u8]) -> Result<(), Error> {
+        let args = [self.raw() as usize, key as usize, offset as usize, data.as_ptr() as usize, data.len(), 0];
+        call(nr::PAGER_UPDATE, args).map(|_| ())
+    }
+
+    /// The `len` bytes of the memory of `key` from `offset` on are zeros
+    /// now, in its pages that are there too (`pager_update`).
+    pub fn clear(&self, key: u64, offset: u64, len: u64) -> Result<(), Error> {
+        call(nr::PAGER_UPDATE, [self.raw() as usize, key as usize, offset as usize, 0, len as usize, 0]).map(|_| ())
     }
 }
 
@@ -650,7 +712,8 @@ impl Process {
     }
 
     /// Kills the process and every process it started that still runs
-    /// (and those they started): its job.
+    /// (and those they started): its job. Once it has ended, what it left
+    /// running is its parent's (`abi::kill_flags::DESCENDANTS`).
     pub fn kill_tree(&self) -> Result<(), Error> {
         call(nr::PROCESS_KILL, [self.raw() as usize, abi::kill_flags::DESCENDANTS, 0, 0, 0, 0]).map(|_| ())
     }
@@ -834,6 +897,14 @@ pub fn process_self_info() -> Result<ProcessInfo, Error> {
     Ok(info)
 }
 
+/// What the calling process made that is still there, whoever has it now.
+pub fn made() -> Result<abi::MadeInfo, Error> {
+    let mut info = abi::MadeInfo::default();
+    let len = size_of_val(&info);
+    call(nr::OBJECT_INFO, [abi::INVALID_HANDLE as usize, info_topic::MADE, &mut info as *mut _ as usize, len, 0, 0])?;
+    Ok(info)
+}
+
 /// Lists processes (up to `out.len()`); returns the total number.
 pub fn process_list(out: &mut [ProcessInfo]) -> Result<usize, Error> {
     call(nr::PROCESS_LIST, [out.as_mut_ptr() as usize, out.len(), 0, 0, 0, 0])
@@ -889,4 +960,23 @@ pub fn random_bytes(buf: &mut [u8]) {
 pub fn process_open(resource: &Resource, koid: u64) -> Result<Process, Error> {
     call(nr::PROCESS_OPEN, [resource.raw() as usize, koid as usize, 0, 0, 0, 0])
         .map(|h| Process(Handle(h as RawHandle)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_buffer_is_touched_on_every_page_it_has_a_part_of() {
+        for len in [0, 1, PAGE_SIZE - 1, PAGE_SIZE, PAGE_SIZE + 1, 3 * PAGE_SIZE + 7] {
+            let mut buffer: Vec<MaybeUninit<u8>> = alloc::vec![MaybeUninit::new(1); len];
+            touch(&mut buffer);
+            // SAFETY: all of it was written.
+            let at: Vec<usize> = (0..len).filter(|&i| unsafe { buffer[i].assume_init() } == 0).collect();
+            // Wherever its first page starts, none lies between two of the
+            // places, or after the last.
+            assert!(at.windows(2).all(|w| w[1] - w[0] <= PAGE_SIZE), "{len} bytes: {at:?}");
+            assert_eq!((at.first(), at.last()), ((len > 0).then_some(&0), len.checked_sub(1).as_ref()));
+        }
+    }
 }

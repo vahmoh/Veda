@@ -99,14 +99,15 @@ pub fn parse_utc_offset(s: &str) -> Option<i64> {
         _ => (1, s),
     };
     let (h, m) = match rest.split_once(':') {
-        Some((h, m)) => (h.parse::<i64>().ok()?, m.parse::<i64>().ok()?),
-        None if rest.len() == 4 => (rest[..2].parse::<i64>().ok()?, rest[2..].parse::<i64>().ok()?),
-        None => (rest.parse::<i64>().ok()?, 0),
+        Some(parts) => parts,
+        None if rest.len() == 4 => rest.split_at_checked(2)?,
+        None => (rest, "0"),
     };
+    let (h, m) = (h.parse::<u8>().ok()?, m.parse::<u8>().ok()?);
     if h > 14 || m >= 60 {
         return None;
     }
-    Some(sign * (h * 3600 + m * 60))
+    Some(sign * (i64::from(h) * 3600 + i64::from(m) * 60))
 }
 
 /// Days since 1970-01-01 for a civil date (Howard Hinnant's algorithm).

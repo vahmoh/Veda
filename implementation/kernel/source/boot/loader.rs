@@ -20,7 +20,7 @@ use crate::capability::KObject;
 use crate::capability::handle::Handle;
 use crate::hardware::resource::Resource;
 use crate::ipc::channel::{self, Message};
-use crate::memory::aspace::{Inherit, Perms};
+use crate::memory::aspace::{Inherit, Perms, Placement};
 use crate::memory::paging::Cache;
 use crate::memory::vmo::Vmo;
 use crate::memory::{phys, phys_to_virt};
@@ -72,14 +72,15 @@ pub fn spawn_init(boot: &BootInfo) {
         let perms = Perms { read: true, write: run.perms.write, exec: run.perms.exec };
         let at = run.start.wrapping_add(bias);
         aspace
-            .map(vmo.clone(), run.start - lo, run.len, at, true, perms, Perms::ALL, Inherit::OWN, false)
+            .map(vmo.clone(), run.start - lo, run.len, at, Placement::Free, perms, Perms::ALL, Inherit::OWN, false)
             .expect("mapping init");
     }
 
     let stack = Vmo::new_anonymous(STACK_SIZE, Cache::WriteBack).unwrap();
     let rw = Perms { read: true, write: true, exec: false };
-    let stack_base =
-        aspace.map(stack, 0, STACK_SIZE, 0, false, rw, Perms::ALL, Inherit::OWN, false).expect("mapping init's stack");
+    let stack_base = aspace
+        .map(stack, 0, STACK_SIZE, 0, Placement::Near, rw, Perms::ALL, Inherit::OWN, false)
+        .expect("mapping init's stack");
 
     // Boot modules handed to init.
     let fb = &boot.framebuffer;
@@ -180,7 +181,7 @@ pub fn spawn_init(boot: &BootInfo) {
     startup::Startup { args: &["init"], roles: &roles, ..Default::default() }
         .encode(&mut |b| data.extend_from_slice(b));
     let (kernel_end, init_end) = channel::create();
-    if kernel_end.write(Message { data, handles }).is_err() {
+    if kernel_end.write(Message::new(data, handles)).is_err() {
         panic!("could not send init its startup message");
     }
     drop(kernel_end);

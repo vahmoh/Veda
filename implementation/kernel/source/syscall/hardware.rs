@@ -24,7 +24,8 @@ pub fn resource_create(parent: RawHandle, kind: usize, base: u64, size: u64) -> 
 
 pub fn ioport_create(res: RawHandle, base: usize, count: usize) -> SysResult {
     let r = get_resource(res, Rights::NONE)?;
-    if count == 0 || base + count > 0x10000 || !r.permits(resource_kind::IOPORT, base as u64, count as u64) {
+    let is_range = count != 0 && base.checked_add(count).is_some_and(|end| end <= 0x10000);
+    if !is_range || !r.permits(resource_kind::IOPORT, base as u64, count as u64) {
         return Err(Error::AccessDenied);
     }
     let rights = Rights(Rights::BASIC.0 | Rights::READ.0 | Rights::WRITE.0);

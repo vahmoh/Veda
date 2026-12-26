@@ -11,15 +11,18 @@
 //! to programs once it is over. Larger allocations take physically
 //! contiguous frames directly, zeroed only when asked for zeroed memory
 //! (`alloc_zeroed`): what is filled at once (a message's bytes, a socket's
-//! buffer growing) is not written twice. All memory is addressed through
-//! the direct map, so no page-table work is needed.
+//! buffer growing) is not written twice. That memory is addressed through
+//! the direct map, so no page-table work is needed. Only where memory has
+//! no such run left, which is no reason to fail while enough of it is free,
+//! are they single frames that are mapped one after another
+//! ([`super::pieces`]).
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::{NonNull, null_mut};
 
 use slabs::Slabs;
 
-use super::{PAGE_SIZE, phys, phys_to_virt, virt_to_phys};
+use super::{PAGE_SIZE, phys, phys_to_virt, pieces, virt_to_phys};
 use crate::synchronization::SpinLock;
 
 // A slab is a frame.
@@ -69,11 +72,31 @@ impl KernelHeap {
     pub const fn new() -> Self {
         KernelHeap { heap: SpinLock::new(Heap { slabs: None, in_use: 0 }) }
     }
+
+    /// Whole pages for an allocation that no slab has blocks for, filled
+    /// with zeroes if `zeroed`: null if too few frames are free.
+    fn alloc_pages(&self, layout: Layout, zeroed: bool) -> *mut u8 {
+        let pages = (layout.size() as u64).div_ceil(PAGE_SIZE);
+        let align = (layout.align() as u64).max(PAGE_SIZE);
+        let block = match phys::alloc_run(pages, align) {
+            Some(run) => {
+                if zeroed {
+                    phys::zero_frames(run, pages);
+                }
+                phys_to_virt(run) as *mut u8
+            }
+            None => pieces::alloc(pages, align, zeroed).map_or(null_mut(), NonNull::as_ptr),
+        };
+        if !block.is_null() {
+            self.heap.lock().in_use += (pages * PAGE_SIZE) as usize;
+        }
+        block
+    }
 }
 
 // SAFETY: blocks handed out are disjoint and properly aligned (class sizes
 // are powers of two, slab pages are page aligned, large allocations are
-// page aligned).
+// page aligned, or more where that is asked for).
 unsafe impl GlobalAlloc for KernelHeap {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         if let Some(class) = slabs::class(layout.size(), layout.align()) {
@@ -88,14 +111,7 @@ unsafe impl GlobalAlloc for KernelHeap {
             heap.in_use += slabs::CLASSES[class];
             return block.as_ptr();
         }
-        let pages = (layout.size() as u64).div_ceil(PAGE_SIZE);
-        match phys::alloc_contiguous_unzeroed(pages, (layout.align() as u64).max(PAGE_SIZE), u64::MAX) {
-            Some(p) => {
-                self.heap.lock().in_use += (pages * PAGE_SIZE) as usize;
-                phys_to_virt(p) as *mut u8
-            }
-            None => null_mut(),
-        }
+        self.alloc_pages(layout, false)
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
@@ -108,14 +124,7 @@ unsafe impl GlobalAlloc for KernelHeap {
             }
             return block;
         }
-        let pages = (layout.size() as u64).div_ceil(PAGE_SIZE);
-        match phys::alloc_contiguous(pages, (layout.align() as u64).max(PAGE_SIZE), u64::MAX) {
-            Some(p) => {
-                self.heap.lock().in_use += (pages * PAGE_SIZE) as usize;
-                phys_to_virt(p) as *mut u8
-            }
-            None => null_mut(),
-        }
+        self.alloc_pages(layout, true)
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
@@ -129,7 +138,13 @@ unsafe impl GlobalAlloc for KernelHeap {
             return;
         }
         let pages = (layout.size() as u64).div_ceil(PAGE_SIZE);
-        phys::free_contiguous(virt_to_phys(ptr as u64), pages);
+        if pieces::holds(ptr as u64) {
+            // SAFETY: `ptr` was allocated from there with this layout, and
+            // is now free.
+            unsafe { pieces::free(NonNull::new_unchecked(ptr), pages) };
+        } else {
+            phys::free_contiguous(virt_to_phys(ptr as u64), pages);
+        }
         self.heap.lock().in_use -= (pages * PAGE_SIZE) as usize;
     }
 }

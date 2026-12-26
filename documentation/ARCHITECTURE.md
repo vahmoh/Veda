@@ -113,7 +113,7 @@ computer's other systems, where it is the first the firmware starts.
 | Module | Responsibility |
 |--------|----------------|
 | `architecture` | the processor architecture and its platform, behind one interface (`source/architectures/mod.rs`, each architecture in a directory beside it); on AMD64 the GDT, TSS, IDT and entry paths, APICs, timers, SMP bring-up, TLB shootdowns, page tables, the context switch, VMX and EPT, and the IOMMU (VT-d) |
-| `memory` | frame allocator, page tables, kernel heap, kernel stacks and MMIO windows, VMOs, those whose pages a program supplies (`pager`) or the kernel can take back (`discardable`), the frames of large ones that wait to be freed (`freeing`), address spaces and their copies (copy-on-write, `cow`), user copies |
+| `memory` | frame allocator, page tables, kernel heap and its memory in pieces (`pieces`), kernel stacks and MMIO windows, VMOs, those whose pages a program supplies (`pager`) or the kernel can take back (`discardable`), the frames of large ones that wait to be freed (`freeing`), address spaces and their copies (copy-on-write, `cow`), user copies |
 | `scheduler` | processes and threads, priority round-robin scheduling, blocking with timeouts, idle loop, what the kernel keeps for each CPU (`percpu`), and foreign code (`foreign`) |
 | `capability` | handles, through which user space reaches kernel objects, and the objects' signals |
 | `ipc` | channels, sockets, events, ports |
@@ -148,8 +148,15 @@ computer's other systems, where it is the first the firmware starts.
   is no ambient authority. Hardware access needs *resource* handles:
   `init` holds the root resource and derives narrow ones (an I/O port
   range, one IRQ, one MMIO range) for each driver. A process handle with
-  `MANAGE` ends the process alone or with its job (every process it
-  started, recursively). A process can give up, for good, reading the
+  `MANAGE` ends the process alone or with its job: every process it
+  started, those that these started, and so on, whichever of them have
+  ended since (what a process leaves running as it ends becomes its
+  parent's, up to the first process of the job). The kernel counts what a
+  process made that is still there, whoever has it by then (`object_info`'s
+  `MADE`: its memory objects, and the messages it wrote that no one has
+  read), by which a process that acts for something it does not trust
+  bounds it ([the driver VM](DRIVERVM.md#the-bridge)). A process can give up,
+  for good, reading the
   kernel log, creating, listing and opening processes, and making memory
   executable (`process_restrict`). With its connection to the VFS and its
   registry channel confined (below), that is a sandbox: the browser's web
@@ -165,14 +172,21 @@ computer's other systems, where it is the first the firmware starts.
   never covers RAM, and a slice of one (`vmo_create_slice`) is the same
   memory, as a program's pages are the system image's
   ([User space](#user-space)). `vm_protect` changes a mapping's
-  permissions within the rights of the handle it was mapped with. *Private
+  permissions within the rights of the handle it was mapped with, and a
+  mapping can take the place of what is mapped there in one step
+  (`map_flags::REPLACE`), so that no other thread ever finds nothing
+  there. *Private
   memory* (`vm_allocate`) is a VMO no handle reaches, for one mapping, whose
   pages are freed when unmapped or decommitted (`vm_decommit`). Frames are
   freed only after the TLB shootdown that makes them unreachable, waiting
-  for it in chunks of a page: the kernel's heap takes an allocation over
-  2 KiB as physically contiguous memory, which memory fragmented by use
-  may not have, so no allocation of the kernel's grows with what is
-  unmapped. The heap's smaller allocations are blocks of slabs, frames
+  for it in chunks of a page, so that no allocation of the kernel's grows
+  with what is unmapped. The kernel's heap takes an allocation over 2 KiB
+  as physically contiguous memory. Memory fragmented by use may have none
+  left, though plenty of it is free, and a channel's queue or a process's
+  table of handles that grows has no way to fail: the allocation is then
+  made of single frames, mapped one after another in a region of their own
+  (`pieces`), which costs page-table work and a TLB shootdown when it goes.
+  The heap's smaller allocations are blocks of slabs, frames
   each carved into blocks of one size (`slabs`): a slab whose blocks are
   all free goes back to the frame allocator, but for one of each size,
   kept for the next, so that a burst of them (the page maps of a hundred
@@ -189,8 +203,13 @@ computer's other systems, where it is the first the firmware starts.
   idle, and by an allocation for a program that finds too little free.
   They count as free memory meanwhile, so a process that ends has given its
   memory back by the time it is seen to have terminated. The
-  kernel keeps a reserve of memory (1/64 of it, 8 to 64 MiB) for itself;
-  `system_info` counts as free only what programs may still take.
+  kernel keeps a reserve of memory (1/64 of it, 8 to 64 MiB) for itself:
+  once nothing else is left, what a program asks for is refused
+  (`NoMemory`), a kernel object or a message's buffer as well as a page.
+  The system's own processes may take half of it, as everyone would fail
+  with a disk's driver that could not send its answers, or a service that
+  could not wait for its clients. `system_info` counts as free only what
+  programs may still take.
 - **Memory a program supplies.** Through a *pager* (`pager_create`) a
   program supplies a VMO's pages one by one, as they are first needed, as
   a file system does those of the files that programs map. The first
@@ -201,9 +220,11 @@ computer's other systems, where it is the first the firmware starts.
   program's own process, where it could be waiting for itself, it fails.
   Everyone else can read or run the memory, never write it, and all who
   have it share its pages, which stay until the last of them lets it go:
-  the program is told of that. Whoever is handed such memory, a service
-  too, depends on the program to answer, so making a pager needs a
-  resource, which `init` gives the file system service alone (and the
+  the program is told of that. The program can change what is in them
+  (`pager_update`), which all who have the memory see at once, as those
+  who map a file see what is written to it. Whoever is handed such memory,
+  a service too, depends on the program to answer, so making a pager needs
+  a resource, which `init` gives the file system service alone (and the
   system's tests).
 - **Memory that can be taken back.** A cache is best as large as the
   memory nothing else needs. *Discardable* VMOs (`vmo_flags::DISCARDABLE`)
@@ -255,7 +276,8 @@ computer's other systems, where it is the first the firmware starts.
   the programs the kernel command line asks for, and what they start) and
   the *expendable* processes (a process may move itself, or one it
   manages, there, and never back: the browser's web processes do), the
-  one of the most expendable class that holds the most. The faulting
+  one of the most expendable class that holds the most, in the memory it
+  has mapped and in that it only has handles to. The faulting
   thread waits until that process is gone, then makes its access again;
   one process is ended for memory at a time. Only when the faulting
   process is the one to go, or no other may, does it end itself. The log
@@ -271,8 +293,11 @@ computer's other systems, where it is the first the firmware starts.
   (`channel_flags::SHARED`): then several processes can hold it, and each
   message goes to one of them. Bulk data travels in shared VMOs. *Sockets*
   are byte streams (pipes, terminals, the POSIX layer's stream sockets):
-  256 KiB each way, all-or-nothing writes of up to 4096 bytes,
-  half-closing, and handles that travel with the bytes written with them.
+  256 KiB each way, all-or-nothing writes of up to 4096 bytes, and handles
+  that travel with the bytes written with them. An endpoint can stop
+  writing, or reading, while it is open (`socket_shutdown`): whoever waits
+  to read the end of a stream that ends so, or to write to it, learns of
+  it at once.
   No channel or socket may carry a handle that would keep it alive through
   what is queued (`ipc::would_cycle`).
 - **Waiting.** `object_wait_many` waits on up to 1024 objects. A *port*
@@ -296,7 +321,11 @@ computer's other systems, where it is the first the firmware starts.
   and as blocked so (`process_signals_inherited`, which `posix_spawn`
   gives): an ignored one does nothing, a blocked one waits for the entry;
   another ends it if it ends a process by default (`abi::posix_signal`),
-  and leaves it alone if not.
+  and leaves it alone if not. A process whose program is replaced by one
+  that only another process can run (a Linux program that executes one of
+  Veda's: [Linux programs on Veda](LINUX.md)) starts that one in its place
+  (`process_start_in_place`) and stands in for it from before it runs: the
+  signals others send it are that one's, which ends as it does.
 - **Foreign code.** A thread can run code of another system's ABI in
   *foreign mode* (`foreign_run`), as a virtual processor runs a guest: its
   system calls, the exceptions the kernel does not resolve and its
@@ -348,7 +377,9 @@ computer's other systems, where it is the first the firmware starts.
   a thread waiting for a lock it holds. A futex is the word in the memory
   that holds it: a VMO's, wherever the VMO is mapped, so that C programs'
   process-shared semaphores and locks wait on it together, or private
-  memory's, the process's. A thread can name an *exit
+  memory's, the process's. A wake-up goes to a thread that still waits: one
+  whose wait its deadline or a signal has just ended would not act on it.
+  A thread can name an *exit
   futex*, which the kernel clears and wakes once the thread has left its
   stack, so that thread libraries can join it. A thread
   handle with `MANAGE` can stop the thread (`thread_suspend`, which
@@ -521,7 +552,11 @@ gives every other device to Linux in [the driver VM](DRIVERVM.md).
   interrupt, so a device raises only its own MSIs (`msi_create` takes a
   resource naming the PCI function, which `device-manager` holds). Devices
   reach memory untranslated until one is given to a guest; one whose
-  reserved memory (an RMRR) is not whole pages stays the host's.
+  reserved memory (an RMRR) is not whole pages stays the host's. A device
+  that is refused can go on asking, without end, and each refusal is
+  recorded and interrupts the kernel. So the kernel looks at 256 records a
+  second of a unit (`iommu::allowance`); the rest wait in it, and its
+  interrupt with them, until there is time for them again.
 - **The driver VM.** `driver-virtual-machine` gives its Linux guest every
   device but the disks and the platform's own functions, whole, their DMA
   confined by the IOMMU. It starts when the processors run virtual machines,
@@ -1572,22 +1607,27 @@ the actions every `ui` application offers over the `agentapp` protocol
 | `cargo automation script verification/real/...` | by hand: the scripts that need the Internet, real models or a service's key |
 
 - **Host unit tests** cover every library with platform-independent logic,
-  in one Cargo run (`runtime`'s in one of its own), and a test of the build
+  in one Cargo run (`runtime`'s in one of its own, and in another as the
+  driver VM's programs use it), and a test of the build
   tool's fails if a crate with tests is left out. The network's check
   802.11 and its cryptography against published vectors, a station against
   an access point, two TCP/IP stacks over a simulated cable, and TLS
   against a rustls server and real certificate chains.
 - **`systest`** runs inside Veda: kernel objects, threads, memory (pages
-  a process unmaps gone at once for its threads on every processor; pages
-  a program supplies as others need them; discardable pages taken back,
-  the oldest first, before any process is ended),
+  a process unmaps gone at once for its threads on every processor; a
+  mapping put in another's place, which no thread ever finds missing; pages
+  a program supplies as others need them, and changes; discardable pages
+  taken back, the oldest first, before any process is ended; allocations of
+  the kernel's in memory left in single frames),
   copies of processes (copy-on-write: each side's writes its own, however
   early in a program it is made, shared memory shared, a copy costing
   memory only as it is written, the handles that move to it, memory kept
   from it or wiped for it), the
   clocks programs read themselves, the file system, the launcher and what
   it lets an application do (an application spinning on every processor,
-  as high as it may, while the services must go on answering), crash
+  as high as it may, asking without end, sending handles that are not what
+  they should be or taking all the memory there is, while the services must
+  go on answering), virtual machines whose guests misbehave, crash
   reports, the window system's restart, memory running out (an expendable
   process ended before an application that holds more, then the
   application that holds the most, never the process whose access found
@@ -1649,7 +1689,8 @@ differs from AMD64, beyond names:
 | TLBs | Invalidated by broadcast (`tlbi ...is`), with no interrupts; only `vm_barrier` sends any |
 | Interrupts | GICv3: SGIs are the kernel's inter-processor interrupts, each line of the firmware's an SPI, and a device's MSIs reach the ITS, which tells devices apart: a function given to a guest cannot raise another's interrupts |
 | Timer | The virtual timer at EL1, EL2's physical timer at EL2 (`GTDT`), the guest's virtual timer being the guest's |
-| Processors | Started through PSCI. Floating point and SIMD are switched eagerly; SVE and SME stay off. `PAN` keeps the kernel out of programs' memory but where it means to reach it |
+| Processors | Started through PSCI. The one the firmware boots is the kernel's first, wherever the firmware's tables list it. Floating point and SIMD are switched eagerly; SVE and SME stay off. `PAN` keeps the kernel out of programs' memory but where it means to reach it |
+| Instruction caches | New code is made ready to run by what holds for every processor of the machine, which may differ (`CTR_EL0`): the smallest lines, and all of the instruction caches where one of them finds lines by virtual addresses |
 | Faults in the kernel | All fatal, on a stack of each processor's own, so that the stack overflow that caused one can be told |
 | PCI configuration | ECAM, from the firmware's `MCFG` |
 | Programs | Linux's AArch64 system call numbers in the POSIX layer; programs may read the counter, zero cache lines and make their own code run (`DZE`, `UCI`, `UCT`), as compilers' run times expect. As they cannot read the ID registers, `AT_HWCAP` and `AT_HWCAP2` tell them what they can use by themselves (`abi::arm64::hwcap`); a fault is not a signal here, so a probe by `SIGILL` cannot work |

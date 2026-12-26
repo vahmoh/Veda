@@ -8,6 +8,8 @@
 //! a capability, the only way to reach an object. Waitable objects carry a
 //! [`Signals`] word; threads wait for signal bits with
 //! `object_wait_one/many`, or have a [`port`] told (`object_wait_async`).
+//! What a process made that is still there is counted, whoever has it now
+//! ([`made`]).
 //!
 //! Each kind of object is its subsystem's: channels, sockets, events and
 //! ports are [`crate::ipc`]'s, interrupts [`crate::interrupt`]'s, processes
@@ -16,6 +18,7 @@
 //! [`crate::virtualization`]'s.
 
 pub mod handle;
+pub mod made;
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -202,11 +205,11 @@ impl KObject {
     }
 
     /// The objects the handles queued in a channel's messages, or with a
-    /// socket's bytes, refer to (both directions).
-    pub fn queued(&self) -> Vec<KObject> {
+    /// socket's bytes, refer to (both directions): the first `most` of them.
+    pub fn queued(&self, most: usize) -> Vec<KObject> {
         match self {
-            KObject::Channel(o) => o.queued(),
-            KObject::Socket(o) => o.queued(),
+            KObject::Channel(o) => o.queued(most),
+            KObject::Socket(o) => o.queued(most),
             _ => Vec::new(),
         }
     }

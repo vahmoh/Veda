@@ -24,6 +24,7 @@ mod domain;
 mod unit;
 
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use iommu::arm64::iort::{self, Iort};
 use iommu::arm64::smmu::{self, Event};
@@ -56,6 +57,10 @@ struct Iommu {
     left: SpinLock<Vec<(u32, bool)>>,
     /// Faults reported so far (only the first ones are logged).
     faults: SpinLock<u32>,
+    /// When to look for faults that raised no interrupt
+    /// ([`Unit::take_events`]). At first for those that came before the
+    /// interrupts were on.
+    look_again: AtomicU64,
 }
 
 /// VMIDs of guests' domains: from 1 up, those of ended domains first.
@@ -121,6 +126,7 @@ pub fn init() {
                 vmids: SpinLock::new(Vmids { next: 1, limit, free: Vec::new() }),
                 left: SpinLock::new(Vec::new()),
                 faults: SpinLock::new(0),
+                look_again: AtomicU64::new(0),
             };
             IOMMU.set(iommu);
             if super::gic::route_fault_lines(described.event_interrupt, described.error_interrupt)
@@ -141,7 +147,16 @@ pub fn init() {
 /// The SMMU's interrupts: logs what it refused.
 pub(in crate::architecture) fn fault_interrupt() {
     let Some(iommu) = iommu() else { return };
-    iommu.unit.take_events(|e| log_fault(iommu, e));
+    let left = iommu.unit.take_events(|e| log_fault(iommu, e));
+    iommu.look_again.store(left.unwrap_or(u64::MAX), Ordering::Relaxed);
+}
+
+/// Logs what the SMMU refused and raised no interrupt for, once it is time
+/// to look (from the timer's interrupts).
+pub fn look_again(now: u64) {
+    if iommu().is_some_and(|i| now >= i.look_again.load(Ordering::Relaxed)) {
+        fault_interrupt();
+    }
 }
 
 /// Stream `stream` left a guest's domain.

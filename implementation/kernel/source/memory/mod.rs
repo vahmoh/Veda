@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Memory management: physical frames, page tables, the kernel heap, kernel
-//! virtual allocations, memory objects (VMOs), those whose pages a program
-//! supplies (pagers) and those whose pages can be taken back, user address
-//! spaces and their copies (copy-on-write), the frames of large objects
-//! that wait to be freed, and what the system ends when memory runs out.
+//! Memory management: physical frames, page tables, the kernel heap, its
+//! memory in pieces, kernel virtual allocations, memory objects (VMOs),
+//! those whose pages a program supplies (pagers) and those whose pages can
+//! be taken back, user address spaces and their copies (copy-on-write), the
+//! frames of large objects that wait to be freed, and what the system ends
+//! when memory runs out.
 
 pub mod aspace;
 pub mod cow;
@@ -17,6 +18,7 @@ pub mod oom;
 pub mod pager;
 pub mod paging;
 pub mod phys;
+pub mod pieces;
 pub mod user;
 pub mod vmo;
 

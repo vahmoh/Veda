@@ -41,6 +41,8 @@ pub struct CpuEntry {
 
 #[derive(Debug, Default)]
 pub struct Platform {
+    /// The boot processor, then the others: a processor's place here is its
+    /// index (`crate::scheduler::percpu`).
     pub cpus: Vec<CpuEntry>,
     /// The GIC's distributor.
     pub distributor: u64,
@@ -90,7 +92,17 @@ fn parse_madt(t: &[u8], p: &mut Platform) {
     }
 }
 
-/// Reads the machine's tables (after `crate::firmware::acpi::init`).
+/// Puts the boot processor, whose affinity is `boot`, before the others:
+/// firmware may list it anywhere (behind smaller cores, say), or not at all.
+fn boot_processor_first(cpus: &mut Vec<CpuEntry>, boot: u64) {
+    match cpus.iter().position(|c| c.affinity == boot) {
+        Some(at) => cpus[..=at].rotate_right(1),
+        None => cpus.insert(0, CpuEntry { affinity: boot }),
+    }
+}
+
+/// Reads the machine's tables (after `crate::firmware::acpi::init`), on the
+/// boot processor.
 pub fn init() {
     let mut p = Platform { timer_el1: TIMER_EL1_VIRTUAL, timer_el2: TIMER_EL2_PHYSICAL, ..Platform::default() };
     for madt in acpi::find_all(b"APIC") {
@@ -115,8 +127,8 @@ pub fn init() {
     }
     if p.cpus.is_empty() {
         crate::kwarn!("acpi: no processors in the tables; assuming a single CPU");
-        p.cpus.push(CpuEntry { affinity: super::cpu::affinity() });
     }
+    boot_processor_first(&mut p.cpus, super::cpu::affinity());
     let info = acpi::ACPI.expect();
     crate::kinfo!(
         "acpi: {} CPU(s), GICv3 at {:#x}, {} ITS(s), timer interrupts {} and {}, mcfg={}, psci by {}",

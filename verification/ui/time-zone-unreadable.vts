@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# A time zone on the kernel command line (`tz=`) that cannot be read counts
+# as none, and the system starts. This one has four bytes, as `+hhmm` has
+# without its sign, with a letter of two of them where the minutes would
+# begin.
+boot-cmdline "tz=aéa"
+fail-on "PANIC"
+wait-serial "(firmware), local time UTC+00:00" 60
+wait-serial "desktop ready" 120

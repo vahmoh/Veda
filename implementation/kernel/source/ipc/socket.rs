@@ -9,7 +9,10 @@
 //! they share a Unix pipe or terminal: the peer sees `PEER_CLOSED` only once
 //! every handle to an endpoint is closed. An endpoint can also stop writing
 //! ([`SocketEnd::shutdown`]); its peer then reads what is buffered and after
-//! that the end of the stream, while the other direction keeps working.
+//! that the end of the stream, while the other direction keeps working. One
+//! that stops reading ([`SocketEnd::shutdown_read`]) ends the other direction
+//! in the same way: its peer's writes fail. Whoever waits at either end
+//! learns it at once: nothing there waits any more.
 //!
 //! Bytes go straight between the buffer and where the caller has them: a
 //! write is given the room it fills ([`SocketEnd::write_with`]), and a read
@@ -34,6 +37,7 @@ use alloc::vec::Vec;
 use abi::Error;
 use abi::signals::{PEER_CLOSED, PEER_WRITE_DISABLED, READABLE, WRITABLE};
 
+use super::{Place, Queues};
 use crate::capability::handle::Handle;
 use crate::capability::{KObject, Signals};
 use crate::synchronization::SpinLock;
@@ -119,6 +123,26 @@ struct Pair {
     ends: SpinLock<[EndState; 2]>,
     signals: [Signals; 2],
     koids: [u64; 2],
+    unread: Place,
+}
+
+impl Queues for Pair {
+    fn place(&self) -> &Place {
+        &self.unread
+    }
+
+    fn drop_unread(&self) {
+        let unread = {
+            let mut ends = self.ends.lock();
+            ends.each_mut().map(|end| {
+                end.closed.then(|| {
+                    end.queued_handles = 0;
+                    (core::mem::take(&mut end.rx), core::mem::take(&mut end.marks))
+                })
+            })
+        };
+        drop(unread);
+    }
 }
 
 /// One endpoint of a socket.
@@ -141,6 +165,7 @@ pub fn create() -> (Arc<SocketEnd>, Arc<SocketEnd>) {
         ends: SpinLock::new([empty(), empty()]),
         signals: [Signals::new(WRITABLE), Signals::new(WRITABLE)],
         koids: [crate::capability::new_koid(), crate::capability::new_koid()],
+        unread: Place::new(),
     });
     (Arc::new(SocketEnd { pair: pair.clone(), side: 0 }), Arc::new(SocketEnd { pair, side: 1 }))
 }
@@ -164,10 +189,11 @@ impl SocketEnd {
     }
 
     /// The objects the handles waiting with the socket's bytes refer to,
-    /// both ways.
-    pub fn queued(&self) -> Vec<KObject> {
+    /// both ways: the first `most` of them.
+    pub fn queued(&self, most: usize) -> Vec<KObject> {
         let ends = self.pair.ends.lock();
-        ends.iter().flat_map(|e| e.marks.iter()).flat_map(|m| m.handles.iter()).map(|h| h.object.clone()).collect()
+        let handles = ends.iter().flat_map(|e| e.marks.iter()).flat_map(|m| m.handles.iter());
+        handles.take(most).map(|h| h.object.clone()).collect()
     }
 
     /// How many bytes [`write`](Self::write) would accept now.
@@ -325,14 +351,26 @@ impl SocketEnd {
     /// Stops writing from this endpoint: the peer reads what is buffered
     /// and then the end of the stream. Reading here is unaffected.
     pub fn shutdown(&self) {
-        let peer = self.peer();
+        self.disable_writing(self.side);
+    }
+
+    /// Stops reading at this endpoint: the peer's writes fail, and what it
+    /// wrote before is still read here, before the end of the stream.
+    /// Writing here is unaffected.
+    pub fn shutdown_read(&self) {
+        self.disable_writing(self.peer());
+    }
+
+    /// Endpoint `side` writes no more. Who waits there to write does not wait
+    /// any longer (the write fails), nor who waits to read at the other.
+    fn disable_writing(&self, side: usize) {
         let changed = {
             let mut ends = self.pair.ends.lock();
-            !core::mem::replace(&mut ends[self.side].write_disabled, true)
+            !core::mem::replace(&mut ends[side].write_disabled, true) && !ends[1 - side].closed
         };
         if changed {
-            self.signals().update(WRITABLE, 0);
-            self.pair.signals[peer].update(0, PEER_WRITE_DISABLED);
+            self.pair.signals[side].update(0, WRITABLE);
+            self.pair.signals[1 - side].update(0, PEER_WRITE_DISABLED);
         }
     }
 }
@@ -344,12 +382,13 @@ impl Drop for SocketEnd {
             let mut ends = self.pair.ends.lock();
             let me = &mut ends[self.side];
             me.closed = true;
-            me.queued_handles = 0;
-            (core::mem::take(&mut me.rx), core::mem::take(&mut me.marks))
+            // Handles wait with bytes. A buffer that was read empty, but kept,
+            // goes too.
+            me.rx.capacity() > 0
         };
-        // Dropping the handles that waited may close further objects (even
-        // the other endpoint): not under the lock.
-        drop(unread);
+        if unread {
+            super::close_unread(self.pair.clone());
+        }
         self.pair.signals[peer].update(WRITABLE, PEER_CLOSED);
     }
 }

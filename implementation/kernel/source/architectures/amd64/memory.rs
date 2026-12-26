@@ -24,6 +24,9 @@ pub const MMIO_SIZE: u64 = 64 << 30;
 /// Where kernel stacks are (PML4 slot 400).
 pub const STACKS_BASE: u64 = 0xFFFF_C800_0000_0000;
 pub const STACKS_SIZE: u64 = 1 << 39;
+/// Where the heap's memory in pieces is (`memory::pieces`) (PML4 slot 416).
+pub const PIECES_BASE: u64 = 0xFFFF_D000_0000_0000;
+pub const PIECES_SIZE: u64 = 1 << 39;
 
 /// Fills `len` bytes (a multiple of 8) at `virt` with zeroes.
 pub fn zero(virt: u64, len: u64) {
@@ -49,6 +52,10 @@ pub fn flush_cache_range(virt: u64, len: u64) {
     // SAFETY: a fence only orders memory accesses.
     unsafe { asm!("mfence", options(nostack, preserves_flags)) };
 }
+
+/// Makes the instruction caches see what `[virt, virt + len)` holds: x86's do
+/// so by themselves.
+pub fn sync_instructions(_virt: u64, _len: u64) {}
 
 /// Whether the direct map has `phys`: everything it has to reach.
 pub fn in_direct_map(_phys: u64) -> bool {

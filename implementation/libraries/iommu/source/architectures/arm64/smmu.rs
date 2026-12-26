@@ -30,10 +30,12 @@ pub mod register {
     pub const EVENTQ_CONS: u64 = PAGE1 + 0xAC;
 }
 
-/// `CR0`: translation, and the queues.
+/// `CR0`: translation, the queues, and that requests which say they are
+/// translated already (PCIe's ATS) are looked at.
 pub const CR0_SMMUEN: u32 = 1 << 0;
 pub const CR0_EVENTQEN: u32 = 1 << 2;
 pub const CR0_CMDQEN: u32 = 1 << 3;
+pub const CR0_ATSCHK: u32 = 1 << 4;
 /// `CR1`: tables and queues in write-back memory, shared with the
 /// processors.
 pub const CR1_WRITE_BACK: u32 = 1 | 1 << 2 | 3 << 4 | 1 << 6 | 1 << 8 | 3 << 10;
@@ -57,6 +59,8 @@ pub struct Capabilities {
     pub coherent: bool,
     /// 16-bit VMIDs (otherwise 8-bit).
     pub vmid16: bool,
+    /// Devices may translate addresses themselves, and say so (ATS).
+    pub ats: bool,
     /// Bits of stream ids, of the command queue's and of the event queue's
     /// entries.
     pub stream_bits: u32,
@@ -74,12 +78,22 @@ impl Capabilities {
             stage2: idr0 & 1 != 0 && (idr0 >> 2) & 3 != 1,
             coherent: idr0 & (1 << 4) != 0,
             vmid16: idr0 & (1 << 18) != 0,
+            ats: idr0 & (1 << 10) != 0,
             stream_bits: idr1 & 0x3F,
             command_bits: (idr1 >> 21) & 0x1F,
             event_bits: (idr1 >> 16) & 0x1F,
             granule_4k: idr5 & (1 << 4) != 0,
             output_size: idr5 & 7,
         }
+    }
+
+    /// What `CR0` holds of an SMMU at work: translation and its queues are
+    /// on. Where devices may say that an address is translated already, what
+    /// they say is checked against their stream's entry, which lets none do
+    /// so ([`Ste`]): otherwise such a request would reach any memory. An SMMU
+    /// without ATS never takes that bit.
+    pub fn control(&self) -> u32 {
+        CR0_SMMUEN | CR0_EVENTQEN | CR0_CMDQEN | if self.ats { CR0_ATSCHK } else { 0 }
     }
 
     /// How wide addresses are through stage 2.
@@ -116,7 +130,8 @@ pub fn table_config(bits: u32) -> u32 {
     bits
 }
 
-/// A stream table entry's 8 words.
+/// A stream table entry's 8 words. None has `EATS` (bits 28 and 29 of word
+/// 1): a stream's requests are refused if they say they are translated.
 pub type Ste = [u64; 8];
 /// The size of a stream table entry.
 pub const STE_BYTES: u64 = 64;
@@ -238,6 +253,63 @@ pub fn event(words: [u64; 4]) -> Event {
     Event { kind: words[0] as u8, stream: (words[0] >> 32) as u32, address: words[2], write: words[1] & (1 << 35) != 0 }
 }
 
+/// An SMMU's event queue and errors, as [`Events::take`] reaches them.
+pub trait Notes {
+    /// `EVENTQ_PROD`: how far the SMMU has filled the queue.
+    fn filled(&self) -> u32;
+    /// The queue's entry at `index`.
+    fn entry(&self, index: u32) -> [u64; 4];
+    /// Sets `EVENTQ_CONS`: what is before `taken` may be filled again.
+    fn give_back(&self, taken: u32);
+    /// `GERROR` and `GERRORN`: an error is noted by a change of its bit in
+    /// the first, and acknowledged by the same change in the second.
+    fn errors(&self) -> (u32, u32);
+    /// Sets `GERRORN`.
+    fn acknowledge(&self, errors: u32);
+}
+
+/// How far the event queue has been read, which has 2^`bits` entries.
+#[derive(Debug)]
+pub struct Events {
+    bits: u32,
+    /// The next entry's index, with the wrap bit above it.
+    next: u32,
+}
+
+impl Events {
+    pub fn new(bits: u32) -> Events {
+        Events { bits, next: 0 }
+    }
+
+    /// Hands each event in the queue of `smmu` to `report` and gives its room
+    /// back, then acknowledges the errors, until there is none of either or
+    /// `admits` lets no more be taken. Returns whether there is none: the
+    /// SMMU raises its interrupts as it fills an empty queue, and as it notes
+    /// an error it had not, so what is left has to be looked at again.
+    pub fn take(&mut self, smmu: &impl Notes, mut admits: impl FnMut() -> bool, mut report: impl FnMut(Event)) -> bool {
+        let entries = 1u32 << self.bits;
+        let mask = entries * 2 - 1;
+        loop {
+            let queued = smmu.filled() & mask != self.next;
+            let (noted, acknowledged) = smmu.errors();
+            if !queued && noted == acknowledged {
+                return true;
+            }
+            if !admits() {
+                return false;
+            }
+            if queued {
+                let entry = smmu.entry(self.next & (entries - 1));
+                self.next = (self.next + 1) & mask;
+                smmu.give_back(self.next);
+                report(event(entry));
+            } else {
+                smmu.acknowledge(noted);
+            }
+        }
+    }
+}
+
 /// What an event means.
 pub fn event_name(kind: u8) -> &'static str {
     match kind {
@@ -256,7 +328,132 @@ pub fn event_name(kind: u8) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use core::cell::{Cell, RefCell};
+    use std::vec::Vec;
+
     use super::*;
+
+    /// An SMMU with a queue of 8 entries, whose devices make two events
+    /// before each access while some are to come. One that finds the queue
+    /// full is an error, as QEMU's SMMU has it.
+    struct Smmu {
+        entries: RefCell<[[u64; 4]; 8]>,
+        filled: Cell<u32>,
+        given_back: Cell<u32>,
+        errors: Cell<(u32, u32)>,
+        interrupts: Cell<u32>,
+        to_come: Cell<u64>,
+    }
+
+    impl Smmu {
+        fn new(to_come: u64) -> Smmu {
+            Smmu {
+                entries: RefCell::default(),
+                filled: Cell::new(0),
+                given_back: Cell::new(0),
+                errors: Cell::new((0, 0)),
+                interrupts: Cell::new(0),
+                to_come: Cell::new(to_come),
+            }
+        }
+
+        fn events(&self) {
+            for _ in 0..2 {
+                let Some(left) = self.to_come.get().checked_sub(1) else { return };
+                self.to_come.set(left);
+                let (at, (noted, acknowledged)) = (self.filled.get(), self.errors.get());
+                // Full: the same index, the other wrap bit.
+                if at ^ self.given_back.get() == 8 {
+                    if noted == acknowledged {
+                        self.errors.set((noted ^ 4, acknowledged));
+                        self.interrupts.update(|n| n + 1);
+                    }
+                    continue;
+                }
+                self.entries.borrow_mut()[at as usize % 8] = [F_TRANSLATION as u64, 0, left, 0];
+                self.filled.set((at + 1) % 16);
+                if at == self.given_back.get() {
+                    self.interrupts.update(|n| n + 1);
+                }
+            }
+        }
+    }
+
+    impl Notes for Smmu {
+        fn filled(&self) -> u32 {
+            self.events();
+            // With `OVFLG`, which is not part of the index.
+            self.filled.get() | 1 << 31
+        }
+
+        fn entry(&self, index: u32) -> [u64; 4] {
+            self.events();
+            self.entries.borrow()[index as usize]
+        }
+
+        fn give_back(&self, taken: u32) {
+            self.events();
+            self.given_back.set(taken);
+        }
+
+        fn errors(&self) -> (u32, u32) {
+            self.events();
+            self.errors.get()
+        }
+
+        fn acknowledge(&self, errors: u32) {
+            self.errors.set((self.errors.get().0, errors));
+        }
+    }
+
+    #[test]
+    fn events_are_taken_in_order_until_none_is_left() {
+        for count in 1..200 {
+            let smmu = Smmu::new(count);
+            smmu.events();
+            let (mut events, mut seen) = (Events::new(3), Vec::new());
+            assert!(events.take(&smmu, || true, |e| seen.push(e.address)));
+            assert!(seen.is_sorted_by(|a, b| a > b) && seen[0] == count - 1, "{seen:?}");
+            assert_eq!(smmu.to_come.get(), 0);
+            // The next one raises the interrupt.
+            let raised = smmu.interrupts.replace(0);
+            smmu.to_come.set(1);
+            smmu.events();
+            assert!(raised > 0 && smmu.interrupts.get() == 1, "{count} events");
+        }
+    }
+
+    #[test]
+    fn a_device_that_does_not_stop_is_left_with_its_events() {
+        let smmu = Smmu::new(100_000);
+        smmu.events();
+        let (mut events, mut allowed, mut seen, mut handled) = (Events::new(3), 100, 0, 0);
+        // As the kernel does, for each interrupt.
+        while handled != smmu.interrupts.get() {
+            handled = smmu.interrupts.get();
+            let mut admits = || {
+                allowed -= 1;
+                allowed >= 0
+            };
+            assert!(!events.take(&smmu, &mut admits, |_| seen += 1));
+            (0..100).for_each(|_| smmu.events());
+        }
+        // The SMMU is quiet although the device goes on.
+        assert!(smmu.to_come.get() > 0);
+        assert!((50..=100).contains(&seen), "{seen} events taken");
+    }
+
+    #[test]
+    fn what_devices_say_they_translated_is_checked_where_they_may() {
+        let without = Capabilities::read(1 | 2 << 2, 0, 0);
+        assert_eq!(without.control(), CR0_SMMUEN | CR0_EVENTQEN | CR0_CMDQEN);
+        let with = Capabilities::read(1 | 2 << 2 | 1 << 10, 0, 0);
+        assert_eq!(with.control(), without.control() | CR0_ATSCHK);
+        // No stream may.
+        for ste in [ste_bypass(), ste_abort(), ste_stage2(0x8000_1000, 7, 5)] {
+            assert_eq!((ste[1] >> 28) & 3, 0);
+        }
+    }
 
     #[test]
     fn capabilities_are_read_as_the_specification_has_them() {

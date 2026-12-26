@@ -84,7 +84,18 @@ struct DescriptorPointer {
     base: u64,
 }
 
-/// Fills in the TSS descriptor and loads the GDT and TSS on this CPU.
+impl DescriptorPointer {
+    /// To `gdt`, and to no more than its descriptors.
+    fn to(gdt: *const Gdt) -> DescriptorPointer {
+        DescriptorPointer { limit: (core::mem::size_of::<Gdt>() - 1) as u16, base: gdt as u64 }
+    }
+}
+
+/// Fills in the TSS descriptor and loads the GDT and TSS on this CPU, and no
+/// local descriptor table: the one the firmware left, or the processor's
+/// reset (64 KiB at address 0), would be looked for in user space's half of
+/// the address space, where a program could have written descriptors, call
+/// gates into the kernel among them.
 ///
 /// # Safety
 /// `gdt` and `tss` must live forever (they are per-CPU statics).
@@ -101,7 +112,7 @@ pub unsafe fn load(gdt: *mut Gdt, tss: *const Tss) {
     unsafe {
         (*gdt).entries[5] = low;
         (*gdt).entries[6] = high;
-        let ptr = DescriptorPointer { limit: (core::mem::size_of::<Gdt>() - 1) as u16, base: gdt as u64 };
+        let ptr = DescriptorPointer::to(gdt);
         asm!(
             "lgdt [{ptr}]",
             // Reload CS with a far return.
@@ -118,6 +129,7 @@ pub unsafe fn load(gdt: *mut Gdt, tss: *const Tss) {
             "mov fs, {tmp:e}",
             // Loading GS clears the GS base; per-CPU data is installed after.
             "mov gs, {tmp:e}",
+            "lldt {tmp:x}",
             "mov {tmp:e}, {tss}",
             "ltr {tmp:x}",
             ptr = in(reg) &ptr,
@@ -127,4 +139,17 @@ pub unsafe fn load(gdt: *mut Gdt, tss: *const Tss) {
             tmp = out(reg) _,
         );
     }
+}
+
+/// Gives the GDT this CPU has its limit back. A VM exit loads the table's
+/// base from the VMCS, but always the limit 0xFFFF: user code could then
+/// have the processor take the kernel's memory that follows the table for
+/// descriptors, call gates into the kernel among them.
+///
+/// # Safety
+/// `gdt` is the table [`load`] loaded on this CPU.
+pub unsafe fn restore_limit(gdt: *const Gdt) {
+    let ptr = DescriptorPointer::to(gdt);
+    // SAFETY: the caller's table, in use already, as `load` loaded it.
+    unsafe { asm!("lgdt [{}]", in(reg) &ptr, options(readonly, nostack, preserves_flags)) };
 }

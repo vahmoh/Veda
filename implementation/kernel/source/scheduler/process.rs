@@ -15,16 +15,24 @@
 //! ignored one does nothing, and a blocked one waits among its incoming
 //! signals for it to take once it has an entry; another ends it if it ends
 //! a process by default, and leaves it alone if not.
+//!
+//! A process can start another in its place (`PROCESS_START_IN_PLACE`),
+//! whose program takes that of its own, and stands in for it from then on:
+//! the signals others send it are that one's ([`Process::addressee`]),
+//! which ends as it does.
 
+use alloc::collections::BTreeSet;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 use abi::{ProcessInfo, SentSignals, process_state};
 
-use crate::capability::Signals;
 use crate::capability::handle::HandleTable;
+use crate::capability::made::Made;
+use crate::capability::{KObject, Signals};
 use crate::memory::aspace::AddressSpace;
+use crate::memory::vmo::VmoKind;
 use crate::scheduler::{self, Budget, Name, Thread, WakeReason};
 use crate::synchronization::SpinLock;
 
@@ -41,10 +49,16 @@ pub enum ProcessState {
 
 pub struct Process {
     pub koid: u64,
-    pub parent_koid: u64,
+    /// The process that started it, or whose it became as that one ended
+    /// ([`Process::hand_on`]).
+    parent_koid: AtomicU64,
+    /// The process it stands in for, one it started ([`Process::stand_in`]).
+    stands_for: SpinLock<Option<Arc<Process>>>,
     pub name: Name,
     aspace: SpinLock<Option<Arc<AddressSpace>>>,
     pub handles: SpinLock<HandleTable>,
+    /// What it made that is still there, whoever has it.
+    pub made: Arc<Made>,
     threads: SpinLock<Vec<Arc<Thread>>>,
     state: SpinLock<ProcessState>,
     /// Exit code requested by `process_exit`/kill, applied at termination.
@@ -93,7 +107,7 @@ pub const MAX_CHILDREN: usize = 1024;
 pub fn may_create(parent: u64) -> Result<(), abi::Error> {
     let all = all();
     let live = all.iter().filter(|p| !p.is_terminated());
-    let (total, children) = live.fold((0, 0), |(t, c), p| (t + 1, c + usize::from(p.parent_koid == parent)));
+    let (total, children) = live.fold((0, 0), |(t, c), p| (t + 1, c + usize::from(p.parent_koid() == parent)));
     if total >= MAX_PROCESSES || children >= MAX_CHILDREN { Err(abi::Error::LimitReached) } else { Ok(()) }
 }
 
@@ -165,10 +179,12 @@ impl Process {
     ) -> Arc<Process> {
         let p = Arc::new(Process {
             koid: crate::capability::new_koid(),
-            parent_koid,
+            parent_koid: AtomicU64::new(parent_koid),
+            stands_for: SpinLock::new(None),
             name: Name::new(name),
             aspace: SpinLock::new(Some(aspace)),
             handles: SpinLock::new(handles),
+            made: Arc::default(),
             threads: SpinLock::new(Vec::new()),
             state: SpinLock::new(ProcessState::Created),
             pending_code: SpinLock::new(None),
@@ -193,6 +209,13 @@ impl Process {
     /// The address space, unless the process has terminated.
     pub fn aspace(&self) -> Option<Arc<AddressSpace>> {
         self.aspace.lock().clone()
+    }
+
+    /// The process that started it, while that one runs; then the one that
+    /// started that one, and so on, up to the first process of its job, one
+    /// of init's: that stays its parent after it has ended too.
+    pub fn parent_koid(&self) -> u64 {
+        self.parent_koid.load(Ordering::Relaxed)
     }
 
     pub fn state(&self) -> ProcessState {
@@ -304,6 +327,41 @@ impl Process {
         self.interrupt_receiver(None);
     }
 
+    /// Whether it may stand in for `child`: `AccessDenied` unless it made
+    /// that one, `BadState` if it stands in for one already. As parents are
+    /// older than their children, no processes stand in for each other in a
+    /// circle.
+    pub fn may_stand_in(&self, child: &Process) -> Result<(), abi::Error> {
+        if child.parent_koid() != self.koid {
+            return Err(abi::Error::AccessDenied);
+        }
+        if self.stands_for.lock().is_some() {
+            return Err(abi::Error::BadState);
+        }
+        Ok(())
+    }
+
+    /// It stands in for `child`, as it may ([`Process::may_stand_in`]), from
+    /// now on.
+    pub fn stand_in(&self, child: Arc<Process>) {
+        *self.stands_for.lock() = Some(child);
+    }
+
+    /// The process the signals sent to this one are for: the one it stands
+    /// in for, or that one stands in for, or itself. One that has ended
+    /// takes none, and nor does this one then, which is about to end as that
+    /// one did.
+    pub fn addressee(self: &Arc<Self>) -> Arc<Process> {
+        let mut addressee = self.clone();
+        loop {
+            let next = addressee.stands_for.lock().clone();
+            match next {
+                Some(p) => addressee = p,
+                None => return addressee,
+            }
+        }
+    }
+
     /// The signals other processes sent it, not taken yet.
     pub fn sent_signals(&self) -> SentSignals {
         *self.incoming.lock()
@@ -356,7 +414,9 @@ impl Process {
         for t in threads {
             t.mark_kill();
             match t.state() {
-                scheduler::State::Blocked => scheduler::wake(&t, WakeReason::Killed),
+                scheduler::State::Blocked => {
+                    scheduler::wake(&t, WakeReason::Killed);
+                }
                 scheduler::State::Running => {
                     let cpu = t.sched.lock().cpu;
                     if cpu != crate::scheduler::percpu::cpu_id_or_boot() {
@@ -378,6 +438,7 @@ impl Process {
             }
             *s = ProcessState::Terminated { code };
         }
+        self.hand_on();
         let handles = self.handles.lock().take_all();
         drop(handles);
         let unstarted: Vec<Arc<Thread>> = core::mem::take(&mut *self.threads.lock());
@@ -393,6 +454,29 @@ impl Process {
             format_args!("process {} ({}) exited with code {}", self.name.as_str(), self.koid, code),
         );
         self.signals.update(0, abi::signals::TERMINATED);
+        // The one it stood in for, unless that ended first.
+        let stood_for = self.stands_for.lock().take();
+        if let Some(p) = stood_for {
+            p.kill(code);
+        }
+    }
+
+    /// Hands what it started and left running on to its own parent, as it
+    /// ends: a job stays whole, so that ending it ends them too, whoever of
+    /// those between has ended before. Those of the first process of a job,
+    /// which init started, stay its own, not init's: by its id they are
+    /// still known for what they are and ended with their job.
+    fn hand_on(&self) {
+        let parent = self.parent_koid();
+        // Only init has no parent.
+        if parent == 0 || find(parent).is_some_and(|p| p.parent_koid() == 0) {
+            return;
+        }
+        for p in PROCESSES.lock().iter().filter_map(|w| w.upgrade()) {
+            if p.parent_koid() == self.koid {
+                p.parent_koid.store(parent, Ordering::Relaxed);
+            }
+        }
     }
 
     pub fn exit_code(&self) -> Option<i64> {
@@ -414,7 +498,7 @@ impl Process {
         };
         ProcessInfo {
             koid: self.koid,
-            parent_koid: self.parent_koid,
+            parent_koid: self.parent_koid(),
             name: self.name.raw(),
             state,
             threads: threads.len() as u32,
@@ -428,6 +512,22 @@ impl Process {
         }
     }
 
+    /// The memory the process holds, in bytes, each object once: what is
+    /// committed of what it has mapped, and of the memory objects it has
+    /// only handles to, which it fills with calls all the same. (Not of
+    /// files' memory it has a handle to, which is the file system's, nor of
+    /// a cache's, which goes as it is wanted.)
+    pub fn held_bytes(&self) -> u64 {
+        let mut seen = BTreeSet::new();
+        let mapped = self.aspace().map_or(0, |a| a.committed_besides(&mut seen));
+        let handles = self.handles.lock();
+        let unmapped = handles.iter().filter_map(|h| match &h.object {
+            KObject::Vmo(vmo) if matches!(vmo.kind(), VmoKind::Anonymous | VmoKind::Contiguous { .. }) => Some(vmo),
+            _ => None,
+        });
+        mapped + unmapped.filter(|vmo| seen.insert(vmo.koid)).map(|vmo| vmo.committed_bytes()).sum::<u64>()
+    }
+
     pub fn thread_count(&self) -> usize {
         self.threads.lock().len()
     }
@@ -439,14 +539,14 @@ pub fn all() -> Vec<Arc<Process>> {
 }
 
 /// The `n` live processes that hold the most memory, the most first, each
-/// with the bytes committed to what it maps (for the log, when memory runs
+/// with how much ([`Process::held_bytes`]; for the log, when memory runs
 /// out: what took it).
 pub fn largest(n: usize) -> Vec<(Arc<Process>, u64)> {
     let mut sized: Vec<(Arc<Process>, u64)> = all()
         .into_iter()
         .filter(|p| !p.is_terminated())
         .map(|p| {
-            let bytes = p.aspace().map_or(0, |a| a.committed_bytes());
+            let bytes = p.held_bytes();
             (p, bytes)
         })
         .collect();
@@ -455,17 +555,18 @@ pub fn largest(n: usize) -> Vec<(Arc<Process>, u64)> {
     sized
 }
 
-/// The live processes `koid` started, those they started, and so on.
+/// The live processes `koid` started, those they started, and so on, with
+/// those left by processes among them that have ended.
 pub fn descendants(koid: u64) -> Vec<Arc<Process>> {
     // Sorted by parent, each process's children are one run: one pass
     // over the processes, then a lookup per process found.
     let mut all = all();
-    all.sort_unstable_by_key(|p| p.parent_koid);
+    all.sort_unstable_by_key(|p| p.parent_koid());
     let mut found: Vec<Arc<Process>> = Vec::new();
     let mut parents = alloc::vec![koid];
     while let Some(parent) = parents.pop() {
-        let first = all.partition_point(|p| p.parent_koid < parent);
-        for p in all[first..].iter().take_while(|p| p.parent_koid == parent) {
+        let first = all.partition_point(|p| p.parent_koid() < parent);
+        for p in all[first..].iter().take_while(|p| p.parent_koid() == parent) {
             // Process ids are unique and parents older than their children,
             // so no process is found twice.
             parents.push(p.koid);

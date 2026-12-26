@@ -87,6 +87,38 @@ pub enum Fault {
     Absent(Absent),
 }
 
+/// Where a mapping goes, by the address it is made with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    /// There or after it, where there is room: wherever, if there is none.
+    Near,
+    /// There, where nothing may be mapped (`map_flags::FIXED`).
+    Free,
+    /// There, in place of what is mapped (`map_flags::REPLACE`).
+    Taken,
+}
+
+impl Placement {
+    pub fn from_map_flags(flags: usize) -> Placement {
+        use abi::map_flags::{FIXED, REPLACE};
+        match flags & (FIXED | REPLACE) {
+            0 => Placement::Near,
+            FIXED => Placement::Free,
+            _ => Placement::Taken,
+        }
+    }
+}
+
+/// What was mapped in a range that is unmapped: the mappings in a list, the
+/// pages in `Frames`, neither in an allocation that grows with it. Dropped,
+/// it frees the pages cut from private memory and the VMOs whose last
+/// mapping went, which is to wait until no TLB can reach them.
+#[derive(Default)]
+struct Removed {
+    frames: Frames,
+    mappings: LinkedList<Mapping>,
+}
+
 /// The end of `[addr, addr+len)` with `len` rounded up to whole pages (both
 /// come from user space: any values).
 fn range_end(addr: u64, len: u64) -> Result<u64, Error> {
@@ -233,10 +265,10 @@ impl AddressSpace {
         map.range(..end).next_back().is_some_and(|(_, m)| m.end() > start)
     }
 
-    /// Maps `len` bytes of `vmo` starting at `vmo_offset`. Returns the
-    /// address. `addr` is a hint unless `fixed` is set. The mapping may
-    /// later be given at most the permissions `max`; a fork's copy has of
-    /// it what `inherit` says.
+    /// Maps `len` bytes of `vmo` starting at `vmo_offset`, at the `place`
+    /// that `addr` stands for. Returns the address. The mapping may later be
+    /// given at most the permissions `max`; a fork's copy has of it what
+    /// `inherit` says.
     #[allow(clippy::too_many_arguments)] // mirrors the VM_MAP system call
     pub fn map(
         &self,
@@ -244,7 +276,7 @@ impl AddressSpace {
         vmo_offset: u64,
         len: u64,
         addr: u64,
-        fixed: bool,
+        place: Placement,
         perms: Perms,
         max: Perms,
         inherit: Inherit,
@@ -258,13 +290,13 @@ impl AddressSpace {
             return Err(Error::OutOfRange);
         }
         let m = Mapping { start: 0, len, vmo, vmo_offset, perms, max, private: false, inherit };
-        self.insert(m, addr, fixed, commit)
+        self.insert(m, addr, place, commit)
     }
 
     /// Maps `len` bytes of new zero-filled memory that only this mapping
-    /// reaches (see [`Mapping::private`]). Returns the address; `addr` is
-    /// a hint unless `fixed` is set.
-    pub fn allocate(&self, len: u64, addr: u64, fixed: bool, perms: Perms, commit: bool) -> Result<u64, Error> {
+    /// reaches (see [`Mapping::private`]), at the `place` that `addr` stands
+    /// for. Returns the address.
+    pub fn allocate(&self, len: u64, addr: u64, place: Placement, perms: Perms, commit: bool) -> Result<u64, Error> {
         if len == 0 {
             return Err(Error::InvalidArgs);
         }
@@ -273,14 +305,14 @@ impl AddressSpace {
         self.insert(
             Mapping { start: 0, len, vmo, vmo_offset: 0, perms, max: Perms::ALL, private: true, inherit: Inherit::OWN },
             addr,
-            fixed,
+            place,
             commit,
         )
     }
 
-    /// Places `m` (whose `start` is chosen here) at `addr`, or near it
-    /// unless `fixed`, and maps the pages that are mapped eagerly.
-    fn insert(&self, mut m: Mapping, addr: u64, fixed: bool, commit: bool) -> Result<u64, Error> {
+    /// Puts `m` (whose `start` is chosen here) at the `place` that `addr`
+    /// stands for, and maps the pages that are mapped eagerly.
+    fn insert(&self, mut m: Mapping, addr: u64, place: Placement, commit: bool) -> Result<u64, Error> {
         if !addr.is_multiple_of(PAGE_SIZE) {
             return Err(Error::InvalidArgs);
         }
@@ -306,20 +338,29 @@ impl AddressSpace {
             }
         }
         let mut map = self.mappings.lock();
-        m.start = if fixed {
-            if addr < USER_START || addr.checked_add(m.len).is_none_or(|e| e > USER_END) {
-                return Err(Error::OutOfRange);
-            }
-            if Self::overlaps(&map, addr, addr + m.len) {
-                return Err(Error::AlreadyExists);
-            }
-            addr
-        } else {
+        m.start = if place == Placement::Near {
             let hint = if addr != 0 { addr } else { self.dynamic_base };
             Self::find_free(&map, m.len, hint)
                 .or_else(|| Self::find_free(&map, m.len, USER_START))
                 .ok_or(Error::NoMemory)?
+        } else {
+            if addr < USER_START || addr.checked_add(m.len).is_none_or(|e| e > USER_END) {
+                return Err(Error::OutOfRange);
+            }
+            if place == Placement::Free && Self::overlaps(&map, addr, addr + m.len) {
+                return Err(Error::AlreadyExists);
+            }
+            addr
         };
+        let mut replaced = Removed::default();
+        if place == Placement::Taken {
+            replaced = self.remove(&mut map, m.start, m.end());
+        }
+        if !replaced.mappings.is_empty() {
+            // Before a page is mapped where another was, no processor may
+            // know that one any more.
+            crate::architecture::tlb::shootdown_space(self.root, m.start, m.len);
+        }
         if eager {
             for off in (0..m.len).step_by(PAGE_SIZE as usize) {
                 let mapped = m
@@ -337,6 +378,8 @@ impl AddressSpace {
         }
         let start = m.start;
         map.insert(start, m);
+        drop(map);
+        drop(replaced);
         Ok(start)
     }
 
@@ -346,11 +389,20 @@ impl AddressSpace {
             return Err(Error::InvalidArgs);
         }
         let end = range_end(addr, len)?;
-        let mut map = self.mappings.lock();
-        // What goes waits for the shootdown: the mappings in a list, the
-        // pages in `Frames`, neither in an allocation that grows with it.
-        let mut removed = LinkedList::new();
-        let mut freed = Frames::default();
+        let removed = self.remove(&mut self.mappings.lock(), addr, end);
+        if removed.mappings.is_empty() {
+            return Err(Error::NotFound);
+        }
+        crate::architecture::tlb::shootdown_space(self.root, addr, end - addr);
+        drop(removed);
+        Ok(())
+    }
+
+    /// Takes the mappings inside `[addr, end)` out of `map`, those that
+    /// reach over its ends in part, and out of the page tables. The TLBs may
+    /// still know them: a shootdown comes before what was there is dropped.
+    fn remove(&self, map: &mut BTreeMap<u64, Mapping>, addr: u64, end: u64) -> Removed {
+        let mut removed = Removed::default();
         // The last mapping the range reaches, until none does: what is put
         // back of one is outside the range.
         while let Some(s) = map.range(..end).next_back().filter(|(_, m)| m.end() > addr).map(|(&s, _)| s) {
@@ -359,7 +411,7 @@ impl AddressSpace {
             let cut_end = m.end().min(end);
             paging::unmap_range(self.root, cut_start, cut_end);
             if m.private {
-                freed.append(m.vmo.decommit(m.vmo_offset + (cut_start - m.start), cut_end - cut_start));
+                removed.frames.append(m.vmo.decommit(m.vmo_offset + (cut_start - m.start), cut_end - cut_start));
             }
             if m.start < cut_start {
                 let mut left = m.clone();
@@ -373,18 +425,9 @@ impl AddressSpace {
                 right.len = m.end() - cut_end;
                 map.insert(right.start, right);
             }
-            removed.push_back(m);
+            removed.mappings.push_back(m);
         }
-        if removed.is_empty() {
-            return Err(Error::NotFound);
-        }
-        drop(map);
-        crate::architecture::tlb::shootdown_space(self.root, addr, end - addr);
-        // Memory is freed only now that no TLB can reach it: the pages cut
-        // from private memory, and the VMOs whose last mapping went.
-        drop(freed);
-        drop(removed);
-        Ok(())
+        removed
     }
 
     /// Frees the pages of `[addr, addr+len)`, which private memory
@@ -625,11 +668,11 @@ impl AddressSpace {
     }
 
     /// Ensures every page of `[addr, addr+len)` is mapped with the required
-    /// access, faulting pages in as needed (`Fault` if one cannot be). Those
-    /// a pager has yet to supply are waited for
-    /// ([`Absent::wait_in_call`]): the caller holds no lock, and what it
-    /// looked up before may have changed. No memory that can be written has
-    /// such pages.
+    /// access, faulting pages in as needed (`Fault` if one cannot be,
+    /// `NoMemory` if the system has no page for it). Those a pager has yet
+    /// to supply are waited for ([`Absent::wait_in_call`]): the caller holds
+    /// no lock, and what it looked up before may have changed. No memory
+    /// that can be written has such pages.
     pub fn ensure_range(&self, addr: u64, len: u64, write: bool) -> Result<(), Error> {
         if len == 0 {
             return Ok(());
@@ -648,7 +691,8 @@ impl AddressSpace {
                         va = page_align_down(addr);
                         continue;
                     }
-                    Fault::Invalid | Fault::OutOfMemory => return Err(Error::Fault),
+                    Fault::Invalid => return Err(Error::Fault),
+                    Fault::OutOfMemory => return Err(Error::NoMemory),
                 }
             }
             // A device's registers are for its driver, in the accesses it
@@ -666,8 +710,13 @@ impl AddressSpace {
     /// counted in every address space that maps them, a pager's memory once
     /// in each).
     pub fn committed_bytes(&self) -> u64 {
+        self.committed_besides(&mut BTreeSet::new())
+    }
+
+    /// The same, but for the VMOs in `seen` (their kernel object ids), to
+    /// which it adds those it counts.
+    pub fn committed_besides(&self, seen: &mut BTreeSet<u64>) -> u64 {
         let map = self.mappings.lock();
-        let mut seen = BTreeSet::new();
         let mut total = 0;
         for m in map.values() {
             if matches!(m.vmo.kind(), VmoKind::Physical { .. }) || !seen.insert(m.vmo.location(0).0) {

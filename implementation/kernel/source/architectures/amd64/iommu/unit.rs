@@ -10,7 +10,8 @@
 
 use alloc::collections::BTreeMap;
 
-use iommu::amd64::vtd::{self, Cap, Ecap, Fault, Translation, desc, fsts, gcmd, reg};
+use iommu::allowance::Allowance;
+use iommu::amd64::vtd::{self, Cap, Ecap, Fault, Registers, Translation, desc, fsts, gcmd, reg};
 
 use crate::memory::paging::Cache;
 use crate::memory::{kvirt, phys, phys_to_virt};
@@ -33,6 +34,8 @@ pub struct Unit {
     pub ecap: Ecap,
     queue: SpinLock<Queue>,
     tables: SpinLock<Tables>,
+    /// How many more of its faults may be taken for now.
+    allowance: SpinLock<Allowance>,
 }
 
 struct Queue {
@@ -104,29 +107,15 @@ impl Unit {
             ecap,
             queue: SpinLock::new(Queue { ring, tail: 0, status, sequence: 0 }),
             tables: SpinLock::new(Tables { root, host, own: BTreeMap::new() }),
+            allowance: SpinLock::new(Allowance::default()),
         };
         unit.publish(host, 4096);
         unit.publish(root, 4096);
         Ok(unit)
     }
 
-    fn read32(&self, r: usize) -> u32 {
-        // SAFETY: `r` is a register of the unit, mapped uncached.
-        unsafe { core::ptr::read_volatile((self.regs + r as u64) as *const u32) }
-    }
-
-    fn read64(&self, r: usize) -> u64 {
-        // SAFETY: as above.
-        unsafe { core::ptr::read_volatile((self.regs + r as u64) as *const u64) }
-    }
-
-    fn write32(&self, r: usize, value: u32) {
-        // SAFETY: as above.
-        unsafe { core::ptr::write_volatile((self.regs + r as u64) as *mut u32, value) };
-    }
-
     fn write64(&self, r: usize, value: u64) {
-        // SAFETY: as above.
+        // SAFETY: `r` is a register of the unit, mapped uncached.
         unsafe { core::ptr::write_volatile((self.regs + r as u64) as *mut u64, value) };
     }
 
@@ -188,7 +177,7 @@ impl Unit {
             self.command(gcmd::QIE, false)?;
         }
         // Faults from before go; new ones are reported to the kernel.
-        self.take_faults(|_| {});
+        let _ = self.take_faults(|_| {});
         self.write32(reg::FEDATA, vector as u32);
         self.write32(reg::FEADDR, 0xFEE0_0000 | ((destination & 0xFF) << 12));
         self.write32(reg::FEUADDR, destination & !0xFF);
@@ -304,24 +293,32 @@ impl Unit {
         Ok(())
     }
 
-    /// Hands each fault the unit recorded to `report`, and clears them and
-    /// the errors it noted.
-    pub fn take_faults(&self, mut report: impl FnMut(Fault)) {
-        let status = self.read32(reg::FSTS);
-        if status & fsts::PPF != 0 {
-            let (records, count) = self.cap.fault_records();
-            let mut i = fsts::first_record(status) % count;
-            for _ in 0..count {
-                let at = records + i * 16;
-                let Some(fault) = Fault::from_record([self.read64(at), self.read64(at + 8)]) else { break };
-                report(fault);
-                // The record's F bit (its last) is cleared by writing it.
-                self.write32(at + 12, 1 << 31);
-                i = (i + 1) % count;
-            }
-        }
-        if status & fsts::ERRORS != 0 {
-            self.write32(reg::FSTS, status & fsts::ERRORS);
-        }
+    /// Hands the faults that the unit holds to `report` and clears them, with
+    /// the errors it noted: as many as may be taken now
+    /// ([`iommu::allowance`]). Returns when to look at the rest, if any are
+    /// left: the unit raises no interrupt while it holds one.
+    #[must_use]
+    pub fn take_faults(&self, report: impl FnMut(Fault)) -> Option<u64> {
+        let mut allowance = self.allowance.lock();
+        let may = || allowance.take(crate::time::now_ns());
+        let empty = vtd::take_faults(self, self.cap.fault_records(), may, report);
+        (!empty).then(|| allowance.renewed_at())
+    }
+}
+
+impl Registers for Unit {
+    fn read32(&self, r: usize) -> u32 {
+        // SAFETY: `r` is a register of the unit, mapped uncached.
+        unsafe { core::ptr::read_volatile((self.regs + r as u64) as *const u32) }
+    }
+
+    fn read64(&self, r: usize) -> u64 {
+        // SAFETY: as above.
+        unsafe { core::ptr::read_volatile((self.regs + r as u64) as *const u64) }
+    }
+
+    fn write32(&self, r: usize, value: u32) {
+        // SAFETY: as above.
+        unsafe { core::ptr::write_volatile((self.regs + r as u64) as *mut u32, value) };
     }
 }

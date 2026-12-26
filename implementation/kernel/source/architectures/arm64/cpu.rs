@@ -133,8 +133,10 @@ pub(in crate::architecture) fn at_el2() -> bool {
     features().at_el2
 }
 
-/// Reads the ID registers once on the bootstrap processor.
+/// Reads the ID registers once on the bootstrap processor, and what it says
+/// of its caches.
 pub(in crate::architecture) fn detect_features() {
+    super::memory::note_caches();
     let mmfr0 = read_register!("id_aa64mmfr0_el1");
     let mmfr1 = read_register!("id_aa64mmfr1_el1");
     let isar0 = read_register!("id_aa64isar0_el1");

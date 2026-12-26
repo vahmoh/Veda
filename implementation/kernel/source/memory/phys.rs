@@ -17,7 +17,10 @@
 //! the kernel's own needs (its heap, page tables, stacks): a process that
 //! takes all the memory it can is refused more, and a page fault it cannot
 //! be given ends it, before the kernel itself runs short, which would
-//! stop the system.
+//! stop the system. The system's own processes ([`abi::memory_class`]) go
+//! on meanwhile, with half of the reserve: a disk's driver that could not
+//! send its answers, or a service that could not wait for its clients,
+//! would fail everyone for the sake of the one that took it all.
 //!
 //! The frames of a large object that is gone are freed a step at a time
 //! ([`super::freeing`]). Until then they are free memory to user space, in
@@ -248,6 +251,12 @@ impl Bitmap {
         self.free.saturating_sub(frames) >= self.reserve()
     }
 
+    /// Whether the system's own processes may, of what user space may not:
+    /// they are given half of the reserve.
+    fn system_may_take(&self, frames: u64) -> bool {
+        self.free.saturating_sub(frames) >= self.reserve() / 2
+    }
+
     /// The frames that are free, and those that would be if they were
     /// wanted: those that wait to be freed, and the discardable pages'.
     fn free_if_wanted(&self) -> u64 {
@@ -258,6 +267,11 @@ impl Bitmap {
     /// free.
     fn user_might_take(&self, frames: u64) -> bool {
         self.free_if_wanted().saturating_sub(frames) >= self.reserve()
+    }
+
+    /// Whether the system's own processes might.
+    fn system_might_take(&self, frames: u64) -> bool {
+        self.free_if_wanted().saturating_sub(frames) >= self.reserve() / 2
     }
 }
 
@@ -282,27 +296,41 @@ fn free_some() -> bool {
     freeing::step() || discardable::take_back(freeing::STEP as u64)
 }
 
-/// Whether user space may still have `bytes` of memory: false once that
-/// would reach into the kernel's reserve. For memory taken on user space's
-/// behalf from the kernel's heap (buffers for its data, the stacks of its
-/// threads), which has no tier of its own. The heap takes frames that are
-/// free already, so as many of those that wait or can be taken back are
+/// Whether it is for one of the system's own processes that memory is
+/// asked for: the calling one's.
+fn for_the_system() -> bool {
+    let thread = crate::scheduler::try_current();
+    let process = thread.as_ref().and_then(|t| t.process.as_ref());
+    process.is_some_and(|p| usize::from(p.memory_class()) == abi::memory_class::SYSTEM)
+}
+
+/// Whether the calling process may still have `bytes` of memory: false once
+/// that would reach into the kernel's reserve (for one of the system's own,
+/// into the half of it that is the kernel's alone). For memory taken on user
+/// space's behalf from the kernel's heap (buffers for its data, the stacks
+/// of its threads), which has no tier of its own. The heap takes frames that
+/// are free already, so as many of those that wait or can be taken back are
 /// freed first as it takes, if they are enough.
 pub fn user_may_use(bytes: u64) -> bool {
     let frames = bytes.div_ceil(PAGE_SIZE);
-    loop {
-        let (may, might) = match ALLOCATOR.lock().as_ref() {
-            Some(bm) => (bm.user_may_take(frames), bm.user_might_take(frames)),
-            None => (false, false),
-        };
-        if may || !might || !free_some() {
-            return may;
+    type Asked = fn(&Bitmap, u64) -> bool;
+    let may_use = |may: Asked, might: Asked| {
+        loop {
+            let (may, might) = match ALLOCATOR.lock().as_ref() {
+                Some(bm) => (may(bm, frames), might(bm, frames)),
+                None => (false, false),
+            };
+            if may || !might || !free_some() {
+                return may;
+            }
         }
-    }
+    };
+    may_use(Bitmap::user_may_take, Bitmap::user_might_take)
+        || for_the_system() && may_use(Bitmap::system_may_take, Bitmap::system_might_take)
 }
 
 /// Allocates one zero-filled frame for user space's memory (a VMO's page),
-/// outside the kernel's reserve.
+/// outside the kernel's reserve ([`alloc_user`]).
 pub fn alloc_user_zeroed() -> Option<u64> {
     let frame = alloc_user()?;
     zero_frames(frame, 1);
@@ -310,7 +338,9 @@ pub fn alloc_user_zeroed() -> Option<u64> {
 }
 
 /// Allocates one frame for user space's memory that its caller fills whole
-/// (a copy of another frame), outside the kernel's reserve.
+/// (a copy of another frame), outside the kernel's reserve (for one of the
+/// system's own processes, outside the half of it that is the kernel's
+/// alone).
 pub fn alloc_user() -> Option<u64> {
     loop {
         {
@@ -323,9 +353,15 @@ pub fn alloc_user() -> Option<u64> {
         // Too few frames are free: some that wait are freed, or discardable
         // pages are taken back.
         if !free_some() {
-            return None;
+            break;
         }
     }
+    if !for_the_system() {
+        return None;
+    }
+    let mut guard = ALLOCATOR.lock();
+    let bm = guard.as_mut().filter(|bm| bm.system_may_take(1))?;
+    Some(bm.alloc_one()? * PAGE_SIZE)
 }
 
 /// `frame`, which was allocated for user space's memory, holds a
@@ -354,26 +390,39 @@ pub fn alloc_zeroed() -> Option<u64> {
 /// Allocates `count` physically contiguous, zeroed frames aligned to
 /// `align` bytes, entirely below `max_addr`.
 pub fn alloc_contiguous(count: u64, align: u64, max_addr: u64) -> Option<u64> {
-    let f = contiguous(count, align, max_addr, false)?;
+    let f = contiguous(count, align, max_addr, For::Kernel)?;
     zero_frames(f, count);
     Some(f)
 }
 
-/// Like [`alloc_contiguous`], with the frames as they were: for memory its
-/// user writes before reading (the kernel heap's allocations).
-pub fn alloc_contiguous_unzeroed(count: u64, align: u64, max_addr: u64) -> Option<u64> {
-    contiguous(count, align, max_addr, false)
+/// Allocates `count` physically contiguous frames (contents undefined)
+/// aligned to `align` bytes for the kernel's heap: `None` where memory has
+/// no such run, though more may be free ([`super::pieces`]).
+pub fn alloc_run(count: u64, align: u64) -> Option<u64> {
+    contiguous(count, align, u64::MAX, For::Heap)
 }
 
 /// Like [`alloc_contiguous`], for user space's memory (a DMA buffer):
 /// outside the kernel's reserve.
 pub fn alloc_user_contiguous(count: u64, align: u64, max_addr: u64) -> Option<u64> {
-    let f = contiguous(count, align, max_addr, true)?;
+    let f = contiguous(count, align, max_addr, For::User)?;
     zero_frames(f, count);
     Some(f)
 }
 
-fn contiguous(count: u64, align: u64, max_addr: u64, user: bool) -> Option<u64> {
+/// What contiguous frames are for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum For {
+    /// The kernel's own tables, which nothing but a run will do for.
+    Kernel,
+    /// The kernel's heap, which can do with single frames.
+    Heap,
+    /// User space's memory, outside the kernel's reserve.
+    User,
+}
+
+fn contiguous(count: u64, align: u64, max_addr: u64, purpose: For) -> Option<u64> {
+    let user = purpose == For::User;
     let (align, limit) = ((align / PAGE_SIZE).max(1), max_addr / PAGE_SIZE);
     // How many of the oldest discardable pages go before the next search:
     // twice as many each time, so that the searches stay few.
@@ -398,9 +447,10 @@ fn contiguous(count: u64, align: u64, max_addr: u64, user: bool) -> Option<u64> 
         }
         // Then once discardable pages go: those in the way of a run, or the
         // oldest, with which goes what is kept of them, where that is in
-        // the way of every run.
+        // the way of every run. The heap is not worth all of them.
         let taken = match run {
             Some(first) => discardable::take_run(first, count),
+            None if purpose == For::Heap => false,
             None => {
                 oldest *= 2;
                 discardable::take_back(oldest / 2)

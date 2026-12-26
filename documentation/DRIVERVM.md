@@ -155,15 +155,21 @@ time in every 100 ms, so a guest that keeps its processors busy runs at
 On AMD64 (`implementation/kernel/source/architectures/amd64/virtualization`),
 `vcpu_run` enters the guest on the calling thread with the BKL released;
 host interrupts and the scheduler preempt it as they do user code, and
-`hlt` blocks it until an interrupt or the guest's timer. While the guest
-runs, the VMX-preemption timer brings it back at its timer's deadline;
-while it halts, its thread sleeps until that deadline, however near (a
-processor's timer is armed for the next deadline itself). The guest's FPU
-and the MSRs it shares with the host are swapped, and its VMCS cleared,
-only when it leaves the kernel's loop, so it may run next on any CPU,
-which first drops stale translations (`invvpid`, `invept`). Unmapping
-guest memory shoots the translations down on every CPU before the pages
-are reused.
+`hlt` blocks it until an interrupt or the guest's timer. The host's
+interrupts are taken after every exit, whatever its cause: a guest that
+always has another would keep the CPU from them otherwise. While the guest
+runs, the VMX-preemption timer brings it back at its timer's deadline, if
+its processor would take the interrupt (one it has masked would leave it
+no time to run); while it halts, its thread sleeps until that deadline,
+however near (a processor's timer is armed for the next deadline itself).
+The guest's FPU and the MSRs it shares with the host are swapped, its VMCS
+cleared, and the limit of the host's descriptor table, which every exit
+widens, put back, only when it leaves the kernel's loop, so it may run
+next on any CPU, which first drops stale translations (`invvpid`,
+`invept`). Unmapping guest memory shoots the translations down on every
+CPU before the pages are reused. A guest that turns its processor's cache
+off reads that it did (`hv::amd64::control`), and nothing more: the
+processor's cache is the host's.
 
 On ARM64 (`implementation/kernel/source/architectures/arm64/virtualization`)
 the kernel runs at EL2 with the Virtualization Host Extensions, so entering
@@ -245,8 +251,16 @@ reach nothing until another guest takes them.
 
 On ARM64 the domain is an SMMUv3's stage 2, over a linear stream table
 whose default is to pass requests through. A stream that leaves a guest
-aborts. The ITS's doorbell may lie among a guest's addresses, so a domain
-has it at an address no guest has (`hv::arm64::memory::MSI_DOORBELL`).
+aborts. A request that says its address is translated already (PCI
+Express's ATS) is checked like any other (`ATSCHK`), as it would reach any
+memory otherwise, and no stream may make one. The ITS's doorbell may lie
+among a guest's addresses, so a domain has it at an address no guest has
+(`hv::arm64::memory::MSI_DOORBELL`).
+
+A device can ask without end for what it may not reach, and each refusal
+is recorded and interrupts the host. The kernel looks at 256 records of a
+unit a second at most (`iommu::allowance`); what comes beyond them stays
+in the unit, whose interrupt comes again once there is time for it.
 
 **Interrupts.** The IOMMU remaps every interrupt in Veda through one
 table (entry V raises vector V of the boot processor) and blocks the

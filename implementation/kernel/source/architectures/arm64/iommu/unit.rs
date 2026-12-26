@@ -5,9 +5,10 @@
 
 use alloc::vec::Vec;
 
+use iommu::allowance::Allowance;
 use iommu::arm64::smmu::command::{self, Command};
 use iommu::arm64::smmu::register as reg;
-use iommu::arm64::smmu::{self, Capabilities, Event, STE_BYTES, Ste};
+use iommu::arm64::smmu::{self, Capabilities, Event, Events, Notes, STE_BYTES, Ste};
 
 use crate::architecture::arm64::memory::flush_cache_range;
 use crate::memory::kvirt;
@@ -37,7 +38,10 @@ pub struct Unit {
     /// Streams that are in a guest's domain.
     translated: SpinLock<Vec<u32>>,
     commands: SpinLock<Commands>,
-    events: SpinLock<Events>,
+    /// The event queue's frames, how far it has been read, and how many more
+    /// of its events may be taken for now.
+    event_queue: u64,
+    events: SpinLock<(Events, Allowance)>,
 }
 
 struct Commands {
@@ -45,12 +49,6 @@ struct Commands {
     bits: u32,
     /// Where the next one goes, with the wrap bit above.
     prod: u32,
-}
-
-struct Events {
-    base: u64,
-    bits: u32,
-    cons: u32,
 }
 
 impl Unit {
@@ -131,7 +129,8 @@ impl Unit {
             streams,
             translated: SpinLock::new(Vec::new()),
             commands: SpinLock::new(Commands { base: commands, bits: command_bits, prod: 0 }),
-            events: SpinLock::new(Events { base: events, bits: event_bits, cons: 0 }),
+            event_queue: events,
+            events: SpinLock::new((Events::new(event_bits), Allowance::default())),
         };
         unit.set_control(0)?;
         for stream in 0..streams {
@@ -150,7 +149,7 @@ impl Unit {
         unit.write32(reg::EVENTQ_CONS, 0);
         unit.set_control(smmu::CR0_CMDQEN | smmu::CR0_EVENTQEN)?;
         unit.command(&[command::forget_streams(), command::forget_translations()])?;
-        unit.set_control(smmu::CR0_CMDQEN | smmu::CR0_EVENTQEN | smmu::CR0_SMMUEN)?;
+        unit.set_control(capabilities.control())?;
         Ok(unit)
     }
 
@@ -244,33 +243,47 @@ impl Unit {
         }
     }
 
-    /// Calls `report` on each event in the queue, and acknowledges its
-    /// errors.
-    pub fn take_events(&self, mut report: impl FnMut(Event)) {
-        let mut q = self.events.lock();
-        let entries = 1u32 << q.bits;
-        let (index, mask) = (entries - 1, entries * 2 - 1);
-        loop {
-            let prod = self.read32(reg::EVENTQ_PROD) & mask;
-            if prod == q.cons {
-                break;
-            }
-            let at = phys_to_virt(q.base + ((q.cons & index) as u64) * EVENT_BYTES);
-            if self.flush {
-                flush_cache_range(at, EVENT_BYTES);
-            }
-            // The entry, after the index that says it is there.
-            abi::barrier::device_read();
-            // SAFETY: an entry of the queue, which the SMMU has written.
-            let words = unsafe { core::ptr::read_volatile(at as *const [u64; 4]) };
-            // And before the index that gives its room back.
-            abi::barrier::device_read();
-            report(smmu::event(words));
-            q.cons = (q.cons + 1) & mask;
-            self.write32(reg::EVENTQ_CONS, q.cons);
+    /// Hands the events in the queue to `report` and acknowledges the SMMU's
+    /// errors: as many as may be taken now ([`iommu::allowance`]). Returns
+    /// when to look at the rest, if any are left: the SMMU raises no
+    /// interrupt while there are.
+    #[must_use]
+    pub fn take_events(&self, report: impl FnMut(Event)) -> Option<u64> {
+        let mut events = self.events.lock();
+        let (events, allowance) = &mut *events;
+        let empty = events.take(self, || allowance.take(crate::time::now_ns()), report);
+        (!empty).then(|| allowance.renewed_at())
+    }
+}
+
+impl Notes for Unit {
+    fn filled(&self) -> u32 {
+        self.read32(reg::EVENTQ_PROD)
+    }
+
+    fn entry(&self, index: u32) -> [u64; 4] {
+        let at = phys_to_virt(self.event_queue + index as u64 * EVENT_BYTES);
+        if self.flush {
+            flush_cache_range(at, EVENT_BYTES);
         }
-        drop(q);
-        // Each error is acknowledged by flipping its bit to match.
-        self.write32(reg::GERRORN, self.read32(reg::GERROR));
+        // The entry, after the index that says it is there.
+        abi::barrier::device_read();
+        // SAFETY: an entry of the queue, which the SMMU has written.
+        let entry = unsafe { core::ptr::read_volatile(at as *const [u64; 4]) };
+        // And before the index that gives its room back.
+        abi::barrier::device_read();
+        entry
+    }
+
+    fn give_back(&self, taken: u32) {
+        self.write32(reg::EVENTQ_CONS, taken);
+    }
+
+    fn errors(&self) -> (u32, u32) {
+        (self.read32(reg::GERROR), self.read32(reg::GERRORN))
+    }
+
+    fn acknowledge(&self, errors: u32) {
+        self.write32(reg::GERRORN, errors);
     }
 }

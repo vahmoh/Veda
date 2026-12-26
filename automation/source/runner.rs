@@ -181,17 +181,23 @@ pub fn test(o: &Options) -> Result {
     // network interfaces, a card's link as the network service was told
     // it, Wi-Fi's frames, devices served again after their threads end), on
     // Linux as they run.
-    let mut guest = linux::guest_cargo(&["test", "--quiet", "--target", architecture::current().guest_target]);
+    let target = architecture::current().guest_target;
+    let mut guest = linux::guest_cargo(&["test", "--quiet", "--target", target]);
     for package in GUEST_TESTED {
         guest.args(["--package", package]);
     }
+    // The runtime they are built on, which makes Linux's system calls there:
+    // its library's tests alone, as it has a panic handler beside `std`'s.
+    let mut runtime = linux::guest_cargo(&["test", "--quiet", "--target", target, "--package", "runtime", "--lib"]);
     // They are programs of the architecture's, which only one of its
     // machines runs.
     if !architecture::is_build_machine() {
         util::status("Note", "the driver VM's programs' tests are compiled, and do not run on this machine");
         guest.arg("--no-run");
+        runtime.arg("--no-run");
     }
     util::run(&mut guest)?;
+    util::run(&mut runtime)?;
     opengl_tests()?;
     // One build serves every boot below.
     let started = Instant::now();

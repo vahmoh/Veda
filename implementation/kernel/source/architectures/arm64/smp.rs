@@ -101,6 +101,7 @@ pub(in crate::architecture) fn init_this_cpu(id: usize) {
 
 extern "C" fn ap_entry(index: u64) -> ! {
     let id = index as usize;
+    super::memory::note_caches();
     // SAFETY: per-CPU structures of this CPU, initialised exactly once;
     // nothing of the temporary table is used from here on.
     unsafe {

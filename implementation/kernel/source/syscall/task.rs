@@ -3,6 +3,8 @@
 
 //! Processes and threads.
 
+use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 
 use abi::{Error, ProcessInfo, RawHandle, Rights, SentSignals, resource_kind, restrict};
@@ -178,7 +180,8 @@ fn start_thread(t: &Thread, entry: usize, stack: usize, arg0: u64, arg1: u64) ->
 /// the process, which it must be allowed to go to: `BadState` once the
 /// process has terminated ([`start_thread`]). The bootstrap handle is the
 /// kernel's whatever happens, as with `channel_write`: a start that fails
-/// closes it.
+/// closes it. With `in_place`, the caller stands in for the process from
+/// then on (`nr::PROCESS_START_IN_PLACE`).
 pub fn process_start(
     proc: RawHandle,
     thread: RawHandle,
@@ -186,6 +189,7 @@ pub fn process_start(
     stack: usize,
     arg: RawHandle,
     arg1: usize,
+    in_place: bool,
 ) -> SysResult {
     let bootstrap: Option<Handle> = match arg {
         abi::INVALID_HANDLE => None,
@@ -194,7 +198,8 @@ pub fn process_start(
     if bootstrap.as_ref().is_some_and(|h| !h.rights.contains(Rights::TRANSFER)) {
         return Err(Error::AccessDenied);
     }
-    let p = get_process(proc, Rights::MANAGE)?;
+    let rights = if in_place { Rights(Rights::SIGNAL.0 | Rights::MANAGE.0) } else { Rights::MANAGE };
+    let p = get_process(proc, rights)?;
     let t = get_thread(thread, Rights::MANAGE)?;
     if !t.process.as_ref().is_some_and(|tp| tp.koid == p.koid) {
         return Err(Error::InvalidArgs);
@@ -206,11 +211,17 @@ pub fn process_start(
     if p.is_terminated() {
         return Err(Error::BadState);
     }
+    if in_place {
+        current_process()?.may_stand_in(&p)?;
+    }
     let child_handle = match bootstrap {
         Some(h) => p.handles.lock().insert(h)?,
         None => abi::INVALID_HANDLE,
     };
     start_thread(&t, entry, stack, child_handle as u64, arg1 as u64)?;
+    if in_place {
+        current_process()?.stand_in(p.clone());
+    }
     p.mark_started();
     scheduler::make_ready(&t);
     ok(0)
@@ -272,6 +283,10 @@ pub fn process_signal(raw: RawHandle, signal: usize, flags: usize) -> SysResult 
     if job {
         targets.extend(process::descendants(p.koid));
     }
+    // One that stands in for another of the job is that one here: told once.
+    let mut targets: Vec<Arc<Process>> = targets.iter().map(Process::addressee).collect();
+    targets.sort_by_key(|t| t.koid);
+    targets.dedup_by_key(|t| t.koid);
     let me = current_process()?.koid;
     for t in &targets {
         t.signal(signal, me);

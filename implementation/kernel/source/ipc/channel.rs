@@ -29,7 +29,9 @@ use alloc::vec::Vec;
 use abi::Error;
 use abi::signals::{PEER_CLOSED, READABLE, WRITABLE};
 
+use super::{Place, Queues};
 use crate::capability::handle::Handle;
+use crate::capability::made::{Made, Unread};
 use crate::capability::{KObject, Signals};
 use crate::synchronization::SpinLock;
 
@@ -41,6 +43,23 @@ pub const MAX_QUEUED_BYTES: usize = 4 << 20;
 pub struct Message {
     pub data: Vec<u8>,
     pub handles: Vec<Handle>,
+    /// Its place in the books of the process that wrote it (the kernel's
+    /// own has none).
+    _unread: Option<Unread>,
+}
+
+impl Message {
+    /// A message of the kernel's own.
+    pub fn new(data: Vec<u8>, handles: Vec<Handle>) -> Message {
+        Message { data, handles, _unread: None }
+    }
+
+    /// A message that the process whose books are `made` writes, which
+    /// counts there until it is read.
+    pub fn written_by(made: &Arc<Made>, data: Vec<u8>, handles: Vec<Handle>) -> Message {
+        let unread = made.message(data.len(), &handles);
+        Message { data, handles, _unread: Some(unread) }
+    }
 }
 
 struct EndState {
@@ -53,6 +72,26 @@ struct Pair {
     ends: SpinLock<[EndState; 2]>,
     signals: [Signals; 2],
     koids: [u64; 2],
+    unread: Place,
+}
+
+impl Queues for Pair {
+    fn place(&self) -> &Place {
+        &self.unread
+    }
+
+    fn drop_unread(&self) {
+        let unread = {
+            let mut ends = self.ends.lock();
+            ends.each_mut().map(|end| {
+                end.closed.then(|| {
+                    end.bytes = 0;
+                    core::mem::take(&mut end.queue)
+                })
+            })
+        };
+        drop(unread);
+    }
 }
 
 /// One endpoint of a channel.
@@ -68,6 +107,7 @@ pub fn create() -> (Arc<ChannelEnd>, Arc<ChannelEnd>) {
         ends: SpinLock::new([empty(), empty()]),
         signals: [Signals::new(WRITABLE), Signals::new(WRITABLE)],
         koids: [crate::capability::new_koid(), crate::capability::new_koid()],
+        unread: Place::new(),
     });
     (Arc::new(ChannelEnd { pair: pair.clone(), side: 0 }), Arc::new(ChannelEnd { pair, side: 1 }))
 }
@@ -95,10 +135,11 @@ impl ChannelEnd {
     }
 
     /// The objects the handles of the messages queued on the channel refer
-    /// to, both ways.
-    pub fn queued(&self) -> Vec<KObject> {
+    /// to, both ways: the first `most` of them.
+    pub fn queued(&self, most: usize) -> Vec<KObject> {
         let ends = self.pair.ends.lock();
-        ends.iter().flat_map(|e| e.queue.iter()).flat_map(|m| m.handles.iter()).map(|h| h.object.clone()).collect()
+        let handles = ends.iter().flat_map(|e| e.queue.iter()).flat_map(|m| m.handles.iter());
+        handles.take(most).map(|h| h.object.clone()).collect()
     }
 
     /// Queues a message for the peer. On failure the message is handed back
@@ -113,6 +154,10 @@ impl ChannelEnd {
                 return Err((Error::PeerClosed, msg));
             }
             if pe.queue.len() >= MAX_QUEUED_MESSAGES || pe.bytes + msg.data.len() > MAX_QUEUED_BYTES {
+                // Room for less may be left: whoever waits to write waits
+                // for the other end to read, not for what is there.
+                drop(ends);
+                self.pair.signals[self.side].update(WRITABLE, 0);
                 return Err((Error::ShouldWait, msg));
             }
             pe.bytes += msg.data.len();
@@ -159,15 +204,14 @@ impl ChannelEnd {
 impl Drop for ChannelEnd {
     fn drop(&mut self) {
         let peer = 1 - self.side;
-        let orphaned = {
+        let unread = {
             let mut ends = self.pair.ends.lock();
             ends[self.side].closed = true;
-            ends[self.side].bytes = 0;
-            core::mem::take(&mut ends[self.side].queue)
+            !ends[self.side].queue.is_empty()
         };
-        // Dropping queued messages may close further handles (even other
-        // channels); do it without holding our lock.
-        drop(orphaned);
+        if unread {
+            super::close_unread(self.pair.clone());
+        }
         self.pair.signals[peer].update(WRITABLE, PEER_CLOSED);
     }
 }

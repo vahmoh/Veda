@@ -6,7 +6,10 @@
 use alloc::vec::Vec;
 
 use abi::signals::{self, SIGNALED, USER_ALL};
-use abi::{Error, HandleBasicInfo, PortPacket, RawHandle, Rights, WaitItem, channel_flags, info_topic};
+use abi::{
+    Error, HandleBasicInfo, PortPacket, RawHandle, Rights, WaitItem, channel_flags, info_topic, shutdown_flags,
+    vmo_info_flags,
+};
 
 use super::{SysResult, current_process, deadline, get_channel, get_port, get_socket, handle, insert, ok};
 use crate::capability::handle::Handle;
@@ -63,7 +66,7 @@ pub fn object_info(raw: RawHandle, topic: usize, buf: usize, len: usize) -> SysR
     // The invalid handle names the calling process (it may always learn
     // about itself).
     let h = if raw == abi::INVALID_HANDLE {
-        if !matches!(topic, info_topic::HANDLE_BASIC | info_topic::PROCESS) {
+        if !matches!(topic, info_topic::HANDLE_BASIC | info_topic::PROCESS | info_topic::MADE) {
             return Err(Error::InvalidArgs);
         }
         Handle { object: KObject::Process(current_process()?), rights: Rights::GET_INFO }
@@ -96,8 +99,9 @@ pub fn object_info(raw: RawHandle, topic: usize, buf: usize, len: usize) -> SysR
         },
         info_topic::VMO => match &h.object {
             KObject::Vmo(v) => {
-                let info =
-                    abi::VmoInfo { size: v.size(), committed_bytes: v.committed_bytes(), flags: 0, _reserved: 0 };
+                let own = v.is_made_by(&current_process()?.made);
+                let flags = if own { vmo_info_flags::OWN } else { 0 };
+                let info = abi::VmoInfo { size: v.size(), committed_bytes: v.committed_bytes(), flags, _reserved: 0 };
                 write(as_bytes(&info))
             }
             _ => Err(Error::WrongType),
@@ -121,6 +125,10 @@ pub fn object_info(raw: RawHandle, topic: usize, buf: usize, len: usize) -> SysR
                 let info = abi::SocketInfo { readable: s.readable_bytes() as u64, writable: s.writable_bytes() as u64 };
                 write(as_bytes(&info))
             }
+            _ => Err(Error::WrongType),
+        },
+        info_topic::MADE => match &h.object {
+            KObject::Process(p) => write(as_bytes(&p.made.info())),
             _ => Err(Error::WrongType),
         },
         _ => Err(Error::InvalidArgs),
@@ -362,7 +370,7 @@ pub fn channel_write(raw: RawHandle, bytes: usize, n_bytes: usize, handles_ptr: 
     if crate::ipc::would_cycle(ch.queues(), &moved) {
         return Err(Error::NotSupported);
     }
-    match ch.write(Message { data: data?, handles: moved }) {
+    match ch.write(Message::written_by(&current_process()?.made, data?, moved)) {
         Ok(()) => ok(0),
         Err((e, msg)) => {
             drop(msg);
@@ -387,7 +395,7 @@ pub fn channel_read(
     let check = |ptr: usize, len: usize| aspace.ensure_range(ptr as u64, len as u64, true);
     let out = user::UserRange::writable(bytes as u64, bytes_cap.min(abi::CHANNEL_MAX_BYTES))?;
     check(actual, 8)?;
-    check(handles_ptr, handles_cap * 4)?;
+    check(handles_ptr, handles_cap.min(abi::CHANNEL_MAX_HANDLES) * 4)?;
     let msg = match ch.read(bytes_cap, handles_cap) {
         Ok(m) => m,
         Err(e) => {
@@ -542,8 +550,20 @@ pub fn socket_peek(raw: RawHandle, buf: usize, len: usize) -> SysResult {
     ok(s.peek_with(n, |at, bytes| out.write(at, bytes))?)
 }
 
-pub fn socket_shutdown(raw: RawHandle) -> SysResult {
-    get_socket(raw, Rights::WRITE)?.shutdown();
+pub fn socket_shutdown(raw: RawHandle, what: u32) -> SysResult {
+    if what == 0 || what & !(shutdown_flags::WRITE | shutdown_flags::READ) != 0 {
+        return Err(Error::InvalidArgs);
+    }
+    let (write, read) = (what & shutdown_flags::WRITE != 0, what & shutdown_flags::READ != 0);
+    // Before either: both sides are shut down, or none.
+    let right = |side, right| if side { right } else { Rights::NONE };
+    let s = get_socket(raw, right(write, Rights::WRITE) | right(read, Rights::READ))?;
+    if write {
+        s.shutdown();
+    }
+    if read {
+        s.shutdown_read();
+    }
     ok(0)
 }
 

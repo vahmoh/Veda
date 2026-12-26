@@ -29,6 +29,7 @@ use super::pager::{Absent, Memory};
 use super::paging::Cache;
 use super::user::UserRange;
 use super::{PAGE_SIZE, cow, discardable, freeing, page_align_down, phys, phys_to_virt};
+use crate::capability::made::Made;
 use crate::synchronization::SpinLock;
 
 /// Upper bound on a single VMO: 1 TiB, which keeps page indices and
@@ -73,6 +74,9 @@ pub struct Vmo {
     /// by their addresses: they never move, so they are never copied on
     /// write either.
     pinned: AtomicBool,
+    /// The books of the process that made it, where its size counts
+    /// ([`Vmo::made_by`]).
+    maker: Option<Arc<Made>>,
 }
 
 impl Vmo {
@@ -90,7 +94,23 @@ impl Vmo {
             committed: AtomicU64::new(0),
             shares: AtomicBool::new(false),
             pinned: AtomicBool::new(false),
+            maker: None,
         })
+    }
+
+    /// The VMO, which is new, as the process made it whose books are
+    /// `made`: its size counts there for as long as it exists.
+    pub fn made_by(mut self: Arc<Self>, made: &Arc<Made>) -> Arc<Vmo> {
+        if let Some(vmo) = Arc::get_mut(&mut self) {
+            made.memory_grew(vmo.size());
+            vmo.maker = Some(made.clone());
+        }
+        self
+    }
+
+    /// Whether the process whose books are `made` made it.
+    pub fn is_made_by(&self, made: &Arc<Made>) -> bool {
+        self.maker.as_ref().is_some_and(|maker| Arc::ptr_eq(maker, made))
     }
 
     /// Zero-filled memory, mapped with `cache`.
@@ -169,7 +189,11 @@ impl Vmo {
         if !self.is_anonymous() || size > MAX_VMO_SIZE {
             return false;
         }
-        self.size.try_update(Ordering::AcqRel, Ordering::Acquire, |now| (size >= now).then_some(size)).is_ok()
+        let grown = self.size.try_update(Ordering::AcqRel, Ordering::Acquire, |now| (size >= now).then_some(size));
+        if let (Ok(before), Some(maker)) = (grown, &self.maker) {
+            maker.memory_grew(size - before);
+        }
+        grown.is_ok()
     }
 
     pub fn kind(&self) -> &VmoKind {
@@ -427,7 +451,8 @@ impl Vmo {
                 VmoKind::Paged { memory, first } => {
                     let frame = memory.page(first + page).ok_or(Error::Internal)?;
                     // SAFETY: the page is there for as long as the memory,
-                    // direct-mapped, and nothing writes it any more.
+                    // direct-mapped, and its pager's calls alone write it,
+                    // with the kernel locked, as it is now.
                     let bytes =
                         unsafe { core::slice::from_raw_parts(phys_to_virt(frame) as *const u8, PAGE_SIZE as usize) };
                     to.write(done, &bytes[within])?;
@@ -585,6 +610,9 @@ impl Drop for Frames {
 
 impl Drop for Vmo {
     fn drop(&mut self) {
+        if let Some(maker) = &self.maker {
+            maker.memory_went(self.size());
+        }
         match &self.kind {
             VmoKind::Anonymous => {
                 let pages = core::mem::take(&mut *self.pages.lock());

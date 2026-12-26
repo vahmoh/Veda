@@ -12,13 +12,14 @@
 //! last lets go, the pager is told, by a request of no bytes, and the key
 //! is free.
 //!
-//! A page that is there stays there. One that is not is asked for by the
-//! first who needs it, and no one asks again until it is answered: whoever
-//! needs it meanwhile waits for the same [`Answer`]. That comes as the page
-//! is supplied, as it cannot be had, or as its pager or its memory goes. A
-//! frame is set aside for a page as it is asked for. So whoever needs it
-//! learns at once if memory is short, as with other memory, and a page that
-//! was asked for can always be supplied.
+//! A page that is there stays there, and its pager alone changes it, for all
+//! who have it. One that is not is asked for by the first who needs it, and
+//! no one asks again until it is answered: whoever needs it meanwhile waits
+//! for the same [`Answer`]. That comes as the page is supplied, as it cannot
+//! be had, or as its pager or its memory goes. A frame is set aside for a
+//! page as it is asked for. So whoever needs it learns at once if memory is
+//! short, as with other memory, and a page that was asked for can always be
+//! supplied.
 //!
 //! What waits for a page is a thread whose access faulted
 //! (`scheduler::user_exception`), or one in a call that reads its own
@@ -39,6 +40,7 @@ use abi::signals::READABLE;
 use abi::{Error, PagerRequest};
 
 use super::{PAGE_SIZE, freeing, phys, phys_to_virt};
+use crate::architecture::memory::sync_instructions;
 use crate::capability::{Signals, new_koid};
 use crate::scheduler::{self, WakeReason};
 use crate::synchronization::SpinLock;
@@ -197,6 +199,36 @@ impl Memory {
             self.answer(asked, Answer::LOOK_AGAIN);
         }
         Ok(())
+    }
+
+    /// The bytes of `range` are others now: `write` writes those of each
+    /// page that is there, by where they start in `range`. Changes at most
+    /// `most` pages, and returns the byte to go on from, if there may be
+    /// more.
+    pub fn update(
+        &self,
+        range: Range<u64>,
+        most: usize,
+        mut write: impl FnMut(usize, &mut [u8]) -> Result<(), Error>,
+    ) -> Result<Option<u64>, Error> {
+        let mut pages = range.start / PAGE_SIZE..range.end.div_ceil(PAGE_SIZE);
+        for _ in 0..most {
+            let next = self.state.lock().there.range(pages.clone()).next().map(|(&page, &frame)| (page, frame));
+            let Some((page, frame)) = next else { return Ok(None) };
+            let start = range.start.max(page * PAGE_SIZE);
+            let end = range.end.min((page + 1) * PAGE_SIZE);
+            let at = phys_to_virt(frame) + start % PAGE_SIZE;
+            // SAFETY: bytes of a frame that is the page's for as long as the
+            // memory is there, direct-mapped. The kernel reads or writes
+            // them only while it is locked, as it is now; programs that
+            // have the page see it change, as with any memory they share.
+            let bytes = unsafe { core::slice::from_raw_parts_mut(at as *mut u8, (end - start) as usize) };
+            write((start - range.start) as usize, bytes)?;
+            // It may be code that is running.
+            sync_instructions(at, end - start);
+            pages.start = page + 1;
+        }
+        Ok(Some(pages.start * PAGE_SIZE).filter(|&next| next < range.end))
     }
 
     /// The pages of `range` that were asked for cannot be had. Takes at most

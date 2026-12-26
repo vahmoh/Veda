@@ -238,8 +238,11 @@ impl Lapic {
         Some(v as u64)
     }
 
-    /// Writes a register.
+    /// Writes a register. The timer's time may have come unseen
+    /// ([`Lapic::timer_wakes_at`]): it fires as it would have done then, not
+    /// as the write has it from now on.
     pub fn write(&mut self, msr: u32, value: u64, now: u64) -> Write {
+        self.expire_timer(now);
         if msr == MSR_TSC_DEADLINE {
             // Ignored in the other modes.
             if self.timer_mode() == TimerMode::Deadline {
@@ -344,6 +347,24 @@ impl Lapic {
     /// When the timer fires next (a TSC value), if it is armed.
     pub fn timer_deadline(&self) -> Option<u64> {
         (self.timer_at != 0).then_some(self.timer_at)
+    }
+
+    /// When the timer next brings the processor an interrupt that it would
+    /// take ([`Lapic::pending`], if it takes interrupts then) and does not
+    /// have already. Only then need the caller come back for the timer: one
+    /// that did so at each [`Lapic::timer_deadline`] would have no rest from
+    /// a periodic timer of a short period, though its interrupt is masked,
+    /// or held back by the processor priority, or waits to be taken. What
+    /// changes the answer is a write to a register here.
+    pub fn timer_wakes_at(&self) -> Option<u64> {
+        let entry = self.lvt[0];
+        let vector = entry as u8;
+        let taken = self.enabled()
+            && entry & LVT_MASKED == 0
+            && vector >= 16
+            && u32::from(vector) & 0xF0 > self.ppr() & 0xF0
+            && !is_set(&self.irr, vector);
+        self.timer_deadline().filter(|_| taken)
     }
 
     /// Fires the timer if its time has come: raises its interrupt (unless
@@ -635,6 +656,70 @@ mod tests {
         assert_eq!(a.write(MSR_TSC_DEADLINE, 900, 0), Write::Done);
         assert_eq!(a.write(LVT_TIMER, 0xEC, 0), Write::Done);
         assert_eq!(a.timer_deadline(), None);
+    }
+
+    #[test]
+    fn a_halted_processor_waits_only_for_a_timer_that_wakes_it() {
+        let mut a = enabled(0);
+        assert_eq!(a.timer_wakes_at(), None);
+        // Periodic, with vector 0x40.
+        assert_eq!(a.write(LVT_TIMER, (1 << 17) | 0x40, 0), Write::Done);
+        assert_eq!(a.write(TIMER_DIVIDE, 0xB, 0), Write::Done);
+        assert_eq!(a.write(TIMER_INITIAL, 1, 1000), Write::Done);
+        assert_eq!(a.timer_wakes_at(), Some(1001));
+        // Held back by the task priority: its class and those above it.
+        for (tpr, wakes) in [(0x3F, true), (0x40, false), (0xE0, false), (0, true)] {
+            assert_eq!(a.write(TPR, tpr, 0), Write::Done);
+            assert_eq!(a.timer_wakes_at(), wakes.then_some(1001), "{tpr:#x}");
+        }
+        // The processor has its interrupt, which it has yet to take; then
+        // held back by the one in service, until that is ended.
+        a.expire_timer(1001);
+        assert_eq!((a.pending(), a.timer_deadline(), a.timer_wakes_at()), (Some(0x40), Some(1002), None));
+        assert_eq!(a.acknowledge(), Some(0x40));
+        assert_eq!((a.timer_deadline(), a.timer_wakes_at()), (Some(1002), None));
+        assert_eq!(a.write(EOI, 0, 0), Write::Done);
+        assert_eq!(a.timer_wakes_at(), Some(1002));
+        // Masked; with a vector there is no interrupt for; and with the
+        // whole APIC off.
+        for entry in [LVT_MASKED | 0x40, 0x0F] {
+            assert_eq!(a.write(LVT_TIMER, (1 << 17 | entry) as u64, 0), Write::Done);
+            assert_eq!((a.timer_deadline(), a.timer_wakes_at()), (Some(1002), None), "{entry:#x}");
+        }
+        assert_eq!(a.write(LVT_TIMER, (1 << 17) | 0x40, 0), Write::Done);
+        assert_eq!(a.timer_wakes_at(), Some(1002));
+        assert_eq!(a.write(SVR, 0xFF, 0), Write::Done);
+        assert_eq!(a.timer_wakes_at(), None);
+    }
+
+    /// A timer that could not wake the guest ([`Lapic::timer_wakes_at`]) ran
+    /// out by the time the guest writes a register: what comes of it is what
+    /// the registers said then.
+    #[test]
+    fn a_timer_that_ran_out_unseen_is_not_what_a_later_write_makes_of_it() {
+        // One-shot, vector 0x40, which runs out at 1001.
+        let armed = |entry: u32| {
+            let mut a = enabled(0);
+            assert_eq!(a.write(LVT_TIMER, entry as u64, 0), Write::Done);
+            assert_eq!(a.write(TIMER_DIVIDE, 0xB, 0), Write::Done);
+            assert_eq!(a.write(TIMER_INITIAL, 1, 1000), Write::Done);
+            a
+        };
+        // Masked then, it brought no interrupt, and brings none unmasked.
+        let mut a = armed(LVT_MASKED | 0x40);
+        assert_eq!(a.write(LVT_TIMER, 0x40, 2000), Write::Done);
+        a.expire_timer(2000);
+        assert_eq!((a.pending(), a.timer_deadline()), (None, None));
+        // Held back then, its interrupt waits, though the timer is started
+        // again, masked or stopped before it can be taken.
+        for (register, value) in [(TIMER_INITIAL, 5000), (LVT_TIMER, (LVT_MASKED | 0x40) as u64), (TIMER_INITIAL, 0)] {
+            let mut a = armed(0x40);
+            assert_eq!(a.write(TPR, 0x40, 1000), Write::Done);
+            assert_eq!(a.write(register, value, 2000), Write::Done);
+            assert_eq!(a.pending(), None);
+            assert_eq!(a.write(TPR, 0, 2000), Write::Done);
+            assert_eq!(a.pending(), Some(0x40), "{register:#x} = {value:#x}");
+        }
     }
 
     #[test]

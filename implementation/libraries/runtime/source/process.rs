@@ -349,6 +349,10 @@ pub struct Spawn<'a> {
     /// `execve` starts the program): `None` makes one ([`Spawn::accept`]
     /// and [`Spawn::max_priority`] do not apply to one given).
     pub process: Option<Process>,
+    /// The program takes the place of this process's own, as `exec` has it:
+    /// this process stands in for the new one, for good
+    /// (`abi::nr::PROCESS_START_IN_PLACE`).
+    pub in_place: bool,
 }
 
 impl<'a> Spawn<'a> {
@@ -368,6 +372,7 @@ impl<'a> Spawn<'a> {
             dynamic_linker: None,
             linux_compatibility: None,
             process: None,
+            in_place: false,
         }
     }
 
@@ -528,11 +533,12 @@ impl<'a> Spawn<'a> {
         }
         let mut bytes = Vec::with_capacity(msg.encoded_len());
         msg.encode(&mut |b| bytes.extend_from_slice(b));
+        let start = if self.in_place { nr::PROCESS_START_IN_PLACE } else { nr::PROCESS_START };
         let (ours, theirs) = Channel::create()?;
         ours.write(&bytes, self.handles.into_iter().map(|(_, h)| h).collect())?;
         drop(ours);
         call(
-            nr::PROCESS_START,
+            start,
             [process.raw() as usize, thread.raw() as usize, entry, sp, theirs.into_handle().into_raw() as usize, 0],
         )?;
         Ok(process)

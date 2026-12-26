@@ -189,7 +189,10 @@ pub mod nr {
     /// rest are closed (all of them for `handles_cap` 0). `out` (if not 0)
     /// gets how many went in and how many were closed.
     pub const SOCKET_READ: usize = 25;
-    /// `socket_shutdown(h)`: this endpoint writes no more.
+    /// `socket_shutdown(h, what)`: this endpoint writes no more, or reads no
+    /// more, or both ([`shutdown_flags`](super::shutdown_flags)). The rest
+    /// of a stream that ends so is still read; the writes to it fail with
+    /// `BadState`. Whoever waits for either at once waits no more.
     pub const SOCKET_SHUTDOWN: usize = 26;
     /// `socket_peek(h, buf, len) -> bytes`: what `socket_read` would read,
     /// left to be read (the handles stay with it).
@@ -539,14 +542,21 @@ pub mod nr {
     /// `pager_supply(pager, key, offset, buf, len)`: the bytes at `buf` are
     /// those of the memory of `key` from `offset` (page-aligned), whole
     /// pages, but for the last page of the memory, whose rest is zeros. A
-    /// page that is there already stays as it is, and more may be supplied
-    /// than was asked for. `NotFound` if the memory is no longer used.
+    /// page that is there already stays as it is ([`PAGER_UPDATE`] changes
+    /// it), and more may be supplied than was asked for. `NotFound` if the
+    /// memory is no longer used.
     pub const PAGER_SUPPLY: usize = 116;
     /// `pager_fail(pager, key, offset, len)`: the pages cannot be had: the
     /// threads that wait for one of them fault, the calls that do fail with
     /// `Io`. Whoever touches one later asks for it again. `NotFound` if the
     /// memory is no longer used.
     pub const PAGER_FAIL: usize = 117;
+    /// `pager_update(pager, key, offset, buf, len)`: the bytes of the memory
+    /// of `key` from `offset` on are now those at `buf`, or zeros if `buf`
+    /// is 0. In its pages that are there they change, for all who have
+    /// them; those that are not are supplied with what they are by then.
+    /// `NotFound` if the memory is no longer used.
+    pub const PAGER_UPDATE: usize = 118;
 
     // --- signals ------------------------------------------------------
     /// `signal_entry_set(entry)`: where the calling process's threads go
@@ -603,6 +613,16 @@ pub mod nr {
     /// `n`; [`posix_signal::KILL`](crate::posix_signal::KILL) is never
     /// ignored or blocked.
     pub const PROCESS_SIGNALS_INHERITED: usize = 109;
+    /// `process_start_in_place(process, thread, entry, stack, arg_handle,
+    /// arg1)`: starts a process as [`PROCESS_START`] does, one the caller
+    /// made (`SIGNAL` and `MANAGE`), whose program takes the place of its
+    /// own as `exec` has it: the caller stands in for it, for good, from
+    /// before it runs. A signal another process sends the caller goes to
+    /// that one, `KILL` among them, and one sent to a job goes to it once;
+    /// and it ends as the caller does, if it has not ended by then.
+    /// `AccessDenied` for a process another made, `BadState` for a caller
+    /// that stands in for one.
+    pub const PROCESS_START_IN_PLACE: usize = 119;
 
     // --- foreign code ---------------------------------------------------
     /// `foreign_run(state: *mut ForeignState, flags) -> exit`: runs the
@@ -813,12 +833,21 @@ impl fmt::Debug for Rights {
     }
 }
 
+/// What an endpoint of a socket stops doing (`socket_shutdown`).
+pub mod shutdown_flags {
+    /// It writes no more: its peer reads to the end of what was written.
+    pub const WRITE: u32 = 1 << 0;
+    /// It reads no more, past what was written to it: its peer's writes fail.
+    pub const READ: u32 = 1 << 1;
+}
+
 /// Object signal bits, observed through `object_wait_*`.
 pub mod signals {
     /// A channel has a message queued, or a socket has bytes to read.
     pub const READABLE: u32 = 1 << 0;
     /// A channel can accept another message, or a socket another
-    /// [`SOCKET_ATOMIC_WRITE`](crate::SOCKET_ATOMIC_WRITE) bytes.
+    /// [`SOCKET_ATOMIC_WRITE`](crate::SOCKET_ATOMIC_WRITE) bytes; or a write
+    /// to the socket fails at once, as this endpoint writes no more.
     pub const WRITABLE: u32 = 1 << 1;
     /// The other end of the channel or socket has been closed (every
     /// handle to it).
@@ -949,6 +978,8 @@ pub mod info_topic {
     pub const THREAD: usize = 4;
     /// [`super::SocketInfo`] for a socket handle.
     pub const SOCKET: usize = 5;
+    /// [`super::MadeInfo`] for a process handle.
+    pub const MADE: usize = 6;
 }
 
 /// Information about a socket endpoint.
@@ -969,9 +1000,29 @@ pub const SOCKET_ATOMIC_WRITE: usize = 4096;
 /// pipe's size, as POSIX programs see it).
 pub const SOCKET_CAPACITY: usize = 256 * 1024;
 
+/// What a process made that is still there, whoever has it now: what it
+/// makes the system keep. A handle that goes to another process, or waits in
+/// a message that no one reads, takes nothing off.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MadeInfo {
+    /// The sizes of the memory objects it made (`vmo_create`,
+    /// `vmo_create_contiguous`), in bytes: what their pages may come to.
+    /// (Not of discardable ones, whose pages the kernel takes back.)
+    pub memory: u64,
+    /// The messages it wrote to channels that no one has read yet, in bytes:
+    /// what is in them, and what the kernel keeps for each and for each of
+    /// its handles.
+    pub messages: u64,
+    /// The sizes of the memory objects others made that those messages
+    /// carry, in bytes.
+    pub carried: u64,
+}
+
 /// Basic information about any handle. `object_info` on
 /// [`INVALID_HANDLE`] describes the calling process (topics
-/// [`info_topic::HANDLE_BASIC`] and [`info_topic::PROCESS`]).
+/// [`info_topic::HANDLE_BASIC`], [`info_topic::PROCESS`] and
+/// [`info_topic::MADE`]).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct HandleBasicInfo {
@@ -979,6 +1030,14 @@ pub struct HandleBasicInfo {
     pub koid: u64,
     pub object_type: u32,
     pub rights: u32,
+}
+
+impl HandleBasicInfo {
+    /// Whether the handle is one to an object of type `to`, with at least
+    /// `rights`.
+    pub fn is_to(&self, to: ObjectType, rights: Rights) -> bool {
+        self.object_type == to as u32 && Rights(self.rights).contains(rights)
+    }
 }
 
 /// What `process_restrict` takes from a process: a program that parses
@@ -999,11 +1058,14 @@ pub mod restrict {
 /// touched, so it runs out at a page fault, which no call can return an
 /// error from: the kernel then ends a process to make room (of the
 /// processes above [`SYSTEM`](memory_class::SYSTEM), one of the most
-/// expendable class, the one of it that holds the most), and the access is
-/// made again. Only when no other may go does the process that touched the
-/// page end itself.
+/// expendable class, the one of it that holds the most, in the memory it has
+/// mapped and in that it only has handles to), and the access is made again.
+/// Only when no other may go does the process that touched the page end
+/// itself.
 pub mod memory_class {
-    /// The system's own processes: never ended to make room for another.
+    /// The system's own processes: never ended to make room for another, and
+    /// given some of the memory the kernel keeps for itself when no other is
+    /// left.
     pub const SYSTEM: usize = 0;
     /// Applications and what they start.
     pub const APPLICATION: usize = 1;
@@ -1048,8 +1110,10 @@ pub mod signal_return_flags {
 
 /// Flags of `process_kill` and `process_signal`.
 pub mod kill_flags {
-    /// The processes it started too, those they started, and so on: a
-    /// job, as a terminal ends one.
+    /// The processes it started too, those they started, and so on, also
+    /// where one between has ended ([`ProcessInfo::parent_koid`]): a job,
+    /// as a terminal ends one. What a process left running that has ended
+    /// itself is its parent's by then, but for the first of a job's.
     pub const DESCENDANTS: usize = 1 << 0;
 }
 
@@ -1118,6 +1182,9 @@ pub mod process_state {
 #[derive(Debug, Clone, Copy)]
 pub struct ProcessInfo {
     pub koid: u64,
+    /// The process that started it or, once that one has ended, the one
+    /// that started that, and so on, up to the first process of its job
+    /// (one that `init` started), whose id stays here when it has ended too.
     pub parent_koid: u64,
     pub name: [u8; NAME_MAX],
     pub state: u32,
@@ -1183,8 +1250,16 @@ pub struct ThreadInfo {
 pub struct VmoInfo {
     pub size: u64,
     pub committed_bytes: u64,
+    /// [`vmo_info_flags`].
     pub flags: u32,
     pub _reserved: u32,
+}
+
+/// Flags of [`VmoInfo`].
+pub mod vmo_info_flags {
+    /// The process that asks made it: its size is in what that process made
+    /// ([`super::MadeInfo::memory`]).
+    pub const OWN: u32 = 1 << 0;
 }
 
 /// Flags for `channel_create`.
@@ -1243,6 +1318,12 @@ pub mod map_flags {
     /// reaches the VMO (whose handle is closed): without it, such memory is
     /// copied there. Needs a handle that may be transferred (`TRANSFER`).
     pub const SHARED: usize = 1 << 5;
+    /// Map at exactly the given address, in place of all that is mapped in
+    /// the range, as POSIX's `MAP_FIXED` does: at no moment is nothing
+    /// there, which an access of another thread would fail at, or its new
+    /// mapping be placed in. Only a lack of memory can leave the range
+    /// unmapped; whatever else is refused changes nothing.
+    pub const REPLACE: usize = 1 << 6;
 }
 
 /// Flags for `vm_inherit`: what a process `process_fork` makes has of a
@@ -1361,9 +1442,9 @@ pub struct SystemInfo {
     pub page_size: u32,
     pub total_memory: u64,
     /// The memory programs may still take: what is free, but for the
-    /// kernel's reserve, which no process is given (a page fault the
-    /// system has no page for ends the process). It reaches 0 as memory
-    /// runs out.
+    /// kernel's reserve, of which only the system's own processes
+    /// ([`memory_class`]) are given a part (a page fault the system has no
+    /// page for ends the process). It reaches 0 as memory runs out.
     pub free_memory: u64,
     pub uptime_ns: u64,
     pub process_count: u32,

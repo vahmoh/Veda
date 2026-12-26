@@ -287,7 +287,7 @@ pub(crate) fn call(n: usize, a: [usize; 6]) -> Result<(usize, usize), Error> {
         }
         nr::VM_MAP => {
             // Only into this program, wherever Linux puts it.
-            if a[0] != 0 || a[5] & map_flags::FIXED != 0 {
+            if a[0] != 0 || a[5] & (map_flags::FIXED | map_flags::REPLACE) != 0 {
                 return Err(Error::NotSupported);
             }
             let len = a[3].next_multiple_of(4096);
@@ -324,7 +324,10 @@ pub(crate) fn call(n: usize, a: [usize; 6]) -> Result<(usize, usize), Error> {
             }
         }
         nr::FUTEX_WAKE => {
-            let r = linux(sys::FUTEX, [a[0], FUTEX_WAKE_PRIVATE, a[1], 0, 0, 0]);
+            // Linux takes how many as an `int`: a larger number is negative
+            // there, and wakes one thread only.
+            let count = a[1].min(i32::MAX as usize);
+            let r = linux(sys::FUTEX, [a[0], FUTEX_WAKE_PRIVATE, count, 0, 0, 0]);
             one(r.max(0) as usize)
         }
         _ => Err(Error::NotSupported),
@@ -405,4 +408,41 @@ pub fn dmabuf(vmo: RawHandle, offset: u64, len: u64, writable: bool) -> Result<s
     bridge(op::VMO_DMABUF, &mut r)?;
     // SAFETY: the bridge made the file for this program; nothing else owns it.
     Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(r.fd) })
+}
+
+#[cfg(test)]
+mod tests {
+    use core::sync::atomic::AtomicU32;
+    use std::thread;
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn everyone_is_woken_at_once() {
+        const WAITERS: usize = 4;
+        static WORD: AtomicU32 = AtomicU32::new(0);
+        let word = || WORD.as_ptr() as usize;
+        let wake = |count| call(nr::FUTEX_WAKE, [word(), count, 0, 0, 0, 0]).unwrap().0;
+        let waiters: [_; WAITERS] = core::array::from_fn(|_| {
+            thread::spawn(move || {
+                while WORD.load(Ordering::Acquire) == 0 {
+                    let _ = call(nr::FUTEX_WAIT, [word(), 0, abi::DEADLINE_INFINITE as usize, 0, 0, 0]);
+                }
+            })
+        });
+        // Those that are woken wait again: once all are asleep, one call
+        // that wakes "everyone" (as `sync` says it) is to wake them all.
+        let woken = (0..200)
+            .map(|_| {
+                thread::sleep(Duration::from_millis(5));
+                wake(usize::MAX >> 1)
+            })
+            .find(|&woken| woken == WAITERS);
+        WORD.store(1, Ordering::Release);
+        while waiters.iter().any(|waiter| !waiter.is_finished()) {
+            wake(1);
+        }
+        assert_eq!(woken, Some(WAITERS), "no call woke all of them");
+    }
 }

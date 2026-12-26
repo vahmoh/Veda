@@ -10,7 +10,7 @@ use abi::{
 use super::{SysResult, current_process, get_pager, get_resource, get_vmo, handle, insert, ok, target_process};
 use crate::capability::KObject;
 use crate::memory::PAGE_SIZE;
-use crate::memory::aspace::{Inherit, Perms};
+use crate::memory::aspace::{Inherit, Perms, Placement};
 use crate::memory::pager::Pager;
 use crate::memory::paging::Cache;
 use crate::memory::user;
@@ -61,7 +61,7 @@ pub fn vmo_create(size: usize, flags: usize) -> SysResult {
         return Err(Error::InvalidArgs);
     }
     let cache = if flags & vmo_flags::WRITE_COMBINING != 0 { Cache::WriteCombining } else { Cache::WriteBack };
-    let vmo = Vmo::new_anonymous(size as u64, cache).ok_or(Error::InvalidArgs)?;
+    let vmo = Vmo::new_anonymous(size as u64, cache).ok_or(Error::InvalidArgs)?.made_by(&current_process()?.made);
     if flags & vmo_flags::COMMIT != 0 {
         // No other CPU can reach the new VMO: the lock may be let go between
         // steps.
@@ -166,7 +166,7 @@ pub fn vmo_create_contiguous(res: RawHandle, size: usize, flags: usize) -> SysRe
     }
     let limit = if flags & dma_flags::BELOW_4G != 0 { 1 << 32 } else { u64::MAX };
     let cache = if flags & dma_flags::WRITE_COMBINING != 0 { Cache::WriteCombining } else { Cache::WriteBack };
-    let vmo = Vmo::new_contiguous(size as u64, limit, cache).ok_or(Error::NoMemory)?;
+    let vmo = Vmo::new_contiguous(size as u64, limit, cache).ok_or(Error::NoMemory)?.made_by(&current_process()?.made);
     ok(insert(KObject::Vmo(vmo), VMO_RIGHTS)? as usize)
 }
 
@@ -298,6 +298,33 @@ pub fn pager_fail(raw: RawHandle, key: u64, offset: usize, len: usize) -> SysRes
     ok(0)
 }
 
+pub fn pager_update(raw: RawHandle, key: u64, offset: usize, buf: usize, len: usize) -> SysResult {
+    let pager = get_pager(raw, Rights::WRITE)?;
+    // Looked up for each step, which so does not keep the memory in use.
+    let memory = || pager.memory(key).ok_or(Error::NotFound);
+    let end = offset.checked_add(len).ok_or(Error::OutOfRange)? as u64;
+    if end > memory()?.pages() * PAGE_SIZE {
+        return Err(Error::OutOfRange);
+    }
+    if buf != 0 {
+        return in_steps(len, |done, n| {
+            let from = user::UserRange::readable((buf + done) as u64, n)?;
+            let at = (offset + done) as u64;
+            memory()?.update(at..at + n as u64, usize::MAX, |skipped, bytes| from.read(skipped, bytes)).map(|_| ())
+        });
+    }
+    let mut at = offset as u64;
+    loop {
+        let next = memory()?.update(at..end, STEP / PAGE_SIZE as usize, |_, bytes| {
+            bytes.fill(0);
+            Ok(())
+        })?;
+        let Some(next) = next else { return ok(len) };
+        at = next;
+        bkl::relax();
+    }
+}
+
 /// Refuses new executable memory to a process that gave it up.
 fn executable_allowed(perms: Perms) -> Result<(), Error> {
     if perms.exec { super::task::allowed(abi::restrict::NO_EXECUTE) } else { Ok(()) }
@@ -341,7 +368,7 @@ pub fn vm_map(proc: RawHandle, vmo: RawHandle, offset: usize, len: usize, addr: 
         offset as u64,
         len as u64,
         addr as u64,
-        flags & map_flags::FIXED != 0,
+        Placement::from_map_flags(flags),
         perms,
         max,
         Inherit::mapped(shared, transferable),
@@ -357,7 +384,7 @@ pub fn vm_allocate(proc: RawHandle, len: usize, addr: usize, flags: usize) -> Sy
     let at = aspace.allocate(
         len as u64,
         addr as u64,
-        flags & map_flags::FIXED != 0,
+        Placement::from_map_flags(flags),
         Perms::from_map_flags(flags),
         flags & map_flags::COMMIT != 0,
     )?;

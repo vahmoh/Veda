@@ -69,26 +69,25 @@ pub fn wait(addr: u64, expected: u32, deadline: Option<u64>, flags: usize) -> Re
     }
 }
 
+/// Wakes `count` of the threads that wait on the futex at `addr`, those that
+/// have waited longest, and returns how many there were.
+///
+/// A thread whose wait has ended by itself (its deadline passed, a signal
+/// came, it was killed) is in the queue until it runs again, which may be a
+/// while. It is passed over: it does not know of a wake-up and would not act
+/// on it, and the thread the wake-up is for would sleep on.
 pub fn wake(addr: u64, count: usize) -> Result<usize, Error> {
     let k = key(addr)?;
-    let mut woken = alloc::vec::Vec::new();
+    let mut queues = QUEUES.lock();
+    let Some(list) = queues.get_mut(&k) else { return Ok(0) };
+    let mut woken = 0;
+    while woken < count
+        && let Some(t) = list.pop_front()
     {
-        let mut q = QUEUES.lock();
-        if let Some(list) = q.get_mut(&k) {
-            while woken.len() < count {
-                match list.pop_front() {
-                    Some(t) => woken.push(t),
-                    None => break,
-                }
-            }
-            if list.is_empty() {
-                q.remove(&k);
-            }
-        }
+        woken += usize::from(scheduler::wake(&t, WakeReason::Signaled));
     }
-    let n = woken.len();
-    for t in woken {
-        scheduler::wake(&t, WakeReason::Signaled);
+    if list.is_empty() {
+        queues.remove(&k);
     }
-    Ok(n)
+    Ok(woken)
 }

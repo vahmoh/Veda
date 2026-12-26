@@ -269,6 +269,63 @@ impl Fault {
     }
 }
 
+/// A unit's registers, as [`take_faults`] reaches them.
+pub trait Registers {
+    fn read32(&self, register: usize) -> u32;
+    fn read64(&self, register: usize) -> u64;
+    fn write32(&self, register: usize, value: u32);
+}
+
+/// Hands each fault that `unit` holds in its `count` fault recording
+/// registers at `records` ([`Cap::fault_records`]) to `report`, and clears
+/// it and the errors the unit noted, until it holds none or `admits` lets no
+/// more be taken. Returns whether it holds none: its next fault raises its
+/// interrupt only then, so what is left has to be looked at again.
+pub fn take_faults(
+    unit: &impl Registers,
+    (records, count): (usize, usize),
+    mut admits: impl FnMut() -> bool,
+    mut report: impl FnMut(Fault),
+) -> bool {
+    loop {
+        // Read again after each round: a fault or an error that came while
+        // the unit held another raised no interrupt.
+        let status = unit.read32(reg::FSTS);
+        let errors = status & fsts::ERRORS;
+        if errors != 0 {
+            unit.write32(reg::FSTS, errors);
+        }
+        if status & fsts::PPF == 0 {
+            if errors == 0 {
+                return true;
+            }
+            if !admits() {
+                return false;
+            }
+            continue;
+        }
+        // The unit fills the registers in turn, those that were just cleared
+        // too: an empty one may come before one that holds a fault.
+        let first = fsts::first_record(status);
+        let mut taken = false;
+        for i in 0..count {
+            let at = records + (first + i) % count * 16;
+            let Some(fault) = Fault::from_record([unit.read64(at), unit.read64(at + 8)]) else { continue };
+            if !admits() {
+                return false;
+            }
+            report(fault);
+            // The record's F bit (its last) is cleared by writing it.
+            unit.write32(at + 12, 1 << 31);
+            taken = true;
+        }
+        if !taken {
+            // It says it holds one and shows none.
+            return false;
+        }
+    }
+}
+
 /// The fault reason of a request from a device with no context entry (one
 /// that is in no domain, as one is once its guest has ended).
 pub const NO_CONTEXT_ENTRY: u8 = 0x2;
@@ -340,7 +397,164 @@ pub mod desc {
 
 #[cfg(test)]
 mod tests {
+    use core::cell::{Cell, RefCell};
+    use std::vec::Vec;
+
     use super::*;
+
+    /// A unit as its fault registers show it (chapter 7 of the
+    /// specification): four fault recording registers, filled in turn. A
+    /// fault raises the interrupt only if the unit noted nothing before.
+    struct Unit {
+        records: RefCell<[[u64; 2]; 4]>,
+        next: Cell<usize>,
+        /// `PFO`, and the first record of `FSTS`.
+        overflow: Cell<bool>,
+        first: Cell<usize>,
+        interrupts: Cell<u32>,
+        /// Faults that devices still make: two before each access.
+        to_come: Cell<u32>,
+    }
+
+    const RECORDS: usize = 0x220;
+
+    impl Unit {
+        fn new(to_come: u32) -> Unit {
+            Unit {
+                records: RefCell::default(),
+                next: Cell::new(0),
+                overflow: Cell::new(false),
+                first: Cell::new(0),
+                interrupts: Cell::new(0),
+                to_come: Cell::new(to_come),
+            }
+        }
+
+        fn holds(&self) -> usize {
+            self.records.borrow().iter().filter(|r| r[1] >> 63 != 0).count()
+        }
+
+        /// Devices make two faults, if as many are still to come.
+        fn faults(&self) {
+            self.fault();
+            self.fault();
+        }
+
+        /// A device makes a fault, if one is still to come.
+        fn fault(&self) {
+            let Some(left) = self.to_come.get().checked_sub(1) else { return };
+            self.to_come.set(left);
+            if self.overflow.get() {
+                return;
+            }
+            let (held, at) = (self.holds(), self.next.get());
+            if self.records.borrow()[at][1] >> 63 != 0 {
+                self.overflow.set(true);
+                return;
+            }
+            self.records.borrow_mut()[at] = [(left as u64) << 12, 1 << 63 | 5 << 32 | 0x18];
+            self.next.set((at + 1) % 4);
+            if held == 0 {
+                self.first.set(at);
+                self.interrupts.set(self.interrupts.get() + 1);
+            }
+        }
+    }
+
+    impl Registers for Unit {
+        fn read32(&self, register: usize) -> u32 {
+            assert_eq!(register, reg::FSTS);
+            self.faults();
+            let held = if self.holds() > 0 { fsts::PPF } else { 0 };
+            held | self.overflow.get() as u32 | (self.first.get() as u32) << 8
+        }
+
+        fn read64(&self, register: usize) -> u64 {
+            self.faults();
+            self.records.borrow()[(register - RECORDS) / 16][register % 16 / 8]
+        }
+
+        fn write32(&self, register: usize, value: u32) {
+            self.faults();
+            if register == reg::FSTS {
+                self.overflow.set(self.overflow.get() && value & fsts::PFO == 0);
+            } else {
+                assert_eq!((register % 16, value), (12, 1 << 31));
+                self.records.borrow_mut()[(register - RECORDS) / 16] = [0, 0];
+            }
+        }
+    }
+
+    #[test]
+    fn a_device_that_does_not_stop_is_left_with_its_faults() {
+        let unit = Unit::new(100_000);
+        unit.fault();
+        let (mut allowed, mut reported, mut handled) = (100, 0, 0);
+        // As the kernel does, for each interrupt.
+        while handled != unit.interrupts.get() {
+            handled = unit.interrupts.get();
+            let mut admits = || {
+                allowed -= 1;
+                allowed >= 0
+            };
+            assert!(!take_faults(&unit, (RECORDS, 4), &mut admits, |_| reported += 1));
+            (0..100).for_each(|_| unit.faults());
+        }
+        // The unit is quiet although the device goes on: it holds a fault.
+        assert!(unit.holds() > 0 && unit.to_come.get() > 0);
+        assert!((50..=100).contains(&reported), "{reported} faults taken");
+    }
+
+    #[test]
+    fn faults_that_come_meanwhile_are_taken_too() {
+        for faults in 1..200 {
+            let unit = Unit::new(faults);
+            unit.fault();
+            let mut reported = Vec::new();
+            assert!(take_faults(&unit, (RECORDS, 4), || true, |f| reported.push(f.address)));
+            assert!(!reported.is_empty());
+            // It holds nothing and has noted nothing: the next fault raises
+            // the interrupt.
+            assert_eq!((unit.holds(), unit.overflow.get()), (0, false), "{faults} faults");
+            assert_eq!(unit.to_come.get(), 0);
+            let raised = unit.interrupts.get();
+            unit.to_come.set(1);
+            unit.fault();
+            assert_eq!(unit.interrupts.get(), raised + 1, "{faults} faults");
+        }
+    }
+
+    #[test]
+    fn a_unit_that_shows_no_fault_it_says_it_holds_is_left() {
+        struct Odd;
+        impl Registers for Odd {
+            fn read32(&self, _: usize) -> u32 {
+                fsts::PPF
+            }
+            fn read64(&self, _: usize) -> u64 {
+                0
+            }
+            fn write32(&self, _: usize, _: u32) {}
+        }
+        assert!(!take_faults(&Odd, (RECORDS, 4), || true, |_| ()));
+        // So is one whose error stays.
+        struct Stuck;
+        impl Registers for Stuck {
+            fn read32(&self, _: usize) -> u32 {
+                fsts::IQE
+            }
+            fn read64(&self, _: usize) -> u64 {
+                0
+            }
+            fn write32(&self, _: usize, _: u32) {}
+        }
+        let mut allowed = 10;
+        let mut admits = || {
+            allowed -= 1;
+            allowed >= 0
+        };
+        assert!(!take_faults(&Stuck, (RECORDS, 4), &mut admits, |_| ()));
+    }
 
     #[test]
     fn capabilities() {

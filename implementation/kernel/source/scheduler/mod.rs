@@ -389,12 +389,14 @@ pub fn wake_idle() {
     }
 }
 
-/// Wakes a blocked thread. No effect on threads in other states.
-pub fn wake(t: &Arc<Thread>, reason: WakeReason) {
+/// Wakes a blocked thread, and says whether it did. No effect on threads in
+/// other states: one whose wait something else has ended, its deadline say,
+/// has its reason already.
+pub fn wake(t: &Arc<Thread>, reason: WakeReason) -> bool {
     {
         let mut s = t.sched.lock();
         if s.state != State::Blocked {
-            return;
+            return false;
         }
         s.state = State::Ready;
         s.wake_reason = reason;
@@ -406,6 +408,7 @@ pub fn wake(t: &Arc<Thread>, reason: WakeReason) {
     let prio = t.effective_priority(now);
     RUNQ.lock().push(t.clone(), prio);
     after_wakeup(prio, now);
+    true
 }
 
 /// How an interruption ([`interrupt`]) bears on a wait.
@@ -515,7 +518,9 @@ pub fn interrupt(t: &Arc<Thread>) {
         (s.state, s.interruptible, s.cpu)
     };
     match state {
-        State::Blocked if interruptible => wake(t, WakeReason::Interrupted),
+        State::Blocked if interruptible => {
+            wake(t, WakeReason::Interrupted);
+        }
         State::Running if cpu != percpu::cpu_id_or_boot() => architecture::smp::reschedule(cpu),
         _ => {}
     }
@@ -736,6 +741,7 @@ pub fn timer_interrupt() {
     if percpu::cpu_id_or_boot() == 0 {
         crate::diagnostics::log::pump_serial();
     }
+    architecture::iommu::look_again(now);
     let cs = cpu_sched();
     let Some(cur) = cs.current.clone() else { return };
     if !cur.is_idle {

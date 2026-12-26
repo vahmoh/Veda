@@ -12,9 +12,10 @@
 //! registers, `hlt`, control and debug registers, `xsetbv`.
 //!
 //! The guest runs with the BKL released, as user code does; any exit takes
-//! it again. Interrupts of the host make the guest exit (they stay pending
-//! and are taken right after); the CPU leaves the guest for the scheduler
-//! as it would leave user code. Another thread that raises an interrupt
+//! it again. Interrupts of the host make the guest exit; they stay pending
+//! and are taken right after, as those are that wait at any other exit; the
+//! CPU leaves the guest for the scheduler as it would leave user code.
+//! Another thread that raises an interrupt
 //! for a virtual processor in guest mode on another CPU makes that CPU
 //! leave it ([`Vcpu::kick`]); one halted in its `hlt` is woken.
 //!
@@ -22,9 +23,10 @@
 //! on the way out of the kernel's loop (to the monitor, or to the
 //! scheduler) it is cleared, and the processor's own registers that the
 //! guest shares with the host (the system call MSRs, `KERNEL_GS_BASE`,
-//! `TSC_AUX`, the FPU) are given back. So a virtual processor may run on
-//! any CPU next; there it forgets the translations an earlier run may have
-//! left (`invvpid`, `invept`).
+//! `TSC_AUX`, the FPU) are given back, as is the limit of the host's
+//! descriptor table, which every VM exit widens. So a virtual processor may
+//! run on any CPU next; there it forgets the translations an earlier run
+//! may have left (`invvpid`, `invept`).
 
 use alloc::sync::{Arc, Weak};
 use core::arch::global_asm;
@@ -33,6 +35,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use abi::amd64::VcpuSegment;
 use abi::{Error, VcpuExit, VcpuState, vcpu_exit};
+use hv::amd64::control;
 use hv::amd64::lapic::{self, Delivery, Ipi, Lapic};
 
 use super::vmx::{self, entry_ctl, field, proc, reason};
@@ -549,6 +552,9 @@ impl Vcpu {
             ctx.fpu.save();
             // SAFETY: the running thread's own context.
             unsafe { (*scheduler::current().ctx_ptr()).restore_fpu() };
+            // SAFETY: this CPU's own table, which it has had since it came
+            // up.
+            unsafe { gdt::restore_limit(percpu::current().gdt.get()) };
         }
         // (A CPU that could not enter VMX operation has no VMCS current.)
         if percpu::current().vmx_on.load(Ordering::Relaxed) {
@@ -592,11 +598,11 @@ impl Vcpu {
             w(field::VPID, self.vpid as u64);
         }
         w(field::VMCS_LINK_POINTER, u64::MAX);
-        // CR0's and CR4's bits that VMX fixes are the host's; the guest sees
-        // what it wrote.
-        w(field::CR0_MASK, caps.cr0_fixed0);
+        // CR0's and CR4's bits that VMX fixes are the host's, and CR0's of
+        // the cache; the guest sees what it wrote.
+        w(field::CR0_MASK, control::cr0_mask(caps.cr0_fixed0));
         w(field::CR0_READ_SHADOW, state.cr0);
-        w(field::GUEST_CR0, (state.cr0 | caps.cr0_fixed0) & caps.cr0_fixed1);
+        w(field::GUEST_CR0, control::cr0(state.cr0, caps.cr0_fixed0, caps.cr0_fixed1));
         w(field::CR4_MASK, caps.cr4_fixed0);
         w(field::CR4_READ_SHADOW, state.cr4);
         w(field::GUEST_CR4, (state.cr4 | caps.cr4_fixed0) & caps.cr4_fixed1);
@@ -680,13 +686,13 @@ impl Vcpu {
             }
             drop(thread);
             let now = cpu::rdtsc();
-            let deadline = {
-                let mut s = self.shared.lock();
-                s.lapic.expire_timer(now);
-                s.lapic.timer_deadline()
-            };
+            self.shared.lock().lapic.expire_timer(now);
             self.inject(ctx, caps.interrupt_window);
-            // The preemption timer brings the guest back for its own timer.
+            // The preemption timer brings the guest back for its own timer,
+            // once that has an interrupt for it: a guest that came back for
+            // one it cannot take, whose time has always come, would never
+            // run an instruction.
+            let deadline = self.shared.lock().lapic.timer_wakes_at();
             let ticks = deadline.map_or(u32::MAX as u64, |d| d.saturating_sub(now) >> caps.preemption_rate);
             vmx::write(field::PREEMPTION_TIMER_VALUE, ticks.min(u32::MAX as u64));
             if ctx.xcr0 != host_xcr0 {
@@ -707,16 +713,17 @@ impl Vcpu {
             let exit_reason = vmx::read(field::EXIT_REASON) as u32;
             if !failed {
                 ctx.launched = true;
-                match exit_reason {
-                    // Take the host's interrupt that made the guest exit.
-                    reason::EXTERNAL_INTERRUPT => cpu::take_pending_interrupts(),
-                    reason::EXCEPTION_OR_NMI if is_nmi(vmx::read(field::EXIT_INTERRUPTION_INFO)) => {
-                        // SAFETY: hands the NMI to the host's handler (which
-                        // may change memory: a barrier to the compiler).
-                        unsafe { core::arch::asm!("int 2", options(nostack)) };
-                    }
-                    _ => {}
+                if exit_reason == reason::EXCEPTION_OR_NMI && is_nmi(vmx::read(field::EXIT_INTERRUPTION_INFO)) {
+                    // SAFETY: hands the NMI to the host's handler (which
+                    // may change memory: a barrier to the compiler).
+                    unsafe { core::arch::asm!("int 2", options(nostack)) };
                 }
+                // The host's interrupts are taken whatever made the guest
+                // exit. Other causes come before them (the preemption
+                // timer): a guest that always has one would keep this CPU
+                // from them, the end of its thread's time slice among them,
+                // for good.
+                cpu::take_pending_interrupts();
             }
             bkl::acquire();
             if failed {
@@ -956,7 +963,7 @@ impl Vcpu {
     }
 
     /// `hlt`: waits off the CPU until the guest has an interrupt it can
-    /// take (or an NMI), or its timer fires.
+    /// take (or an NMI), its timer's too.
     fn halt(&self, ctx: &mut Context) -> Result<(), Error> {
         let interrupts_on = vmx::read(field::GUEST_RFLAGS) & RFLAGS_IF != 0;
         loop {
@@ -967,7 +974,8 @@ impl Vcpu {
                 if s.nmi || (interrupts_on && s.lapic.pending().is_some()) {
                     return Ok(());
                 }
-                s.lapic.timer_deadline()
+                // A timer that cannot wake the guest is not waited for.
+                s.lapic.timer_wakes_at().filter(|_| interrupts_on)
             };
             let thread = scheduler::current();
             self.put(ctx);
@@ -983,7 +991,11 @@ impl Vcpu {
 
     fn read_msr(&self, ctx: &Context, msr: u32) -> Option<u64> {
         if lapic::is_lapic_msr(msr) {
-            return self.shared.lock().lapic.read(msr, cpu::rdtsc());
+            let now = cpu::rdtsc();
+            let mut s = self.shared.lock();
+            // Its time may have come unseen, if it does not wake the guest.
+            s.lapic.expire_timer(now);
+            return s.lapic.read(msr, now);
         }
         Some(match msr {
             MSR_TSC => cpu::rdtsc(),
@@ -1069,9 +1081,9 @@ impl Vcpu {
     }
 
     /// A control register access the guest may not make alone: CR0's and
-    /// CR4's bits that VMX fixes, and CR8 (the local APIC's task
-    /// priority). `false` for what this platform does not do (leaving
-    /// protected mode or paging, turning VMX on).
+    /// CR4's bits that VMX fixes, CR0's of the cache, and CR8 (the local
+    /// APIC's task priority). `false` for what this platform does not do
+    /// (leaving protected mode or paging, turning VMX on).
     fn cr_access(&self, ctx: &mut Context, qualification: u64) -> bool {
         let Ok(caps) = vmx::caps() else { return false };
         let cr = qualification & 0xF;
@@ -1085,7 +1097,7 @@ impl Vcpu {
                     return false;
                 }
                 vmx::write(field::CR0_READ_SHADOW, value);
-                vmx::write(field::GUEST_CR0, (value | caps.cr0_fixed0) & caps.cr0_fixed1);
+                vmx::write(field::GUEST_CR0, control::cr0(value, caps.cr0_fixed0, caps.cr0_fixed1));
             }
             // lmsw: the low four bits; PE cannot be cleared by it.
             (0, 3) => {
@@ -1093,7 +1105,7 @@ impl Vcpu {
                 let shadow = vmx::read(field::CR0_READ_SHADOW);
                 let value = (shadow & !0xE) | (source & 0xF) | (shadow & CR0_PE);
                 vmx::write(field::CR0_READ_SHADOW, value);
-                vmx::write(field::GUEST_CR0, (value | caps.cr0_fixed0) & caps.cr0_fixed1);
+                vmx::write(field::GUEST_CR0, control::cr0(value, caps.cr0_fixed0, caps.cr0_fixed1));
             }
             // mov to cr4
             (4, 0) => {

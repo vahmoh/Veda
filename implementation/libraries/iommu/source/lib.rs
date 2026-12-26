@@ -9,7 +9,8 @@
 //! units with it (its
 //! architecture's `iommu`), and `device-manager` reads what the firmware's
 //! tables say of them; the host's unit tests check the encodings against
-//! the specification.
+//! the specification. What devices are refused may take only so much of the
+//! kernel's time, on either ([`allowance`]).
 
 #![no_std]
 
@@ -17,6 +18,7 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+pub mod allowance;
 #[path = "architectures/amd64/mod.rs"]
 pub mod amd64;
 #[path = "architectures/arm64/mod.rs"]

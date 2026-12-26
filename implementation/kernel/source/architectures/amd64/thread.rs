@@ -3,13 +3,14 @@
 
 //! What a thread keeps of the processor while another runs: its kernel
 //! stack pointer where it was switched away, its FS base (the thread
-//! pointer of its thread-local storage), and its x87, SSE and AVX
-//! registers (XSAVE).
+//! pointer of its thread-local storage), its GS base (which only user code
+//! sets, where the processor lets it), and its x87, SSE and AVX registers
+//! (XSAVE).
 
 use alloc::alloc::{alloc_zeroed, dealloc};
 use core::alloc::Layout;
 
-use super::cpu::{self, MSR_FS_BASE, rdmsr, wrmsr};
+use super::cpu::{self, MSR_FS_BASE, MSR_KERNEL_GS_BASE, rdmsr, wrmsr};
 use super::entry::{vk_context_switch, vk_kernel_thread_trampoline, vk_thread_trampoline};
 use super::percpu;
 use super::trap::TrapFrame;
@@ -79,6 +80,7 @@ impl Drop for FpuArea {
 pub struct Context {
     rsp: u64,
     fs_base: u64,
+    gs_base: u64,
     /// The registers user code has, for every thread but an idle one.
     fpu: Option<FpuArea>,
 }
@@ -87,7 +89,8 @@ impl Context {
     /// An empty context; `user_state`: with room for the registers user
     /// code has (every thread but an idle one).
     pub fn new(user_state: bool) -> Option<Context> {
-        Some(Context { rsp: 0, fs_base: 0, fpu: if user_state { Some(FpuArea::new()?) } else { None } })
+        let fpu = if user_state { Some(FpuArea::new()?) } else { None };
+        Some(Context { rsp: 0, fs_base: 0, gs_base: 0, fpu })
     }
 
     /// Whether the thread can be switched to: its context was prepared, or
@@ -126,9 +129,9 @@ impl Context {
     /// Prepares the kernel stack below `stack_top` of a new thread so that
     /// the first switch to it returns to user mode with the registers of
     /// `frame`, a system call's (`process_fork`'s), whose result it holds,
-    /// and with the running thread's thread pointer and x87, SSE and AVX
-    /// registers as they are: the new thread goes on from the call as the
-    /// running one does.
+    /// and with the running thread's thread pointer, GS base and x87, SSE
+    /// and AVX registers as they are: the new thread goes on from the call
+    /// as the running one does.
     pub fn prepare_fork(&mut self, stack_top: u64, frame: &TrapFrame) {
         let tf_addr = stack_top - core::mem::size_of::<TrapFrame>() as u64;
         let rsp = tf_addr - 7 * 8;
@@ -143,6 +146,7 @@ impl Context {
         // pointer itself (`wrfsbase`), and its vector registers are in the
         // processor's while it is in the kernel.
         self.fs_base = rdmsr(MSR_FS_BASE);
+        self.gs_base = user_gs_base();
         if let Some(f) = &self.fpu {
             f.save();
         }
@@ -198,6 +202,13 @@ pub fn is_thread_pointer(value: u64) -> bool {
     ((value << 16) as i64 >> 16) as u64 == value
 }
 
+/// The GS base user code has on this CPU: the kernel, which has its own in
+/// GS, keeps it in `KERNEL_GS_BASE` meanwhile (`swapgs`). It is 0 unless
+/// the processor lets user code set it (`wrgsbase`).
+fn user_gs_base() -> u64 {
+    if cpu::features().fsgsbase { rdmsr(MSR_KERNEL_GS_BASE) } else { 0 }
+}
+
 /// Switches this CPU from the thread whose context is `prev` to the one
 /// whose context is `next`, entering the kernel at `next_stack_top` when it
 /// comes from user mode (0: a thread that never runs user code). Returns
@@ -212,13 +223,19 @@ pub unsafe fn switch(prev: *mut Context, next: *mut Context, next_stack_top: u64
     // reference to them outlives this block: once `prev` is switched away
     // from, another CPU may switch to it.
     unsafe {
+        let gs_base = user_gs_base();
         if let Some(f) = &(*prev).fpu {
             f.save();
             (*prev).fs_base = rdmsr(MSR_FS_BASE);
+            (*prev).gs_base = gs_base;
         }
         if let Some(f) = &(*next).fpu {
             f.restore();
             wrmsr(MSR_FS_BASE, (*next).fs_base);
+            // Almost every thread's is 0.
+            if (*next).gs_base != gs_base {
+                wrmsr(MSR_KERNEL_GS_BASE, (*next).gs_base);
+            }
         }
     }
     if next_stack_top != 0 {

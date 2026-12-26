@@ -104,7 +104,7 @@ fn dispatch(n: usize, a: [usize; 6]) -> SysResult {
         nr::SOCKET_WRITE => ipc::socket_write(a[0] as RawHandle, a[1], a[2], a[3], a[4]),
         nr::SOCKET_READ => ipc::socket_read(a[0] as RawHandle, a[1], a[2], a[3], a[4], a[5]),
         nr::SOCKET_PEEK => ipc::socket_peek(a[0] as RawHandle, a[1], a[2]),
-        nr::SOCKET_SHUTDOWN => ipc::socket_shutdown(a[0] as RawHandle),
+        nr::SOCKET_SHUTDOWN => ipc::socket_shutdown(a[0] as RawHandle, a[1] as u32),
         nr::EVENT_CREATE => ipc::event_create(),
 
         nr::VMO_CREATE => vm::vmo_create(a[0], a[1]),
@@ -131,10 +131,12 @@ fn dispatch(n: usize, a: [usize; 6]) -> SysResult {
         nr::PAGER_TAKE => vm::pager_take(a[0] as RawHandle, a[1], a[2]),
         nr::PAGER_SUPPLY => vm::pager_supply(a[0] as RawHandle, a[1] as u64, a[2], a[3], a[4]),
         nr::PAGER_FAIL => vm::pager_fail(a[0] as RawHandle, a[1] as u64, a[2], a[3]),
+        nr::PAGER_UPDATE => vm::pager_update(a[0] as RawHandle, a[1] as u64, a[2], a[3], a[4]),
 
         nr::PROCESS_CREATE => task::process_create(a[0], a[1], a[2]),
-        nr::PROCESS_START => {
-            task::process_start(a[0] as RawHandle, a[1] as RawHandle, a[2], a[3], a[4] as RawHandle, a[5])
+        nr::PROCESS_START | nr::PROCESS_START_IN_PLACE => {
+            let in_place = n == nr::PROCESS_START_IN_PLACE;
+            task::process_start(a[0] as RawHandle, a[1] as RawHandle, a[2], a[3], a[4] as RawHandle, a[5], in_place)
         }
         nr::PROCESS_EXIT => task::process_exit(a[0] as i64),
         nr::PROCESS_KILL => task::process_kill(a[0] as RawHandle, a[1], a[2]),

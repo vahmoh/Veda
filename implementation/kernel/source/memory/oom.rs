@@ -70,18 +70,18 @@ fn going() -> Option<Arc<Process>> {
     process::all().into_iter().find(|p| p.ending_with() == Some(abi::EXIT_CODE_OUT_OF_MEMORY) && !p.is_terminated())
 }
 
-/// The process to end, with the memory it holds: of `me` and the processes
-/// above the system's class not ending already, the one of the most
-/// expendable class, and of that class the one holding the most. `me` is
-/// there whatever its class, so that it is the one to go if nothing else
-/// may.
+/// The process to end, with the memory it holds ([`Process::held_bytes`]):
+/// of `me` and the processes above the system's class not ending already,
+/// the one of the most expendable class, and of that class the one holding
+/// the most. `me` is there whatever its class, so that it is the one to go
+/// if nothing else may.
 fn choose(me: &Arc<Process>) -> Option<(Arc<Process>, u64)> {
     process::all()
         .into_iter()
         .filter(|p| !p.is_terminated() && p.ending_with().is_none())
         .filter(|p| p.koid == me.koid || usize::from(p.memory_class()) > abi::memory_class::SYSTEM)
         .map(|p| {
-            let bytes = p.aspace().map_or(0, |a| a.committed_bytes());
+            let bytes = p.held_bytes();
             (p, bytes)
         })
         .max_by_key(|(p, bytes)| (p.memory_class(), *bytes))

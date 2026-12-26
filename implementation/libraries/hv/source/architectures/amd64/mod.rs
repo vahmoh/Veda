@@ -8,6 +8,7 @@
 //!   interrupts.
 //! * [`cpuid`]: what `cpuid` tells a guest: the processor's own features,
 //!   less those a guest cannot use, and the platform's leaves.
+//! * [`control`]: what a guest has of its processor's control registers.
 //! * [`platform`]: the paravirtual platform as x86-64 guests have it: how
 //!   they find it, make its hypercalls and start their processors.
 //! * [`linux`]: booting a Linux kernel on it (the x86 boot protocol).
@@ -16,6 +17,7 @@
 //! * [`memory`]: where a guest has what is below 1 MiB.
 
 pub mod acpi;
+pub mod control;
 pub mod cpuid;
 pub mod lapic;
 pub mod linux;

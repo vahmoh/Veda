@@ -56,6 +56,11 @@ impl HandleTable {
         self.count
     }
 
+    /// Its handles.
+    pub fn iter(&self) -> impl Iterator<Item = &Handle> {
+        self.slots.iter().filter_map(|slot| slot.entry.as_ref())
+    }
+
     pub fn insert(&mut self, h: Handle) -> Result<RawHandle, Error> {
         let index = match self.free.pop() {
             Some(i) => i,

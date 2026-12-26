@@ -29,6 +29,7 @@ mod domain;
 mod unit;
 
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use iommu::amd64::dmar::{self, Dmar};
 use iommu::amd64::vtd::{self, Fault, Irte};
@@ -64,6 +65,10 @@ struct Iommu {
     domain_ids: SpinLock<DomainIds>,
     /// Faults reported so far (only the first ones are logged).
     faults: SpinLock<u32>,
+    /// When to look for faults that raised no interrupt
+    /// ([`Unit::take_faults`]). At first for those that came while the units
+    /// were set up.
+    look_again: AtomicU64,
     /// Devices that left a guest's domain (they reach nothing until one
     /// takes them again), and whether they were refused since: a device
     /// whose guest ended may go on with what it was doing.
@@ -180,6 +185,7 @@ fn setup(dmar: Dmar, platform: &super::acpi::Platform) -> Result<Iommu, &'static
         address_width,
         domain_ids: SpinLock::new(DomainIds { next: 2, limit, free: Vec::new() }),
         faults: SpinLock::new(0),
+        look_again: AtomicU64::new(0),
         left: SpinLock::new(Vec::new()),
     };
     publish(&iommu, table, 4096);
@@ -271,8 +277,15 @@ pub(in crate::architecture) fn release(vector: u8) {
 /// The fault event interrupt: logs what the units refused.
 pub(in crate::architecture) fn fault_interrupt() {
     let Some(iommu) = iommu() else { return };
-    for u in &iommu.units {
-        u.take_faults(|f| log_fault(iommu, u, f));
+    let left = iommu.units.iter().filter_map(|u| u.take_faults(|f| log_fault(iommu, u, f)));
+    iommu.look_again.store(left.min().unwrap_or(u64::MAX), Ordering::Relaxed);
+}
+
+/// Logs what the units refused and raised no interrupt for, once it is time
+/// to look (from the timer's interrupts).
+pub fn look_again(now: u64) {
+    if iommu().is_some_and(|i| now >= i.look_again.load(Ordering::Relaxed)) {
+        fault_interrupt();
     }
 }
 
