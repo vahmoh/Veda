@@ -300,6 +300,12 @@ impl Fs {
         flat(self.c()?.stat_link(path.into()))
     }
 
+    /// Which file `path` leads to, and how it is now ([`Stamp`]); none if
+    /// there is none.
+    pub fn stamp(&self, path: &str) -> Option<Stamp> {
+        self.stat(path).ok().map(|stat| Stamp::of(&stat))
+    }
+
     /// What [`Fs::read_dir`] shows of the item at `path`: what a symbolic
     /// link leads to, or the link itself if that is nothing.
     pub fn stat_shown(&self, path: &str) -> Result<Stat> {
@@ -452,6 +458,18 @@ impl Fs {
         Ok(buf)
     }
 
+    /// The first `max` bytes of a file (at most `MAX_IO`; all of a shorter
+    /// one), and its size: for a look at a file of any size. `Invalid` for
+    /// a device, as for one read whole: it may have no end.
+    pub fn read_start(&self, path: &str, max: u32) -> Result<(Vec<u8>, u64)> {
+        let size = self.stat(path)?.size;
+        let c = self.c()?;
+        let fd = flat(c.open(path.into(), open_flags::READ))?;
+        let start = flat(c.read(fd, 0, max.min(MAX_IO)));
+        let _ = c.close(fd);
+        Ok((start?.0, size))
+    }
+
     /// Maps a whole file into memory, read-only, rather than copying it out
     /// of the VFS's answer: for large files read once (images, sounds,
     /// programs).
@@ -597,6 +615,33 @@ impl Fs {
     /// info is a file anyone can write) reaches its own private data.
     pub fn renounce_private(&self) -> Result<()> {
         flat(self.c()?.renounce_private())
+    }
+}
+
+/// Which file a path led to, and how it was then. A program that writes a
+/// file it read a while ago keeps the file's stamp from when it read it, and
+/// from each time it wrote it, and asks before it writes if there is another
+/// by then ([`Stamp::is_another`]): what another program wrote meanwhile would
+/// be lost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stamp {
+    device: u64,
+    inode: u64,
+    size: u64,
+    modified: u64,
+}
+
+impl Stamp {
+    /// The stamp of the file that `stat` tells of.
+    pub fn of(stat: &Stat) -> Stamp {
+        Stamp { device: stat.device, inode: stat.inode, size: stat.size, modified: stat.modified }
+    }
+
+    /// Whether there is a file `now` that is not the one `known`, as it was
+    /// then, but another one, a changed one, or one where there was none. A
+    /// file that is gone has nothing to lose.
+    pub fn is_another(now: Option<Stamp>, known: Option<Stamp>) -> bool {
+        now.is_some() && now != known
     }
 }
 
@@ -1360,6 +1405,29 @@ mod tests {
             hook,
         )?;
         Ok((out, progress))
+    }
+
+    #[test]
+    fn a_file_is_another_once_it_or_its_contents_changed() {
+        let fs = Fake::default();
+        fs.add("/notes.txt", Some(10)).unwrap();
+        let stat = fs.stat("/notes.txt").unwrap();
+        let known = Some(Stamp::of(&stat));
+        assert!(!Stamp::is_another(Some(Stamp::of(&stat)), known));
+        // Written again: longer, or as long but later.
+        assert!(Stamp::is_another(Some(Stamp::of(&Stat { size: 11, ..stat })), known));
+        assert!(Stamp::is_another(Some(Stamp::of(&Stat { modified: WHEN + 1, ..stat })), known));
+        // Another file has its name: one put in its place, or on another
+        // file system.
+        fs.add("/notes.txt", Some(10)).unwrap();
+        assert!(Stamp::is_another(Some(Stamp::of(&fs.stat("/notes.txt").unwrap())), known));
+        assert!(Stamp::is_another(Some(Stamp::of(&Stat { device: 2, ..stat })), known));
+        // Read, or its permissions changed: what it holds is what it was.
+        assert!(!Stamp::is_another(Some(Stamp::of(&Stat { mode: 0o600, ..stat })), known));
+        // It is there where there was none; one that is gone is none.
+        assert!(Stamp::is_another(known, None));
+        assert!(!Stamp::is_another(None, known));
+        assert!(!Stamp::is_another(None, None));
     }
 
     #[test]

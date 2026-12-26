@@ -30,7 +30,8 @@ use files::kind::{EDITOR, FileKind, default_app, file_kind, kind_name};
 use files::path::{extension, file_name, file_stem, is_within, join, parent, resolve};
 use files::{home, trash};
 use ui::agent::{
-    self, Action, AppAgentInfo, Risk, Value, arg_bool, arg_list, arg_opt_str, arg_path, arg_str, clip, json, show_path,
+    self, Action, AppAgentInfo, Risk, Value, arg_bool, arg_list, arg_opt_list, arg_opt_str, arg_path, arg_str, clip,
+    json, show_path,
 };
 
 use crate::ops::{Finished, Outcome};
@@ -184,16 +185,19 @@ pub fn info() -> AppAgentInfo {
                     true,
                 )
                 .build(),
-            Action::new("empty_trash", "Deletes items in the Trash for good, or empties it")
-                .param(
-                    "names",
-                    "string",
-                    "The items' names as the Trash lists them, one per line; if not given, the whole Trash is emptied. \
+            Action::new(
+                "empty_trash",
+                "Deletes the named items in the Trash for good, or everything in it if none are named",
+            )
+            .param(
+                "names",
+                "string",
+                "The items' names as the Trash lists them, one per line; if not given, the whole Trash is emptied. \
                  Nothing deleted so can be restored.",
-                    false,
-                )
-                .risk(Risk::Destructive)
-                .build(),
+                false,
+            )
+            .risk(Risk::Destructive)
+            .build(),
         ],
     )
 }
@@ -668,7 +672,7 @@ impl Files {
                     return Ok(json!({ "selected": self.selected.len() }));
                 }
                 let mut names: Vec<String> = Vec::new();
-                for wanted in arg_list(args, "names").unwrap_or_default() {
+                for wanted in arg_opt_list(args, "names")? {
                     let found = match self.find_name(&wanted) {
                         Some(n) => vec![n],
                         None => {
@@ -805,7 +809,7 @@ impl Files {
                 if dir != self.cwd {
                     self.show_folder(&dir)?;
                 }
-                self.rename = Some(Rename { original: old, text: new.to_string(), focused: true });
+                self.rename = Some(Rename { original: old, text: new.to_string(), focused: true, is_left: false });
                 self.commit_rename();
                 self.failed()?;
                 Ok(json!({ "renamed": show_path(&path), "now": show_path(&renamed) }))
@@ -1027,7 +1031,7 @@ impl Files {
                 Ok(v)
             }
             "empty_trash" => {
-                let wanted = arg_list(args, "names").unwrap_or_default();
+                let wanted = arg_opt_list(args, "names")?;
                 self.show_folder(trash::files())?;
                 if wanted.is_empty() {
                     let n = self.entries.len();

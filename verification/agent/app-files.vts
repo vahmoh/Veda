@@ -142,6 +142,11 @@ wait-serial "approval 6 allowed" 10
 agent-expect "it was done" 20
 agent-call files '{"operation":"list_trash"}' 30
 agent-result '"name":"Trips"'
+# What it names in a way that cannot be read does not stand for everything.
+agent-call use_app '{"app":"files","action":"empty_trash","arguments":{"names":{"first":"Trips"}}}' 30
+agent-result "the argument names must be text"
+agent-call use_app '{"app":"files","action":"empty_trash","arguments":{"item":"Trips"}}' 30
+agent-result "there is no argument called item"
 agent-call use_app '{"app":"files","action":"empty_trash"}' 30
 agent-result waiting_for_approval
 wait-serial "approval 7 requested" 10

@@ -178,6 +178,10 @@ struct Rename {
     text: String,
     /// Focus has been given to the text box.
     focused: bool,
+    /// The user pressed elsewhere, which ends it: once the frame has gone
+    /// through the items as they were shown, for the renamed one takes
+    /// another place among them.
+    is_left: bool,
 }
 
 struct Files {
@@ -236,9 +240,9 @@ struct Files {
     drag: Option<Drag>,
     /// The folder under the pointer while dragging.
     drop_target: Option<String>,
-    /// A press on an already selected item: select only it on release
-    /// unless the press turns into a drag.
-    pending_single: Option<usize>,
+    /// A press on an already selected item (its name): select only it on
+    /// release unless the press turns into a drag.
+    pending_single: Option<String>,
     /// What is known about items in the Trash, by name and inode (an item
     /// trashed later under the same name is another file).
     trash_info: BTreeMap<(String, u64), Option<trash::Info>>,
@@ -397,9 +401,9 @@ impl Files {
 
     // ---- listing -----------------------------------------------------------
 
-    /// Name of the entry under the keyboard cursor.
-    fn cursor_name(&self) -> Option<String> {
-        self.cursor.and_then(|c| self.view.get(c)).and_then(|&i| self.entries.get(i)).map(|e| e.name.clone())
+    /// Names of the entries under the keyboard cursor and at the anchor.
+    fn places(&self) -> [Option<String>; 2] {
+        [self.cursor, self.anchor].map(|at| at.and_then(|vi| self.entry(vi)).map(|e| e.name.clone()))
     }
 
     /// How many items are in the Trash (a look at its folder, whose size is
@@ -415,7 +419,7 @@ impl Files {
 
     /// Re-reads the current folder, keeping the selection where possible.
     fn reload(&mut self) {
-        let cursor = self.cursor_name();
+        let places = self.places();
         // The view indexes the old entries; it is rebuilt below.
         self.view.clear();
         // Looked at before it is read: a change while it is read shows next
@@ -466,7 +470,7 @@ impl Files {
         }
         let names: BTreeSet<&str> = self.entries.iter().map(|e| e.name.as_str()).collect();
         self.selected.retain(|n| names.contains(n.as_str()));
-        self.rebuild_view_keeping(cursor);
+        self.rebuild_view_keeping(places);
         self.space = self.fs.space(&self.cwd).ok();
     }
 
@@ -494,12 +498,13 @@ impl Files {
 
     /// Applies the filter and the sort order.
     fn rebuild_view(&mut self) {
-        let cursor = self.cursor_name();
-        self.rebuild_view_keeping(cursor);
+        let places = self.places();
+        self.rebuild_view_keeping(places);
     }
 
-    /// Rebuilds the view, keeping the cursor on the entry called `cursor_name`.
-    fn rebuild_view_keeping(&mut self, cursor_name: Option<String>) {
+    /// Rebuilds the view, keeping the cursor and the anchor on the entries
+    /// so called ([`Files::places`]).
+    fn rebuild_view_keeping(&mut self, [cursor, anchor]: [Option<String>; 2]) {
         let q = self.search.to_lowercase();
         // Everything in the Trash is shown: hidden files are as deleted as
         // any.
@@ -540,12 +545,12 @@ impl Files {
             if asc { ord } else { ord.reverse() }
         });
         self.view = v;
-        self.cursor = cursor_name.and_then(|n| self.view_index(&n)).or(if self.view.is_empty() {
+        self.cursor = cursor.and_then(|n| self.view_index(&n)).or(if self.view.is_empty() {
             None
         } else {
             self.cursor.map(|c| c.min(self.view.len() - 1))
         });
-        self.anchor = self.anchor.filter(|&a| a < self.view.len());
+        self.anchor = anchor.and_then(|n| self.view_index(&n));
     }
 
     fn view_index(&self, name: &str) -> Option<usize> {
@@ -944,7 +949,7 @@ impl Files {
         let name = e.name.clone();
         self.select_only(c);
         self.reveal_cursor = true;
-        self.rename = Some(Rename { original: name.clone(), text: name, focused: false });
+        self.rename = Some(Rename { original: name.clone(), text: name, focused: false, is_left: false });
     }
 
     fn commit_rename(&mut self) {
@@ -968,8 +973,16 @@ impl Files {
                 if let Some(t) = &mut self.thumbs {
                     t.invalidate(&from);
                 }
+                // The renamed item stays selected; what the user selected
+                // meanwhile does if they did.
+                let is_alone = self.selected.iter().all(|name| *name == r.original);
+                let was_selected = self.selected.contains(&r.original);
                 self.reload();
-                self.select_name(&new);
+                if is_alone {
+                    self.select_name(&new);
+                } else if was_selected {
+                    self.selected.insert(new);
+                }
             }
             Err(e) => self.report("Can't rename", vec![(r.original, e)]),
         }
@@ -1592,19 +1605,25 @@ impl App for Files {
         // What the operations' thread finished.
         self.collect_jobs();
         // The folder again when the window comes to the front, and when a
-        // look at it every few seconds says it changed.
+        // look at it every few seconds says it changed. Not in a frame with
+        // a click, the one that brings the window to the front among them:
+        // it is on an item where the user saw it.
         let focused = ui.input.focused;
-        if self.rename.is_none() && self.dialog.is_none() {
-            if focused && !self.was_focused {
-                self.refresh();
-                self.last_refresh = now;
-            } else if now.saturating_sub(self.last_refresh) >= POLL_NS {
-                self.refresh_if_changed();
-                self.last_refresh = now;
+        if ui.input.pressed.contains(&true) {
+            ui.repaint();
+        } else {
+            if self.rename.is_none() && self.dialog.is_none() {
+                if focused && !self.was_focused {
+                    self.refresh();
+                    self.last_refresh = now;
+                } else if now.saturating_sub(self.last_refresh) >= POLL_NS {
+                    self.refresh_if_changed();
+                    self.last_refresh = now;
+                }
             }
+            self.was_focused = focused;
+            ui.repaint_at(self.last_refresh + POLL_NS);
         }
-        self.was_focused = focused;
-        ui.repaint_at(self.last_refresh + POLL_NS);
         // The notice of a move to the Trash goes away by itself.
         if let Some(t) = &self.trashed
             && now < t.at + TRASHED_NOTICE_NS

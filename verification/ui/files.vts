@@ -59,6 +59,30 @@ wait 1
 shot target/veda/files-2-confirm.png
 key ret
 wait-serial "files: deleted 1 item from /home/user/Documents" 20
+# A click on another item ends a rename, which sorts the renamed one (the
+# third) before it: what was clicked (the second) is selected, not what is in
+# its place now.
+key ctrl-shift-n
+wait 1
+type "Alpha"
+key ret
+wait-serial "files: renamed /home/user/Documents/New folder to Alpha" 20
+key ctrl-shift-n
+wait 1
+type "Beta"
+key ret
+wait-serial "files: renamed /home/user/Documents/New folder to Beta" 20
+key ctrl-shift-n
+wait 1
+type "Aaa"
+click 0.25 0.22
+wait-serial "files: renamed /home/user/Documents/New folder to Aaa" 20
+wait 1
+key f2
+wait 1
+type "Gamma"
+key ret
+wait-serial "files: renamed /home/user/Documents/Beta to Gamma" 20
 # The system image is read-only: creating a folder there is refused.
 click 0.08 0.5963
 wait 1

@@ -47,6 +47,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::ops::ControlFlow;
 
+use proto::fs::DirEntry;
 use runtime::time::DateTime;
 
 use alloc::boxed::Box;
@@ -197,17 +198,21 @@ impl Trash {
 
     /// The items in the Trash, most recently deleted first.
     pub fn items(&self, fs: &Fs) -> Result<Vec<Item>> {
-        let entries = match fs.read_dir_links(&self.files) {
-            Ok(entries) => entries,
-            Err(Error::Fs(FsError::NotFound)) => return Ok(Vec::new()),
-            Err(e) => return Err(e),
-        };
-        let mut items: Vec<Item> = entries
+        let mut items: Vec<Item> = self
+            .entries(fs)?
             .into_iter()
             .map(|e| Item { info: self.info(fs, &e.name), name: e.name, is_dir: e.is_dir, size: e.size })
             .collect();
         items.sort_by(|a, b| b.deleted().cmp(&a.deleted()).then_with(|| natural_cmp(&a.name, &b.name)));
         Ok(items)
+    }
+
+    /// What its folder of items has in it: nothing if there is none yet.
+    fn entries(&self, fs: &Fs) -> Result<Vec<DirEntry>> {
+        match fs.read_dir_links(&self.files) {
+            Err(Error::Fs(FsError::NotFound)) => Ok(Vec::new()),
+            entries => entries,
+        }
     }
 
     /// How many items are in the Trash (from the size of its folder of
@@ -299,7 +304,7 @@ impl Trash {
         let mut first = None;
         let mut gone = 0;
         let mut so_far = Progress::default();
-        for e in fs.read_dir_links(&self.files).unwrap_or_default() {
+        for e in self.entries(fs)? {
             let base = so_far;
             let r = fs.remove_all_with(&self.path(&e.name), &mut |path, p| {
                 so_far = base + p;
@@ -316,14 +321,18 @@ impl Trash {
                 }
             }
         }
-        // Info goes unless its item stayed.
-        let left: Vec<String> =
-            fs.read_dir_links(&self.files).unwrap_or_default().into_iter().map(|e| e.name).collect();
-        for e in fs.read_dir_links(&self.info).unwrap_or_default() {
-            let item = e.name.strip_suffix(INFO_SUFFIX);
-            if item.is_none_or(|n| !left.iter().any(|l| l == n)) {
-                let _ = fs.remove(&join(&self.info, &e.name));
+        // Info goes unless its item stayed: all of it stays while nobody
+        // can say which did.
+        match self.entries(fs) {
+            Ok(left) => {
+                for e in fs.read_dir_links(&self.info).unwrap_or_default() {
+                    let item = e.name.strip_suffix(INFO_SUFFIX);
+                    if item.is_none_or(|n| !left.iter().any(|l| l.name == n)) {
+                        let _ = fs.remove(&join(&self.info, &e.name));
+                    }
+                }
             }
+            Err(e) => _ = first.get_or_insert(e),
         }
         match first {
             Some(e) => Err(e),

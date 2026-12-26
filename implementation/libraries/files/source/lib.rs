@@ -17,7 +17,8 @@
 //!   (copied, bounded or mapped) and writes, appends, listings of any size,
 //!   links and permission bits, atomic replacement, copies, moves and
 //!   removals of whole trees with their progress, packing into an archive
-//!   and lists of checksums, every call with a deadline.
+//!   and lists of checksums, every call with a deadline; and whether a
+//!   file is still as it was ([`fs::Stamp`]).
 //! * [`zip`]: writing ZIP archives, a piece at a time.
 //! * [`sums`]: lists of SHA-256 checksums, as `sha256sum` writes and
 //!   checks them.
@@ -46,6 +47,6 @@ pub mod thumbs;
 pub mod trash;
 pub mod zip;
 
-pub use fs::{Error, Fs, MappedFile, Progress};
+pub use fs::{Error, Fs, MappedFile, Progress, Stamp};
 pub use kind::{App, FileKind, default_app, file_kind};
 pub use path::home;

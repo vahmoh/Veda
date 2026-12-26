@@ -169,7 +169,7 @@ fn finish_drag(f: &mut Files, ui: &mut Ui) {
         if let Some(target) = f.drop_target.take() {
             f.drop_into(d.paths, &target, ui.input.ctrl());
         }
-    } else if let Some(vi) = f.pending_single.take() {
+    } else if let Some(vi) = f.pending_single.take().and_then(|name| f.view_index(&name)) {
         f.select_only(vi);
     }
 }
@@ -599,6 +599,9 @@ fn draw_main(f: &mut Files, ui: &mut Ui, r: Rect, typing: &mut bool) {
             empty_state(ui, rows_r, Icon::Search, "No matches", &msg);
         }
     }
+    if f.rename.as_ref().is_some_and(|rename| rename.is_left) {
+        f.commit_rename();
+    }
     // Clicks on the empty area.
     if pressed_here && !hit && ui.pointer().is_some() {
         if ui.input.pressed[0] && !ui.input.ctrl() && !ui.input.shift() {
@@ -911,10 +914,13 @@ fn item(
     let mut hit = false;
     if resp.pressed && !renaming {
         hit = true;
-        if f.rename.is_some() {
-            f.commit_rename();
+        if let Some(rename) = &mut f.rename {
+            rename.is_left = true;
         }
         let plain = !ui.input.ctrl() && !ui.input.shift();
+        // The first click of a double click selected its item: another may
+        // have taken its place since, as the items were sorted anew.
+        let opens = resp.double_clicked && f.selected.contains(&e.name);
         if ui.input.ctrl() {
             f.toggle(vi);
         } else if ui.input.shift() {
@@ -922,11 +928,11 @@ fn item(
         } else if f.selected.contains(&e.name) && f.selected.len() > 1 {
             // Keep the selection for a possible drag; collapse on release.
             f.cursor = Some(vi);
-            f.pending_single = Some(vi);
+            f.pending_single = Some(e.name.clone());
         } else {
             f.select_only(vi);
         }
-        if resp.double_clicked && plain {
+        if opens && plain {
             f.drag = None;
             f.pending_single = None;
             f.open_index(vi);
@@ -1086,8 +1092,8 @@ fn rename_box(f: &mut Files, ui: &mut Ui, r: Rect, typing: &mut bool) {
     } else if !resp.focused && rn.focused {
         // Esc (focus dropped) cancels; a click elsewhere commits.
         if ui.input.pressed[0] {
+            rn.is_left = true;
             f.rename = Some(rn);
-            f.commit_rename();
         }
     } else {
         f.rename = Some(rn);
