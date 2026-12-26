@@ -543,10 +543,16 @@ impl Wlan {
     // ---------------------------------------------------------------
     // Scanning
 
+    /// Whether a scan may start: the radio is on, and joins no access
+    /// point just now.
+    fn may_scan(&self) -> bool {
+        let joining = self.current.as_ref().is_some_and(|c| c.state != ConnState::Connected);
+        self.radio_usable() && self.radio_on && !joining
+    }
+
     /// Starts a scan if possible. `requested`: on behalf of a user.
     pub fn start_scan(&mut self, requested: bool, _now: u64) -> bool {
-        let joining = self.current.as_ref().is_some_and(|c| c.state != ConnState::Connected);
-        if !self.radio_usable() || !self.radio_on || joining {
+        if !self.may_scan() {
             if requested {
                 self.scan_wanted = true;
             }
@@ -711,13 +717,15 @@ impl Wlan {
         }
         if let Some(s) = &self.scan {
             d = d.min(s.dwell_until);
-        } else if self.radio_usable() && self.radio_on {
+        } else if self.may_scan() {
             d = d.min(self.next_scan_ms.max(now));
         }
         d.max(now)
     }
 
-    /// Forgets a saved network (leaving it if connected).
+    /// Forgets a saved network (leaving it if connected, and no longer
+    /// waiting for it if it was lost: joined again, it would be saved
+    /// again).
     pub fn forget(&mut self, ssid: &[u8], now: u64) -> Result<(), WlanError> {
         let before = self.profiles.len();
         self.profiles.retain(|p| p.ssid != ssid);
@@ -725,6 +733,7 @@ impl Wlan {
             return Err(WlanError::NotFound);
         }
         self.backoff.remove(ssid);
+        self.request.take_if(|r| r.ssid == ssid);
         let connected_to_it = self.current.as_ref().is_some_and(|c| c.request.ssid == ssid);
         if connected_to_it {
             self.user_disconnect(now);

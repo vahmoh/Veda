@@ -172,13 +172,18 @@ impl Radio {
             caps: phy_caps::MANAGED,
         };
         let data = guest_sys::netif::packet_socket(dev.index)?;
-        Ok(Radio {
+        Ok(Radio::new(dev, nl, data, info, freqs, wiphy.max_scan_ssids))
+    }
+
+    /// A radio that is off.
+    fn new(dev: Interface, nl: Nl80211, data: File, info: PhyInfo, freqs: Vec<u32>, max_ssids: usize) -> Radio {
+        Radio {
             dev,
             nl,
             data,
             info,
             freqs,
-            max_ssids: wiphy.max_scan_ssids,
+            max_ssids,
             powered: false,
             scanning: None,
             phase: Phase::Idle,
@@ -188,7 +193,7 @@ impl Radio {
             signal: None,
             signal_due: Instant::now(),
             out: Vec::new(),
-        })
+        }
     }
 
     fn log(&self, what: &str, e: &io::Error) {
@@ -233,6 +238,25 @@ impl Radio {
             let _ = self.nl.deauthenticate(p.bssid, reason);
         }
         self.joined_nothing();
+    }
+
+    /// Ends what was joined, or being joined, for another attempt, which
+    /// may be with the same access point: what Linux reported until now is
+    /// taken in first, as the last attempt's end would be taken for the new
+    /// one's.
+    fn start_again(&mut self) -> Result<(), PhyError> {
+        if self.phase == Phase::Authenticating {
+            // Linux drops an authentication by itself when another starts.
+            self.joined_nothing();
+        } else {
+            self.leave(DEAUTH_LEAVING);
+        }
+        let events = self.nl.events().map_err(|e| {
+            self.log("what Linux reported", &e);
+            phy_error(&e)
+        })?;
+        events.into_iter().for_each(|e| self.linux_event(e));
+        Ok(())
     }
 
     /// The access points a scan heard, as their frames: beacons, and the
@@ -462,8 +486,11 @@ impl wlanmlme_ctl::Server for Radio {
             return Err(PhyError::NotSupported);
         }
         let freq = freq_of(band, channel);
-        if self.peer.is_some_and(|p| p.bssid != bssid) {
-            self.leave(DEAUTH_LEAVING);
+        // An exchange's first message starts an attempt; the others (SAE's)
+        // go on with it.
+        let first = body.0[2..4] == 1u16.to_le_bytes();
+        if first || self.peer.is_none_or(|p| p.bssid != bssid) {
+            self.start_again()?;
         }
         self.pending = None;
         self.peer = Some(Peer { bssid, freq });
@@ -558,7 +585,77 @@ impl wlanmlme_ctl::Server for Radio {
 
 #[cfg(test)]
 mod tests {
+    use rustix::event::{PollFd, PollFlags, poll};
+    use wlanmlme_ctl::Server;
+
     use super::*;
+    use crate::nl80211::linux::{OURS, SILENT};
+
+    const HOME: [u8; 6] = [2, 0, 0, 0, 0, 1];
+
+    /// A radio that is on, with a stand-in for Linux.
+    fn radio() -> Radio {
+        let dev = Interface {
+            name: "wlan0".into(),
+            index: 3,
+            link_type: 1,
+            mac: OURS,
+            mtu: 1500,
+            phy: Some("phy0".into()),
+            wireless: true,
+            driver: "test".into(),
+            location: "virtual".into(),
+        };
+        let info =
+            PhyInfo { driver: "test".into(), location: "virtual".into(), mac: OURS, channels: Vec::new(), caps: 0 };
+        let nothing = File::open("/dev/null").expect("a file");
+        let mut radio = Radio::new(dev, Nl80211::for_tests(), nothing, info, vec![2412], 4);
+        radio.powered = true;
+        radio
+    }
+
+    /// Takes in what Linux reports until the service has something to hear:
+    /// a frame of type `kind`, and nothing else.
+    fn hears_only(radio: &mut Radio, kind: u8) {
+        while radio.out.is_empty() {
+            for e in radio.nl.events().expect("events") {
+                radio.linux_event(e);
+            }
+            if radio.out.is_empty() {
+                let wait = guest_sys::poll_timeout(5000);
+                let ready = poll(&mut [PollFd::new(&radio.nl, PollFlags::IN)], wait.as_ref());
+                assert_eq!(ready, Ok(1), "Linux has nothing more to report");
+            }
+        }
+        assert!(matches!(&radio.out[..], [Out::Frame(f, _)] if f[0] == kind), "something else than {kind:#x}");
+        radio.out.clear();
+    }
+
+    /// Authenticates with `bssid`, and asks for the association.
+    fn join(radio: &mut Radio, bssid: [u8; 6]) {
+        let ssid = || Bytes(b"Veda".to_vec());
+        let open_system = Bytes(vec![0, 0, 1, 0, 0, 0]);
+        radio.authenticate(bssid, Band::Ghz2, 1, ssid(), open_system).expect("an authentication");
+        hears_only(radio, 0xB0);
+        radio.associate(bssid, Band::Ghz2, 1, ssid(), Bytes(Vec::new()), false).expect("an association");
+    }
+
+    #[test]
+    fn joining_again_is_not_ended_by_the_last_time_s_end() {
+        let mut radio = radio();
+        // The network it is on already, again; and another access point's.
+        for bssid in [HOME, HOME, [2, 0, 0, 0, 0, 2], HOME] {
+            join(&mut radio, bssid);
+            hears_only(&mut radio, 0x10);
+            assert_eq!(radio.phase, Phase::Associated);
+        }
+        // One that does not answer the association is not waited for.
+        for bssid in [SILENT, SILENT, HOME] {
+            join(&mut radio, bssid);
+        }
+        hears_only(&mut radio, 0x10);
+        assert_eq!(radio.phase, Phase::Associated);
+    }
 
     #[test]
     fn a_channel_is_its_frequency() {

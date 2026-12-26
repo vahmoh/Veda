@@ -134,7 +134,8 @@ impl Builder {
         self
     }
 
-    fn finish(mut self, seq: u32) -> Vec<u8> {
+    /// The message's bytes, as number `seq` of its sender's.
+    pub fn finish(mut self, seq: u32) -> Vec<u8> {
         let len = self.buf.len() as u32;
         self.buf[0..4].copy_from_slice(&len.to_ne_bytes());
         self.buf[8..12].copy_from_slice(&seq.to_ne_bytes());
@@ -257,7 +258,13 @@ impl Socket {
         let _ = guest_sys::setsockopt(&fd, SOL_NETLINK, NETLINK_EXT_ACK, 1i32);
         let _ = guest_sys::setsockopt(&fd, SOL_NETLINK, NETLINK_CAP_ACK, 1i32);
         let _ = sockopt::set_socket_recv_buffer_size_force(&fd, 4 << 20);
-        Ok(Socket { fd, seq: 1, events: VecDeque::new(), buf: vec![0u8; 64 * 1024], reason: None })
+        Ok(Socket::over(fd))
+    }
+
+    /// A socket over `fd`, which carries netlink's datagrams and does not
+    /// block (a test may stand in for the kernel at its other end).
+    pub fn over(fd: OwnedFd) -> Socket {
+        Socket { fd, seq: 1, events: VecDeque::new(), buf: vec![0u8; 64 * 1024], reason: None }
     }
 
     /// Receives the events of multicast group `group` from now on.

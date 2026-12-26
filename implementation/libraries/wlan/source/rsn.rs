@@ -323,8 +323,26 @@ impl Rsne {
 /// type: what [`Security::supported`] says is what the station joins).
 pub use proto::wlan::Security;
 
+/// Whether frames that manage the connection can be protected with an access
+/// point that says `ap`: it offers that, with the one group management
+/// cipher implemented here (BIP-CMAC-128).
+fn pmf_possible(ap: &Rsne) -> bool {
+    ap.mfpc() && ap.group_mgmt.is_none_or(|c| c == Cipher::BipCmac128)
+}
+
+/// Whether an access point that says `ap` can be joined with SAE (WPA3),
+/// which requires the protection of management frames.
+fn sae_possible(ap: &Rsne) -> bool {
+    ap.akms.contains(&Akm::Sae) && pmf_possible(ap)
+}
+
 /// Classifies a BSS from its capability privacy bit and its RSN/WPA
 /// elements.
+///
+/// One that offers a password's WPA3 and WPA2 is said to have WPA3 only if
+/// [`select`] would use it. The element is not authenticated: a false access
+/// point that names WPA3 in a way it cannot be used would otherwise pass for
+/// one a network saved as WPA3 is joined through, and be joined with WPA2.
 pub fn classify(privacy: bool, rsne: Option<&Rsne>, wpa1: bool) -> Security {
     let Some(r) = rsne else {
         return if wpa1 {
@@ -347,9 +365,9 @@ pub fn classify(privacy: bool, rsne: Option<&Rsne>, wpa1: bool) -> Security {
         return Security::WpaTkip;
     }
     match (sae, psk) {
-        (true, true) => Security::Wpa2Wpa3Personal,
+        (true, true) if sae_possible(r) => Security::Wpa2Wpa3Personal,
         (true, false) => Security::Wpa3Personal,
-        (false, true) => Security::Wpa2Personal,
+        (_, true) => Security::Wpa2Personal,
         _ if r.akms.contains(&Akm::Owe) => Security::Owe,
         _ => Security::Enterprise,
     }
@@ -390,13 +408,11 @@ pub fn select(ap: &Rsne, allow_sae: bool) -> Result<Selection, SelectError> {
     if ap.group != Cipher::Ccmp128 || !ap.pairwise.contains(&Cipher::Ccmp128) {
         return Err(SelectError::Unsupported);
     }
-    // Management frame protection is possible when the AP offers it with
-    // the one group management cipher implemented here (BIP-CMAC-128).
-    let pmf_possible = ap.mfpc() && ap.group_mgmt.is_none_or(|c| c == Cipher::BipCmac128);
+    let pmf_possible = pmf_possible(ap);
     if ap.mfpr() && !pmf_possible {
         return Err(SelectError::Unsupported);
     }
-    let akm = if allow_sae && ap.akms.contains(&Akm::Sae) && pmf_possible {
+    let akm = if allow_sae && sae_possible(ap) {
         Akm::Sae
     } else if ap.akms.contains(&Akm::PskSha256) {
         Akm::PskSha256
@@ -532,6 +548,37 @@ mod tests {
         assert_eq!(classify(true, Some(&r), false), Security::Enterprise);
         r.akms = alloc::vec![Akm::Owe];
         assert_eq!(classify(true, Some(&r), false), Security::Owe);
+    }
+
+    /// Whatever an access point says, it is classified as what it is joined
+    /// with: [`crate::policy`] keeps a network where WPA3 was used from WPA2
+    /// by that.
+    #[test]
+    fn a_network_is_said_to_be_what_it_is_joined_with() {
+        let akms = [Akm::Psk, Akm::PskSha256, Akm::FtPsk, Akm::Sae, Akm::SaeExtKey, Akm::FtSae];
+        let (mut with_sae, mut with_psk) = (0, 0);
+        for offered in 1..1u32 << akms.len() {
+            for capabilities in [0, caps::MFPC, caps::MFPC | caps::MFPR] {
+                for group_mgmt in [None, Some(Cipher::BipCmac128), Some(Cipher::BipGmac256)] {
+                    let mut ap = ap_rsne(Security::Wpa2Wpa3Personal, false).unwrap();
+                    ap.akms = akms.iter().enumerate().filter(|(i, _)| offered & 1 << i != 0).map(|(_, a)| *a).collect();
+                    (ap.capabilities, ap.group_mgmt) = (capabilities, group_mgmt);
+                    let said = classify(true, Some(&ap), false);
+                    match select(&ap, true).map(|s| s.akm) {
+                        Ok(Akm::Sae) => {
+                            assert!(matches!(said, Security::Wpa3Personal | Security::Wpa2Wpa3Personal), "{ap:?}");
+                            with_sae += 1;
+                        }
+                        Ok(_) => {
+                            assert_eq!(said, Security::Wpa2Personal, "{ap:?}");
+                            with_psk += 1;
+                        }
+                        Err(_) => {}
+                    }
+                }
+            }
+        }
+        assert!(with_sae > 0 && with_psk > 0);
     }
 
     #[test]

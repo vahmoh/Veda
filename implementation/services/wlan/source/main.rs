@@ -358,7 +358,7 @@ impl Wlan {
     // Radio drivers
 
     fn accept(&mut self) {
-        while let Some((ch, who)) = proto::accept_with_identity(&self.phy_listener) {
+        for (ch, who) in proto::accept_waiting(&self.phy_listener) {
             // Radios come from the device manager: its drivers, the driver
             // VM's programs included, speak as it.
             if !(who.service && who.name == "device-manager") {
@@ -370,7 +370,7 @@ impl Wlan {
                 self.pending_phys.insert(k, ch);
             }
         }
-        while let Some((ch, who)) = proto::accept_with_identity(&self.api_listener) {
+        for (ch, who) in proto::accept_waiting(&self.api_listener) {
             let mine = self.clients.values().filter(|c| c.owner == who.koid).count();
             if !room(who.service, self.clients.len(), MAX_CLIENTS, RESERVED_CLIENTS) || mine >= MAX_CLIENTS_PER_PROCESS
             {
@@ -469,30 +469,26 @@ impl Wlan {
         self.next_scan_ms = now;
     }
 
-    /// Events from the driver.
-    fn handle_radio(&mut self, observed: u32, now: u64) {
-        loop {
-            let Some(r) = self.radio.as_ref() else { return };
-            match r.channel.read() {
-                Ok(mut msg) => match ipc::open(&mut msg) {
-                    Ok((h, mut d)) if h.ordinal == RADIO_STATE_EVENT => match RadioState::decode(&mut d) {
-                        Ok(state) => self.radio_state(state, now),
-                        Err(_) => println!("bad radio state from the radio driver"),
-                    },
-                    Ok((h, mut d)) if h.ordinal == MLME_EVENT => match MlmeEvent::decode(&mut d) {
-                        Ok(e) => self.mlme_event(e, now),
-                        Err(_) => println!("bad event from the radio driver"),
-                    },
-                    _ => println!("unexpected message from the radio driver"),
+    /// Events from the driver, as many as it has in one turn.
+    fn handle_radio(&mut self, now: u64) {
+        let is_there = ipc::turn(|| {
+            // An event may have ended it: nothing more is read.
+            let radio = self.radio.as_ref().ok_or(abi::Error::ShouldWait)?;
+            let mut msg = radio.channel.read()?;
+            match ipc::open(&mut msg) {
+                Ok((h, mut d)) if h.ordinal == RADIO_STATE_EVENT => match RadioState::decode(&mut d) {
+                    Ok(state) => self.radio_state(state, now),
+                    Err(_) => println!("bad radio state from the radio driver"),
                 },
-                Err(abi::Error::ShouldWait) => break,
-                Err(_) => {
-                    self.radio_gone(now);
-                    return;
-                }
+                Ok((h, mut d)) if h.ordinal == MLME_EVENT => match MlmeEvent::decode(&mut d) {
+                    Ok(e) => self.mlme_event(e, now),
+                    Err(_) => println!("bad event from the radio driver"),
+                },
+                _ => println!("unexpected message from the radio driver"),
             }
-        }
-        if observed & signals::PEER_CLOSED != 0 {
+            Ok(())
+        });
+        if !is_there {
             self.radio_gone(now);
         }
     }
@@ -747,7 +743,7 @@ impl Wlan {
         let now = now_ms();
         for (wk, observed) in ready {
             match wk {
-                KEY_RADIO => self.handle_radio(observed, now),
+                KEY_RADIO => self.handle_radio(now),
                 KEY_NETDEV if observed & signals::PEER_CLOSED != 0 => {
                     self.log("the network service went away".into());
                     self.netdev = None;
