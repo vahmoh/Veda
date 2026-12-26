@@ -10,8 +10,9 @@
 //! its previous link; another instance of the application keeps its own,
 //! as dropping a link makes that instance register again and take over,
 //! and two instances would take turns for ever. The agent works with the
-//! newest. What is asked of an application is asked on its lane
-//! ([`super::lanes`]), so that several work at once.
+//! newest; what the user allowed goes to the one they were asked about
+//! ([`Pending::copy`]). What is asked of an application is asked on its
+//! lane ([`super::lanes`]), so that several work at once.
 //!
 //! **In the background.** An application that is not open when the agent
 //! needs it starts in the background (`launcher::launch_headless`, with the
@@ -107,10 +108,10 @@ impl Ctx {
         }
     }
 
-    /// Hands a call to the lane of the newest running instance of `app`,
-    /// which tells of what comes of it.
+    /// Hands a call to the lane of the instance of `app` it is for
+    /// ([`Ctx::link`]), which tells of what comes of it.
     fn hand(&mut self, job: &Job, app: AppInfo, work: Work) -> Result<(), String> {
-        let link = self.link(&app.id).ok_or_else(|| format!("{} went away", app.name))?;
+        let link = self.link(&app.id, job.copy).ok_or_else(|| format!("{} went away", app.name))?;
         let koid = link.koid;
         let others = self.apps.values().flatten().filter(|l| l.koid != koid && l.busy()).count();
         if others > 0 {
@@ -122,9 +123,11 @@ impl Ctx {
         Ok(())
     }
 
-    /// The link to the newest running instance of application `id`.
-    fn link(&self, id: &str) -> Option<&AppLink> {
-        self.apps.get(id)?.iter().rev().find(|l| l.alive())
+    /// The link to the newest running instance of application `id`, or to
+    /// process `copy` where that one is meant, and no other
+    /// ([`Pending::copy`]).
+    fn link(&self, id: &str, copy: Option<u64>) -> Option<&AppLink> {
+        self.apps.get(id)?.iter().rev().find(|l| copy.is_none_or(|koid| l.koid == koid) && l.alive())
     }
 
     /// The installed applications.
@@ -142,7 +145,7 @@ impl Ctx {
     /// in the background otherwise.
     fn ensure_running(&mut self, app: &AppInfo, presentation: Presentation) -> Result<(), String> {
         self.take_links();
-        if let Some(koid) = self.link(&app.id).map(|l| l.koid) {
+        if let Some(koid) = self.link(&app.id, None).map(|l| l.koid) {
             self.background.used(koid, runtime::time::now_ns());
             return Ok(());
         }
@@ -161,7 +164,7 @@ impl Ctx {
         while runtime::time::now_ns() < end {
             runtime::time::sleep(Duration::from_millis(50));
             self.take_links();
-            if self.link(&app.id).is_some() {
+            if self.link(&app.id, None).is_some() {
                 return Ok(());
             }
         }
@@ -202,10 +205,11 @@ impl Ctx {
     }
 
     /// Brings application `app` to the front, out of the background if it
-    /// is there: its window (the newest link's, if it has one) is raised and
-    /// focused, as the user would. It is the user's from then on.
-    fn bring_to_front(&mut self, app: &AppInfo) -> Result<(), String> {
-        let koid = self.link(&app.id).map(|l| l.koid);
+    /// is there: its window (that of the instance meant, if it has one:
+    /// [`Ctx::link`]) is raised and focused, as the user would. It is the
+    /// user's from then on.
+    fn bring_to_front(&mut self, app: &AppInfo, copy: Option<u64>) -> Result<(), String> {
+        let koid = self.link(&app.id, copy).map(|l| l.koid);
         let windows = app_windows().ok_or("the window system did not answer")?;
         let w = match koid {
             Some(koid) => windows.iter().rev().find(|w| w.process == koid),
@@ -236,7 +240,7 @@ impl Ctx {
             .installed()
             .iter()
             .map(|a| {
-                let link = self.link(&a.id);
+                let link = self.link(&a.id, None);
                 let mut v = json!({
                     "id": a.id.as_str(),
                     "name": a.name.as_str(),
@@ -297,83 +301,75 @@ impl Ctx {
     /// the user first if its risk says so; in front if it is for the user
     /// to see or the call asks to show the application, wherever the
     /// application is otherwise (the background, if it was not open).
-    pub(super) fn use_app(&mut self, job: &Job) -> Result<Option<Outcome>, String> {
-        let (args, approved) = (&job.args, job.approved);
-        {
-            let app = self.app_arg(args)?;
-            let action = args["action"].as_str().ok_or("which action?")?.to_string();
-            let call_args = match args.get("arguments") {
-                Some(v @ Value::Object(_)) => v.clone(),
-                Some(Value::String(s)) => serde_json::from_str::<Value>(s)
-                    .ok()
-                    .filter(|v| v.as_object().is_some())
-                    .unwrap_or_else(|| json!({})),
-                _ => json!({}),
-            };
-            let show = flag(&args["show"]);
+    pub(super) fn use_app(&mut self, job: &mut Job) -> Result<Option<Outcome>, String> {
+        let app = self.app_arg(&job.args)?;
+        let action = job.args["action"].as_str().ok_or("which action?")?.to_string();
+        let show = job.args["show"].as_bool() == Some(true);
+        if job.copy.is_some() {
+            // Allowed: for the copy the user was asked about, if it still
+            // runs.
+            if self.link(&app.id, job.copy).is_none() {
+                return Err(format!("{} was closed since the user was asked: nothing was done", app.name));
+            }
+        } else {
             let known =
                 self.shared.lock().apps.get(&app.id).and_then(|i| i.actions.iter().find(|a| a.name == action).cloned());
             self.ensure_running(&app, background::presentation(known.as_ref(), show))?;
-            let info = self.shared.lock().apps.get(&app.id).cloned();
-            let spec = info.as_ref().and_then(|i| i.actions.iter().find(|a| a.name == action)).cloned();
-            let Some(spec) = spec else {
-                let known: Vec<&str> = info.iter().flat_map(|i| i.actions.iter().map(|a| a.name.as_str())).collect();
-                return Err(format!("{} has no action called {action}; it offers: {}", app.name, known.join(", ")));
-            };
-            let call_args = tools::declared_args(&spec, &call_args);
-            let key = policy::key(&app.id, &action);
-            // What a call of it would do depends on its arguments: its
-            // application is asked first, on its lane, which then runs
-            // the action or has the user asked, in the application's
-            // words.
-            if !approved && spec.previews {
-                let asked = Asked { description: spec.description.clone(), risk: spec.risk, key };
-                self.hand(job, app, Work::Previewed { action, arguments: call_args.to_string(), asked })?;
-                return Ok(None);
-            }
-            if !approved && self.needs_approval(&key, spec.risk) {
-                return Ok(Some(Outcome::Approval(Pending {
-                    name: names::USE_APP.into(),
-                    args: args.clone(),
-                    app: app.name.clone(),
-                    action: spec.description.clone(),
-                    detail: tools::describe_args(&call_args),
-                    risk: spec.risk,
-                    key,
-                    always: spec.risk == Risk::Sensitive,
-                    shown: String::new(),
-                    beyond: false,
-                    titled: false,
-                })));
-            }
-            // For the user to see: in front, as the user would have it.
-            if background::presentation(Some(&spec), show) == Presentation::Foreground
-                && let Err(e) = self.bring_to_front(&app)
-            {
-                println!("{} could not be brought to the front: {e}", app.id);
-            }
-            self.hand(job, app, Work::Invoke { action, arguments: call_args.to_string() })?;
-            Ok(None)
         }
+        let info = self.shared.lock().apps.get(&app.id).cloned();
+        let spec = info.as_ref().and_then(|i| i.actions.iter().find(|a| a.name == action)).cloned();
+        let Some(spec) = spec else {
+            let known: Vec<&str> = info.iter().flat_map(|i| i.actions.iter().map(|a| a.name.as_str())).collect();
+            return Err(format!("{} has no action called {action}; it offers: {}", app.name, known.join(", ")));
+        };
+        // What the user is shown is what the application is given.
+        let arguments = tools::checked_args(&tools::action_schema(&spec.params), &job.args["arguments"])
+            .map_err(|e| format!("{action} of {}: {e}", app.name))?;
+        job.args["arguments"] = arguments.clone();
+        let key = policy::key(&app.id, &action);
+        // What a call of it would do depends on its arguments: its
+        // application is asked first, on its lane, which then runs
+        // the action or has the user asked, in the application's
+        // words.
+        if !job.approved && spec.previews {
+            let asked = Asked { description: spec.description.clone(), risk: spec.risk, key };
+            self.hand(job, app, Work::Previewed { action, arguments: arguments.to_string(), asked })?;
+            return Ok(None);
+        }
+        if !job.approved && self.needs_approval(&key, spec.risk) {
+            return Ok(Some(Outcome::Approval(Pending {
+                name: names::USE_APP.into(),
+                args: job.args.clone(),
+                copy: self.link(&app.id, None).map(|l| l.koid),
+                app: app.name,
+                action: spec.description,
+                detail: tools::describe_args(&arguments),
+                risk: spec.risk,
+                key,
+                always: spec.risk == Risk::Sensitive,
+                shown: String::new(),
+                beyond: false,
+                titled: false,
+            })));
+        }
+        // For the user to see: in front, as the user would have it.
+        if background::presentation(Some(&spec), show) == Presentation::Foreground
+            && let Err(e) = self.bring_to_front(&app, job.copy)
+        {
+            println!("{} could not be brought to the front: {e}", app.id);
+        }
+        self.hand(job, app, Work::Invoke { action, arguments: arguments.to_string() })?;
+        Ok(None)
     }
 
     /// `read_app`: what an open application shows (in the background
     /// too), asked on its lane.
     pub(super) fn read_app(&mut self, job: &Job) -> Result<Option<Outcome>, String> {
         let app = self.app_arg(&job.args)?;
-        if self.link(&app.id).is_none() {
+        if self.link(&app.id, None).is_none() {
             return Err(format!("{} is not open", app.name));
         }
         self.hand(job, app, Work::State)?;
         Ok(None)
-    }
-}
-
-/// A boolean argument as language models send it (`true`, or `"true"`).
-fn flag(v: &Value) -> bool {
-    match v {
-        Value::Bool(b) => *b,
-        Value::String(s) => matches!(s.trim(), "true" | "yes"),
-        _ => false,
     }
 }

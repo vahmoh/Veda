@@ -68,10 +68,10 @@ use runtime::object::Event;
 use runtime::println;
 use runtime::sync::Mutex;
 
-use crate::Agent;
 use crate::conversation::ERROR_SHOWN_NS;
 use crate::remote::{Asked, Piece};
 use crate::worker::{self, Job};
+use crate::{Agent, lock};
 
 /// How long a conversation in writing is kept up with nothing said: the
 /// next thing written begins another.
@@ -113,8 +113,9 @@ pub(crate) struct Chat {
     attended: bool,
     /// The model asked to end the conversation after its reply.
     ending: bool,
-    /// The user stopped the agent: it asks the model nothing until it is
-    /// given a turn, whatever comes of the calls that still run.
+    /// The user stopped the agent, or signed out: it asks the model
+    /// nothing until it is given a turn, whatever comes of the calls that
+    /// still run.
     held: bool,
     /// The calls that were running when the answer that asked for them
     /// was dropped ([`Agent::chat_drop`]): at most [`STOPPED_MAX`].
@@ -354,8 +355,15 @@ impl Agent {
         started.ok().map(|_| Asking { result, event })
     }
 
-    /// Asks the model for its next turn.
+    /// Asks the model for its next turn: not once the user has signed out,
+    /// when nothing it could call would be done (`crate::lock`).
     fn chat_ask(&mut self) {
+        if self.locked && !lock::serves_session() {
+            println!("the user has signed out: the model is not asked until they are back");
+            self.chat_hold();
+            self.chat_rest();
+            return;
+        }
         let config = self.config();
         if let Some(service) = config.service() {
             self.chat_ask_service(service, &config.think_model);
@@ -715,7 +723,8 @@ impl Agent {
             }
             self.calls_in_flight += 1;
             self.begin_step(&call.id, &call.name, &args);
-            self.worker.submit(Job { args, id: call.id, name: call.name, approved: false, outside: self.outside });
+            let (id, name, outside) = (call.id, call.name, self.outside);
+            self.worker.submit(Job { id, name, args, approved: false, outside, copy: None });
         }
         // Every call was refused: the model is told so at once.
         if self.calls_in_flight == 0 {
@@ -749,8 +758,8 @@ impl Agent {
         self.chat.stopped.len() < before
     }
 
-    /// The user stopped the agent: it waits for a turn before it asks the
-    /// model again.
+    /// The user stopped the agent, or signed out: it waits for a turn
+    /// before it asks the model again.
     pub(crate) fn chat_hold(&mut self) {
         self.chat.held = true;
     }

@@ -285,6 +285,7 @@ A computer that ran Veda before accounts keeps everything:
 | What a program may ask of the accounts service, and reach of `/home` | `systest`'s *accounts* and *homes* |
 | Adding an account, signing out, choosing an account and signing it in, a wrong password counted against it alone, what it reaches, the agent's settings not its to see, what its programs left in `/tmp` and the clipboard going with its session, removing it with its files kept | `verification/ui/accounts.vts` |
 | Passwords on the lock screen, the wait, startup with a password, restarts | `verification/ui/lock*.vts` |
+| The agent in another account's session: what its model calls waits, nothing is done there or with that account's applications, and a reminder due meanwhile is told once the first account is back | `verification/agent/another-account.vts` |
 
 ## Limitations and next steps
 
@@ -294,8 +295,9 @@ A computer that ran Veda before accounts keeps everything:
   lock screen offering the others, and each session a `/tmp` of its own.
 * **The agent serves the first account alone**, whose settings, keys,
   memory and permissions it keeps: in another account's session it
-  neither listens nor talks, and another account's Settings neither sees
-  nor changes them. Should the first account be removed, the agent serves
+  neither listens nor talks, does nothing there and works with none of its
+  applications, and another account's Settings neither sees nor changes
+  what it keeps. Should the first account be removed, the agent serves
   no one, and keeps what it kept for it. An agent of every account's, its
   data in a directory of the account's own and going with it, comes next.
 * **POSIX's user database** (`/system/etc/passwd`) names the first account

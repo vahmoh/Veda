@@ -15,7 +15,7 @@
 //!   schemas and how much each can affect the user ([`tools::Risk`]), and
 //!   what applications say they offer, made safe to use.
 //! * [`files`]: where the agent's file actions may act (never in a private
-//!   directory).
+//!   directory), and [`tasks`]: which program a call to end one means.
 //! * [`prompt`]: the agent's character and instructions, and the
 //!   catalogue of applications.
 //! * [`notice`]: what the computer tells the agent in a conversation, with
@@ -66,6 +66,7 @@ pub mod prompt;
 pub mod said;
 pub mod sentences;
 pub mod sight;
+pub mod tasks;
 pub mod think;
 pub mod tools;
 pub mod turn;

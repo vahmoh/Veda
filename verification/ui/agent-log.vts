@@ -1,0 +1,72 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# What is said to the agent, and what it does with it, stays out of the
+# system log, which every program can read (1280x800;
+# documentation/AGENT.md): the log says that something was said, and how
+# long it was. The other scripts ask for the words with `agent.log-words`;
+# this one, with the same stand-in for the service on the host
+# (automation/source/thinktest.rs), does not. Every line typed here has
+# the word "violet" in it: the user's words, a file's name and text, a
+# command line, the reason an action failed, and a reminder.
+web-server
+memory 4096
+boot-cmdline "run=terminal agent.think=anthropic agent.anthropic=http://{web}"
+fail-on "PANIC"
+fail-on "violet"
+wait-serial "desktop ready" 90
+wait-serial "started terminal" 60
+wait-serial "state: Asleep" 30
+wait-serial "terminal offers" 60
+key meta_l-a
+wait-serial "the shell shows the agentic mode" 20
+wait 3
+type "Hello violet"
+key ret
+wait-serial "user (typed): (12 characters)" 20
+wait-serial "state: Thinking" 30
+wait-serial "state: Asleep" 60
+# A file, whose name and text are the user's.
+checkpoint
+type 'call files {"operation":"write","path":"~/violet.txt","text":"violet"}'
+key ret
+wait-serial "agent: result files" 60
+wait-serial "state: Asleep" 60
+# A command line that loses something: the terminal says what it would
+# do, and the user is asked, and says no.
+checkpoint
+type 'call use_app {"app":"terminal","action":"run_command","arguments":{"command":"rm violet.txt"}}'
+key ret
+wait-serial "terminal says of run_command: (0 characters) | (13 characters) | Destructive" 60
+wait-serial "approval 1 requested" 20
+wait-serial "state: Asleep" 60
+wait 2
+shot target/veda/agent-log-1-asked.png
+click 0.642 0.775
+wait-serial "approval 1 declined" 20
+# An action that fails once it is allowed, as the file went elsewhere
+# meanwhile: the reason names the file.
+checkpoint
+type 'call files {"operation":"delete","path":"~/violet.txt"}'
+key ret
+wait-serial "approval 2 requested" 60
+wait-serial "state: Asleep" 60
+checkpoint
+type 'call files {"operation":"move","path":"~/violet.txt","to":"~/violet-2.txt"}'
+key ret
+wait-serial "agent: result files" 60
+wait-serial "state: Asleep" 60
+wait 2
+shot target/veda/agent-log-2-asked-again.png
+click 0.712 0.775
+wait-serial "approval 2 allowed" 20
+wait-serial "approved action failed: (" 20
+wait-serial "state: Asleep" 60
+# A reminder that comes due.
+checkpoint
+type 'call timer {"operation":"set","seconds":5,"label":"violet"}'
+key ret
+wait-serial "agent: result timer" 60
+wait-serial "timer due: (6 characters)" 30
+wait 2
+shot target/veda/agent-log-3-reminder.png

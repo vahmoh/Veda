@@ -1615,7 +1615,9 @@ the actions every `ui` application offers over the `agentapp` protocol
 
 - **Consent, by identity.** Actions that need consent wait for an approval
   that only the shell may give; only Settings may change the agent's
-  settings.
+  settings. The arguments of a call are read before anyone is asked, so
+  that what the user allows is what is done, by the copy of the application
+  that they were asked about.
 - **In the background.** An application the agent needs that is not open
   starts headless, unless the action is for the user to see
   (`proto::agent::Presentation`) or the call asks to show it; one that is
@@ -1637,7 +1639,8 @@ the actions every `ui` application offers over the `agentapp` protocol
   stay unlocked while anyone talked near it.
 - **One account's.** The agent serves the first account, whose settings,
   key, memory and permissions it keeps: in another account's session it
-  neither listens nor talks, as while the screen is locked, so that nothing
+  neither listens nor talks, as while the screen is locked, nor does it
+  anything there, or work with that account's applications, so that nothing
   of the first account's reaches another ([Accounts](ACCOUNTS.md)).
 - **Private store.** The settings, the keys for language model services,
   memory and permissions live in `/home/.private/agent`. The worker reaches the user's files

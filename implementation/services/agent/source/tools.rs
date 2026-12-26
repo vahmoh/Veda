@@ -12,10 +12,13 @@
 //! the user to see, or the call asks to show it (`show`; see
 //! [`crate::background`]).
 //!
-//! [`definitions`] gives the list of functions. [`risk`] classifies a
-//! call of a system function (its [`Risk`], the protocol's); actions of
-//! applications carry their own risk, in what an application says it
-//! offers, which [`sanitize`] bounds before anything uses it.
+//! [`definitions`] gives the list of functions. What a call is given is
+//! read first ([`checked_call`], [`checked_args`]), and one with arguments
+//! that are missing or make no sense is refused before anything is asked or
+//! done. [`risk`] classifies a call of a system function (its [`Risk`], the
+//! protocol's); actions of applications carry their own risk, in what an
+//! application says it offers, which [`sanitize`] bounds before anything
+//! uses it.
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -608,21 +611,139 @@ fn list(items: &[&str], max: usize) -> String {
     out
 }
 
-/// The arguments of `args` that the action `spec` declares, and no others:
-/// what an application is given, and what an approval shows. An argument
-/// the action does not declare is one the user was never told the action
-/// takes, so it is neither shown as part of what is approved nor passed on
-/// beside it.
-pub fn declared_args(spec: &ActionSpec, args: &Value) -> Value {
+/// The arguments `args` of a call as its parameters (`schema`:
+/// [`schema`], [`action_schema`]) declare them, each of its kind: what an
+/// approval shows, and what the function or the application is then given.
+/// Language models write a number as text now and then, or a list as lines,
+/// and leave blank what they do not say: that is read as it is meant.
+///
+/// What cannot be read is refused, as are an argument there is none of and
+/// a missing one that is required. Passed over, an argument stands for its
+/// default, which may do more than the call says: empty the whole Trash,
+/// say, for one item of it. (A function that takes no arguments does the
+/// one thing it does, whatever it is given.)
+pub fn checked_args(schema: &Value, args: &Value) -> Result<Value, String> {
+    let nothing = serde_json::Map::new();
+    let given = match args {
+        Value::Null => &nothing,
+        Value::Object(given) => given,
+        _ => return Err("the arguments must be an object".into()),
+    };
+    let declared = schema["properties"].as_object().unwrap_or(&nothing);
     let mut kept = serde_json::Map::new();
-    if let Some(given) = args.as_object() {
-        for p in &spec.params {
-            if let Some(v) = given.get(&p.name) {
-                kept.insert(p.name.clone(), v.clone());
+    for (name, value) in given.iter().filter(|_| !declared.is_empty()) {
+        let Some(param) = declared.get(name) else {
+            let names: Vec<&str> = declared.keys().map(String::as_str).collect();
+            return Err(format!("there is no argument called {name}; there are: {}", names.join(", ")));
+        };
+        match as_kind(param["type"].as_str().unwrap_or("string"), value) {
+            Ok(Some(value)) => {
+                kept.insert(name.clone(), value);
             }
+            Ok(None) => {}
+            Err(what) => return Err(format!("the argument {name} must be {what}")),
         }
     }
-    Value::Object(kept)
+    let required = schema["required"].as_array().into_iter().flatten().filter_map(Value::as_str);
+    for name in required {
+        if !kept.contains_key(name) {
+            let what = declared[name]["description"].as_str().unwrap_or("");
+            return Err(format!("the argument {name} is missing: {what}"));
+        }
+    }
+    Ok(Value::Object(kept))
+}
+
+/// `value` as an argument of the JSON schema type `kind`; none if it says
+/// nothing (`null`, or blank text for anything but text). An error says
+/// what it must be.
+fn as_kind(kind: &str, value: &Value) -> Result<Option<Value>, &'static str> {
+    let text = value.as_str().map(str::trim);
+    if value.is_null() || (kind != "string" && text == Some("")) {
+        return Ok(None);
+    }
+    // What the text says, as JSON would (a number, an object); a number in
+    // other ways too (`+10`, `.5`).
+    let parsed = || text.and_then(|t| serde_json::from_str::<Value>(t).ok());
+    let said = || text.and_then(|t| t.parse::<f64>().ok()).filter(|f| f.is_finite()).map(Value::from);
+    let number = || {
+        if value.is_number() { Some(value.clone()) } else { parsed().filter(Value::is_number).or_else(said) }
+    };
+    let list =
+        |items: &[Value]| -> Option<Vec<String>> { items.iter().map(|i| i.as_str().map(String::from)).collect() };
+    let (read, what) = match kind {
+        "integer" => (number().and_then(|n| whole(&n)), "a whole number"),
+        "number" => (number(), "a number"),
+        "boolean" => {
+            let said = match text {
+                Some("true" | "yes") => Some(true),
+                Some("false" | "no") => Some(false),
+                _ => value.as_bool(),
+            };
+            (said.map(Value::from), "true or false")
+        }
+        "object" => {
+            (if value.is_object() { Some(value.clone()) } else { parsed().filter(Value::is_object) }, "an object")
+        }
+        "array" => {
+            let items = match value {
+                Value::Array(items) => list(items),
+                _ => text.map(|t| t.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()),
+            };
+            (items.map(Value::from), "a list of text")
+        }
+        // A list of text is one item per line, as where an action takes
+        // names or paths.
+        _ => {
+            let said = match value {
+                Value::Array(items) => list(items).map(|items| items.join("\n")),
+                Value::Number(n) => Some(n.to_string()),
+                _ => value.as_str().map(String::from),
+            };
+            (said.map(Value::from), "text")
+        }
+    };
+    read.map(Some).ok_or(what)
+}
+
+/// Number `n` as a whole one, if it is one (`3.0` is).
+fn whole(n: &Value) -> Option<Value> {
+    if n.is_i64() || n.is_u64() {
+        return Some(n.clone());
+    }
+    // Doubles hold every whole number up to this one.
+    const EXACT: f64 = 9_007_199_254_740_992.0;
+    let f = n.as_f64().filter(|f| (-EXACT..=EXACT).contains(f))?;
+    ((f as i64) as f64 == f).then(|| Value::from(f as i64))
+}
+
+/// What a call of a system function cannot do without, besides what its
+/// parameters say, which are those of all its operations: of each list, one
+/// argument.
+fn needed(name: &str, operation: &str) -> &'static [&'static [&'static str]] {
+    match (name, operation) {
+        (names::FILES, "write" | "append") => &[&["path"], &["text"]],
+        (names::FILES, "copy" | "move" | "rename") => &[&["path"], &["to"]],
+        (names::FILES, "create_folder" | "delete" | "restore") => &[&["path"]],
+        (names::WIFI, "connect") => &[&["network"]],
+        (names::BLUETOOTH, "connect" | "disconnect" | "pair") => &[&["device"]],
+        (names::TASKS, "end") => &[&["name", "id"]],
+        _ => &[],
+    }
+}
+
+/// The arguments `args` of a call of the system function `name`, read
+/// ([`checked_args`]), with all that what it asks for needs.
+pub fn checked_call(name: &str, args: &Value) -> Result<Value, String> {
+    let Some(function) = definitions().into_iter().find(|d| d["name"].as_str() == Some(name)) else {
+        return Err(format!("there is no function called {name}"));
+    };
+    let args = checked_args(&function["parameters"], args)?;
+    let operation = args["operation"].as_str().unwrap_or("");
+    match needed(name, operation).iter().find(|any| any.iter().all(|arg| args[*arg].is_null())) {
+        Some(any) => Err(format!("{operation} needs {}", any.join(" or "))),
+        None => Ok(args),
+    }
 }
 
 /// Arguments of an application's action as they read in an approval
@@ -1088,21 +1209,101 @@ mod tests {
     }
 
     #[test]
-    fn an_action_is_given_only_the_arguments_it_declares() {
-        let spec = ActionSpec {
-            previews: false,
-            name: "delete".into(),
-            description: "Deletes a file".into(),
-            params: vec![param("path", true, &[]), param("mode", false, &[])],
-            risk: Risk::Destructive,
-            presentation: Presentation::Background,
-        };
-        let given = json!({ "path": "~/a.txt", "recursive": true, "also": "~/Documents" });
-        let kept = declared_args(&spec, &given);
-        assert_eq!(kept, json!({ "path": "~/a.txt" }));
-        // What is approved is what is passed on: nothing rides along unseen.
-        assert_eq!(describe_args(&kept), "path: ~/a.txt");
-        assert_eq!(declared_args(&spec, &json!("not arguments")), json!({}));
+    fn an_action_is_given_the_arguments_it_declares() {
+        let of = |kind: &str, name: &str, required| ParamSpec { kind: kind.into(), ..param(name, required, &[]) };
+        let schema = action_schema(&[
+            of("string", "names", true),
+            of("integer", "line", false),
+            of("number", "size", false),
+            of("boolean", "all", false),
+            of("array", "points", false),
+            of("object", "more", false),
+        ]);
+        let read = |args: Value| checked_args(&schema, &args);
+        // As they are.
+        let all = json!({
+            "names": "a\nb", "line": 3, "size": 1.5, "all": false, "points": ["1,2", "3,4"], "more": { "x": 1 },
+        });
+        assert_eq!(read(all.clone()), Ok(all.clone()));
+        // As language models write them now and then.
+        let odd = json!({
+            "names": ["a", "b"], "line": " 3 ", "size": "1.5", "all": "no", "points": "1,2\n\n 3,4\n",
+            "more": "{\"x\":1}",
+        });
+        assert_eq!(read(odd), Ok(all));
+        assert_eq!(read(json!({ "names": 7, "line": 4.0 })), Ok(json!({ "names": "7", "line": 4 })));
+        for (line, size, are) in [("+10", ".5", (10, 0.5)), ("007", "5.", (7, 5.0)), ("-2.0", "1e2", (-2, 100.0))] {
+            let odd = json!({ "names": "a", "line": line, "size": size });
+            assert_eq!(read(odd), Ok(json!({ "names": "a", "line": are.0, "size": are.1 })));
+        }
+        // Not said, in one way or another; blank text is text.
+        let unsaid = json!({ "names": "", "line": null, "size": "", "all": " ", "points": null });
+        assert_eq!(read(unsaid), Ok(json!({ "names": "" })));
+        // Refused, where a default would stand for what cannot be read.
+        for (args, says) in [
+            (json!({ "names": { "one": "a" } }), "names must be text"),
+            (json!({ "names": ["a", 5] }), "names must be text"),
+            (json!({ "names": "a", "line": "first" }), "line must be a whole number"),
+            (json!({ "names": "a", "line": 1.5 }), "line must be a whole number"),
+            (json!({ "names": "a", "line": 1e300 }), "line must be a whole number"),
+            (json!({ "names": "a", "size": [2] }), "size must be a number"),
+            (json!({ "names": "a", "size": "inf" }), "size must be a number"),
+            (json!({ "names": "a", "size": "1e999" }), "size must be a number"),
+            (json!({ "names": "a", "all": "some" }), "all must be true or false"),
+            (json!({ "names": "a", "points": [[1, 2]] }), "points must be a list of text"),
+            (json!({ "names": "a", "more": "x" }), "more must be an object"),
+            (json!({ "line": 3 }), "names is missing"),
+            (json!({ "names": null }), "names is missing"),
+            (json!({ "names": "a", "item": "b" }), "no argument called item"),
+            (json!("a"), "must be an object"),
+        ] {
+            let refused = read(args.clone()).unwrap_err();
+            assert!(refused.contains(says), "{args}: {refused}");
+        }
+        // An action without arguments does the one thing it does.
+        assert_eq!(checked_args(&action_schema(&[]), &json!({ "why": "asked" })), Ok(json!({})));
+        assert_eq!(checked_args(&action_schema(&[]), &Value::Null), Ok(json!({})));
+    }
+
+    #[test]
+    fn a_call_has_what_its_operation_needs() {
+        for (name, args, says) in [
+            // It would leave the file empty, or act on the home folder.
+            ("files", json!({ "operation": "write", "path": "~/a.txt" }), "write needs text"),
+            ("files", json!({ "operation": "append", "path": "~/a.txt", "text": null }), "append needs text"),
+            ("files", json!({ "operation": "delete" }), "delete needs path"),
+            ("files", json!({ "operation": "copy", "to": "~/b" }), "copy needs path"),
+            ("files", json!({ "operation": "delete", "file": "~/a.txt" }), "no argument called file"),
+            ("files", json!({ "path": "~/a.txt" }), "operation is missing"),
+            ("tasks", json!({ "operation": "end" }), "end needs name or id"),
+            ("tasks", json!({ "operation": "end", "id": "all" }), "id must be a whole number"),
+            ("bluetooth", json!({ "operation": "pair" }), "pair needs device"),
+            ("nonsense", json!({}), "no function called nonsense"),
+        ] {
+            let refused = checked_call(name, &args).unwrap_err();
+            assert!(refused.contains(says), "{name} {args}: {refused}");
+        }
+        // Text may be empty, where that is said; an id may come as text.
+        for (name, args) in [
+            ("files", json!({ "operation": "write", "path": "~/a.txt", "text": "" })),
+            ("files", json!({ "operation": "list" })),
+            ("tasks", json!({ "operation": "end", "name": "paint" })),
+            ("get_status", json!({})),
+        ] {
+            assert_eq!(checked_call(name, &args), Ok(args.clone()), "{name} {args}");
+        }
+        let ended = checked_call("tasks", &json!({ "operation": "end", "id": "45" }));
+        assert_eq!(ended, Ok(json!({ "operation": "end", "id": 45 })));
+        // Whatever is needed is an argument of the function.
+        for f in definitions() {
+            let name = f["name"].as_str().unwrap();
+            for op in f.pointer("/parameters/properties/operation/enum").and_then(Value::as_array).into_iter().flatten()
+            {
+                for arg in needed(name, op.as_str().unwrap()).iter().flat_map(|any| any.iter()) {
+                    assert!(!f["parameters"]["properties"][*arg].is_null(), "{name} {op} {arg}");
+                }
+            }
+        }
     }
 
     #[test]

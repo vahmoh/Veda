@@ -42,7 +42,7 @@ impl Agent {
     /// as the account the agent serves; another account's is refused what
     /// is that account's, as any program is).
     pub(crate) fn accept(&mut self, listener: &Channel) {
-        while let Some((channel, who)) = proto::accept_with_identity(listener) {
+        for (channel, who) in proto::accept_waiting(listener) {
             if who.app && who.name == "settings" && who.uid == FIRST_UID {
                 self.settings.add(channel, who);
                 continue;
@@ -58,23 +58,19 @@ impl Agent {
         }
     }
 
-    /// Serves every request waiting on connection `key`; `false` once it
-    /// closed.
+    /// Serves the requests waiting on connection `key`, as many as it has
+    /// in one turn; `false` once it closed.
     pub(crate) fn serve(&mut self, key: u64) -> bool {
-        loop {
-            let Some(c) = self.conns.get(&key) else { return false };
-            match c.channel.read() {
-                Ok(msg) => {
-                    let who = c.who.clone();
-                    let reply = agent::dispatch(&mut Client { agent: self, who }, msg);
-                    if let (Ok(reply), Some(c)) = (reply, self.conns.get(&key)) {
-                        let _ = reply.send(&c.channel);
-                    }
-                }
-                Err(abi::Error::ShouldWait) => return true,
-                Err(_) => return false,
+        ipc::turn(|| {
+            let c = self.conns.get(&key).ok_or(abi::Error::PeerClosed)?;
+            let msg = c.channel.read()?;
+            let who = c.who.clone();
+            let reply = agent::dispatch(&mut Client { agent: self, who }, msg);
+            if let (Ok(reply), Some(c)) = (reply, self.conns.get(&key)) {
+                let _ = reply.send(&c.channel);
             }
-        }
+            Ok(())
+        })
     }
 
     /// Connection `key` closed.

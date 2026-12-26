@@ -30,10 +30,19 @@
 //! another's is written to it. It asks
 //! `init` whose session it is as the screen unlocks ([`serves_session`]):
 //! a session begins and ends only while the screen is locked.
+//!
+//! **What it was doing** in writing goes on behind the lock, as the user
+//! asked for it: a picture is painted while they fetch a coffee. It stops
+//! as their session ends. Nothing the language model calls is done in
+//! another account's session, or in none (`crate::worker` asks before each
+//! call), and the model is asked no more (`crate::chat`) until the user is
+//! back and says so. Another account's applications are not the agent's to
+//! work with either (`crate::registrar`), nor is it told the reminders that
+//! come due (`crate::timers`).
 
 use proto::accounts::FIRST_UID;
 use proto::display::{LOCK_NOTICE, LockNotice, display};
-use proto::init::launcher;
+use proto::init::{SessionUser, launcher};
 use runtime::object::Channel;
 use runtime::println;
 
@@ -70,20 +79,17 @@ impl LockWatch {
     }
 }
 
-/// Whether the account signed in is the one the agent serves (see the
-/// module's comment): as `init` says, and not if it does not say.
-fn serves_session() -> bool {
-    let Ok(ch) = proto::connect(launcher::NAME) else { return false };
-    let l = launcher::Client::new(ch);
+/// The account signed in, as `init` says: none if it does not say.
+fn signed_in() -> Option<SessionUser> {
+    let l = launcher::Client::new(proto::connect(launcher::NAME).ok()?);
     l.set_timeout(2_000_000_000);
-    match l.session() {
-        Ok(Ok(Some((_, user)))) if user.uid == FIRST_UID => true,
-        Ok(Ok(Some((_, user)))) => {
-            println!("{} is signed in: the agent serves the first account alone, and does not listen", user.name);
-            false
-        }
-        _ => false,
-    }
+    l.session().ok()?.ok()?.map(|(_, user)| user)
+}
+
+/// Whether the account signed in is the one the agent serves (see the
+/// module's comment).
+pub(crate) fn serves_session() -> bool {
+    signed_in().is_some_and(|user| user.uid == FIRST_UID)
 }
 
 /// A channel on which the window system tells the lock, if it runs, and
@@ -165,7 +171,18 @@ impl Agent {
     /// The screen is now `locked`, or not: for the agent, locked too in
     /// the session of an account it does not serve.
     fn set_locked(&mut self, locked: bool) {
-        let locked = locked || !serves_session();
+        let locked = locked
+            || match signed_in() {
+                Some(user) if user.uid == FIRST_UID => false,
+                Some(user) => {
+                    println!(
+                        "{} is signed in: the agent serves the first account alone, and does not listen",
+                        user.name
+                    );
+                    true
+                }
+                None => true,
+            };
         if locked == self.locked {
             return;
         }

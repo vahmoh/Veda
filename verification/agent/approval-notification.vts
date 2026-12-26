@@ -4,7 +4,8 @@
 # Consent while the agent's window is closed: the request appears as a
 # notification with Deny and Allow above the tray, and stays until it is
 # answered. Denied, nothing happens; allowed, the action runs and the
-# agent is told.
+# agent is told. One click answers one request, and what the user allows is
+# done by the application they were asked about, or not at all.
 fail-on "PANIC"
 wait-serial "desktop ready" 120
 agent-connected 120
@@ -49,3 +50,53 @@ click 0.9438 0.8875
 wait-serial "approval 3 allowed" 10
 agent-expect "but it failed" 20
 wait-serial "approved action failed" 5
+# Two requests, one above the other: as the first is allowed, the other
+# moves to where it was, and the second click of a double click is no answer
+# to it.
+agent-call files '{"operation":"write","path":"~/Documents/one.txt","text":"x"}' 30
+agent-result saved
+agent-call files '{"operation":"write","path":"~/Documents/two.txt","text":"x"}' 30
+agent-result saved
+agent-call files '{"operation":"delete","path":"~/Documents/one.txt"}' 30
+wait-serial "approval 4 requested" 10
+agent-call files '{"operation":"delete","path":"~/Documents/two.txt"}' 30
+wait-serial "approval 5 requested" 10
+wait 2
+checkpoint
+double-click 0.9438 0.8875
+wait-serial "approval 4 allowed" 10
+wait 2
+reject-serial "approval 5 allowed"
+click 0.9438 0.8875
+wait-serial "approval 5 allowed" 10
+# Another document is in front by the time the user answers: the one they
+# were asked about is saved.
+agent-call use_app '{"app":"editor","action":"write","arguments":{"text":"Asked about"}}' 60
+agent-result written
+agent-call use_app '{"app":"editor","action":"replace_file","arguments":{"name":"Untitled","path":"~/Documents/asked.txt"}}' 30
+agent-result waiting_for_approval
+wait-serial "approval 6 requested" 10
+agent-call use_app '{"app":"editor","action":"new_document","arguments":{"text":"In front"}}' 30
+wait 2
+agent-mark
+click 0.9438 0.8875
+wait-serial "approval 6 allowed" 10
+agent-expect "it was done" 20
+agent-call files '{"operation":"read","path":"~/Documents/asked.txt"}' 30
+agent-result "Asked about"
+# The application whose changes are to be thrown away ends before the user
+# answers: another, started for that, would be asked to do it to something
+# else.
+agent-call use_app '{"app":"editor","action":"discard_changes","arguments":{"name":"Untitled 2"}}' 30
+wait-serial "approval 7 requested" 10
+agent-call tasks '{"operation":"end","name":"editor"}' 30
+wait-serial "approval 8 requested" 10
+wait 2
+click 0.9438 0.705
+wait-serial "approval 8 allowed" 10
+wait-serial "editor exited" 10
+wait 2
+agent-mark
+click 0.9438 0.8875
+wait-serial "approval 7 allowed" 10
+agent-expect "was closed since the user was asked" 20

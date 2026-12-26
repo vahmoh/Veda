@@ -36,6 +36,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use agent::said::said;
 use agent::tools::{self, names};
 use proto::agent::{Risk, agentapp};
 use proto::init::AppInfo;
@@ -198,7 +199,7 @@ fn run(line: &Line, client: &agentapp::Client, q: &Queue, signal: &Event, shared
                 tasks = line.wake.wait(tasks);
             }
         };
-        let outcome = ask(client, &task, shared);
+        let outcome = ask(client, line.koid, &task, shared);
         let done = Done { id: task.id, name: task.name, args: task.args, outcome, pictures: Vec::new() };
         q.done.lock().push_back(done);
         q.used.lock().push((line.koid, runtime::time::now_ns()));
@@ -231,9 +232,10 @@ fn value(text: String) -> Value {
     serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text))
 }
 
-/// Asks the application what `task` says, and gives what comes of it: the
-/// result as the language model has it, or the consent to ask for.
-fn ask(client: &agentapp::Client, task: &Task, shared: &Mutex<Shared>) -> Outcome {
+/// Asks the application (its process `koid`) what `task` says, and gives
+/// what comes of it: the result as the language model has it, or the
+/// consent to ask for.
+fn ask(client: &agentapp::Client, koid: u64, task: &Task, shared: &Mutex<Shared>) -> Outcome {
     let name = &task.app.name;
     Outcome::Result(match &task.work {
         Work::Invoke { action, arguments } => invoke(client, name, action, arguments),
@@ -250,8 +252,8 @@ fn ask(client: &agentapp::Client, task: &Task, shared: &Mutex<Shared>) -> Outcom
             println!(
                 "{} says of {action}: {} | {} | {:?}{}",
                 task.app.id,
-                preview.title,
-                preview.shown,
+                said(&preview.title),
+                said(&preview.shown),
                 preview.risk,
                 if preview.beyond { ", beyond this computer" } else { "" }
             );
@@ -279,6 +281,7 @@ fn ask(client: &agentapp::Client, task: &Task, shared: &Mutex<Shared>) -> Outcom
                     always: preview.risk == Risk::Sensitive && !preview.beyond,
                     shown: preview.shown,
                     beyond: preview.beyond,
+                    copy: Some(koid),
                 });
             }
             invoke(client, name, action, arguments)

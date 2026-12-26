@@ -3,12 +3,13 @@
 
 //! `system` and `tasks`: what the computer is, restarting and shutting it
 //! down, switching between the shell's two modes, and the running programs
-//! (of which the agent may end only applications). Locking the screen is
-//! the main loop's ([`super::Outcome::Lock`]).
+//! (of which the agent may end only applications: `agent::tasks`). Locking
+//! the screen is the main loop's ([`super::Outcome::Lock`]).
 
-use serde_json::{Value, json};
-
+use agent::tasks;
+use proto::init::TaskInfo;
 use proto::shell::Mode;
+use serde_json::{Value, json};
 
 use super::{Ctx, connect, desktop, launcher};
 
@@ -35,6 +36,12 @@ fn switch_mode(mode: Mode) -> Result<Value, String> {
         Ok(Err(_)) => Err("the desktop shell would not switch modes".into()),
         Err(_) => Err("the desktop shell did not answer".into()),
     }
+}
+
+/// The running programs.
+fn running() -> Result<Vec<TaskInfo>, String> {
+    let launcher = launcher().ok_or("the launcher is not available")?;
+    launcher.tasks().map_err(|_| "the launcher did not answer".into())
 }
 
 impl Ctx {
@@ -72,13 +79,20 @@ impl Ctx {
         }
     }
 
+    /// A call of `tasks` that ends a program, with its process: the user
+    /// allows ending that one, and none of its name started since.
+    pub(super) fn pin_task(&self, args: &Value) -> Result<Value, String> {
+        let running = running()?;
+        let t = tasks::to_end(&running, args)?;
+        Ok(json!({ "operation": "end", "name": t.name.as_str(), "id": t.koid }))
+    }
+
     /// `tasks`: the running programs, and ending an application.
     pub(super) fn tasks(&self, args: &Value) -> Result<Value, String> {
-        let launcher = launcher().ok_or("the launcher is not available")?;
-        let tasks = launcher.tasks().map_err(|_| "the launcher did not answer")?;
+        let running = running()?;
         match args["operation"].as_str().unwrap_or("list") {
             "list" => Ok(Value::Array(
-                tasks
+                running
                     .iter()
                     .map(|t| {
                         json!({
@@ -91,26 +105,8 @@ impl Ctx {
                     .collect(),
             )),
             "end" => {
-                // Only applications: system services are not the agent's to
-                // stop. The program is named exactly (and by its id when
-                // several share the name): the approval may come later.
-                let name = args["name"].as_str().map(str::to_lowercase);
-                let id = args["id"].as_u64();
-                let matching: Vec<_> = tasks
-                    .iter()
-                    .filter(|t| t.is_app)
-                    .filter(|t| name.as_ref().is_none_or(|n| t.name.to_lowercase() == *n))
-                    .filter(|t| id.is_none_or(|i| t.koid == i))
-                    .collect();
-                let t = match matching.as_slice() {
-                    [] => return Err(format!("no running application called {}", name.as_deref().unwrap_or("that"))),
-                    [t] => *t,
-                    several => {
-                        let ids: Vec<String> = several.iter().map(|t| t.koid.to_string()).collect();
-                        return Err(format!("several are running (ids {}); say which by its id", ids.join(", ")));
-                    }
-                };
-                match launcher.kill(t.koid) {
+                let t = tasks::to_end(&running, args)?;
+                match launcher().ok_or("the launcher is not available")?.kill(t.koid) {
                     Ok(Ok(())) => Ok(json!({ "ended": t.name.as_str() })),
                     _ => Err(format!("{} could not be ended", t.name)),
                 }

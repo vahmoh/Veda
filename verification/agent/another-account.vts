@@ -1,0 +1,86 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# The agent serves the first account alone (1280x800), with the script as its
+# language model. The first account sets a reminder, gives the agent
+# something to do and signs out while it thinks; another signs in. Nothing
+# the model then calls is done, the other account's Terminal is not the
+# agent's to work with, and the reminder, due by now, is not told. Once the
+# first account is back it is, and nothing was done in its name meanwhile.
+fail-on "PANIC"
+boot-cmdline "run=settings:users"
+wait-serial "desktop ready" 120
+wait-serial "started settings" 60
+agent-connected 120
+wait 4
+# The other account, as verification/ui/accounts.vts adds it.
+click 0.7727 0.7638
+wait 2
+type "Alice Lidell"
+key tab
+key tab
+type "alice1234"
+key tab
+type "alice1234"
+key ret
+wait-serial "accounts: user made the standard account alice (user 1001)" 60
+agent-text user "Remind me of my tea, and write down what I said."
+agent-call timer '{"operation":"set","seconds":20,"label":"tea"}' 30
+agent-result '"ok":true'
+checkpoint
+# Signed out, from the account's menu in the start menu, and the other
+# signed in.
+key meta_l
+wait 2
+click 0.32 0.885
+wait 1
+key down
+key down
+key ret
+wait-serial "accounts: user signed out (session 1)" 60
+wait-serial "lock: the session ended: the window system forgot what it left" 30
+wait 3
+click 0.5 0.1
+wait 2
+key down
+key ret
+wait 2
+type "alice1234"
+key ret
+wait-serial "accounts: alice signed in (session 2)" 60
+wait-serial "agent: alice is signed in: the agent serves the first account alone" 30
+wait 3
+# The model goes on with what it was asked.
+agent-begin files '{"operation":"write","path":"~/Documents/said.txt","text":"tea"}'
+wait-serial "the user has signed out: nothing is done for them until they are back" 30
+wait-serial "the user has signed out: the model is not asked until they are back" 10
+key meta_l
+wait 2
+type "terminal"
+key ret
+wait-serial "started terminal" 30
+wait 8
+reject-serial "agent: terminal offers"
+reject-serial "timer due"
+# The first account is back.
+key meta_l
+wait 2
+click 0.32 0.885
+wait 1
+key down
+key down
+key ret
+wait-serial "accounts: alice signed out (session 2)" 60
+wait-serial "lock: the session ended: the window system forgot what it left" 30
+wait 3
+click 0.5 0.1
+wait 2
+key down
+key ret
+wait 2
+key ret
+wait-serial "accounts: user signed in (session 3)" 60
+wait-serial "agent: the screen is unlocked" 30
+wait-serial "timer due: tea" 10
+agent-call files '{"operation":"info","path":"~/Documents/said.txt"}' 30
+agent-result "no such file"

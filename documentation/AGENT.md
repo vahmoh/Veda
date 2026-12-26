@@ -269,15 +269,25 @@ needs it is held, and runs only after you click Allow.
 |------|-------------|
 | **Routine**: runs at once | Looking, navigating, writing a new file, copying, moving and renaming (which never replace what is there), packing files into a new archive, writing their checksums, playing music |
 | **Sensitive**, hard to undo or reaching beyond the computer: asked, unless always allowed | Replacing a file, moving files to the Trash, renaming the agent, changing its language model, turning Wi-Fi or Bluetooth off, pairing with a Bluetooth device, a terminal command that loses nothing; and, never always allowed, a terminal command that sends what is here to another computer (`git push`), remembering something you did not say after reading a file or an application, pausing learning when your words did not ask for it, learning again after a pause ([Memory](#memory)) |
-| **Destructive**: asked every time, but for building and running a project's programs in a folder you trust | Emptying the Trash, discarding unsaved work, ending programs, a terminal command that deletes, replaces or ends something (or a program), shutting down, forgetting more than one memory at once, or everything |
+| **Destructive**: asked every time, but for building and running a project's programs in a folder you trust | Emptying the Trash, discarding unsaved work, ending programs, a terminal command that deletes, replaces or ends something (or a program), stopping a command you started, shutting down, forgetting more than one memory at once, or everything |
 
 * **What you allow is what runs.** A call is made definite before its risk
   is judged: a request to forget names its memories (which the approval
   lists), a move's destination is worked out as it will be used. Where risk
   depends on arguments, an application says the risk of the very call, as
   the Terminal does of a command line, or offers two actions: the Text
-  Editor's `save` replaces only what the agent itself saved, its
-  `replace_file` anything.
+  Editor's `save` replaces only what the agent itself saved, and nobody has
+  written to since, its `replace_file` anything. You may take minutes to
+  answer, with something else on the screen by then. So the request names
+  what it is about (a document, a picture, a command line), and what you
+  allow is done to that, in the copy of the application you were asked
+  about, or not at all.
+* **A call that cannot be read does nothing.** Its arguments are read
+  before you are asked, as the function or the action declares them
+  (`agent::tools`): one that is missing, unknown or of another kind has the
+  call refused, and the model told why. Passed over, it would stand for its
+  default, which may do more than was meant: empty the whole Trash, say,
+  for one item of it.
 * **The application says what a call would do.** What a command line does
   depends on the line. So before you are asked about one, the agent asks
   the Terminal what it would do, and the request is in the Terminal's
@@ -333,17 +343,19 @@ needs it is held, and runs only after you click Allow.
 * **Requests** appear in the agent's window
   (`implementation/shell/components/desktop/source/agent.rs`), in the
   conversation in [Agentic Mode](AGENTIC.md), or as notifications while
-  neither shows. A request says what will happen, which application or
-  part of the system would do it and on what, exactly what would run
-  where an application says it, whether it reaches beyond this computer,
-  and how much it matters ("Sensitive", "Destructive"), and expires
-  after three minutes. *Always allow* is offered for sensitive
+  neither shows. Its buttons answer once the same request has been in its
+  place for a second, with no other program's window over it
+  ([The window system](ARCHITECTURE.md#the-window-system)): a click meant
+  for something else allows nothing. A request says what will happen, which
+  application or part of the system would do it and on what, exactly what
+  would run where an application says it, whether it reaches beyond this
+  computer, and how much it matters ("Sensitive", "Destructive"), and
+  expires after three minutes. *Always allow* is offered for sensitive
   actions only, and Settings can take it back. Stored permissions are
   checked when read back: only a sensitive action of the agent's own
   functions, or of an application's description, stays allowed. A request
-  shows the arguments the action declares, and the application is given
-  those alone: one the action does not declare is neither shown nor
-  passed on. Permissions are kept by application and action, and the
+  shows the arguments that the application is then given, all of them.
+  Permissions are kept by application and action, and the
   system's own functions under the name `system`: the agent offers no
   action of an application that calls itself that (`system`,
   `system.files`), which would otherwise share theirs.
@@ -385,7 +397,14 @@ needs it is held, and runs only after you click Allow.
   system says otherwise, as it starts and while the window system is away.
   A reminder that comes due meanwhile is told once the screen is unlocked.
   Asked to lock the screen, it gives the conversation the result first;
-  the lock then ends the conversation.
+  the lock then ends the conversation. What it was doing for you in writing
+  goes on behind the lock, as you asked for it.
+* **Nor in another account's session.** The agent serves the first account
+  alone. Once that has signed out, it neither listens nor talks, does
+  nothing the model calls and asks the model nothing, tells no reminder,
+  and works with none of the applications of whoever is signed in then
+  (`implementation/services/agent/source/lock.rs`).
+  `verification/agent/another-account.vts` checks it.
 * **Talking counts as input; overhearing does not.** The screen locks
   after a while without input, and a conversation held hands-free gives
   none, so the agent tells the window system that you are there
@@ -745,8 +764,16 @@ The built-in applications follow these conventions
   `save_as`.
 * **Targets**: an approved action may run minutes later, so name its
   target in the arguments (a file path, a document's name, never "the
-  selected one"), look it up again when it runs, refuse if it is gone, and
-  match destructive targets exactly.
+  selected one" or "the current one"), look it up again when it runs,
+  refuse if it is gone, and match destructive targets exactly.
+* **Whose it is**: what the user made or started takes their consent to
+  replace or stop, what the agent did does not. The Terminal's `interrupt`
+  stops the agent's command, and its `stop_command` the user's; a tab the
+  Browser's `close_tab` closes asks the user first if its page says that
+  what they did there would be lost.
+* **Lists that may be left out** are read with `arg_opt_list`: one that
+  cannot be read is an error, not one left out, which may stand for
+  everything.
 * **State**: compact JSON of what the window shows; lists capped (about 60
   items, with a total), long text cut with `clip`, no secrets.
 * **Invoke**: the same code as the keyboard and mouse, so the window shows
@@ -821,6 +848,7 @@ Any program may register, so the agent bounds what one says about itself
 | `verification/agent/` | The agent in Veda, with the script as its language model, and by voice with stand-ins for the voice and the listener: offline, free, deterministic ([Agentic Mode](AGENTIC.md#testing)'s among them, `agentic.vts`) | `cargo automation test --ui` |
 | `verification/ui/models-agent.vts` | The agent with a model on this computer (a stand-in for the engine): in writing, with its tools ([Language models](MODELS.md#testing)) | `cargo automation test --ui` |
 | `verification/ui/agent-anthropic.vts`, `agent-openai.vts` | The agent with a service's model (stand-ins for the services): in writing, with its tools, a call that does not fit, an answer declined or cut short, a refusal by the service, a picture shown to the model | `cargo automation test --ui` |
+| `verification/ui/agent-log.vts` | What is said to the agent, and what it does with it, stays out of the system log: the user's words, a file's name and text, a command line, why an action failed, a reminder | `cargo automation test --ui` |
 | `verification/ui/agent-voice.vts` | A conversation by voice on this computer (stand-ins for the voice, the listener and the service): nothing by voice before speech is fetched, the greeting, a turn heard and answered aloud, talking over an answer, a nod, "wait" and "go on", a speaker waited for, a function called, a typed turn answered aloud, the model ending the conversation, the quiet end | `cargo automation test --ui` |
 | `verification/ui/agent-voice-name.vts` | Waking by name with the listener on this computer: talk that is not a call, the name alone, the name with a request | `cargo automation test --ui` |
 | `verification/ui/settings-agent-services.vts` | Settings → Agent → Language model: a service's key stored and removed, its models listed, one chosen and answering | `cargo automation test --ui` |

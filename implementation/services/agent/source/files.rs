@@ -14,7 +14,9 @@
 //!
 //! [`destination`] works out where a copy, move or rename puts an item
 //! exactly as it is then done, so that what the agent is told before it
-//! acts is what happens.
+//! acts is what happens. [`text_of`] tells whether a file is text by its
+//! start, which is all that is read of one: the user's files can be larger
+//! than memory.
 
 use alloc::format;
 use alloc::string::String;
@@ -98,9 +100,31 @@ pub fn restore_target(origin: &str) -> Result<String, String> {
     Ok(p)
 }
 
+/// The text in `start`, the start of a file (or all of it, if `is_whole`):
+/// none if it is not text. A character that `start` ends in the middle of is
+/// left out.
+pub fn text_of(start: &[u8], is_whole: bool) -> Option<&str> {
+    match core::str::from_utf8(start) {
+        Ok(text) => Some(text),
+        Err(e) if e.error_len().is_none() && !is_whole => core::str::from_utf8(&start[..e.valid_up_to()]).ok(),
+        Err(_) => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_is_text_if_its_start_is() {
+        let text = "caf\u{e9}".as_bytes();
+        assert_eq!(text_of(text, true), Some("caf\u{e9}"));
+        assert_eq!(text_of(&text[..4], false), Some("caf"));
+        // One that ends there has no more of its last character to come.
+        assert_eq!(text_of(&text[..4], true), None);
+        assert_eq!(text_of(b"\x89PNG", false), None);
+        assert_eq!(text_of(b"", true), Some(""));
+    }
 
     /// A move out of the home folder is a deletion at the next restart,
     /// which nothing asks about: refused, in every form it is asked in.

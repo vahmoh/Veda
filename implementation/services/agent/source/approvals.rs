@@ -96,7 +96,7 @@ impl Agent {
                     let v = outcome_value(r);
                     if v["ok"].as_bool() == Some(false) {
                         let why = v["error"].as_str().unwrap_or("it failed");
-                        println!("approved action failed: {why}");
+                        println!("approved action failed: {}", said::said(why));
                         self.notice(&Notice::Failed { action: &label, error: why });
                     } else {
                         self.notice(&Notice::Done { action: &label, result: &v["result"] });
@@ -218,7 +218,8 @@ impl Agent {
         }
         let call_id = format!("approved-{id}");
         self.approved.insert(call_id.clone(), Allowed { label, step: a.step });
-        let job = Job { id: call_id, name: a.pending.name, args: a.pending.args, approved: true, outside: false };
+        let Pending { name, args, copy, .. } = a.pending;
+        let job = Job { id: call_id, name, args, approved: true, outside: false, copy };
         self.worker.submit(job);
         Ok(())
     }

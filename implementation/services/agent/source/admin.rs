@@ -81,7 +81,7 @@ impl SettingsServer {
     }
 }
 
-/// Settings' thread: serves every request of every connection, in turn.
+/// Settings' thread: serves the requests of every connection, in turn.
 fn serve(incoming: &Incoming, admin: &Admin, added: &Event) {
     let mut conns: Vec<(Channel, ClientIdentity)> = Vec::new();
     let mut items: Vec<WaitItem> = Vec::new();
@@ -114,19 +114,16 @@ fn serve(incoming: &Incoming, admin: &Admin, added: &Event) {
     }
 }
 
-/// Answers every request waiting on one connection; `false` once it closed.
+/// Answers the requests waiting on one connection, as many as it has in one
+/// turn; `false` once it closed.
 fn serve_connection(admin: &Admin, channel: &Channel, who: &ClientIdentity) -> bool {
-    loop {
-        match channel.read() {
-            Ok(msg) => {
-                if let Ok(reply) = agent::dispatch(&mut Session { admin, who }, msg) {
-                    let _ = reply.send(channel);
-                }
-            }
-            Err(abi::Error::ShouldWait) => return true,
-            Err(_) => return false,
+    ipc::turn(|| {
+        let reply = agent::dispatch(&mut Session { admin, who }, channel.read()?);
+        if let Ok(reply) = reply {
+            let _ = reply.send(channel);
         }
-    }
+        Ok(())
+    })
 }
 
 /// What serving Settings shares with the agent.

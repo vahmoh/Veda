@@ -4,13 +4,17 @@
 //! The worker thread: runs what the agent decided to do.
 //!
 //! Function calls from the language model arrive as [`Job`]s. The worker
-//! classifies each call (its [`Risk`], from the system function or from
-//! the application's description of the action) and either runs it or
-//! hands it back as an [`Outcome::Approval`] — nothing that needs the
-//! user's consent runs before the user gave it. A call is made definite
-//! before it is classified, so that what the user allows is what runs: a
-//! request to forget names its memories by id (and the approval lists
-//! them), a file's destination is worked out as it is then used.
+//! reads what a call is given (`agent::tools::checked_call`), classifies it
+//! (its [`Risk`], from the system function or from the application's
+//! description of the action) and either runs it or hands it back as an
+//! [`Outcome::Approval`] — nothing that needs the user's consent runs
+//! before the user gave it. A call is made definite before it is
+//! classified, so that what the user allows is what runs: a request to
+//! forget names its memories by id (and the approval lists them), one to
+//! end a program names its process, a file's destination is worked out as
+//! it is then used. An application's action goes to the running copy of the
+//! application that the user was asked about ([`Pending::copy`]), whichever
+//! is in front by then.
 //!
 //! Everything slow lives here, off the conversation's thread: calls into
 //! applications (with timeouts, as an application may hang), the file
@@ -66,6 +70,7 @@ use runtime::sync::{Condvar, Mutex};
 use runtime::time::DateTime;
 use serde_json::Value;
 
+use crate::lock;
 use crate::shared::Shared;
 
 pub use apps::{APP_TIMEOUT_NS, NewLink, describe};
@@ -98,6 +103,9 @@ pub struct Job {
     pub args: Value,
     pub approved: bool,
     pub outside: bool,
+    /// The running copy of the application the user allowed it for
+    /// ([`Pending::copy`]).
+    pub copy: Option<u64>,
 }
 
 /// An action waiting for the user's consent.
@@ -124,6 +132,11 @@ pub struct Pending {
     /// `action` is what the application says this very call does: its
     /// step of the conversation is called so too.
     pub titled: bool,
+    /// The running copy of the application it is about, by its process: a
+    /// call that is allowed goes to that one or, if it has ended, to none.
+    /// What the call says ("the current document") may mean something else
+    /// in another copy, or in one started since.
+    pub copy: Option<u64>,
 }
 
 /// What became of a call.
@@ -427,7 +440,7 @@ impl Ctx {
                     }
                 }
             };
-            let job = match wake {
+            let mut job = match wake {
                 Wake::Call(job) => job,
                 Wake::Tidy => {
                     self.tidy();
@@ -440,7 +453,7 @@ impl Ctx {
             };
             // Done here, or handed to an application's lane, which tells
             // of what comes of it.
-            if let Some(outcome) = self.call(&job) {
+            if let Some(outcome) = self.call(&mut job) {
                 let pictures = std::mem::take(&mut self.shown);
                 self.q.done.lock().push_back(Done { id: job.id, name: job.name, args: job.args, outcome, pictures });
                 let _ = self.signal.signal();
@@ -530,10 +543,23 @@ impl Ctx {
 
     /// Runs (or classifies) one call. `None`: it was handed to an
     /// application's lane, which tells of what comes of it.
-    fn call(&mut self, job: &Job) -> Option<Outcome> {
-        let (name, args, approved, outside) = (job.name.as_str(), &job.args, job.approved, job.outside);
+    fn call(&mut self, job: &mut Job) -> Option<Outcome> {
+        // Nothing is done in another account's session (`crate::lock`).
+        if !lock::serves_session() {
+            return Some(Outcome::Result(tools::error(
+                "the user has signed out: nothing is done for them until they are back, when you can try it again",
+            )));
+        }
+        // An allowed call was read, and made definite, when it was asked
+        // about.
+        if !job.approved {
+            match tools::checked_call(&job.name, &job.args) {
+                Ok(args) => job.args = args,
+                Err(e) => return Some(Outcome::Result(tools::error(&e))),
+            }
+        }
         self.take_links();
-        let handed = match name {
+        let handed = match job.name.as_str() {
             names::USE_APP => Some(self.use_app(job)),
             names::READ_APP => Some(self.read_app(job)),
             names::APP_ACTIONS => Some(self.app_actions(job)),
@@ -545,14 +571,11 @@ impl Ctx {
                 Err(e) => Some(Outcome::Result(tools::error(&e))),
             };
         }
-        Some(self.system_call(name, args, approved, outside))
+        Some(self.system_call(&job.name, &job.args, job.approved, job.outside))
     }
 
     /// Runs (or classifies) one of the system's own functions.
     fn system_call(&mut self, name: &str, args: &Value, approved: bool, outside: bool) -> Outcome {
-        if !tools::is_system(name) {
-            return Outcome::Result(tools::error(&format!("there is no function called {name}")));
-        }
         let pinned = match self.pin(name, args, approved, outside) {
             Ok(p) => p,
             Err(e) => return Outcome::Result(tools::error(&e)),
@@ -584,6 +607,7 @@ impl Ctx {
                 shown: String::new(),
                 beyond: false,
                 titled: false,
+                copy: None,
             });
         }
         let result = match name {
@@ -614,13 +638,16 @@ impl Ctx {
 
     /// The call made definite before it is classified, if it needs to be: a
     /// memory call ([`Ctx::pin_memory`]: a request to forget names its
-    /// memories by id, one to remember carries what would be kept). An
-    /// allowed call was made definite when it was asked about.
+    /// memories by id, one to remember carries what would be kept), and one
+    /// to end a program ([`Ctx::pin_task`]). An allowed call was made
+    /// definite when it was asked about.
     fn pin(&self, name: &str, args: &Value, approved: bool, outside: bool) -> Result<Option<Value>, String> {
-        if name == names::MEMORY && !approved {
-            return self.pin_memory(args, outside);
+        match name {
+            _ if approved => Ok(None),
+            names::MEMORY => self.pin_memory(args, outside),
+            names::TASKS if args["operation"].as_str() == Some("end") => self.pin_task(args).map(Some),
+            _ => Ok(None),
         }
-        Ok(None)
     }
 
     fn needs_approval(&self, key: &str, risk: Risk) -> bool {

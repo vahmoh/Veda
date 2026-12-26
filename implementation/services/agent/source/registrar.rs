@@ -11,6 +11,10 @@
 //! answered ([`crate::worker::Links`]). What it said is kept for the
 //! agent's instructions (bounded first: `agent::tools::sanitize`).
 //!
+//! Only programs of the account the agent serves register, and the
+//! system's own: in another account's session the agent would otherwise be
+//! given that account's applications to work with (`crate::lock`).
+//!
 //! A process registers once: a new registration of the same process
 //! replaces its previous one (in the worker). One registering again and
 //! again is refused for a while ([`RegistrationLimit`]), and so are
@@ -20,6 +24,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use agent::policy::RegistrationLimit;
+use proto::accounts::FIRST_UID;
 use proto::agent::{AgentError, agentapp};
 use proto::init::ClientIdentity;
 use runtime::object::Channel;
@@ -64,9 +69,10 @@ impl Registrar {
     }
 
     /// Takes a registration of `who`, the program serving `agentapp` on
-    /// `channel`; refuses one that comes too often, or too many at once.
+    /// `channel`; refuses one of another account's, one that comes too
+    /// often, or too many at once.
     pub fn register(&self, who: &ClientIdentity, channel: Channel) -> Result<(), AgentError> {
-        if who.name.is_empty() {
+        if who.name.is_empty() || !(who.service || who.uid == FIRST_UID) {
             return Err(AgentError::Denied);
         }
         let mut s = self.0.state.lock();

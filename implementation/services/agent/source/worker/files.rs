@@ -20,8 +20,8 @@ use serde_json::{Value, json};
 
 use super::{Ctx, show};
 
-/// Largest text the agent reads from a file at once.
-const MAX_READ: usize = 24 * 1024;
+/// Largest text the agent reads from a file, from its start.
+const MAX_READ: u32 = 24 * 1024;
 
 impl Ctx {
     /// `files` (see the module documentation).
@@ -59,23 +59,18 @@ impl Ctx {
                 }))
             }
             "read" => {
-                let bytes = self.fs.read(&path).map_err(err)?;
-                match core::str::from_utf8(&bytes) {
-                    Ok(text) => {
-                        let mut end = text.len().min(MAX_READ);
-                        while !text.is_char_boundary(end) {
-                            end -= 1;
-                        }
-                        Ok(json!({ "path": show(&path), "text": &text[..end], "truncated": end < text.len() }))
-                    }
-                    Err(_) => Ok(json!({
+                let (start, size) = self.fs.read_start(&path, MAX_READ).map_err(err)?;
+                let truncated = (start.len() as u64) < size;
+                match paths::text_of(&start, !truncated) {
+                    Some(text) => Ok(json!({ "path": show(&path), "text": text, "truncated": truncated })),
+                    None => Ok(json!({
                         "path": show(&path),
                         "kind": files::kind::kind_name(
                             file_name(&path),
                             false,
                             self.fs.stat(&path).is_ok_and(|st| st.executable),
                         ),
-                        "size": files::format::human_size(bytes.len() as u64),
+                        "size": files::format::human_size(size),
                         "note": "not a text file; open it in its application instead",
                     })),
                 }
