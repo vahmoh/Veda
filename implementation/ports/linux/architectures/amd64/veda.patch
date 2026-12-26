@@ -51,6 +51,26 @@
  config INTEL_TDX_GUEST
  	bool "Intel TDX (Trust Domain Extensions) - Guest Support"
  	depends on X86_64 && CPU_SUP_INTEL
+--- a/arch/x86/kernel/cpu/amd.c
++++ b/arch/x86/kernel/cpu/amd.c
+@@ -26,6 +26,7 @@
+ #include <asm/resctrl.h>
+ #include <asm/msr.h>
+ #include <asm/sev.h>
++#include <asm/veda_para.h>
+ 
+ #ifdef CONFIG_X86_64
+ # include <asm/mmconfig.h>
+@@ -1351,7 +1352,8 @@
+ 	u32 value;
+ 	int i;
+ 
+-	if (!cpu_feature_enabled(X86_FEATURE_ZEN))
++	/* Veda's platform has no FCH, whose registers this reads. */
++	if (!cpu_feature_enabled(X86_FEATURE_ZEN) || veda_platform())
+ 		return 0;
+ 
+ 	addr = ioremap(FCH_PM_BASE + FCH_PM_S5_RESET_STATUS, sizeof(value));
 --- a/arch/x86/kernel/cpu/hypervisor.c
 +++ b/arch/x86/kernel/cpu/hypervisor.c
 @@ -48,6 +48,9 @@
@@ -173,20 +193,23 @@
  obj-$(CONFIG_ACPI)		+= acpi.o
 --- /dev/null
 +++ b/arch/x86/include/asm/veda_para.h
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,119 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * Veda's paravirtual platform, on which Linux runs as Veda's driver VM:
 + * how Linux finds it, and its hypercalls. The definitions are Veda's own
 + * (implementation/libraries/hv/source/platform.rs in Veda's tree).
 + *
-+ * A hypercall is vmcall with the call in rax and its arguments in rbx, rcx,
-+ * rdx, rsi and rdi; the result comes back in rax, negative for an error.
++ * A hypercall is vmcall (vmmcall on AMD's processors) with the call in rax
++ * and its arguments in rbx, rcx, rdx, rsi and rdi; the result comes back in
++ * rax, negative for an error.
 + */
 +#ifndef _ASM_X86_VEDA_PARA_H
 +#define _ASM_X86_VEDA_PARA_H
 +
 +#include <linux/types.h>
++#include <asm/alternative.h>
++#include <asm/cpufeatures.h>
 +#include <asm/irq_vectors.h>
 +
 +#define VEDA_SIGNATURE		"VedaVedaVeda"
@@ -265,7 +288,7 @@
 +{
 +	long ret;
 +
-+	asm volatile("vmcall"
++	asm volatile(ALTERNATIVE("vmcall", "vmmcall", X86_FEATURE_VMMCALL)
 +		     : "=a" (ret)
 +		     : "a" (nr), "b" (a1), "c" (a2), "d" (a3), "S" (a4),
 +		       "D" (a5)
