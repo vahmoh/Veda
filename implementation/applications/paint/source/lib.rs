@@ -6,7 +6,8 @@
 //!
 //! * [`document`]: a picture being edited: its history, its selection and the edit under way.
 //! * [`history`]: undo and redo, in tiles.
-//! * [`brush`]: strokes of the pencil, the brush, the airbrush and the eraser.
+//! * [`brush`]: strokes of the pencil, the brush, the oil brush, the airbrush and the eraser.
+//! * [`strokes`]: strokes written as text, many at a time, as the voice agent paints.
 //! * [`fill`]: filling an area of one colour.
 //! * [`shapes`]: lines, rectangles, ellipses, polygons, stars, hearts and arrows.
 //! * [`text`]: a box of text on the picture.
@@ -34,6 +35,7 @@ pub mod history;
 pub mod render;
 pub mod settings;
 pub mod shapes;
+pub mod strokes;
 pub mod text;
 pub mod transform;
 pub mod view;

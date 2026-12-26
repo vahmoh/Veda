@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Strokes: the pencil, the brush, the airbrush and the eraser.
+//! Strokes: the pencil, the brush, the oil brush, the airbrush and the eraser.
 //!
 //! A stroke draws its coverage into a mask over the picture (tiles of it, allocated where the
 //! stroke reaches), and the picture is the original pixels with the colour composited over
@@ -12,6 +12,9 @@
 //! * The **brush** and the **eraser** draw round tips along the pointer's path, smoothed into
 //!   curves through the midpoints of the positions it passed (so that a quick stroke is a
 //!   curve, not a polygon), anti-aliased, their edges as soft as their hardness says.
+//! * The **oil brush** draws the same curves with a tip of bristles, each a little thicker or
+//!   thinner in paint than the next and holding paint of its own: a stroke starts full, and as
+//!   it goes on they run dry one after another, so that it thins into streaks.
 //! * The **pencil** sets whole pixels, without anti-aliasing: square tips along straight lines
 //!   between the positions, as pixel art wants.
 //! * The **airbrush** sprays fine dots around the pointer for as long as it is held, its paint
@@ -34,6 +37,7 @@ use crate::history::{History, TILE};
 pub enum Tip {
     Pencil,
     Brush,
+    Oil,
     Airbrush,
     Eraser,
 }
@@ -166,16 +170,90 @@ impl Profile {
     }
 }
 
+/// A bristle of the oil brush.
+#[derive(Clone, Copy)]
+struct Bristle {
+    /// How far its paint goes, in lengths of [`REACH`].
+    load: f32,
+    /// How thick it lays its paint (0 to 1).
+    tone: f32,
+}
+
+/// The oil brush's bristles, side by side across its tip.
+struct Bristles {
+    all: Vec<Bristle>,
+    /// Bristles per pixel across the tip.
+    density: f32,
+}
+
+/// How far the paint of a tip one pixel wide goes (pixels); that of a wider one goes further,
+/// as the square root of its width.
+const REACH: f32 = 150.0;
+
+impl Bristles {
+    /// The bristles of a tip of `radius`, by the random numbers of `seed`.
+    fn new(radius: f32, seed: &mut u64) -> Bristles {
+        // About one to a pixel and a half, but never so few that a small tip has no streaks,
+        // nor so many that a large one's are lost.
+        let count = (radius * 1.3).clamp(5.0, 90.0) as usize;
+        let mut all: Vec<Bristle> = Vec::with_capacity(count + 2);
+        for _ in 0..count + 2 {
+            // One in seven never runs dry: a stroke goes on as long as the hand does.
+            let load = if random(seed) < 0.14 { 1e9 } else { 0.35 + 1.1 * random(seed) };
+            let own = Bristle { load, tone: 1.0 - 0.3 * random(seed) * random(seed) };
+            // Some go with their neighbour, so that streaks differ in width.
+            let next = all.last().filter(|_| random(seed) < 0.4).copied().unwrap_or(own);
+            all.push(next);
+        }
+        Bristles { all, density: count as f32 / (2.0 * radius) }
+    }
+
+    /// How much paint (0 to 1) the bristles leave `side` pixels from the tip's near edge, after
+    /// `gone` lengths of [`REACH`].
+    #[inline]
+    fn paint(&self, side: f32, gone: f32) -> f32 {
+        let u = (side * self.density).max(0.0);
+        let i = (u as usize).min(self.all.len() - 2);
+        let t = (u - i as f32).clamp(0.0, 1.0);
+        let t = t * t * (3.0 - 2.0 * t);
+        // Each is full until most of its paint is gone, then thinner and thinner.
+        let of = |b: &Bristle| b.tone * ((b.load - gone) * 4.0).clamp(0.0, 1.0);
+        let (near, far) = (of(&self.all[i]), of(&self.all[i + 1]));
+        near + (far - near) * t
+    }
+}
+
+/// A point of a stroke's path, and the path's direction there (one long).
+type Heading = ((f32, f32), (f32, f32));
+
+/// `v` made one long (`or`, if it has no length).
+fn unit(v: (f32, f32), or: (f32, f32)) -> (f32, f32) {
+    let len = libm::hypotf(v.0, v.1);
+    if len > 0.0 { (v.0 / len, v.1 / len) } else { or }
+}
+
+/// The next of the random numbers of `seed`, from 0 to 1 (xorshift64*).
+fn random(seed: &mut u64) -> f32 {
+    *seed ^= *seed >> 12;
+    *seed ^= *seed << 25;
+    *seed ^= *seed >> 27;
+    (seed.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 40) as f32 / (1u64 << 24) as f32
+}
+
 /// A stroke being drawn.
 pub struct Stroke {
     style: Style,
     mask: Mask,
     profile: Profile,
+    /// The oil brush's, once the stroke has started.
+    bristles: Option<Bristles>,
+    /// How far the oil brush has gone (pixels).
+    travelled: f32,
     /// The last position received, and the end of the path drawn so far (the smoothing draws
     /// up to the midpoint between the last two positions).
     last: Option<(f32, f32)>,
     drawn_to: (f32, f32),
-    /// The airbrush's random numbers.
+    /// The state of the airbrush's and the bristles' random numbers.
     seed: u64,
     /// Where the stroke has covered.
     bounds: Rect,
@@ -195,6 +273,8 @@ impl Stroke {
             style,
             mask: Mask::new(width, height),
             profile,
+            bristles: None,
+            travelled: 0.0,
             last: None,
             drawn_to: (0.0, 0.0),
             seed: 0x9E37_79B9_7F4A_7C15,
@@ -230,6 +310,13 @@ impl Stroke {
             self.last = Some((x, y));
             self.drawn_to = (x, y);
             return match self.style.tip {
+                Tip::Oil => {
+                    // Where a stroke starts decides its bristles, so that no two look alike and
+                    // the same one drawn again does. Which way they lie shows once it moves.
+                    self.seed ^= (x.to_bits() as u64) << 32 | y.to_bits() as u64;
+                    self.bristles = Some(Bristles::new(self.style.size / 2.0, &mut self.seed));
+                    Rect::default()
+                }
                 Tip::Pencil => self.pencil_line(x, y, x, y),
                 Tip::Airbrush => self.spray_at(x, y, 6),
                 _ => self.capsule((x, y), (x, y)),
@@ -271,11 +358,11 @@ impl Stroke {
         }
         let (x, y) = (x.clamp(-FAR, FAR), y.clamp(-FAR, FAR));
         match (self.style.tip, self.last) {
-            (Tip::Brush | Tip::Eraser, Some(_)) => {
+            (Tip::Brush | Tip::Oil | Tip::Eraser, Some(_)) => {
                 let from = self.drawn_to;
                 self.last = Some((x, y));
                 self.drawn_to = (x, y);
-                self.capsule(from, (x, y))
+                self.straight(from, (x, y))
             }
             _ => self.to(x, y),
         }
@@ -284,11 +371,13 @@ impl Stroke {
     /// Ends the stroke: the path the smoothing held back is drawn to its last position.
     pub fn finish(&mut self) -> Rect {
         match (self.style.tip, self.last) {
-            (Tip::Brush | Tip::Eraser, Some(last)) if last != self.drawn_to => {
+            (Tip::Brush | Tip::Oil | Tip::Eraser, Some(last)) if last != self.drawn_to => {
                 let from = self.drawn_to;
                 self.drawn_to = last;
-                self.capsule(from, last)
+                self.straight(from, last)
             }
+            // The oil brush put down and lifted: a dab.
+            (Tip::Oil, Some(last)) if self.travelled == 0.0 => self.straight(last, last),
             _ => Rect::default(),
         }
     }
@@ -305,27 +394,100 @@ impl Stroke {
     /// Draws a quadratic curve as segments short enough to follow it.
     fn curve(&mut self, a: (f32, f32), c: (f32, f32), b: (f32, f32)) -> Rect {
         let len = libm::hypotf(c.0 - a.0, c.1 - a.1) + libm::hypotf(b.0 - c.0, b.1 - c.1);
-        let step = (self.style.size * 0.4).clamp(1.5, 24.0);
-        let n = libm::ceilf(len / step).clamp(1.0, 256.0) as i32;
+        let n = if self.style.tip == Tip::Oil {
+            // The ribbon's pieces turn with the path: as many as keep them within a tenth of a
+            // pixel of it, and short enough that little is looked at beside them.
+            let bend = libm::hypotf(a.0 - 2.0 * c.0 + b.0, a.1 - 2.0 * c.1 + b.1);
+            (len / (self.style.size * 1.2).max(8.0)).max(libm::sqrtf(bend * 2.5))
+        } else {
+            len / (self.style.size * 0.4).clamp(1.5, 24.0)
+        };
+        let n = libm::ceilf(n).clamp(1.0, 256.0) as i32;
         let mut prev = a;
+        let mut heading = unit((c.0 - a.0, c.1 - a.1), unit((b.0 - a.0, b.1 - a.1), (1.0, 0.0)));
         let mut changed = Rect::default();
         for i in 1..=n {
             let t = i as f32 / n as f32;
             let u = 1.0 - t;
             let p = (u * u * a.0 + 2.0 * u * t * c.0 + t * t * b.0, u * u * a.1 + 2.0 * u * t * c.1 + t * t * b.1);
-            changed = union(changed, self.capsule(prev, p));
+            let drawn = if self.style.tip == Tip::Oil {
+                let along = (u * (c.0 - a.0) + t * (b.0 - c.0), u * (c.1 - a.1) + t * (b.1 - c.1));
+                let next = unit(along, heading);
+                let drawn = self.ribbon((prev, heading), (p, next), false);
+                heading = next;
+                drawn
+            } else {
+                self.capsule(prev, p)
+            };
+            changed = union(changed, drawn);
             prev = p;
         }
         changed
     }
 
-    /// Covers the round-ended segment from `a` to `b`, each pixel by its distance from it.
-    fn capsule(&mut self, a: (f32, f32), b: (f32, f32)) -> Rect {
+    /// Draws the straight piece from `a` to `b`, where the path may turn or end.
+    fn straight(&mut self, a: (f32, f32), b: (f32, f32)) -> Rect {
+        if self.style.tip != Tip::Oil {
+            return self.capsule(a, b);
+        }
+        let heading = unit((b.0 - a.0, b.1 - a.1), (1.0, 0.0));
+        self.ribbon((a, heading), (b, heading), true)
+    }
+
+    /// Paints a piece of the oil brush's stroke, from a point of its path to the next, each with
+    /// the path's direction there. It is what lies between the lines across the path at the two
+    /// points, which the pieces before and after it share, so that the streaks run on from one
+    /// into the next. The tip's round outline goes before the stroke's first piece, and after a
+    /// piece that `ends`.
+    fn ribbon(&mut self, (a, from): Heading, (b, to): Heading, ends: bool) -> Rect {
         let r = self.style.size / 2.0;
-        let reach = r + 1.0;
+        // In a bend the outer edge reaches a little further than the tip.
+        let area = self.around(a, b, r * 1.1 + 1.0);
+        let starts = self.travelled == 0.0;
+        let len = libm::hypotf(b.0 - a.0, b.1 - a.1);
+        let reach = REACH * libm::sqrtf(self.style.size);
+        let (gone, going) = (self.travelled / reach, len / reach);
+        self.travelled += len;
+        let Some(bristles) = self.bristles.as_ref().filter(|_| !area.is_empty()) else { return Rect::default() };
+        for y in area.y..area.bottom() {
+            let py = y as f32 + 0.5;
+            for x in area.x..area.right() {
+                let px = x as f32 + 0.5;
+                // How far the pixel is past the line at the start, and past the one at the end.
+                let past_a = (px - a.0) * from.0 + (py - a.1) * from.1;
+                let past_b = (px - b.0) * to.0 + (py - b.1) * to.1;
+                let (t, beyond) = match (past_a < 0.0, past_b > 0.0) {
+                    (true, _) if starts => (0.0, past_a),
+                    (_, true) if ends => (1.0, past_b),
+                    (false, false) => (past_a / (past_a - past_b).max(1e-6), 0.0),
+                    _ => continue,
+                };
+                let across = (-(from.1 + t * (to.1 - from.1)), from.0 + t * (to.0 - from.0));
+                let side = (px - a.0 - t * (b.0 - a.0)) * across.0 + (py - a.1 - t * (b.1 - a.1)) * across.1;
+                let cov = self.profile.at(side * side + beyond * beyond);
+                if cov > 0 {
+                    let paint = bristles.paint(side + r, gone + t * going);
+                    let m = self.mask.at(x, y);
+                    *m = (*m).max((cov as f32 * paint) as u8);
+                }
+                keep_scalar();
+            }
+        }
+        self.bounds = union(self.bounds, area);
+        area
+    }
+
+    /// The pixels of the picture within `reach` of the segment from `a` to `b`, and in the
+    /// corners round it.
+    fn around(&self, a: (f32, f32), b: (f32, f32), reach: f32) -> Rect {
         let (left, top) = (pixel(a.0.min(b.0) - reach), pixel(a.1.min(b.1) - reach));
         let (right, bottom) = (pixel_up(a.0.max(b.0) + reach), pixel_up(a.1.max(b.1) + reach));
-        let area = Rect::new(left, top, right - left, bottom - top).intersect(&self.mask.bounds());
+        Rect::new(left, top, right - left, bottom - top).intersect(&self.mask.bounds())
+    }
+
+    /// Covers the round-ended segment from `a` to `b`, each pixel by its distance from it.
+    fn capsule(&mut self, a: (f32, f32), b: (f32, f32)) -> Rect {
+        let area = self.around(a, b, self.style.size / 2.0 + 1.0);
         if area.is_empty() {
             return Rect::default();
         }
@@ -391,15 +553,6 @@ impl Stroke {
         changed
     }
 
-    /// The next of the airbrush's random numbers, from 0 to 1.
-    fn random(&mut self) -> f32 {
-        // xorshift64*
-        self.seed ^= self.seed >> 12;
-        self.seed ^= self.seed << 25;
-        self.seed ^= self.seed >> 27;
-        (self.seed.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 40) as f32 / (1u64 << 24) as f32
-    }
-
     /// Sprays `dots` dots at random in the tip's disc around (`x`, `y`), each adding a little
     /// paint.
     fn spray_at(&mut self, x: f32, y: f32, dots: i32) -> Rect {
@@ -409,8 +562,8 @@ impl Stroke {
         let bounds = self.mask.bounds();
         for _ in 0..dots {
             // Uniform over the disc's area.
-            let r = radius * libm::sqrtf(self.random());
-            let a = self.random() * core::f32::consts::TAU;
+            let r = radius * libm::sqrtf(random(&mut self.seed));
+            let a = random(&mut self.seed) * core::f32::consts::TAU;
             let (cx, cy) = (x + r * libm::cosf(a), y + r * libm::sinf(a));
             let reach = dot + 1.0;
             let side = (2.0 * reach) as i32 + 2;
@@ -435,6 +588,20 @@ impl Stroke {
     /// The picture in `r`: its original pixels (as `history` has them) with the stroke over
     /// them. The edit must have kept `r`'s tiles first.
     pub fn composite(&self, image: &mut Bitmap, history: &History, r: Rect) {
+        self.lay_over(image, r, |image, y, x0, x1, row| history.original_row(image, y, x0, x1, row));
+    }
+
+    /// Lays the whole stroke, ended, over the picture as it is (once: twice is two strokes).
+    pub fn lay(&self, image: &mut Bitmap) {
+        self.lay_over(image, self.bounds, |image, y, x0, x1, row| {
+            row.clear();
+            row.extend_from_slice(&image.pixels[(y * image.width + x0) as usize..(y * image.width + x1) as usize]);
+        });
+    }
+
+    /// The picture in `r`: the stroke over the pixels `under` gives (row `y` from `x0` to `x1`,
+    /// into the row it is given).
+    fn lay_over(&self, image: &mut Bitmap, r: Rect, under: impl Fn(&Bitmap, i32, i32, i32, &mut Vec<u32>)) {
         let r = r.intersect(&image.rect());
         if r.is_empty() {
             return;
@@ -453,7 +620,7 @@ impl Stroke {
                 let y1 = ((y0 / TILE + 1) * TILE).min(r.bottom());
                 if self.mask.has_tile(x0, y0) {
                     for y in y0..y1 {
-                        history.original_row(image, y, x0, x1, &mut row);
+                        under(image, y, x0, x1, &mut row);
                         let out = &mut image.pixels[(y * width + x0) as usize..(y * width + x1) as usize];
                         for (i, (dst, &orig)) in out.iter_mut().zip(&row).enumerate() {
                             let m = self.mask.get(x0 + i as i32, y) as u32;
@@ -602,6 +769,59 @@ mod tests {
         assert_eq!(p.get(5, 30), WHITE);
     }
 
+    /// How much paint the pixels of column `x` from `y0` to `y1` have (0 to 255 each), of red
+    /// over white.
+    fn paint_down(p: &Bitmap, x: i32, y0: i32, y1: i32) -> Vec<u32> {
+        (y0..y1).map(|y| 255 - (p.get(x, y) & 0xFF)).collect()
+    }
+
+    #[test]
+    fn the_oil_brush_runs_dry_into_streaks() {
+        let mut p = filled(2400, 80, WHITE);
+        let mut h = History::new(1 << 26);
+        let oil = Style { tip: Tip::Oil, ..brush(40.0, 255) };
+        draw(oil, &[(40.0, 40.0), (800.0, 40.0), (2360.0, 40.0)], &mut p, &mut h);
+        // It starts full, a little thicker and thinner across.
+        let start = paint_down(&p, 60, 24, 56);
+        assert!(start.iter().all(|&c| c > 170), "{start:?}");
+        assert!(start.iter().max() > start.iter().min(), "{start:?}");
+        // Further on it is streaks with the picture between them, thinner still at the end,
+        // but it never stops.
+        let (middle, end) = (paint_down(&p, 700, 24, 56), paint_down(&p, 2300, 24, 56));
+        assert!(middle.iter().any(|&c| c > 170) && middle.iter().any(|&c| c < 30), "{middle:?}");
+        let sum = |c: &[u32]| c.iter().sum::<u32>();
+        assert!(sum(&start) > sum(&middle) && sum(&middle) > sum(&end) && sum(&end) > 0);
+    }
+
+    #[test]
+    fn the_oil_brush_bends_without_gaps() {
+        let mut p = filled(200, 200, WHITE);
+        let mut h = History::new(1 << 24);
+        let oil = Style { tip: Tip::Oil, ..brush(30.0, 255) };
+        // Half a circle, before any bristle is dry.
+        let at = |i: i32, r: f32| {
+            let a = i as f32 * core::f32::consts::PI / 24.0;
+            (100.0 + r * libm::cosf(a), 100.0 + r * libm::sinf(a))
+        };
+        let path: Vec<(f32, f32)> = (0..=24).map(|i| at(i, 60.0)).collect();
+        draw(oil, &path, &mut p, &mut h);
+        for i in 0..=24 {
+            for r in [50.0, 60.0, 70.0] {
+                let (x, y) = at(i, r);
+                let px = p.get(x as i32, y as i32);
+                assert!(px & 0xFF < 160, "at {x}, {y}: {px:08x}");
+            }
+        }
+        assert_eq!(p.get(100, 100), WHITE);
+        // The same stroke is the same picture; put down and lifted, the brush leaves a dab.
+        let mut again = filled(200, 200, WHITE);
+        draw(oil, &path, &mut again, &mut h);
+        assert_eq!(p.pixels, again.pixels);
+        let mut dab = filled(60, 60, WHITE);
+        draw(oil, &[(30.0, 30.0)], &mut dab, &mut h);
+        assert!(dab.get(30, 30) != WHITE && dab.get(30, 20) != WHITE && dab.get(30, 50) == WHITE);
+    }
+
     #[test]
     fn soft_tips_fade_to_their_edge() {
         let mut p = filled(60, 60, WHITE);
@@ -618,7 +838,7 @@ mod tests {
     fn strokes_stay_on_the_picture() {
         let mut p = filled(30, 20, WHITE);
         let mut h = History::new(1 << 24);
-        for tip in [Tip::Pencil, Tip::Brush, Tip::Airbrush, Tip::Eraser] {
+        for tip in [Tip::Pencil, Tip::Brush, Tip::Oil, Tip::Airbrush, Tip::Eraser] {
             let style = Style { tip, size: 25.0, hardness: 0.5, opacity: 255, color: Color::BLACK };
             draw(style, &[(-50.0, -50.0), (15.0, 10.0), (500.0, 300.0), (-9e9, 9e9)], &mut p, &mut h);
         }

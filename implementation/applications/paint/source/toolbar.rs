@@ -335,6 +335,11 @@ pub fn options(ui: &mut Ui, r: Rect, s: &mut Settings, selection: bool) -> Optio
             let label = if s.tool == Tool::Airbrush { "Flow" } else { "Opacity" };
             x += slider(ui, x, r, label, "tip-opacity", &mut o, 1.0, 100.0, "%");
             tip.opacity = byte(o);
+            if s.tool == Tool::Brush {
+                let (w, picked) = segmented(ui, x, r, "brush-tip", &["Smooth", "Oil"], s.oil as usize);
+                s.oil = picked.map_or(s.oil, |p| p == 1);
+                x += w;
+            }
             if r.right() - x > 220 {
                 hint(
                     ui,

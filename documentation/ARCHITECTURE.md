@@ -1483,7 +1483,10 @@ same code as the keyboard and mouse.
   that would not fit gives the float, never a wrong fraction.
 - **Paint**'s undo keeps only the 64x64 tiles each step changed, within an
   eighth of the machine's memory (32 MB to 512 MB), and draws an edit under
-  way afresh from them.
+  way afresh from them. Its oil brush is a tip of bristles that each run dry
+  in their own time. The agent paints with up to 2000 strokes in one call
+  (`paint_strokes`), each with its own colour, size, opacity and hardness,
+  as one step to undo: a picture is a few hundred calls, not one a stroke.
 - **The Browser** (`implementation/applications/browser`) is WPE WebKit,
   ported to Veda with the libraries it stands on and linked into one
   program, which is also WebKit's web and network processes; the window,

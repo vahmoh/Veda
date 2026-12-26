@@ -152,6 +152,8 @@ pub struct Settings {
     pub secondary: Color,
     pub pencil: f32,
     pub brush: TipSettings,
+    /// The brush is the oil brush, of bristles.
+    pub oil: bool,
     pub airbrush: TipSettings,
     pub eraser: TipSettings,
     pub shape: Kind,
@@ -179,6 +181,7 @@ impl Default for Settings {
             secondary: Color::WHITE,
             pencil: 1.0,
             brush: TipSettings { size: 8.0, hardness: 0.85, opacity: 255 },
+            oil: false,
             airbrush: TipSettings { size: 40.0, hardness: 0.0, opacity: 255 },
             eraser: TipSettings { size: 24.0, hardness: 0.9, opacity: 255 },
             shape: Kind::Rectangle,
@@ -201,12 +204,29 @@ impl Settings {
     pub fn stroke(&self, tool: Tool, color: Color) -> Option<brush::Style> {
         let (tip, t) = match tool {
             Tool::Pencil => (Tip::Pencil, TipSettings { size: self.pencil, hardness: 1.0, opacity: 255 }),
-            Tool::Brush => (Tip::Brush, self.brush),
+            Tool::Brush => (if self.oil { Tip::Oil } else { Tip::Brush }, self.brush),
             Tool::Airbrush => (Tip::Airbrush, self.airbrush),
             Tool::Eraser => (Tip::Eraser, self.eraser),
             _ => return None,
         };
         Some(brush::Style { tip, size: t.size, hardness: t.hardness, opacity: t.opacity, color })
+    }
+
+    /// Takes the tool called `name` in hand: those of [`Tool::named`], and the "oil brush".
+    /// Returns whether there is one.
+    pub fn take(&mut self, name: &str) -> bool {
+        let oil = matches!(name.trim().to_lowercase().as_str(), "oil brush" | "oils" | "oil paint" | "bristle brush");
+        let Some(tool) = (if oil { Some(Tool::Brush) } else { Tool::named(name) }) else { return false };
+        self.tool = tool;
+        if tool == Tool::Brush {
+            self.oil = oil;
+        }
+        true
+    }
+
+    /// What the tool in hand is called.
+    pub fn tool_name(&self) -> &'static str {
+        if self.tool == Tool::Brush && self.oil { "Oil brush" } else { self.tool.name() }
     }
 
     /// The size of the tool in hand (what `[` and `]` change), if it has one.
@@ -274,6 +294,7 @@ impl Settings {
         out.push_str(&format!("secondary {}\n", color::hex(self.secondary)));
         out.push_str(&format!("pencil {}\n", libm::roundf(self.pencil) as i32));
         out.push_str(&format!("brush {}\n", tip(&self.brush)));
+        out.push_str(&format!("oil {}\n", self.oil as u8));
         out.push_str(&format!("airbrush {}\n", tip(&self.airbrush)));
         out.push_str(&format!("eraser {}\n", tip(&self.eraser)));
         let kind = Kind::ALL.iter().position(|k| *k == self.shape).unwrap_or(2);
@@ -315,6 +336,7 @@ impl Settings {
                 "secondary" => s.secondary = color::parse(value).unwrap_or(s.secondary),
                 "pencil" => s.pencil = nums.first().map_or(s.pencil, |v| v.clamp(1.0, 32.0)),
                 "brush" => s.brush = tip(&nums, s.brush),
+                "oil" => s.oil = value == "1",
                 "airbrush" => s.airbrush = tip(&nums, s.airbrush),
                 "eraser" => s.eraser = tip(&nums, s.eraser),
                 "shape" => {
@@ -371,6 +393,7 @@ mod tests {
         let mut s =
             Settings { tool: Tool::Eraser, primary: Color::hex(0x123456), shape: Kind::Star, ..Settings::default() };
         s.brush.size = 42.0;
+        s.oil = true;
         s.reach = Reach::Global;
         s.font = FontChoice::Mono;
         s.add_custom(Color::hex(0xFF0000));
@@ -378,7 +401,7 @@ mod tests {
         s.add_custom(Color::hex(0xFF0000));
         let back = Settings::from_text(&s.to_text());
         assert_eq!(back.to_text(), s.to_text());
-        assert_eq!(back.tool, Tool::Eraser);
+        assert_eq!((back.tool, back.oil), (Tool::Eraser, true));
         assert_eq!(back.custom[0], Some(Color::hex(0xFF0000)), "the latest first, once");
         assert_eq!(back.custom[1], Some(Color::rgba(0, 255, 0, 128)));
         assert_eq!(back.custom[2], None);
@@ -408,5 +431,12 @@ mod tests {
         assert_eq!(Tool::named("eye-dropper"), Some(Tool::Picker));
         let style = s.stroke(Tool::Brush, Color::WHITE).unwrap();
         assert_eq!((style.tip, style.size), (Tip::Brush, 83.0));
+        // The oil brush is the brush, with bristles.
+        assert!(s.take("Oil brush"));
+        assert_eq!((s.tool, s.tool_name()), (Tool::Brush, "Oil brush"));
+        assert_eq!(s.stroke(Tool::Brush, Color::WHITE).unwrap().tip, Tip::Oil);
+        assert!(!s.take("hammer"));
+        assert!(s.take("brush"));
+        assert_eq!((s.oil, s.tool_name()), (false, "Brush"));
     }
 }

@@ -3,9 +3,9 @@
 
 //! Paint for the voice agent: what it shows (the picture, its size and file, the tool and the
 //! colours, the selection, what can be undone) and what it does (drawing shapes, lines, text
-//! and fills, colours, selections, crops, resizes, turns and effects, undoing, opening and
-//! saving), through the same document operations as the mouse and the menus, so that the
-//! window shows what the agent did as it does it.
+//! and fills, painting with many strokes at a time, colours, selections, crops, resizes, turns
+//! and effects, undoing, opening and saving), through the same document operations as the
+//! mouse and the menus, so that the window shows what the agent did as it does it.
 //!
 //! Coordinates are the picture's pixels from its top left corner. Colours are names ("dark
 //! blue"), `#RRGGBB` or `transparent`.
@@ -17,12 +17,14 @@
 
 use gfx::{Color, Rect};
 use paint::Document;
+use paint::brush::Style;
 use paint::codec::{self, format_of};
 use paint::color;
 use paint::effects::Effect;
 use paint::fill::Reach;
 use paint::settings::{FontChoice, Tool};
 use paint::shapes::{Kind, Paint, Shape};
+use paint::strokes;
 use paint::text::TextBox;
 use paint::transform::{Anchor, Resample};
 use ui::agent::{
@@ -64,22 +66,36 @@ pub fn info() -> AppAgentInfo {
             .param("fill", "string", "The inside's colour, if it is filled (not filled by default)", false)
             .param("line_width", "number", "The outline's width in pixels (3 by default)", false)
             .build(),
-            Action::new("draw_line", "Draws a line straight from point to point, with the brush, pencil or airbrush")
-                .param(
-                    "points",
-                    "array",
-                    "The points in order, each \"x,y\", such as [\"10,20\", \"40,60\"]; many close points make a curve",
-                    true,
-                )
-                .param("color", "string", "The colour (the primary colour by default)", false)
-                .param("size", "number", "The tip's width in pixels (the tool's own by default)", false)
-                .choice(
-                    "tool",
-                    "What draws it (the brush by default)",
-                    false,
-                    &["brush", "pencil", "airbrush", "eraser"],
-                )
-                .build(),
+            Action::new(
+                "draw_line",
+                "Draws a line straight from point to point, with the brush, oil brush, pencil or airbrush",
+            )
+            .param(
+                "points",
+                "array",
+                "The points in order, each \"x,y\", such as [\"10,20\", \"40,60\"]; many close points make a curve",
+                true,
+            )
+            .param("color", "string", "The colour (the primary colour by default)", false)
+            .param("size", "number", "The tip's width in pixels (the tool's own by default)", false)
+            .param("opacity", "number", "Its opacity in percent (the tool's own by default)", false)
+            .choice("tool", "What draws it (the brush by default)", false, STROKE_TOOLS)
+            .build(),
+            Action::new(
+                "paint_strokes",
+                "Paints many brush strokes in one go, each over those before it, as one step to undo. To paint a \
+                 picture, call it again and again: large soft strokes of low hardness first, then smaller ones, then \
+                 the details",
+            )
+            .param(
+                "strokes",
+                "array",
+                "The strokes in order, each \"colour size opacity hardness: x,y x,y ...\" with the opacity and \
+                 hardness in percent, such as [\"#8A5A32 24 60 40: 10,20 40,60 80,70\"]; its points make a curve",
+                true,
+            )
+            .choice("tool", "What paints them (the brush by default)", false, STROKE_TOOLS)
+            .build(),
             Action::new("draw_text", "Writes text on the picture, its top left corner at a point")
                 .param("text", "string", "The text, with \\n between lines", true)
                 .param("x", "number", "Left edge", true)
@@ -110,7 +126,18 @@ pub fn info() -> AppAgentInfo {
                     "tool",
                     "The tool",
                     true,
-                    &["select", "pencil", "brush", "airbrush", "eraser", "fill", "color picker", "text", "shapes"],
+                    &[
+                        "select",
+                        "pencil",
+                        "brush",
+                        "oil brush",
+                        "airbrush",
+                        "eraser",
+                        "fill",
+                        "color picker",
+                        "text",
+                        "shapes",
+                    ],
                 )
                 .param("size", "number", "Its size in pixels, where it has one", false)
                 .param("shape", "string", "For shapes: which", false)
@@ -220,6 +247,18 @@ pub fn info() -> AppAgentInfo {
     )
 }
 
+/// The tools that draw strokes.
+const STROKE_TOOLS: &[&str] = &["brush", "oil brush", "pencil", "airbrush", "eraser"];
+
+/// How the stroke tool the argument `tool` names draws (the brush if it names none), with
+/// `color`.
+fn stroke_style(app: &PaintApp, args: &Value, color: Color) -> Result<Style, String> {
+    let mut settings = app.settings.clone();
+    let name = arg_opt_str(args, "tool").unwrap_or("brush");
+    let style = settings.take(name).then(|| settings.stroke(settings.tool, color)).flatten();
+    style.ok_or_else(|| format!("{name} does not draw strokes: {} do", STROKE_TOOLS.join(", ")))
+}
+
 /// A colour argument (`default` if not given).
 fn color_arg(args: &Value, name: &str, default: Color) -> Result<Color, String> {
     match arg_opt_str(args, name) {
@@ -281,7 +320,7 @@ pub fn state(app: &PaintApp) -> Value {
             "height": d.height(),
             "unsaved_changes": d.is_modified(),
         },
-        "tool": s.tool.name(),
+        "tool": s.tool_name(),
         "tool_size": s.size(),
         "shape": (s.tool == Tool::Shape).then(|| s.shape.name()),
         "primary_color": color_json(s.primary),
@@ -399,19 +438,22 @@ pub fn invoke(app: &mut PaintApp, action: &str, args: &Value) -> Result<Value, S
                 .iter()
                 .map(|t| point(t).ok_or_else(|| format!("\"{t}\" is not a point (x,y)")))
                 .collect::<Result<_, _>>()?;
-            let tool = match arg_opt_str(args, "tool").unwrap_or("brush") {
-                "pencil" => Tool::Pencil,
-                "airbrush" => Tool::Airbrush,
-                "eraser" => Tool::Eraser,
-                _ => Tool::Brush,
-            };
             let color = color_arg(args, "color", app.settings.primary)?;
-            let mut style = app.settings.stroke(tool, color).ok_or("that tool does not draw lines")?;
+            let mut style = stroke_style(app, args, color)?;
             if let Some(size) = opt_f32(args, "size")? {
                 style.size = size.clamp(1.0, paint::brush::MAX_SIZE);
             }
+            if let Some(opacity) = opt_f32(args, "opacity")? {
+                style.opacity = strokes::percent(opacity);
+            }
             app.doc.stroke_path(style, &points);
             Ok(json!({ "drew": "line", "points": points.len() }))
+        }
+        "paint_strokes" => {
+            let style = stroke_style(app, args, app.settings.primary)?;
+            let paths = strokes::parse_all(&arg_list(args, "strokes")?, style)?;
+            app.doc.paint_strokes(&paths);
+            Ok(json!({ "painted": paths.len() }))
         }
         "draw_text" => {
             let text = arg_str(args, "text")?;
@@ -472,8 +514,9 @@ pub fn invoke(app: &mut PaintApp, action: &str, args: &Value) -> Result<Value, S
         }
         "set_tool" => {
             let name = arg_str(args, "tool")?;
-            let tool = Tool::named(name).ok_or_else(|| format!("Paint has no tool called {name}"))?;
-            app.settings.tool = tool;
+            if !app.settings.take(name) {
+                return Err(format!("Paint has no tool called {name}"));
+            }
             if let Some(shape) = arg_opt_str(args, "shape") {
                 app.settings.shape = Kind::named(shape).ok_or_else(|| format!("Paint has no shape called {shape}"))?;
                 app.settings.tool = Tool::Shape;
@@ -482,7 +525,7 @@ pub fn invoke(app: &mut PaintApp, action: &str, args: &Value) -> Result<Value, S
                 app.settings.set_size(size);
             }
             app.settings_changed(runtime::time::now_ns());
-            Ok(json!({ "tool": app.settings.tool.name(), "size": app.settings.size() }))
+            Ok(json!({ "tool": app.settings.tool_name(), "size": app.settings.size() }))
         }
         "select" => {
             match (arg_opt_str(args, "what"), rect_arg(args)?) {

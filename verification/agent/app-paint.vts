@@ -2,10 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-only
 
 # Paint's agent interface, with the script as the agent's language model:
-# the agent starts a picture, draws shapes, a line and text, fills, reads a
-# colour, undoes, and saves a new file, as the user would with the mouse;
-# the window shows each step. Opening another picture over unsaved changes
-# is refused, and throwing them away waits for the user's OK.
+# the agent starts a picture, draws shapes, a line and text, paints strokes
+# (many in one step), fills, reads a colour, undoes, and saves a new file, as
+# the user would with the mouse; the window shows each step. Opening another
+# picture over unsaved changes is refused, and throwing them away waits for
+# the user's OK.
 fail-on "PANIC"
 wait-serial "desktop ready" 120
 agent-connected 120
@@ -21,6 +22,10 @@ agent-call use_app '{"app":"paint","action":"draw_shape","arguments":{"shape":"r
 agent-result '"drew":"Rectangle"'
 agent-call use_app '{"app":"paint","action":"draw_line","arguments":{"points":["60,300","120,200","180,300"],"color":"brown","size":8}}' 30
 agent-result '"points":3'
+agent-call use_app '{"app":"paint","action":"paint_strokes","arguments":{"tool":"oil brush","strokes":["#8A5A32 24 100 85: 20,370 200,352 420,374","white 8 60 50: 40,364 200,346 400,368","dark green: 500,340"]}}' 30
+agent-result '"painted":3'
+agent-call use_app '{"app":"paint","action":"paint_strokes","arguments":{"strokes":["red 4: 1,2","blurple 4: 1,2"]}}' 30
+agent-result 'there is no colour called'
 agent-call use_app '{"app":"paint","action":"draw_text","arguments":{"text":"Sunny day","x":40,"y":40,"size":44,"color":"white","font":"bold"}}' 30
 agent-result '"wrote":"Sunny day"'
 agent-call use_app '{"app":"paint","action":"color_at","arguments":{"x":490,"y":110}}' 30
@@ -33,7 +38,7 @@ agent-call use_app '{"app":"paint","action":"draw_shape","arguments":{"shape":"b
 agent-result "no shape called blob"
 agent-call read_app '{"app":"paint"}' 30
 agent-result '"width":640,"height":400,"unsaved_changes":true'
-agent-result '"recent_changes":["Ellipse","Rectangle","Brush stroke","Text"]'
+agent-result '"recent_changes":["Ellipse","Rectangle","Brush stroke","Painting","Text"]'
 # Saving a new picture needs a path for a new file.
 agent-call use_app '{"app":"paint","action":"save"}' 30
 agent-result "no file yet"

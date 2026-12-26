@@ -22,6 +22,7 @@ use crate::effects::{self, Effect};
 use crate::fill::{self, Reach};
 use crate::history::{History, Undone};
 use crate::shapes::Shape;
+use crate::strokes;
 use crate::text::TextBox;
 use crate::transform::{self, Anchor, Resample};
 
@@ -238,6 +239,7 @@ impl Document {
         let name = match style.tip {
             Tip::Pencil => "Pencil",
             Tip::Brush => "Brush stroke",
+            Tip::Oil => "Oil stroke",
             Tip::Airbrush => "Airbrush",
             Tip::Eraser => "Eraser",
         };
@@ -300,6 +302,25 @@ impl Document {
         }
         self.live = Live::Stroke(s);
         self.stroke_end();
+    }
+
+    /// Paints `strokes` one over another, each a curve along its points, as one step (the voice
+    /// agent's paintings).
+    pub fn paint_strokes(&mut self, strokes: &[strokes::Path]) {
+        self.commit();
+        self.history.begin("Painting", &self.picture);
+        for (style, points) in strokes {
+            let mut s = Stroke::new(*style, self.picture.width, self.picture.height);
+            for &(x, y) in points {
+                s.to(x, y);
+            }
+            s.finish();
+            self.history.touch(&self.picture, s.bounds());
+            s.lay(&mut self.picture);
+            self.note(s.bounds());
+            self.last_point = s.last();
+        }
+        self.history.commit();
     }
 
     // ---- fills and colours ---------------------------------------------------------
@@ -770,6 +791,30 @@ mod tests {
         // A path given point by point is straight between them: through its corner.
         d.stroke_path(brush(), &[(10.0, 70.0), (30.0, 10.0), (50.0, 70.0)]);
         assert_eq!(d.picture().get(30, 11), RED);
+    }
+
+    #[test]
+    fn strokes_painted_together_are_one_step() {
+        let mut d = doc();
+        let blue = brush::Style { color: Color::hex(0x0000FF), ..brush() };
+        let half = brush::Style { opacity: 128, ..blue };
+        d.paint_strokes(&[
+            (brush(), alloc::vec![(10.0, 40.0), (90.0, 40.0)]),
+            (blue, alloc::vec![(30.0, 10.0), (30.0, 70.0)]),
+            (half, alloc::vec![(70.0, 10.0), (70.0, 70.0)]),
+        ]);
+        // Each lies over those before it, not over the picture they were painted on.
+        assert_eq!(d.picture().get(50, 40), RED);
+        assert_eq!(d.picture().get(30, 40), 0xFF00_00FF);
+        let glaze = d.picture().get(70, 40);
+        assert!(((glaze >> 16) & 0xFF).abs_diff(127) <= 1 && (glaze & 0xFF).abs_diff(128) <= 1, "{glaze:08x}");
+        assert_eq!(d.undo().as_deref(), Some("Painting"));
+        assert!(d.picture().pixels.iter().all(|&px| px == WHITE));
+        assert_eq!(d.redo().as_deref(), Some("Painting"));
+        assert_eq!(d.picture().get(70, 40), glaze);
+        // Strokes off the picture change nothing, and are no step.
+        d.paint_strokes(&[(brush(), alloc::vec![(-90.0, -90.0)])]);
+        assert_eq!(d.history().names().count(), 1);
     }
 
     #[test]
