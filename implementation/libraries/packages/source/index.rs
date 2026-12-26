@@ -314,7 +314,9 @@ pub fn verify(bytes: &[u8], policy: &Policy) -> Result<Verified, Error> {
     length.copy_from_slice(&bytes[24..32]);
     let length = u64::from_le_bytes(length);
     let start = HEADER + count * SIGNATURE;
-    if start as u64 + length != bytes.len() as u64 {
+    // Nothing is known of who made the file yet: its length may be any
+    // number, and the file shorter than its signatures.
+    if bytes.len().checked_sub(start).is_none_or(|rest| rest as u64 != length) {
         return Err(Error::Truncated);
     }
     let stored = &bytes[start..];
@@ -425,6 +427,21 @@ mod tests {
         let mut swapped = bytes.clone();
         swapped[HEADER..HEADER + 32].copy_from_slice(&k.public().id().0);
         assert_eq!(verify(&swapped, &policy(&[k.public()])).unwrap_err(), Error::Untrusted);
+    }
+
+    #[test]
+    fn indexes_shorter_than_they_say_are_refused() {
+        // Room for eight signatures is announced, and a length with which
+        // the sum of all that comes round to the file's.
+        let mut bytes = [0u8; HEADER + 8];
+        bytes[..8].copy_from_slice(&MAGIC);
+        bytes[8..12].copy_from_slice(&FORMAT.to_le_bytes());
+        bytes[16..20].copy_from_slice(&8u32.to_le_bytes());
+        let start = (HEADER + 8 * SIGNATURE) as u64;
+        for length in [0, 8, u64::MAX, (bytes.len() as u64).wrapping_sub(start)] {
+            bytes[24..32].copy_from_slice(&length.to_le_bytes());
+            assert_eq!(verify(&bytes, &policy(&[key(1).public()])).unwrap_err(), Error::Truncated, "{length}");
+        }
     }
 
     #[test]
