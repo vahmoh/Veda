@@ -292,6 +292,45 @@ fn a_transport_that_does_not_come_aborts_the_stream() {
     assert!(matches!(&did[2], Did::Sent(m) if m.signal == signal::ABORT));
 }
 
+#[test]
+fn a_stream_asked_for_while_the_one_before_ends_follows_it() {
+    // The sink closes the transport, and is told that the stream is over.
+    let ending = || {
+        let mut s = Source::new(None);
+        let now = open_as_initiator(&mut s);
+        s.transport_closed(now);
+        let did = drain(&mut s);
+        let [Did::Other(Event::Closed), Did::Sent(abort)] = did.as_slice() else { panic!("{did:?}") };
+        assert_eq!((abort.signal, s.state()), (signal::ABORT, State::Idle));
+        (s, abort.clone(), now)
+    };
+    let (mut s, abort, now) = ending();
+    s.connect(now + 5);
+    assert!(drain(&mut s).is_empty(), "one command at a time");
+    s.receive(&answer(&abort, MessageType::Accept, vec![]), now + 10);
+    assert_eq!(sent(&mut s).signal, signal::DISCOVER);
+    // Asked for once, it is set up once.
+    s.tick(now + 10 + 3000);
+    assert_eq!(drain(&mut s), [Did::Other(Event::Failed(Failure::NoAnswer))]);
+    // A sink that does not answer holds it up no longer than that.
+    let (mut s, _, now) = ending();
+    s.connect(now + 5);
+    s.tick(now + 3000);
+    assert_eq!(sent(&mut s).signal, signal::DISCOVER);
+    // Closed meanwhile, or set up by the sink, it is not.
+    let (mut s, abort, now) = ending();
+    s.connect(now + 5);
+    s.close(now + 6);
+    s.receive(&answer(&abort, MessageType::Accept, vec![]), now + 10);
+    assert!(drain(&mut s).is_empty());
+    let (mut s, abort, now) = ending();
+    s.connect(now + 5);
+    s.receive(&answer(&abort, MessageType::Accept, vec![]), now + 10);
+    let _ = sent(&mut s);
+    s.receive(&command(9, signal::SET_CONFIGURATION, sink_configuration()), now + 20);
+    assert_eq!(drain(&mut s).len(), 2, "its answer, and the configuration");
+}
+
 // ---------------------------------------------------------------------------
 // The sink initiating, as headphones that connect by themselves do.
 

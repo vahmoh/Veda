@@ -16,7 +16,7 @@ use proto::bluetooth::{
 };
 use runtime::object::Channel;
 
-use crate::{Bluetooth, DISCOVERY_MS, VISIBILITY_MS, link, without_addresses};
+use crate::{Bluetooth, DISCOVERY_MS, VISIBILITY_MS, link, status_without_addresses, without_address};
 
 pub struct Session<'a> {
     pub b: &'a mut Bluetooth,
@@ -62,14 +62,8 @@ impl Session<'_> {
 
 impl bluetooth::Server for Session<'_> {
     fn status(&mut self) -> BluetoothStatus {
-        let s = self.b.status();
-        if self.rights.inspect {
-            return s;
-        }
-        match without_addresses(proto::bluetooth::BluetoothEvent::StatusChanged { status: s }) {
-            proto::bluetooth::BluetoothEvent::StatusChanged { status } => status,
-            _ => unreachable!("a status stays a status"),
-        }
+        let status = self.b.status();
+        if self.rights.inspect { status } else { status_without_addresses(status) }
     }
 
     fn set_powered(&mut self, on: bool) -> Result<(), BluetoothError> {
@@ -88,13 +82,8 @@ impl bluetooth::Server for Session<'_> {
     }
 
     fn devices(&mut self) -> Vec<DeviceInfo> {
-        let mut list = self.b.device_list();
-        if !self.rights.inspect {
-            for d in &mut list {
-                d.address = [0; 6];
-            }
-        }
-        list
+        let list = self.b.device_list();
+        if self.rights.inspect { list } else { list.into_iter().map(without_address).collect() }
     }
 
     fn discover(&mut self, on: bool) -> Result<(), BluetoothError> {
@@ -151,6 +140,8 @@ impl bluetooth::Server for Session<'_> {
             let _ = c.allow(address, false);
         }
         self.b.settings.devices.retain(|d| d.address != address);
+        // Switched off, a controller unpairs nothing.
+        self.b.load_keys();
         self.b.devices.forget(&address);
         self.b.log(alloc::format!("forgot {name}"));
         self.b.dirty = true;

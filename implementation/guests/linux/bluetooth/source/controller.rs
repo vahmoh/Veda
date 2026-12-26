@@ -86,6 +86,9 @@ pub struct Controller {
     prompts: Vec<(Address, PairingPrompt)>,
     /// The device this side pairs with.
     pairing: Option<Address>,
+    /// Whether devices that ask to pair may keep a bond, as the service
+    /// last said ([`Controller::apply_bondable`]).
+    bondable: bool,
     opening: Vec<Opening>,
     pub open: Vec<Open>,
     listeners: Vec<Listener>,
@@ -187,14 +190,20 @@ impl Controller {
             version: info.version,
             caps,
         };
-        Ok(Controller {
+        Ok(Controller::new(index, offered, mgmt))
+    }
+
+    /// The controller `info` describes, as [`Controller::open`] leaves it.
+    fn new(index: u16, info: ControllerInfo, mgmt: Mgmt) -> Controller {
+        Controller {
             index,
-            info: offered,
-            mgmt,
             address: info.address,
+            info,
+            mgmt,
             powered: false,
             prompts: Vec::new(),
             pairing: None,
+            bondable: false,
             opening: Vec::new(),
             open: Vec::new(),
             listeners: Vec::new(),
@@ -202,7 +211,7 @@ impl Controller {
             out: VecDeque::new(),
             stats: ControllerStats::default(),
             gone: false,
-        })
+        }
     }
 
     /// Whoever comes next starts from a controller switched off, without
@@ -212,6 +221,7 @@ impl Controller {
         self.listeners.clear();
         self.prompts.clear();
         self.pairing = None;
+        self.bondable = false;
         self.out.clear();
         for (code, value) in [(op::SET_POWERED, 0u8), (op::SET_BONDABLE, 0), (op::SET_CONNECTABLE, 0)] {
             let _ = self.mgmt.call(code, self.index, &[value]);
@@ -239,6 +249,25 @@ impl Controller {
         }
     }
 
+    /// Lets a pairing make a key to keep, or not. Linux asks a device for
+    /// a bond only while the controller is bondable, also when this side
+    /// pairs: a key of any other pairing it takes for one of this link
+    /// alone. So the controller is bondable while this side pairs, whatever
+    /// the service said of the pairings that devices ask for.
+    fn apply_bondable(&mut self) -> Result<(), ControllerError> {
+        let on = self.bondable || self.pairing.is_some();
+        self.call(op::SET_BONDABLE, &[on as u8]).map(|_| ())
+    }
+
+    /// The pairing this side asked for is over.
+    fn end_pairing(&mut self) {
+        if self.pairing.take().is_some() {
+            // Said in the log if it fails; the next pairing or change of
+            // visibility sets it again.
+            let _ = self.apply_bondable();
+        }
+    }
+
     // ---------------------------------------------------------------
     // What Linux reports
 
@@ -258,7 +287,12 @@ impl Controller {
                 let on = settings & setting::POWERED != 0;
                 if on != self.powered {
                     self.powered = on;
-                    if !on {
+                    if on {
+                        // Linux switched it by itself (it was reset, say),
+                        // on again as visible as it was before. A failure
+                        // is in the log.
+                        let _ = bluetoothdev_ctl::Server::set_visibility(self, false, false, false);
+                    } else {
                         self.drop_channels();
                         self.prompts.clear();
                     }
@@ -350,7 +384,7 @@ impl Controller {
                 // are those of commands sent without waiting.
                 if let Some((op::PAIR_DEVICE, s, rest)) = m.answer() {
                     let peer = rest.get(..6).map(to_veda).or(self.pairing);
-                    self.pairing = None;
+                    self.end_pairing();
                     if let Some(peer) = peer {
                         self.prompts.retain(|(a, _)| *a != peer);
                         self.out.push_back(ControllerEvent::Paired { peer, status: mgmt::link_status(s) });
@@ -572,6 +606,10 @@ impl bluetoothdev_ctl::Server for Controller {
             self.drop_channels();
             self.listeners.clear();
             self.prompts.clear();
+        } else if !self.powered {
+            // What Linux was told before it keeps while the controller is
+            // off, which would come on as visible as it was then.
+            self.set_visibility(false, false, false)?;
         }
         self.call(op::SET_POWERED, &[on as u8])?;
         if on != self.powered {
@@ -606,17 +644,16 @@ impl bluetoothdev_ctl::Server for Controller {
     }
 
     fn set_visibility(&mut self, connectable: bool, discoverable: bool, bondable: bool) -> Result<(), ControllerError> {
-        // Discoverable takes connectable: on in that order, off in the
-        // other.
-        if !discoverable {
-            self.call(op::SET_DISCOVERABLE, &[0, 0, 0])?;
+        // Discoverable takes connectable: not connectable any more, a
+        // controller is not discoverable either, and Linux refuses to be
+        // told so.
+        let connectable = connectable || discoverable;
+        self.call(op::SET_CONNECTABLE, &[connectable as u8])?;
+        if connectable {
+            self.call(op::SET_DISCOVERABLE, &[discoverable as u8, 0, 0])?;
         }
-        self.call(op::SET_CONNECTABLE, &[(connectable || discoverable) as u8])?;
-        if discoverable {
-            self.call(op::SET_DISCOVERABLE, &[1, 0, 0])?;
-        }
-        self.call(op::SET_BONDABLE, &[bondable as u8])?;
-        Ok(())
+        self.bondable = bondable;
+        self.apply_bondable()
     }
 
     fn discover(&mut self, on: bool) -> Result<(), ControllerError> {
@@ -663,12 +700,17 @@ impl bluetoothdev_ctl::Server for Controller {
         if self.pairing.is_some() {
             return Err(ControllerError::Busy);
         }
+        self.pairing = Some(peer);
         let mut params = addr_info(&peer).to_vec();
         params.push(mgmt::IO_DISPLAY_YES_NO);
         // Its answer is the pairing's end (`linux_event`).
-        self.mgmt.send(op::PAIR_DEVICE, self.index, &params).map_err(|_| ControllerError::Failed)?;
-        self.pairing = Some(peer);
-        Ok(())
+        let begun = self
+            .apply_bondable()
+            .and_then(|()| self.mgmt.send(op::PAIR_DEVICE, self.index, &params).map_err(|_| ControllerError::Failed));
+        if begun.is_err() {
+            self.end_pairing();
+        }
+        begun
     }
 
     fn answer(&mut self, peer: Address, answer: PairingAnswer) -> Result<(), ControllerError> {
@@ -822,7 +864,178 @@ fn zeroize(buf: &mut [u8]) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use proto::bluetooth::bluetoothdev_ctl::Server;
+    use rustix::net::{RecvFlags, SendFlags, recv, send};
+
     use super::*;
+
+    const HEADPHONES: Address = [0x00, 0x1B, 0x66, 0xAA, 0xBB, 0xCC];
+
+    /// What Linux keeps of a controller, on or off.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    struct Kept {
+        powered: bool,
+        connectable: bool,
+        discoverable: bool,
+        bondable: bool,
+    }
+
+    /// Linux's end of the management interface, as far as these tests go
+    /// (`net/bluetooth/mgmt.c`).
+    struct Linux {
+        socket: Arc<OwnedFd>,
+        kept: Arc<Mutex<Kept>>,
+    }
+
+    impl Linux {
+        /// A controller, switched on, and Linux behind it, which answers
+        /// every command but Pair Device at once.
+        fn with_controller() -> (Linux, Controller) {
+            let (mgmt, socket) = Mgmt::pair();
+            let info = ControllerInfo {
+                driver: "test".into(),
+                location: "virtual".into(),
+                address: [0x02; 6],
+                manufacturer: 0,
+                version: 12,
+                caps: controller_caps::BREDR,
+            };
+            let linux = Linux { socket: Arc::new(socket), kept: Arc::default() };
+            let (socket, kept) = (linux.socket.clone(), linux.kept.clone());
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 512];
+                while let Ok((n @ 1.., _)) = recv(&*socket, &mut buf, RecvFlags::empty()) {
+                    let m = Message::parse(&buf[..n]).expect("a command");
+                    if m.code != op::PAIR_DEVICE {
+                        let status = kept.lock().unwrap().command(&m);
+                        answer(&socket, m.code, status, &[]);
+                    }
+                }
+            });
+            let mut c = Controller::new(0, info, mgmt);
+            c.set_powered(true).expect("switched on");
+            (linux, c)
+        }
+
+        fn kept(&self) -> Kept {
+            *self.kept.lock().unwrap()
+        }
+
+        /// The pairing asked for ends well, with a key; what `c` then has
+        /// for the service.
+        fn paired(&self, c: &mut Controller, peer: &Address) -> Vec<ControllerEvent> {
+            let mut key = vec![self.kept().bondable as u8];
+            key.extend_from_slice(&addr_info(peer));
+            key.extend_from_slice(&[4; 1 + 16 + 1]);
+            event(&self.socket, ev::NEW_LINK_KEY, &key);
+            answer(&self.socket, op::PAIR_DEVICE, status::SUCCESS, &addr_info(peer));
+            c.mgmt.events().expect("events").into_iter().for_each(|m| c.linux_event(m));
+            c.out.drain(..).collect()
+        }
+    }
+
+    fn event(socket: &OwnedFd, code: u16, params: &[u8]) {
+        let m = Message { code, index: 0, params: params.to_vec() }.encode();
+        send(socket, &m, SendFlags::NOSIGNAL).expect("an event sent");
+    }
+
+    fn answer(socket: &OwnedFd, code: u16, status: u8, rest: &[u8]) {
+        event(socket, ev::CMD_COMPLETE, &[&code.to_le_bytes()[..], &[status], rest].concat());
+    }
+
+    impl Kept {
+        /// Carries a command out; its status.
+        fn command(&mut self, m: &Message) -> u8 {
+            let on = m.params.first() == Some(&1);
+            match m.code {
+                op::SET_POWERED => self.powered = on,
+                op::SET_BONDABLE => self.bondable = on,
+                op::SET_CONNECTABLE => {
+                    self.connectable = on;
+                    self.discoverable &= on;
+                }
+                op::SET_DISCOVERABLE if !self.connectable => return status::REJECTED,
+                op::SET_DISCOVERABLE => self.discoverable = on,
+                _ => {}
+            }
+            status::SUCCESS
+        }
+    }
+
+    const UNSEEN: Kept = Kept { powered: true, connectable: false, discoverable: false, bondable: false };
+    const VISIBLE: Kept = Kept { powered: true, connectable: true, discoverable: true, bondable: true };
+
+    /// Whether the service hears of a key of `peer`'s to keep, and then of
+    /// its pairing's good end.
+    fn bonded(events: &[ControllerEvent], peer: &Address) -> bool {
+        matches!(events, [
+            ControllerEvent::NewKey { key, store: true },
+            ControllerEvent::Paired { peer: paired, status: LinkStatus::Success },
+        ] if key.peer == *peer && paired == peer)
+    }
+
+    #[test]
+    fn a_pairing_asked_for_here_makes_a_key_to_keep() {
+        let (linux, mut c) = Linux::with_controller();
+        for _ in 0..2 {
+            assert_eq!(c.pair(HEADPHONES), Ok(()));
+            assert_eq!(linux.kept(), Kept { bondable: true, ..UNSEEN });
+            assert_eq!(c.pair([0x44; 6]), Err(ControllerError::Busy));
+            assert!(bonded(&linux.paired(&mut c, &HEADPHONES), &HEADPHONES));
+            // No device that asks to pair gets one then.
+            assert_eq!(linux.kept(), UNSEEN);
+        }
+    }
+
+    #[test]
+    fn pairing_and_visibility_do_not_end_each_other() {
+        let (linux, mut c) = Linux::with_controller();
+        // Visible, then paired with: visible still.
+        assert_eq!(c.set_visibility(true, true, true), Ok(()));
+        assert_eq!(c.pair(HEADPHONES), Ok(()));
+        assert!(bonded(&linux.paired(&mut c, &HEADPHONES), &HEADPHONES));
+        assert_eq!(linux.kept(), VISIBLE);
+        // Not visible any more while it pairs: the key is one to keep.
+        assert_eq!(c.pair(HEADPHONES), Ok(()));
+        assert_eq!(c.set_visibility(false, false, false), Ok(()));
+        assert!(bonded(&linux.paired(&mut c, &HEADPHONES), &HEADPHONES));
+        assert_eq!(linux.kept(), UNSEEN);
+        // Visible from then on, for as long as the service says.
+        assert_eq!(c.pair(HEADPHONES), Ok(()));
+        assert_eq!(c.set_visibility(true, true, true), Ok(()));
+        assert!(bonded(&linux.paired(&mut c, &HEADPHONES), &HEADPHONES));
+        assert_eq!(linux.kept(), VISIBLE);
+    }
+
+    #[test]
+    fn a_controller_comes_on_unseen() {
+        let (linux, mut c) = Linux::with_controller();
+        assert_eq!(linux.kept(), UNSEEN);
+        assert_eq!(c.set_visibility(true, true, true), Ok(()));
+        assert_eq!(linux.kept(), VISIBLE);
+        assert_eq!(c.set_powered(false), Ok(()));
+        assert_eq!(c.set_powered(true), Ok(()));
+        assert_eq!(linux.kept(), UNSEEN);
+        // Connectable alone, and back.
+        assert_eq!(c.set_visibility(true, false, false), Ok(()));
+        assert_eq!(linux.kept(), Kept { connectable: true, ..UNSEEN });
+        assert_eq!(c.set_visibility(false, false, false), Ok(()));
+        assert_eq!(linux.kept(), UNSEEN);
+        // Off and on again without having been asked: the service hears of
+        // both, and takes the controller for unseen from the first on.
+        assert_eq!(c.set_visibility(true, true, true), Ok(()));
+        for settings in [0, setting::POWERED] {
+            event(&linux.socket, ev::NEW_SETTINGS, &settings.to_le_bytes());
+        }
+        c.mgmt.events().expect("events").into_iter().for_each(|m| c.linux_event(m));
+        assert!(matches!(
+            c.out.make_contiguous(),
+            [ControllerEvent::Powered { on: false }, ControllerEvent::Powered { on: true },]
+        ));
+        assert_eq!(linux.kept(), UNSEEN);
+    }
 
     #[test]
     fn names_are_found_in_inquiry_responses() {

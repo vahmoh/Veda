@@ -364,12 +364,14 @@ protocol! {
     /// opening a channel) reports how it went as [`ControllerEvent`]s.
     pub mod bluetoothdev_ctl = "bluetoothdev-ctl" {
         /// Switches the controller on or off. Off, it forgets its links,
-        /// channels and listeners.
+        /// channels and listeners; it comes on unseen
+        /// ([`set_visibility`](Client::set_visibility): neither).
         1 => fn set_powered(on: bool) -> Result<(), ControllerError>;
         /// Sets the name, class and services the controller tells others.
         2 => fn configure(config: ControllerConfig) -> Result<(), ControllerError>;
         /// Whether devices that are not allowed ([`allow`](Client::allow))
-        /// may connect, find this computer, and pair with it.
+        /// may connect, find this computer, and pair with it (what
+        /// [`pair`](Client::pair) pairs with is no matter of this).
         3 => fn set_visibility(connectable: bool, discoverable: bool, bondable: bool) -> Result<(), ControllerError>;
         /// Starts or stops looking for classic devices: they come as
         /// [`ControllerEvent::DeviceFound`], and the end of each inquiry

@@ -21,6 +21,7 @@ use bluetooth::a2dp::{Event, Failure, Source, State};
 use bluetooth::policy::Reconnect;
 use bluetooth::sdp::{self, Search};
 use bluetooth::uuid::{Uuid, protocol, service};
+use bluetoothd::devices::without_address;
 use proto::bluetooth::{
     Address, BluetoothError, BluetoothEvent, ChannelMode, DisconnectReason, FailReason, LinkStatus, Security,
 };
@@ -205,6 +206,12 @@ impl Bluetooth {
         l.wanted = true;
         if !l.audio_open() && l.give_up_at.is_none() {
             l.give_up_at = Some(now + CONNECT_MS);
+        }
+        // The signalling channel may be there still, from a stream that the
+        // device ended: this side sets the next one up on it.
+        let idle = l.source.as_ref().is_some_and(|s| s.state() == State::Idle);
+        if l.signalling.is_some() && idle && l.initiate_at.is_none() {
+            l.initiate_at = Some(now);
         }
         let address = l.address;
         self.dirty = true;
@@ -798,7 +805,8 @@ impl Bluetooth {
         let (address, streaming, mtu, delay) = (l.address, source.state() == State::Streaming, media.mtu_out, l.delay);
         let name = self.device_name(&address);
         let now_ns = runtime::time::now_ns();
-        match Audio::attach(address, &name, stream.configuration, mtu, now_ns) {
+        // The audio service names its output to every program.
+        match Audio::attach(address, &without_address(name.clone()), stream.configuration, mtu, now_ns) {
             Ok(mut a) => {
                 a.set_streaming(streaming, now_ns);
                 a.delay_ns = delay.map(|d| d as u64 * 100_000);

@@ -50,7 +50,9 @@ keys. What decides stays in Veda's service: whether Bluetooth is on, what
 to look for, pair with and connect, the answers to pairing's prompts,
 which devices may connect, the keys, and every profile above L2CAP.
 There is no `bluetoothd` in the guest, and Linux keeps no keys: the
-service loads them into the controller each time the driver offers it.
+service loads the paired devices' into the controller, and no others,
+each time the driver offers it and whenever they change, as Linux takes a
+device it has a key of for paired and lets it in.
 
 * **Channels.** Each L2CAP channel is a socket of Linux's in the guest
   and a channel of Veda's in the service, one SDU a message. An SDU
@@ -86,7 +88,11 @@ identity):
 The agent may start pairing with a device that needs no code, after you
 allow it, but never confirm a code. Searches and visibility last while
 the connection that asked for them does (two and three minutes at most),
-so a program that ends cannot leave the computer visible. `systest`
+so a program that ends cannot leave the computer visible; nor does
+switching Bluetooth off and on, as a controller comes on unseen, also one
+that Linux reset by itself. Where a device has said no name, those who may
+not see addresses are told of an "Unnamed device", not of its address, and
+so are the audio service's clients, by the name of its output. `systest`
 checks, inside Veda, that a program is refused all the rest, and that
 the paired devices' file is out of every application's reach.
 
@@ -100,12 +106,19 @@ One device is paired at a time, for a minute at most.
   pairs at once: the user chose it. A code to compare goes to the user in
   Settings or the Terminal. A device that pairs the old way, with a PIN,
   gets `0000` once if it is headphones, a speaker or a car's audio, as
-  nearly all of them take; otherwise the user types the PIN it shows.
+  nearly all of them take; otherwise the user types the PIN it shows. The
+  controller takes bonds as long as this side pairs, whatever holds for the
+  devices that ask: Linux would make a key for that one link otherwise,
+  and the device would be paired with again at every connection.
 * **When a device asks**, the answer is no at once, unless the computer
-  is visible: then the user is asked, whatever kind of pairing it is.
+  is visible: then the user is asked, whatever kind of pairing it is. One
+  that Linux pairs with by itself then, as a device without buttons or a
+  display may have it do, is unpaired at once: nobody said yes to it.
 * **Once paired**, the key is kept, with the device's name and class,
   only if it is a bonding key. The device is then allowed to connect by
   itself, asked which services it has (SDP), and connected.
+* **Forgetting** a device takes its key away here and from the controller,
+  with Bluetooth off too.
 
 ## Connecting
 
@@ -224,9 +237,9 @@ says how to let QEMU open it.
 
 | Tests | Cover |
 |-------|-------|
-| `bluetooth` (host) | SBC: frames decoded by a decoder written from the specification, which decodes BlueZ's reference encoder's frames (`testdata/sbc`), every configuration, bitpools and signal-to-noise ratios; SDP's server and client against each other, continuation, damaged and hostile records; AVDTP's messages and fragments; the A2DP source against a scripted sink: discovery, configuration, suspending and closing, a sink that sets the stream up itself, both sides starting at once, rejections, timeouts, the media packets; the paired devices' file, damaged too; the policies; inquiry responses and classes |
-| `bluetoothd` (host) | Who may do what; the devices found, their bounds and ids; the media clock |
-| `guest-bluetooth` (host) | `mgmt`'s messages and Linux's structures, against their sizes and fields |
+| `bluetooth` (host) | SBC: frames decoded by a decoder written from the specification, which decodes BlueZ's reference encoder's frames (`testdata/sbc`), every configuration, bitpools and signal-to-noise ratios; SDP's server and client against each other, continuation, damaged and hostile records; AVDTP's messages and fragments; the A2DP source against a scripted sink: discovery, configuration, suspending and closing, a stream asked for while the one before ends, a sink that sets the stream up itself, both sides starting at once, rejections, timeouts, the media packets; the paired devices' file, damaged too; the policies; inquiry responses and classes |
+| `bluetoothd` (host) | Who may do what; the devices found, their bounds, names and ids; the media clock |
+| `guest-bluetooth` (host) | `mgmt`'s messages and Linux's structures, against their sizes and fields; the driver against a stand-in for Linux's end of `mgmt`: a pairing asked for here makes a key to keep, visibility and pairing do not end each other, a controller comes on unseen |
 | `systest` (in Veda) | A program may see the status and devices, without addresses, and nothing more; the paired devices' file is out of its reach |
 | `verification/ui/settings-bluetooth.vts` | The service starts with the system, the driver finds no adapter in QEMU, the page says so; the service, ended from the Terminal, comes back and the page reconnects |
 | `verification/ui/settings.vts` | The Bluetooth page among Settings' pages |

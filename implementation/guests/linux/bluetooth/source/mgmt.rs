@@ -315,7 +315,23 @@ impl Mgmt {
         let address =
             HciAddr { family: AddressFamily::BLUETOOTH.as_raw(), dev: HCI_DEV_NONE, channel: HCI_CHANNEL_CONTROL };
         bind(&socket, &address)?;
-        Ok(Mgmt { socket, kept: VecDeque::new() })
+        Ok(Mgmt::over(socket))
+    }
+
+    /// The interface over `socket`, which reads without waiting.
+    fn over(socket: OwnedFd) -> Mgmt {
+        Mgmt { socket, kept: VecDeque::new() }
+    }
+
+    /// One whose commands go to the other end of a pair of sockets, where a
+    /// test answers for Linux.
+    #[cfg(test)]
+    pub fn pair() -> (Mgmt, OwnedFd) {
+        use rustix::net::socketpair;
+        let (ours, theirs) =
+            socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).expect("a socket pair");
+        rustix::io::ioctl_fionbio(&ours, true).expect("a socket that does not wait");
+        (Mgmt::over(ours), theirs)
     }
 
     /// Sends a command without waiting for its answer, which is then

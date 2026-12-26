@@ -136,7 +136,9 @@ pub struct Source {
     next_label: u8,
     reassembler: Reassembler,
     events: VecDeque<Event>,
-    /// What the user wants: media flowing, the stream closed.
+    /// What the user wants: a stream, once the one before is over; media
+    /// flowing; the stream closed.
+    want_stream: bool,
     want_streaming: bool,
     want_close: bool,
     /// When the sink configured the stream, so that this side opens it if
@@ -158,6 +160,7 @@ impl Source {
             next_label: 0,
             reassembler: Reassembler::default(),
             events: VecDeque::new(),
+            want_stream: false,
             want_streaming: false,
             want_close: false,
             configured_at: None,
@@ -188,12 +191,13 @@ impl Source {
 
     /// Finds the sink's endpoints and configures and opens a stream to the
     /// first that takes SBC; [`Event::OpenTransport`] says when the
-    /// transport channel is to open.
+    /// transport channel is to open. A stream whose end the sink is being
+    /// told ends first.
     pub fn connect(&mut self, now: u64) {
         self.want_close = false;
-        if self.state == State::Idle && self.procedure.is_none() {
-            self.command(signal::DISCOVER, Vec::new(), Procedure::Discover, now);
-        }
+        self.want_stream =
+            self.state == State::Idle && matches!(self.procedure, None | Some(Procedure::Close | Procedure::Abort));
+        self.drive(now);
     }
 
     /// Starts the media, now or once the stream is open.
@@ -211,6 +215,7 @@ impl Source {
     /// Closes the stream (aborts one not open yet).
     pub fn close(&mut self, now: u64) {
         self.want_close = true;
+        self.want_stream = false;
         self.want_streaming = false;
         // What this side was setting up is given up: its answer, if it
         // comes, is not waited for.
@@ -303,6 +308,10 @@ impl Source {
     fn drive(&mut self, now: u64) {
         if self.pending.is_some() {
             return;
+        }
+        // (The sink may have set one up meanwhile.)
+        if core::mem::take(&mut self.want_stream) && self.state == State::Idle {
+            return self.command(signal::DISCOVER, Vec::new(), Procedure::Discover, now);
         }
         let Some(stream) = self.stream else { return };
         let seid = stream.remote_seid;

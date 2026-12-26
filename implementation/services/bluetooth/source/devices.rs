@@ -8,7 +8,8 @@
 //!
 //! Anyone in range can answer an inquiry, as often and under as many
 //! addresses as it likes: what is kept is bounded, the oldest heard going
-//! first, and an id is never given to another address.
+//! first, and the ids not used for the longest; an id is never given to
+//! another address.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -48,9 +49,21 @@ impl Found {
     }
 }
 
+/// `name` for those who may not see addresses. A device that has not said
+/// its name goes by its address.
+pub fn without_address(name: String) -> String {
+    let is_address =
+        |s: &[u8]| s.iter().enumerate().all(|(i, c)| if i % 3 == 2 { *c == b':' } else { c.is_ascii_hexdigit() });
+    if name.as_bytes().windows("00:00:00:00:00:00".len()).any(is_address) {
+        return String::from("Unnamed device");
+    }
+    name
+}
+
 #[derive(Default)]
 pub struct Devices {
     found: Vec<Found>,
+    /// The ids given, those used last at the end.
     ids: Vec<(Address, u32)>,
     next_id: u32,
 }
@@ -60,18 +73,22 @@ impl Devices {
         Devices::default()
     }
 
-    /// The id of `address`, a new one the first time; `None` once the ids
-    /// run out (the service would have to start again to give more).
+    /// The id of `address`, a new one the first time, or if it was not
+    /// used for so long that others took its place. `None` once numbers run
+    /// out (the service would have to start again to give more).
     pub fn id(&mut self, address: &Address) -> Option<u32> {
-        if let Some(&(_, id)) = self.ids.iter().find(|(a, _)| a == address) {
-            return Some(id);
-        }
-        if self.ids.len() >= MAX_IDS {
-            return None;
-        }
-        self.next_id += 1;
-        self.ids.push((*address, self.next_id));
-        Some(self.next_id)
+        let given = match self.ids.iter().position(|(a, _)| a == address) {
+            Some(at) => self.ids.remove(at),
+            None => {
+                self.next_id = self.next_id.checked_add(1)?;
+                if self.ids.len() >= MAX_IDS {
+                    self.ids.remove(0);
+                }
+                (*address, self.next_id)
+            }
+        };
+        self.ids.push(given);
+        Some(given.1)
     }
 
     /// The id `address` was given, if it was.
@@ -238,11 +255,39 @@ mod tests {
         let gone = d.expire(last + FOUND_FOR_MS, |a| a[5] == 100);
         assert_eq!(gone.len(), MAX_FOUND - 1);
         assert!(d.found(&[0, 0, 0, 0, 0, 100]).is_some());
-        // Ids run out rather than come round.
-        let mut ids = Devices::new();
-        for i in 0..MAX_IDS {
-            assert!(ids.id(&[1, 0, 0, 0, (i >> 8) as u8, i as u8]).is_some());
+    }
+
+    #[test]
+    fn a_flood_of_addresses_takes_no_one_s_id() {
+        let mut d = Devices::new();
+        // A paired device, listed now and then, and one met once.
+        let (paired, once) = (d.id(&[1; 6]).unwrap(), d.id(&[2; 6]).unwrap());
+        let mut last = once;
+        for i in 0..5 * MAX_IDS {
+            let id = d.id(&[3, 0, 0, 0, (i >> 8) as u8, i as u8]).expect("an id for each");
+            // Never one that another had.
+            assert!(id > last);
+            last = id;
+            if i % 100 == 0 {
+                assert_eq!(d.id(&[1; 6]), Some(paired));
+            }
         }
-        assert_eq!(ids.id(&[2; 6]), None);
+        assert_eq!(d.address(paired), Some([1; 6]));
+        assert_eq!(d.address(once), None);
+        assert!(d.ids.len() <= MAX_IDS);
+        // Numbers do not come round.
+        d.next_id = u32::MAX;
+        assert_eq!(d.id(&[4; 6]), None);
+        assert_eq!(d.id(&[1; 6]), Some(paired));
+    }
+
+    #[test]
+    fn names_hide_addresses() {
+        let hidden = |name: &str| without_address(String::from(name));
+        assert_eq!(hidden("Device 00:1B:66:AA:BB:CC"), "Unnamed device");
+        assert_eq!(hidden("00:1b:66:aa:bb:cc"), "Unnamed device");
+        for name in ["WH-1000XM4", "", "Kitchen 10:30:00", "00:1B:66:AA:BB", "Oreillettes d\u{2019}\u{c9}lodie"] {
+            assert_eq!(hidden(name), name);
+        }
     }
 }

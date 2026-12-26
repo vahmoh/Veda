@@ -51,14 +51,14 @@ use bluetooth::eir::Eir;
 use bluetooth::sdp;
 use bluetooth::store::Settings;
 use bluetooth::uuid::service;
-use bluetoothd::devices::Devices;
+use bluetoothd::devices::{self, Devices};
 use bluetoothd::rights::{Rights, room};
 use files::fs::Fs;
 use ipc::{Decode, WaitSet};
 use proto::bluetooth::{
     AdapterState, Address, BLUETOOTH_EVENT, BluetoothCounters, BluetoothEvent, BluetoothStatus, CONTROLLER_EVENT,
-    ControllerConfig, ControllerError, ControllerEvent, ControllerInfo, DeviceInfo, DeviceKind, DeviceState, LogEntry,
-    OfferedService, Security, bluetooth as api_proto, bluetoothdev, controller_caps, format_address,
+    ControllerConfig, ControllerError, ControllerEvent, ControllerInfo, DeviceInfo, DeviceKind, DeviceState, LinkKey,
+    LogEntry, OfferedService, Security, bluetooth as api_proto, bluetoothdev, controller_caps, format_address,
 };
 use runtime::object::Channel;
 use runtime::println;
@@ -260,7 +260,8 @@ impl Bluetooth {
         self.settings.devices.iter_mut().find(|d| d.address == *address)
     }
 
-    /// A device's name, as the user knows it.
+    /// A device's name, as the user knows it (with its address, if it has
+    /// not said one: see [`without_addresses`]).
     pub fn device_name(&self, address: &Address) -> String {
         self.paired(address)
             .map(|p| p.name.clone())
@@ -430,7 +431,7 @@ impl Bluetooth {
     // The controller
 
     fn accept(&mut self) {
-        while let Some((ch, who)) = proto::accept_with_identity(&self.dev_listener) {
+        for (ch, who) in proto::accept_waiting(&self.dev_listener) {
             // Controllers come from the device manager: its drivers, the
             // driver VM's programs included, speak as it.
             if !(who.service && who.name == "device-manager") {
@@ -442,7 +443,7 @@ impl Bluetooth {
                 self.pending_controllers.insert(k, ch);
             }
         }
-        while let Some((ch, who)) = proto::accept_with_identity(&self.api_listener) {
+        for (ch, who) in proto::accept_waiting(&self.api_listener) {
             let mine = self.clients.values().filter(|c| c.owner == who.koid).count();
             if !room(who.service, self.clients.len(), MAX_CLIENTS, RESERVED_CLIENTS) || mine >= MAX_CLIENTS_PER_PROCESS
             {
@@ -512,7 +513,7 @@ impl Bluetooth {
     /// it knows, and switch it on if Bluetooth is.
     fn controller_attached(&mut self, now: u64) {
         let config = self.controller_config();
-        let keys = self.settings.devices.iter().map(|d| d.link_key()).collect();
+        let keys = self.keys();
         let allowed: Vec<Address> = self.settings.devices.iter().map(|d| d.address).collect();
         let powered = self.settings.powered;
         let Some(c) = self.controller.as_mut() else { return };
@@ -531,6 +532,22 @@ impl Bluetooth {
             self.power_on(now);
         }
         self.dirty = true;
+    }
+
+    fn keys(&self) -> Vec<LinkKey> {
+        self.settings.devices.iter().map(|d| d.link_key()).collect()
+    }
+
+    /// Gives the controller the paired devices' keys, and no others: Linux
+    /// takes a device it has a key of for paired, and lets it in as such,
+    /// whatever became of it here.
+    pub fn load_keys(&mut self) {
+        let keys = self.keys();
+        if let Some(c) = self.controller.as_mut()
+            && let Err(e) = c.load_keys(keys)
+        {
+            self.log(alloc::format!("could not give the adapter the devices' keys: {e:?}"));
+        }
     }
 
     /// Switches the controller as the settings say, if it is not already;
@@ -570,8 +587,6 @@ impl Bluetooth {
         if let Err(e) = listening {
             self.log(alloc::format!("could not take connections from devices: {e:?}"));
         }
-        self.visible = false;
-        self.apply_visibility();
         self.log("Bluetooth is on".into());
         // The audio device used last, if it is about.
         let last = self
@@ -610,7 +625,10 @@ impl Bluetooth {
         self.opening.clear();
         self.sdp_sessions.clear();
         self.discovering = false;
+        // A controller comes on unseen, and stays so until a client asks
+        // again.
         self.visible = false;
+        self.visibility.clear();
         self.dirty = true;
     }
 
@@ -659,26 +677,22 @@ impl Bluetooth {
         }
     }
 
-    /// Events from the driver.
-    fn handle_controller(&mut self, observed: u32, now: u64) {
-        loop {
-            let Some(c) = self.controller.as_ref() else { return };
-            match c.channel.read() {
-                Ok(mut msg) => match ipc::open(&mut msg) {
-                    Ok((h, mut d)) if h.ordinal == CONTROLLER_EVENT => match ControllerEvent::decode(&mut d) {
-                        Ok(e) => self.controller_event(e, now),
-                        Err(_) => println!("bad event from the Bluetooth driver"),
-                    },
-                    _ => println!("unexpected message from the Bluetooth driver"),
+    /// Events from the driver, as many as it has in one turn.
+    fn handle_controller(&mut self, now: u64) {
+        let is_there = ipc::turn(|| {
+            // An event may have ended it: nothing more is read.
+            let controller = self.controller.as_ref().ok_or(abi::Error::ShouldWait)?;
+            let mut msg = controller.channel.read()?;
+            match ipc::open(&mut msg) {
+                Ok((h, mut d)) if h.ordinal == CONTROLLER_EVENT => match ControllerEvent::decode(&mut d) {
+                    Ok(e) => self.controller_event(e, now),
+                    Err(_) => println!("bad event from the Bluetooth driver"),
                 },
-                Err(abi::Error::ShouldWait) => break,
-                Err(_) => {
-                    self.controller_gone();
-                    return;
-                }
+                _ => println!("unexpected message from the Bluetooth driver"),
             }
-        }
-        if observed & signals::PEER_CLOSED != 0 {
+            Ok(())
+        });
+        if !is_there {
             self.controller_gone();
         }
     }
@@ -939,7 +953,7 @@ impl Bluetooth {
             let Some(&wake) = wakes.get(key as usize) else { continue };
             match wake {
                 Wake::DriverListener | Wake::ApiListener => {}
-                Wake::Controller => self.handle_controller(observed, now),
+                Wake::Controller => self.handle_controller(now),
                 Wake::PendingController(k) => self.handle_pending_controller(k, now),
                 Wake::Client(k) => self.handle_client(k, now),
                 Wake::Signalling(a) => self.signalling_readable(a, observed, now),
@@ -981,19 +995,38 @@ impl Bluetooth {
     }
 }
 
-/// An event without what tells devices apart or identifies the computer:
-/// addresses.
-pub fn without_addresses(ev: BluetoothEvent) -> BluetoothEvent {
+/// A device without what identifies it anywhere: its address.
+pub fn without_address(mut device: DeviceInfo) -> DeviceInfo {
+    device.address = [0; 6];
+    device.name = devices::without_address(device.name);
+    device
+}
+
+/// A status without the computer's address and the device's.
+pub fn status_without_addresses(mut status: BluetoothStatus) -> BluetoothStatus {
+    status.address = [0; 6];
+    status.audio_device = devices::without_address(status.audio_device);
+    status
+}
+
+/// An event without addresses.
+fn without_addresses(ev: BluetoothEvent) -> BluetoothEvent {
+    let hidden = devices::without_address;
     match ev {
-        BluetoothEvent::StatusChanged { mut status } => {
-            status.address = [0; 6];
-            BluetoothEvent::StatusChanged { status }
+        BluetoothEvent::StatusChanged { status } => {
+            BluetoothEvent::StatusChanged { status: status_without_addresses(status) }
         }
-        BluetoothEvent::DeviceChanged { mut device } => {
-            device.address = [0; 6];
-            BluetoothEvent::DeviceChanged { device }
+        BluetoothEvent::DeviceChanged { device } => BluetoothEvent::DeviceChanged { device: without_address(device) },
+        BluetoothEvent::DeviceRemoved { id } => BluetoothEvent::DeviceRemoved { id },
+        BluetoothEvent::PairingPrompt { device, name, prompt } => {
+            BluetoothEvent::PairingPrompt { device, name: hidden(name), prompt }
         }
-        other => other,
+        BluetoothEvent::PairingDone { device, name, failure } => {
+            BluetoothEvent::PairingDone { device, name: hidden(name), failure }
+        }
+        BluetoothEvent::ConnectFailed { device, name, reason } => {
+            BluetoothEvent::ConnectFailed { device, name: hidden(name), reason }
+        }
     }
 }
 

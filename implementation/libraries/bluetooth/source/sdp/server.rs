@@ -169,7 +169,7 @@ impl Server {
         let (limit, ranges, at) = limits(&params[4..])?;
         let offset = continuation(&params[4 + at..])?;
         let record = self.records.iter().find(|r| r.handle == handle).ok_or(error::INVALID_RECORD_HANDLE)?;
-        part(record.attributes(&ranges).to_vec(), offset, limit.min(room))
+        part(record.attributes(&ranges).to_vec(), offset, limit, room)
     }
 
     /// ServiceSearchAttributeRequest: attributes of every record that
@@ -179,7 +179,7 @@ impl Server {
         let (limit, ranges, n) = limits(&params[at..])?;
         let offset = continuation(&params[at + n..])?;
         let lists = self.records.iter().filter(|r| r.matches(&pattern)).map(|r| r.attributes(&ranges)).collect();
-        part(Element::Sequence(lists).to_vec(), offset, limit.min(room))
+        part(Element::Sequence(lists).to_vec(), offset, limit, room)
     }
 }
 
@@ -241,13 +241,15 @@ fn push_continuation(out: &mut Vec<u8>, next: usize, total: usize) {
 }
 
 /// The part of `whole` (an attribute list, or lists) from `offset`, at
-/// most `limit` bytes, with its length and the continuation state.
-fn part(whole: Vec<u8>, offset: usize, limit: usize) -> Result<Vec<u8>, u16> {
+/// most `limit` bytes, with its length (which takes two bytes of `room` too)
+/// and the continuation state.
+fn part(whole: Vec<u8>, offset: usize, limit: usize, room: usize) -> Result<Vec<u8>, u16> {
     // A continuation past the end, or at it (nothing would be left).
     if offset > whole.len() || (offset == whole.len() && offset != 0) {
         return Err(error::INVALID_CONTINUATION);
     }
-    let end = (offset + limit.max(1)).min(whole.len());
+    let most = limit.min(room.saturating_sub(2)).max(1);
+    let end = (offset + most).min(whole.len());
     let mut out = Vec::with_capacity(2 + end - offset + 3);
     out.extend_from_slice(&((end - offset) as u16).to_be_bytes());
     out.extend_from_slice(&whole[offset..end]);
@@ -297,6 +299,34 @@ mod tests {
         assert_eq!(r.protocol_parameter(protocol::L2CAP), Some(0x0019));
         assert_eq!(r.profile_version(service::ADVANCED_AUDIO_DISTRIBUTION), Some(0x0104));
         assert_eq!(r.features(), Some(0x0001));
+    }
+
+    #[test]
+    fn no_answer_is_longer_than_the_channel_takes() {
+        let server = Server::audio_source();
+        let pattern = Element::Sequence(vec![Element::Uuid(Uuid::from_u16(protocol::L2CAP))]).to_vec();
+        let every = Element::Sequence(vec![Element::U32(0x0000_FFFF)]).to_vec();
+        // The least a channel takes (L2CAP's smallest MTU), and up to where
+        // all of it fits.
+        for mtu in 48..400 {
+            let mut search = Search::new(&[Uuid::from_u16(protocol::L2CAP)], &[(0x0000, 0xFFFF)]);
+            let records = loop {
+                let answer = server.answer(&search.request(), mtu);
+                assert!(answer.len() <= mtu, "{} bytes over a channel that takes {mtu}", answer.len());
+                if let Some(records) = search.response(&answer).unwrap() {
+                    break records;
+                }
+            };
+            assert_eq!(records.len(), 1);
+            // The other two requests, whose answers go the same way.
+            let handles = [&pattern[..], &[0xFF, 0xFF, 0]].concat();
+            let attributes = [&0x0001_0001u32.to_be_bytes()[..], &[0xFF, 0xFF], &every, &[0]].concat();
+            for (id, params) in [(pdu::SERVICE_SEARCH_REQUEST, handles), (pdu::SERVICE_ATTRIBUTE_REQUEST, attributes)] {
+                let answer = server.answer(&request(id, &params), mtu);
+                assert_eq!(answer[0], id + 1);
+                assert!(answer.len() <= mtu, "{} bytes over a channel that takes {mtu}", answer.len());
+            }
+        }
     }
 
     #[test]

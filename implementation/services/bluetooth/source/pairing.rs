@@ -164,8 +164,17 @@ impl Bluetooth {
     /// that asked to pair is paired by it (no other end is told).
     pub fn pairing_key(&mut self, key: LinkKey, store: bool, now: u64) {
         let Some(p) = self.pairing.as_mut().filter(|p| p.address == key.peer) else {
-            // A key of a device that did not pair now: Linux does not make
-            // one but in pairing, which the service always knows of.
+            // While the computer is visible Linux pairs by itself with a
+            // device that asks for no confirmation (one without buttons or
+            // a display may not). No one said yes to it: it goes, with its
+            // key.
+            if self.paired(&key.peer).is_none() {
+                self.log(alloc::format!("{} paired unasked; refused", self.device_name(&key.peer)));
+                self.load_keys();
+                if let Some(c) = self.controller.as_mut() {
+                    let _ = c.disconnect(key.peer);
+                }
+            }
             return;
         };
         if !store {
@@ -212,8 +221,10 @@ impl Bluetooth {
         let name = self.device_name(&address);
         let Some(key) = p.key else {
             // Linux says it paired, but made no key to keep (a device
-            // already paired with a key this side lost): pair again.
+            // already paired with a key this side lost, which goes, so that
+            // pairing again makes one).
             self.log(alloc::format!("{name} paired, but without a key to keep"));
+            self.load_keys();
             if let Some(device) = self.known_id(&address) {
                 self.notify(BluetoothEvent::PairingDone {
                     device,
@@ -241,6 +252,9 @@ impl Bluetooth {
             last_connected: 0,
         });
         self.save();
+        // Linux lost it if the keys were loaded while it was not the
+        // service's yet (another device paired unasked, or was forgotten).
+        self.load_keys();
         if let Some(c) = self.controller.as_mut() {
             let _ = c.allow(address, true);
         }
@@ -261,6 +275,10 @@ impl Bluetooth {
         let Some(p) = self.pairing.take() else { return };
         let name = self.device_name(&p.address);
         self.log(alloc::format!("pairing with {name} failed: {reason}"));
+        if p.key.is_some() {
+            // It went as far as making a key, which is no paired device's.
+            self.load_keys();
+        }
         self.counters.pairing_failures += 1;
         if let Some(device) = self.known_id(&p.address) {
             self.notify(BluetoothEvent::PairingDone { device, name, failure: Some(reason) });
