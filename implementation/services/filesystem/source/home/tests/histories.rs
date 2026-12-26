@@ -346,11 +346,21 @@ impl History<'_> {
                 let bytes = contents.bytes();
                 let end = bytes.len().min(at + 40_000);
                 let is_last = end == bytes.len();
+                // Whoever has the file open may keep what it had: that is
+                // cleared once they let it go, as a file with no name.
+                let is_kept = self.rng.below(2) == 0;
                 let done = self.run(|operation| {
                     operation.write(unnamed, at as u64, &bytes[at..end])?;
                     if is_last {
                         let (directory, name) = requests::place(operation, &to)?;
                         match requests::there(operation, directory, name)? {
+                            Some(object) if is_kept => {
+                                let had = operation.read(object, 0, usize::MAX >> 1)?;
+                                operation.exchange(object, unnamed)?;
+                                if operation.read(unnamed, 0, usize::MAX >> 1)? != had {
+                                    return Err(FsError::Io.into());
+                                }
+                            }
                             Some(object) => operation.replace_with(object, unnamed)?,
                             None => operation.name(unnamed, directory, name)?,
                         }

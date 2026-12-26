@@ -467,24 +467,34 @@ impl Operation<'_> {
     /// ([`create_unnamed`](Self::create_unnamed)), which is no more then:
     /// so contents that were written in pieces come in one step.
     pub fn replace_with(&mut self, object: u64, unnamed: u64) -> Attempt<()> {
-        let (mut details, other) = (self.file(object)?, self.unnamed(unnamed)?);
+        self.exchange(object, unnamed)?;
+        let mut details = self.unnamed(unnamed)?;
+        self.empty(&mut details)?;
+        self.remove(key(unnamed, DETAILS, &[]));
+        self.remove(key(HOME, CLEAR, &unnamed.to_be_bytes()));
+        Ok(())
+    }
+
+    /// Gives a file the contents of one that has no name yet, which has the
+    /// file's then, for those who are to keep them.
+    pub fn exchange(&mut self, object: u64, unnamed: u64) -> Attempt<()> {
+        let (details, other) = (self.file(object)?, self.unnamed(unnamed)?);
         if object == unnamed {
             return Err(FsError::Invalid.into());
         }
-        self.empty(&mut details)?;
-        details = Details {
-            contents: other.contents,
-            is_small: other.is_small,
-            is_program: other.is_program,
-            size: other.size,
-            blocks: other.blocks,
+        let with_contents_of = |of: &Details, details: &Details| Details {
+            contents: of.contents,
+            is_small: of.is_small,
+            is_program: of.is_program,
+            size: of.size,
+            blocks: of.blocks,
             modified: self.now,
             changed: self.now,
-            ..details
+            ..details.clone()
         };
-        self.set_details(object, &details);
-        self.remove(key(unnamed, DETAILS, &[]));
-        self.remove(key(HOME, CLEAR, &unnamed.to_be_bytes()));
+        let (given, kept) = (with_contents_of(&other, &details), with_contents_of(&details, &other));
+        self.set_details(object, &given);
+        self.set_details(unnamed, &kept);
         Ok(())
     }
 

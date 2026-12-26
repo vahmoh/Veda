@@ -551,6 +551,13 @@ impl vfs::Server for Files {
         }
     }
 
+    fn stat_open(&mut self, fd: u32) -> Result<Stat, FsError> {
+        match self.open.get(&fd).ok_or(FsError::BadFd)? {
+            Open::Shown(index) => Ok(self.stat_of(*index)),
+            Open::Kept { path, .. } => self.kept().folder.about(path).map(kept_stat).ok_or(FsError::NotFound),
+        }
+    }
+
     fn read_dir_page(&mut self, path: String, after: String, max: u32) -> Result<DirPage, FsError> {
         let entries = match self.named(&path)? {
             Named::Directory(directory) => self.entries(directory),

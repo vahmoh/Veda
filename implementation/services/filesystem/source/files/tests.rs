@@ -156,6 +156,10 @@ impl World {
         })
     }
 
+    fn resize(&mut self, file: Node, size: u64) -> Result<(), FsError> {
+        self.ask(|files| if files.resize(file, size)? == size { Ok(()) } else { files.go_on_later() })
+    }
+
     fn write(&mut self, path: &str, bytes: &[u8]) -> Result<(), FsError> {
         let mut progress = None;
         self.ask(|files| write_whole(files, path, bytes, &mut progress))
@@ -339,13 +343,14 @@ fn writes_say_where_they_went() {
         assert_eq!(world.ask(|files| files.write(file, 2, false, b"cd")), Ok(2));
         assert_eq!(world.ask(|files| files.write(file, 0, true, b"ef")), Ok(4));
         assert_eq!(world.read("/tmp/file").unwrap(), b"\0\0cdef");
-        world.ask(|files| files.resize(file, 3)).unwrap();
+        world.resize(file, 3).unwrap();
         assert_eq!(world.read("/tmp/file").unwrap(), b"\0\0c");
         assert_eq!(world.ask(|files| files.write(file, u64::MAX, false, b"x")), Err(FsError::NoSpace));
     });
 }
 
-/// A file with contents in many places is cut in many steps.
+/// A file with contents in many places is cut in many steps, each of which
+/// says how long it leaves the file.
 #[test]
 fn long_files_are_cut_in_turns() {
     let mut world = World::new(true);
@@ -353,9 +358,15 @@ fn long_files_are_cut_in_turns() {
     for piece in 0..2 * RUNS as u64 {
         world.ask(|files| files.write(file, piece * 3 * BLOCK as u64, false, b"x")).unwrap();
     }
-    world.waits = 0;
-    world.ask(|files| files.resize(file, 1)).unwrap();
-    assert!(world.waits > 1);
+    let mut turns = Vec::new();
+    let cut = world.ask(|files| {
+        let now = files.resize(file, 1)?;
+        turns.push(now);
+        assert_eq!(files.stat(file)?.size, now);
+        if now == 1 { Ok(()) } else { files.go_on_later() }
+    });
+    assert_eq!(cut, Ok(()));
+    assert!(turns.len() > 1 && turns.is_sorted_by(|before, after| before > after), "{turns:?}");
     assert_eq!(world.read("/home/user/file").unwrap(), b"x");
 }
 
@@ -512,6 +523,56 @@ fn long_contents_take_their_place_at_once() {
     });
 }
 
+/// Memory that has a file's contents keeps them when the file is given
+/// others, whole, and they go with the last of it. What is written into the
+/// file is written into the same contents.
+#[test]
+fn who_maps_a_file_keeps_its_contents() {
+    on_both(|world| {
+        let room = |world: &mut World| world.files.volumes()[0].home().free() + world.files.volumes()[0].home().held();
+        world.settle();
+        let before = room(world);
+        for (old, new) in [(100, 2 * PIECE + 9), (3 * PIECE + 5, 60), (9, 0), (0, 10)] {
+            let (old, new) = (vec![1; old], vec![2; new]);
+            world.write("/home/user/file", &old).unwrap();
+            let (node, _) = world.open("/home/user/file", open_flags::READ).unwrap();
+            world.files.map(node);
+            world.files.map(node);
+            assert!(!world.files.release(node));
+            // The same file, written into: there is nothing to keep.
+            world.ask(|files| files.write(node, 0, false, b"")).unwrap();
+            assert_eq!(world.files.take_kept(), []);
+
+            world.write("/home/user/file", &new).unwrap();
+            assert_eq!(world.read("/home/user/file").unwrap(), new);
+            let kept = world.files.take_kept();
+            let &[(of, kept)] = &kept[..] else { panic!("kept: {kept:?}") };
+            assert_eq!((of, world.stat("/home/user/file").unwrap().inode), (node, node.object));
+            // The memory has the old contents, and no hold on the new.
+            world.files.map(kept);
+            world.files.release(kept);
+            assert!(!world.files.unmap(node));
+            assert!(world.files.unmap(node));
+            world.settle();
+            assert_eq!(world.ask(|files| files.read(kept, 0, usize::MAX >> 1)).unwrap(), old);
+            // The next contents are not its concern.
+            world.write("/home/user/file", b"others").unwrap();
+            assert_eq!(world.files.take_kept(), []);
+            assert_eq!(world.ask(|files| files.read(kept, 0, usize::MAX >> 1)).unwrap(), old);
+            assert!(world.files.unmap(kept));
+            world.settle();
+            assert_eq!(world.ask(|files| files.stat(kept)).err(), Some(FsError::NotFound));
+        }
+        world.remove("/home/user/file").unwrap();
+        world.sync().unwrap();
+        world.settle();
+        world.sync().unwrap();
+        world.settle();
+        let lost = before.saturating_sub(room(world));
+        assert!(lost < 20, "{lost} blocks were lost");
+    });
+}
+
 /// A copy shares its contents, and one of a file that changes all the time
 /// comes to an end too.
 #[test]
@@ -614,7 +675,7 @@ fn changes_in_home_alone_are_saved() {
     let (kept, _) = world.open("/home/user/file", open_flags::WRITE).unwrap();
     is_saved(&mut world, "opened files", false);
     world.ask(|files| files.write(temporary, 0, false, b"y")).unwrap();
-    world.ask(|files| files.resize(temporary, 5)).unwrap();
+    world.resize(temporary, 5).unwrap();
     world.ask(|files| files.set_modified(temporary, 5)).unwrap();
     is_saved(&mut world, "an open file of /tmp", false);
     world.ask(|files| files.write(kept, 0, false, b"y")).unwrap();
@@ -731,6 +792,13 @@ fn there_is_room_or_nothing_changes() {
     assert_eq!(world.write("/tmp/file", &[1; 50_000]), Err(FsError::NoSpace));
     MEMORY.set(1 << 30);
     world.write("/tmp/file", &[1; 50_000]).unwrap();
+    // The names of sockets are in memory wherever they are.
+    on_both(|world| {
+        MEMORY.set(0);
+        assert_eq!(world.bind("/home/user/socket", 1), Err(FsError::NoSpace));
+        MEMORY.set(1 << 30);
+        world.bind("/home/user/socket", 1).unwrap();
+    });
 }
 
 /// A file's contents that say whose they are: it is that long, and has

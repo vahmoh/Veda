@@ -30,10 +30,12 @@
 //! which it speaks), with the name of its socket if this program bound
 //! it. Which program a socket is, the registry says.
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
+use core::ops::RangeInclusive;
 
 use abi::signals::PEER_CLOSED;
+use abi::{ObjectType, Rights};
 use ipc::{Bytes, IpcError};
 use proto::fs::{FsError, SocketConnection, SocketDatagram, SocketPeer, socket_event, socket_kind};
 use runtime::object::{Channel, Handle};
@@ -74,15 +76,6 @@ struct Bound {
 }
 
 impl Bound {
-    /// Whether it is to be kept: its node is in the file system, or its
-    /// program has it open (which alone keeps an abstract name, or the
-    /// name of a socket whose node was removed). A closed socket's inbox is
-    /// let go either way.
-    fn named(&mut self) -> bool {
-        let open = self.alive();
-        open || self.place == Place::Path(true)
-    }
-
     /// Whether its program still has it: once it is closed, its inbox is
     /// let go.
     fn alive(&mut self) -> bool {
@@ -113,6 +106,9 @@ impl Bound {
 /// The sockets bound to paths or abstract names, by their ids.
 pub struct Sockets {
     bound: BTreeMap<u64, Bound>,
+    /// Those that were open when last looked at, by who bound them: few,
+    /// however many nodes of closed ones are left.
+    open: BTreeSet<(u64, u64)>,
     /// The abstract names taken, by type and name.
     names: BTreeMap<(u32, Vec<u8>), u64>,
     next: u64,
@@ -120,47 +116,42 @@ pub struct Sockets {
 
 impl Sockets {
     pub fn new() -> Sockets {
-        Sockets { bound: BTreeMap::new(), names: BTreeMap::new(), next: 1 }
+        Sockets { bound: BTreeMap::new(), open: BTreeSet::new(), names: BTreeMap::new(), next: 1 }
     }
 
-    /// Forgets socket `id` if nothing names it any more.
+    /// Lets go of socket `id` if its program closed it, and forgets it if
+    /// no node in the file system names it either.
     fn forget_if_gone(&mut self, id: u64) {
         let Some(b) = self.bound.get_mut(&id) else { return };
-        if !b.named() {
-            if let Place::Abstract(name) = &b.place {
-                self.names.remove(&(b.kind, name.clone()));
-            }
-            self.bound.remove(&id);
+        if b.alive() {
+            return;
         }
+        self.open.remove(&(b.owner, id));
+        if b.place == Place::Path(true) {
+            return;
+        }
+        if let Place::Abstract(name) = &b.place {
+            self.names.remove(&(b.kind, name.clone()));
+        }
+        self.bound.remove(&id);
     }
 
-    /// How many sockets `owner` has open, and how many are open in all.
-    fn open(&self, owner: u64) -> (usize, usize) {
-        let open = self.bound.values().filter(|b| b.inbox.is_some());
-        open.fold((0, 0), |(mine, all), b| (mine + (b.owner == owner) as usize, all + 1))
-    }
-
-    /// Lets go of the sockets their programs closed, and forgets those no
-    /// node names either.
-    fn sweep(&mut self) {
-        let ids: Vec<u64> = self.bound.keys().copied().collect();
-        for id in ids {
-            self.forget_if_gone(id);
+    /// Whether fewer than `most` of the sockets `whose` are open.
+    fn has_room(&mut self, whose: RangeInclusive<(u64, u64)>, most: usize) -> bool {
+        if self.open.range(whose.clone()).count() >= most {
+            // Some of them may have been closed since.
+            let ids: Vec<u64> = self.open.range(whose.clone()).map(|&(_, id)| id).collect();
+            ids.into_iter().for_each(|id| self.forget_if_gone(id));
         }
+        self.open.range(whose).count() < most
     }
 
     /// The id a new socket of `owner`'s is to have, if it may have one
     /// more: [`MAX_PER_PROGRAM`] of its own, [`MAX_SOCKETS`] in all.
     pub fn reserve(&mut self, owner: u64) -> Result<u64, FsError> {
-        let full = |(mine, all): (usize, usize)| mine >= MAX_PER_PROGRAM || all >= MAX_SOCKETS;
-        if full(self.open(owner)) {
-            // Some of them may have been closed since.
-            self.sweep();
-            if full(self.open(owner)) {
-                return Err(FsError::TooMany);
-            }
-        }
-        Ok(self.next)
+        let has_room = self.has_room((owner, 0)..=(owner, u64::MAX), MAX_PER_PROGRAM)
+            && self.has_room((0, 0)..=(u64::MAX, u64::MAX), MAX_SOCKETS);
+        if has_room { Ok(self.next) } else { Err(FsError::TooMany) }
     }
 
     /// Records socket [`reserve`](Self::reserve)d, now that its node is
@@ -199,6 +190,7 @@ impl Sockets {
         self.next += 1;
         let bound = Bound { inbox: Some(inbox), kind, name, owner, koid, listening: false, place };
         self.bound.insert(id, bound);
+        self.open.insert((owner, id));
         id
     }
 
@@ -257,8 +249,17 @@ impl Sockets {
     /// only checked (it is where the connecting socket sends from now on).
     /// Returns who is at the other end.
     pub fn connect(&mut self, id: u64, kind: u32, from: SocketPeer, ends: Vec<Handle>) -> Result<SocketPeer, FsError> {
-        // A connection carries its one end; a datagram socket's, none.
-        if ends.len() != usize::from(kind != socket_kind::DATAGRAM) {
+        // A connection carries its one end; a datagram socket's, none. Its
+        // listener waits for it and all its others in one call, which the
+        // kernel refuses for the sake of one that it may not wait for.
+        let is_end = |of| ends[0].is_to(of, Rights::IO | Rights::WAIT);
+        let fits = match (kind, ends.len()) {
+            (socket_kind::DATAGRAM, 0) => true,
+            (socket_kind::STREAM, 1) => is_end(ObjectType::Socket),
+            (socket_kind::SEQPACKET, 1) => is_end(ObjectType::Channel),
+            _ => false,
+        };
+        if !fits {
             return Err(FsError::Invalid);
         }
         let b = self.reach(id, kind)?;

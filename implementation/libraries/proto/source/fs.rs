@@ -681,9 +681,11 @@ protocol! {
         /// connections from now on (`listen`).
         21 => fn listen_socket(id: u64) -> Result<(), FsError>;
         /// Connects to the listening socket bound at `to`, of type `kind`:
-        /// hands it `ends`, the connection's, and who connects (process
-        /// `koid` of this program, from its socket `from`, or 0 for one not
-        /// bound). A datagram socket's connection hands nothing: `to`
+        /// hands it `ends`, the connection's (one end of a kernel socket
+        /// for a stream, of a channel for packets, which the listener may
+        /// read, write and wait for: else `Invalid`), and who connects
+        /// (process `koid` of this program, from its socket `from`, or 0
+        /// for one not bound). A datagram socket's connection hands nothing: `to`
         /// becomes where it sends. `Busy` while the socket has as many
         /// connections waiting as its inbox holds; `Refused` for an
         /// abstract name no open socket of the type has. Returns who is at
@@ -804,6 +806,9 @@ protocol! {
         /// that, the files open with one of the two, or with either of them
         /// until the next start is done.
         36 => fn change_password(current: Password, new: Password) -> Result<Channel, PasswordError>;
+        /// What the file open as `fd` is now, whatever has the name it was
+        /// opened by.
+        37 => fn stat_open(fd: u32) -> Result<Stat, FsError>;
     }
 }
 
@@ -908,12 +913,14 @@ protocol! {
         11 => fn set_modified(modified: u64) -> Result<(), FsError>;
         /// The file's pages from `offset` (page-aligned), `len` bytes
         /// (rounded up to pages), to map as they are, read-only and shared
-        /// with everyone who maps them, past the file's end zeros to the
-        /// end of its last page. The system image's are its own; those of a
-        /// file on the disk are read as each is first touched, and show the
-        /// file as it is then. `Invalid` for a file whose pages cannot be
-        /// had so, which a mapping copies, and for a range past its last
-        /// page.
+        /// with everyone who maps them, past the file's end zeros. The
+        /// system image's are its own; those of a file on the disk are read
+        /// as each is first touched, and show what is written into the file
+        /// from then on, past what was its end too. Once the file is given
+        /// other contents whole ([`vfs::Client::write_file`]), they keep
+        /// those it had. `Invalid` for what a mapping may copy, as it never
+        /// changes or is no file's: a range past the last page of a file of
+        /// the image, a device; `NoSpace` if the pages cannot be had now.
         12 => fn pages(offset: u64, len: u64) -> Result<Vmo, FsError>;
         /// Locks bytes of the file, or unlocks them (`lock.kind` of
         /// `lock_kind::NONE`), as Linux's advisory locks are, for one of
@@ -963,6 +970,9 @@ protocol! {
         15 => fn memory(len: u64) -> Result<Vmo, FsError>;
         /// Changes the file's permission bits, owner and group.
         16 => fn set_attributes(changes: Attributes) -> Result<(), FsError>;
+        /// Makes the file at least `len` bytes long, with zeros at its end:
+        /// a longer one stays as it is, whoever made it so and when.
+        17 => fn grow(len: u64) -> Result<(), FsError>;
     }
 }
 

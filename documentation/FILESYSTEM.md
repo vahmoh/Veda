@@ -191,7 +191,9 @@ already there. ext4 would not.
 
 `/system` is the read-only image that Veda started from. `/dev` and its
 shared memory objects are in memory, and so are the names of Unix sockets,
-which mean nothing after a restart.
+which mean nothing after a restart. Until then they take memory wherever
+they are, as files kept there do: once that is used up, no more can be
+made (`NoSpace`).
 
 * **A live system** keeps `/home` and `/tmp` in memory, and so does a
   session whose home cannot be read. Where the home can only be read,
@@ -229,6 +231,14 @@ A program that maps a file without writing it is given memory whose pages
 the VFS supplies as they are first touched. So a large program or library
 starts with what it uses of it, and all who map the same file share the
 same memory. The pages stay in memory as long as someone maps the file.
+
+What is written into the file (`write`, `pwrite`, `ftruncate`) shows in
+that memory at once, as programs count on that read a file through a
+mapping and write it otherwise. Past the file's end it is zeros, and what
+a file grows by appears there: the memory is made larger than the file, a
+power of two, of which only the pages that are used take any. When a file
+is given other contents as a whole, or another file takes its name, those
+who have it mapped keep what it had.
 
 Whoever touches such a page waits for the VFS. That is why only the VFS
 may make such memory: another program could keep a service waiting that

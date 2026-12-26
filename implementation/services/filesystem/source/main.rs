@@ -37,8 +37,9 @@
 //! last of them; one moved while open is wherever it is now.
 //!
 //! **Files as memory.** A program that maps a file without writing it is
-//! given memory whose pages are read as it first touches them
-//! ([`mapped`]). The system image's files are in memory already.
+//! given memory whose pages are read as it first touches them, and which
+//! shows what is written into the file ([`mapped`]). The system image's
+//! files are in memory already.
 //!
 //! **Shared memory objects.** A file of `/dev/shm` is memory of its own (a
 //! VMO), which its file connections read and write, and hand out to map
@@ -421,6 +422,9 @@ impl Fs {
             }
             None => {
                 let (node, stat) = self.files.open(at, flags)?;
+                if flags & open_flags::TRUNCATE != 0 {
+                    self.show_end(node, 0);
+                }
                 (Target::File(node), stat)
             }
         })
@@ -477,7 +481,11 @@ impl Fs {
     fn write(&mut self, target: Target, offset: u64, appends: bool, data: &[u8]) -> Attempt<u64> {
         match target {
             Target::System(_) => Err(FsError::ReadOnly.into()),
-            Target::File(node) => self.files.write(node, offset, appends, data),
+            Target::File(node) => {
+                let at = self.files.write(node, offset, appends, data)?;
+                self.show_written(node, at, data);
+                Ok(at)
+            }
             Target::Dev(dev) => Ok(dev.write(data.len()).map(|_| offset)?),
             Target::Memory(id) => {
                 let size = self.shm.size(id)?;
@@ -492,7 +500,11 @@ impl Fs {
     fn resize(&mut self, target: Target, size: u64) -> Attempt<()> {
         match target {
             Target::System(_) => Err(FsError::ReadOnly.into()),
-            Target::File(node) => self.files.resize(node, size),
+            Target::File(node) => {
+                let now = self.files.resize(node, size)?;
+                self.show_end(node, now);
+                if now == size { Ok(()) } else { self.files.go_on_later() }
+            }
             Target::Dev(_) => Ok(()),
             Target::Memory(id) => {
                 self.memory_for(size.saturating_sub(self.shm.size(id)?))?;
@@ -646,7 +658,7 @@ struct Service {
 impl Service {
     /// Takes in those who connected.
     fn accept(&mut self, listener: &Channel) {
-        while let Some((channel, who)) = proto::accept_with_identity(listener) {
+        for (channel, who) in proto::accept_waiting(listener) {
             // Refused: the channel closes, and the client's calls fail.
             if let Err(error) = self.fs.connections.admit(who.koid) {
                 println!("refusing a connection of {} ({}): {}", who.name, who.koid, error);
@@ -812,7 +824,7 @@ impl Service {
         let ahead = start::ahead_of_utc();
         loop {
             wait.clear();
-            wait.add(listener.raw(), signals::READABLE | signals::PEER_CLOSED, 0);
+            wait.add(listener.raw(), signals::READABLE, 0);
             for (&id, connection) in &self.clients {
                 wait.add(connection.channel.raw(), connection.signals(), id);
             }

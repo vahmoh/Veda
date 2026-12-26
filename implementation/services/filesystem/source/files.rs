@@ -9,12 +9,19 @@
 //! memory ([`Files::new`]).
 //!
 //! **Sockets** (`vfs::bind_socket`) are names beside those that the volumes
-//! have. No disk keeps them: after the next start they are gone.
+//! have. No disk keeps them: after the next start they are gone, and until
+//! then they take memory, wherever they are, as files kept there do.
 //!
 //! **Long requests** are made in pieces, and others have their turn in
 //! between. What one has done so far is kept with its connection
 //! ([`Progress`]). New contents go to a file that has no name yet, which
 //! takes its place once it has them all, so nobody sees a part of them.
+//!
+//! **Files as memory.** Memory that has a file's contents
+//! ([`Files::map`]) has them for as long as someone uses it. Who writes
+//! into the file changes them. Who gives it others, whole, does not: a file
+//! without a name keeps those it had ([`Files::take_kept`]), as when
+//! another file takes its name.
 //!
 //! **Saves.** What changed in `/home` is saved soon ([`Volume::changed`]).
 //! What changed elsewhere is worth no save, so the files opened elsewhere
@@ -88,6 +95,11 @@ pub struct Files {
     unlinked: Vec<u64>,
     /// Open files that have no name in `/home`.
     elsewhere: BTreeSet<Node>,
+    /// The files whose contents memory has, and how often.
+    mapped: BTreeMap<Node, usize>,
+    /// Those of them that were given other contents, and the files that
+    /// keep what they had, held until someone takes them.
+    kept: Vec<(Node, Node)>,
     /// Whose request is made, and when, on a clock that never goes back.
     request: u64,
     now: u64,
@@ -158,6 +170,8 @@ impl Files {
             sockets: BTreeMap::new(),
             unlinked: Vec::new(),
             elsewhere: BTreeSet::new(),
+            mapped: BTreeMap::new(),
+            kept: Vec::new(),
             request: 0,
             now: 0,
             clock,
@@ -458,6 +472,30 @@ impl Files {
         was_last
     }
 
+    /// Memory has a file's contents: it is as open as the file is, and the
+    /// contents stay ([`take_kept`](Self::take_kept)).
+    pub fn map(&mut self, node: Node) {
+        self.hold(node);
+        *self.mapped.entry(node).or_default() += 1;
+    }
+
+    /// Memory that had them is no more: whether nothing has the file open.
+    pub fn unmap(&mut self, node: Node) -> bool {
+        if let Some(count) = self.mapped.get_mut(&node) {
+            *count -= 1;
+            if *count == 0 {
+                self.mapped.remove(&node);
+            }
+        }
+        self.release(node)
+    }
+
+    /// The files that were given other contents while memory had theirs,
+    /// each with the one that has them now. The caller has the latter's hold.
+    pub fn take_kept(&mut self) -> Vec<(Node, Node)> {
+        core::mem::take(&mut self.kept)
+    }
+
     /// Up to `count` bytes of a file from `offset` on.
     pub fn read(&mut self, node: Node, offset: u64, count: usize) -> Attempt<Vec<u8>> {
         self.volumes[node.volume].attempt(|operation| operation.read(node.object, offset, count))
@@ -475,12 +513,17 @@ impl Files {
         Ok(at)
     }
 
-    /// Makes an open file so long.
-    pub fn resize(&mut self, node: Node, size: u64) -> Attempt<()> {
+    /// Makes an open file so long. A large one is cut in turns, from its
+    /// end: returns how long it is now, and until that is `size`, it is to
+    /// be [asked for again](Self::go_on_later).
+    pub fn resize(&mut self, node: Node, size: u64) -> Attempt<u64> {
         self.has_room(node.volume, 0, false)?;
-        let is_done = self.volumes[node.volume].attempt(|operation| operation.resize(node.object, size, RUNS))?;
+        let now = self.volumes[node.volume].attempt(|operation| {
+            operation.resize(node.object, size, RUNS)?;
+            Ok(operation.details(node.object)?.size)
+        })?;
         self.changed(node.volume, !self.elsewhere.contains(&node));
-        if is_done { Ok(()) } else { self.go_on_later() }
+        Ok(now)
     }
 
     /// Says when an open file changed: now, for 0.
@@ -575,6 +618,9 @@ impl Files {
         let (directory, name) = vacant(at)?;
         if self.volumes[directory.volume].is_read_only() {
             return Err(FsError::ReadOnly.into());
+        }
+        if CHANGE > (self.memory)() {
+            return Err(FsError::NoSpace.into());
         }
         let now = (self.clock)();
         let socket = Socket { id, mode: 0o755, owner: 1000, group: 1000, modified: now, changed: now, created: now };
@@ -744,8 +790,9 @@ impl Files {
         let (directory, name) = at.name().ok_or(FsError::IsDir)?;
         let volume = directory.volume;
         let is_begun = matches!(progress, Some(Progress::Writing { .. }));
-        self.has_room(volume, if is_begun { PIECE as u64 } else { size }, !is_begun)?;
-        if size <= PIECE as u64 {
+        self.has_room(volume, if is_begun { size.min(PIECE as u64) } else { size }, !is_begun)?;
+        let is_mapped = there.is_some_and(|node| self.mapped.contains_key(&node));
+        if size <= PIECE as u64 && !is_begun && !is_mapped {
             let bytes = source(self, 0, size as usize)?;
             let links = self.volumes[volume].attempt(|operation| match there {
                 Some(node) => {
@@ -775,11 +822,19 @@ impl Files {
         }
         let links = self.volumes[volume].attempt(|operation| match there {
             Some(node) => {
-                operation.replace_with(node.object, unnamed.object)?;
+                if is_mapped {
+                    operation.exchange(node.object, unnamed.object)?;
+                } else {
+                    operation.replace_with(node.object, unnamed.object)?;
+                }
                 Ok(operation.details(node.object)?.links)
             }
             None => operation.name(unnamed.object, directory.object, name).map(|()| 1),
         })?;
+        if is_mapped && let Some(node) = there {
+            self.hold(unnamed);
+            self.kept.push((node, unnamed));
+        }
         self.abandon(progress.take());
         self.changed(volume, at.is_in_home() || links > 1);
         Ok(())

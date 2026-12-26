@@ -614,7 +614,9 @@ impl vfs::Server for Session<'_> {
                 data.read(at as usize, &mut bytes).map_err(|_| FsError::Invalid)?;
                 Ok(bytes)
             };
-            me.fs.files.write_whole(&at, len, &mut source, &mut me.run.progress)
+            me.fs.files.write_whole(&at, len, &mut source, &mut me.run.progress)?;
+            me.fs.keep_replaced();
+            Ok(())
         });
         if self.run.is_waiting {
             self.run.handles.push(data.0);
@@ -859,6 +861,11 @@ impl vfs::Server for Session<'_> {
 
     fn stat_link(&mut self, path: String) -> Result<Stat, FsError> {
         self.answer(|me| me.stat_path(&path, false))
+    }
+
+    fn stat_open(&mut self, fd: u32) -> Result<Stat, FsError> {
+        let &(target, _) = self.client.files.get(&fd).ok_or(FsError::BadFd)?;
+        self.answer(|me| me.fs.stat(target))
     }
 
     fn set_attributes(&mut self, path: String, follow: bool, changes: Attributes) -> Result<(), FsError> {

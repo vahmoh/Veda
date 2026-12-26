@@ -631,7 +631,9 @@ gives every other device to Linux in [the driver VM](DRIVERVM.md).
   (`file::pages`, a slice of the initrd's VMO), which programs run from and
   map read-only, shared and never copied. A file of the home disk is given
   out as memory whose pages the VFS reads as they are first touched (a
-  pager's), shared by all who map it.
+  pager's), shared by all who map it, which shows what is written into the
+  file (`filesystem::mapped`). Once the file is given other contents whole,
+  or another file has its name, the memory keeps what it had.
 - **The home disk** has a format of Veda's own ([The file
   system](FILESYSTEM.md)). It is the home partition of an installed Veda,
   which its boot configuration names by its GUID (`home=`), or a disk whose
@@ -737,7 +739,9 @@ gives every other device to Linux in [the driver VM](DRIVERVM.md).
   (`bind_socket`) that the home disk does not keep; abstract names live in
   the VFS while the socket is open. The VFS passes a socket its connections
   and datagrams through an inbox channel; a connection's bytes then go
-  between the two programs, past the VFS.
+  between the two programs, past the VFS. A connection is passed on only
+  with what its listener can wait on, and a program has only so many
+  sockets bound at once (`filesystem::sockets`).
 - **Locks.** The VFS arbitrates advisory locks between processes, as
   Linux keeps them (`file::lock`, `filesystem::locks`): `flock`'s, held
   by an open file description, and locks on bytes, held by a process

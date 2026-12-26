@@ -221,6 +221,14 @@ impl file::Server for Session<'_> {
         self.answer(|me| me.fs.resize(me.target(), len))
     }
 
+    fn grow(&mut self, len: u64) -> Result<(), FsError> {
+        self.check(open_flags::WRITE)?;
+        self.answer(|me| {
+            let is_shorter = me.fs.stat(me.target())?.size < len;
+            if is_shorter { me.fs.resize(me.target(), len) } else { Ok(()) }
+        })
+    }
+
     fn duplicate(&mut self) -> Result<Channel, FsError> {
         // Counted against the program that opened the file, whoever asks: a
         // file's connection says nothing of who holds it.
@@ -274,19 +282,17 @@ impl file::Server for Session<'_> {
     fn pages(&mut self, offset: u64, len: u64) -> Result<Vmo, FsError> {
         self.check(open_flags::READ)?;
         self.answer(|me| {
-            let target = me.target();
-            let size = me.fs.stat(target)?.size.next_multiple_of(abi::PAGE_SIZE as u64);
-            let is_inside = offset.checked_add(len).is_some_and(|end| end <= size);
-            if len == 0 || !offset.is_multiple_of(abi::PAGE_SIZE as u64) || !is_inside {
+            let end = offset.checked_add(len).ok_or(FsError::Invalid)?;
+            if len == 0 || !offset.is_multiple_of(abi::PAGE_SIZE as u64) {
                 return Err(FsError::Invalid.into());
             }
-            let memory = match target {
-                Target::System(id) => me.fs.image.pages_of(me.fs.image.files.contents(id)?),
-                Target::File(node) => me.fs.map(node)?,
-                _ => None,
+            let memory = match me.target() {
+                // (A slice past the end of the file's last page fails.)
+                Target::System(id) => me.fs.image.pages_of(me.fs.image.files.contents(id)?).ok_or(FsError::Invalid)?,
+                Target::File(node) => me.fs.map(node, end)?,
+                Target::Dev(_) | Target::Memory(_) => return Err(FsError::Invalid.into()),
             };
-            let slice = memory.and_then(|memory| memory.slice(offset as usize, len as usize).ok());
-            Ok(slice.ok_or(FsError::Invalid)?)
+            Ok(memory.slice(offset as usize, len as usize).map_err(|_| FsError::Invalid)?)
         })
     }
 
