@@ -300,7 +300,7 @@ impl Service {
     /// Accepts connections, as many as allowed.
     fn accept(&mut self) {
         let Some(listener) = &self.listener else { return };
-        while let Some((channel, who)) = proto::accept_with_identity(listener) {
+        for (channel, who) in proto::accept_waiting(listener) {
             if self.clients.len() >= MAX_CLIENTS {
                 println!("too many connections; one of {} refused", who.name);
                 continue;
@@ -315,13 +315,7 @@ impl Service {
     fn serve(&mut self, id: u64) {
         let Some(i) = self.clients.iter().position(|c| c.id == id) else { return };
         let client = self.clients.swap_remove(i);
-        let alive = loop {
-            match client.channel.read() {
-                Ok(message) => self.request(&client, message),
-                Err(abi::Error::ShouldWait) => break true,
-                Err(_) => break false,
-            }
-        };
+        let alive = ipc::turn(|| client.channel.read().map(|message| self.request(&client, message)));
         if alive {
             self.clients.push(client);
         }

@@ -294,7 +294,7 @@ impl audiodev::Server for DriverSession<'_> {
 
 impl Service {
     fn accept(&mut self, listener: &Channel, drivers: bool) {
-        while let Some((ch, who)) = proto::accept_with_identity(listener) {
+        for (ch, who) in proto::accept_waiting(listener) {
             let kind = if drivers {
                 let driver = Driver::of(&who);
                 if driver == Driver::Other {
@@ -316,12 +316,13 @@ impl Service {
         }
     }
 
-    /// Serves every queued request on a connection.
-    fn serve(&mut self, key: u64) {
-        loop {
-            let Some((kind, ch)) = self.conns.get(&key) else { return };
+    /// Serves the requests waiting on a connection, as many as it has in one
+    /// turn; `false` once it closed.
+    fn serve(&mut self, key: u64) -> bool {
+        ipc::turn(|| {
+            let (kind, ch) = self.conns.get(&key).ok_or(abi::Error::PeerClosed)?;
             let kind = *kind;
-            let Ok(msg) = ch.read() else { return };
+            let msg = ch.read()?;
             let reply = match kind {
                 Kind::Client { agent } => audio::dispatch(
                     &mut ClientSession {
@@ -367,7 +368,8 @@ impl Service {
                 }
                 Err(e) => println!("bad request: {}", e),
             }
-        }
+            Ok(())
+        })
     }
 
     fn disconnect(&mut self, key: u64) {
@@ -471,10 +473,7 @@ impl Service {
                     // Captured frames are taken after mixing, below.
                     KEY_CAPTURE => {}
                     k => {
-                        if observed & signals::READABLE != 0 {
-                            self.serve(k);
-                        }
-                        if observed & signals::PEER_CLOSED != 0 && observed & signals::READABLE == 0 {
+                        if !self.serve(k) {
                             self.closed.push(k);
                         }
                     }

@@ -155,9 +155,9 @@ fn serve() -> ! {
             std::thread::sleep(Duration::from_millis(100));
             continue;
         };
-        for (key, observed) in ready {
+        for (key, _) in ready {
             if key == 0 {
-                while let Some((channel, who)) = proto::accept_with_identity(&listener) {
+                for (channel, who) in proto::accept_waiting(&listener) {
                     if who.service && who.name == COMPUTE {
                         client = Some(channel);
                     } else {
@@ -167,12 +167,13 @@ fn serve() -> ! {
                 continue;
             }
             let Some(channel) = &client else { continue };
-            while let Ok(message) = channel.read() {
-                if let Ok(reply) = computevm::dispatch(&mut service, message) {
+            let is_open = ipc::turn(|| {
+                if let Ok(reply) = computevm::dispatch(&mut service, channel.read()?) {
                     let _ = reply.send(channel);
                 }
-            }
-            if observed & signals::PEER_CLOSED != 0 {
+                Ok(())
+            });
+            if !is_open {
                 client = None;
             }
         }
