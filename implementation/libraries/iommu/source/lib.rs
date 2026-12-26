@@ -5,9 +5,8 @@
 //!
 //! Each architecture's IOMMU is in
 //! `implementation/libraries/iommu/source/architectures/<architecture>/`:
-//! [`amd64`], Intel VT-d; [`arm64`], Arm's SMMUv3. The kernel drives the
-//! units with it (its
-//! architecture's `iommu`), and `device-manager` reads what the firmware's
+//! [`amd64`], Intel VT-d and AMD-Vi; [`arm64`], Arm's SMMUv3. The kernel
+//! drives the units with it (its architecture's `iommu`), and `device-manager` reads what the firmware's
 //! tables say of them; the host's unit tests check the encodings against
 //! the specification. What devices are refused may take only so much of the
 //! kernel's time, on either ([`allowance`]).

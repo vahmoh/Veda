@@ -3,7 +3,7 @@
 
 [package]
 name = "iommu"
-description = "IOMMUs for Veda's kernel, without the hardware: on AMD64 Intel VT-d's DMAR table, registers, and the structures the IOMMU reads (context entries, page tables, interrupt remapping entries, invalidation descriptors)"
+description = "IOMMUs for Veda's kernel, without the hardware: on AMD64 Intel VT-d's DMAR table and AMD-Vi's IVRS table, their registers, and the structures the IOMMUs read (context or device table entries, page tables, interrupt remapping entries, invalidation descriptors or commands, AMD-Vi's events)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
