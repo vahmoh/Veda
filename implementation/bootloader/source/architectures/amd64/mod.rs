@@ -4,15 +4,19 @@
 //! The loader on AMD64: the page tables it builds for the kernel (x86-64's
 //! four levels, `paging`), the framebuffer's memory type and painting it
 //! write-combining (`memtype`, `blank`), COM1 (`serial`), the TSC, and the
-//! jump into the kernel.
+//! jump into the kernel, out of five-level paging if the firmware has it on
+//! (`levels`).
 
 mod blank;
+mod levels;
 mod memtype;
 mod paging;
 pub mod serial;
 
 pub use blank::clear_write_combining;
 pub use memtype::memory_type;
+
+use core::fmt;
 
 use crate::{FrameSource, Ram};
 
@@ -65,17 +69,33 @@ fn supports_1g_pages() -> bool {
 /// executable; and the kernel image ([`KernelSpace::map_kernel_page`]).
 pub struct KernelSpace<'a, F: FrameSource> {
     pt: paging::PageTables<'a, F>,
+    step: Option<levels::Step>,
+}
+
+/// What the processor's translation is entered on: the PML4, and the way
+/// there out of five-level paging, if the firmware pages so.
+#[derive(Debug, Clone, Copy)]
+pub struct Root {
+    pml4: u64,
+    step: Option<levels::Step>,
+}
+
+impl fmt::LowerHex for Root {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::LowerHex::fmt(&self.pml4, f)
+    }
 }
 
 impl<'a, F: FrameSource> KernelSpace<'a, F> {
     pub fn new(frames: &'a mut F, direct_map_limit: u64, _ram: &Ram) -> Result<Self, &'static str> {
+        let step = levels::Step::new(frames)?;
         let mut pt = paging::PageTables::new(frames, supports_1g_pages())?;
         // Identity map (slot 0) and direct map (slot 256) share the same
         // tables; the direct map is additionally non-executable. The
         // identity map must not be global: the kernel will drop it.
         pt.map_linear(0, direct_map_limit, paging::WRITABLE)?;
         pt.alias_pml4_slot(256, 0, paging::NO_EXECUTE);
-        Ok(KernelSpace { pt })
+        Ok(KernelSpace { pt, step })
     }
 
     /// Maps a page of the kernel image (global: the kernel keeps it).
@@ -96,9 +116,9 @@ impl<'a, F: FrameSource> KernelSpace<'a, F> {
         self.pt.map_4k(virt, phys, flags)
     }
 
-    /// The address space's root (its PML4), for [`enter_kernel`].
-    pub fn root(&self) -> u64 {
-        self.pt.pml4
+    /// The address space's root, for [`enter_kernel`].
+    pub fn root(&self) -> Root {
+        Root { pml4: self.pt.pml4, step: self.step }
     }
 }
 
@@ -109,7 +129,7 @@ impl<'a, F: FrameSource> KernelSpace<'a, F> {
 /// # Safety
 /// After `ExitBootServices`; `root` maps this code where it is, the stack
 /// and the kernel, and `entry` follows the documented contract.
-pub unsafe fn enter_kernel(root: u64, stack_top: u64, entry: u64, info: u64) -> ! {
+pub unsafe fn enter_kernel(root: Root, stack_top: u64, entry: u64, info: u64) -> ! {
     // No-execute support (the tables' NX bits need it).
     const IA32_EFER: u32 = 0xC000_0080;
     write_msr(IA32_EFER, read_msr(IA32_EFER) | (1 << 11));
@@ -117,6 +137,12 @@ pub unsafe fn enter_kernel(root: u64, stack_top: u64, entry: u64, info: u64) -> 
     // masked; the firmware's page tables are still active and writable.
     unsafe {
         core::arch::asm!("cli", "mov {tmp}, cr0", "or {tmp}, 0x10000", "mov cr0, {tmp}", tmp = out(reg) _, options(nostack));
+    }
+    if let Some(step) = root.step {
+        // SAFETY: as the caller guarantees; the direct map, and so the map
+        // of memory where it is, covers the low 4 GiB
+        // ([`DIRECT_MAP_MIN`]), and the registers were set above.
+        unsafe { step.enter(root.pml4, stack_top, entry, info) }
     }
     // SAFETY: the new tables identity-map this code, map the stack and the
     // kernel, as the caller guarantees.
@@ -127,7 +153,7 @@ pub unsafe fn enter_kernel(root: u64, stack_top: u64, entry: u64, info: u64) -> 
             "xor ebp, ebp",
             "push 0",               // fake return address keeps the ABI alignment
             "jmp {entry}",
-            cr3 = in(reg) root,
+            cr3 = in(reg) root.pml4,
             stack = in(reg) stack_top,
             entry = in(reg) entry,
             in("rdi") info,

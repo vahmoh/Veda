@@ -1622,7 +1622,7 @@ reached through its `architecture` module
 
 | Component | What is AMD64's (`architectures/amd64/`) |
 |-----------|------------------------------------------|
-| `implementation/bootloader/` | the kernel's page tables, the framebuffer's memory type, COM1, the TSC, the jump into the kernel |
+| `implementation/bootloader/` | the kernel's page tables, the framebuffer's memory type, COM1, the TSC, the jump into the kernel (through 32-bit code, `levels`, where the firmware pages with five levels: the kernel does with four) |
 | `implementation/kernel/` | see `architecture` in [The kernel](#the-kernel) |
 | `implementation/libraries/bootinfo` | the address space the loader hands over, and how the kernel is entered |
 | `implementation/libraries/abi` | the calling convention of system calls, the user address space, a virtual processor's registers |

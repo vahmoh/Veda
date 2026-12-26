@@ -415,10 +415,11 @@ does it**, while the firmware's boot services are still there
   (`Boot####`: *Veda*, the partition by its GUID, the loader's file) and
   puts it first or last in `BootOrder`, as the installation asked. An
   entry that starts the same file on the same partition is used again,
-  not doubled. The installation's number goes into a variable of Veda's
-  own (`VedaRegistered`), so this is done **once** per installation: an
-  order the person changes afterwards, or an entry they delete, stays as
-  they made it.
+  not doubled; one the firmware cannot read is taken for another
+  system's, and its number is not used. The installation's number goes
+  into a variable of Veda's own (`VedaRegistered`), so this is done
+  **once** per installation: an order the person changes afterwards, or
+  an entry they delete, stays as they made it.
 * **The first restart.** *Install Veda* in the stick's menu notes which
   Vedas the computer has (`VedaInstalling`) and names the stick as what
   the firmware starts next (`BootNext`). After the installation the

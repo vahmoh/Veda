@@ -114,9 +114,13 @@ impl Tags {
 
 type Result<T> = core::result::Result<T, &'static str>;
 
-/// Allocates one zeroed, page-aligned physical page for a page table.
+/// Where page tables, and what else the switch to them takes, get memory.
 pub trait FrameSource {
+    /// One zeroed, page-aligned physical page for a page table.
     fn alloc_zeroed_page(&mut self) -> Result<u64>;
+    /// `pages` pages below 4 GiB that code of the loader's can run from.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    fn alloc_low_code(&mut self, pages: u64) -> Result<u64>;
 }
 
 /// Memory the loader reads into from the firmware, as much as that needs:
@@ -220,6 +224,17 @@ impl Firmware {
             self.tags.borrow_mut().add(addr, pages, kind)?;
         }
         Ok(addr)
+    }
+
+    /// Allocates pages below 4 GiB for code of the loader's (scratch the
+    /// kernel may reuse): of the type that says so, as firmware may let no
+    /// code run from any other.
+    fn alloc_low_code(&self, pages: u64) -> Result<u64> {
+        let mut addr = u64::from(u32::MAX);
+        // SAFETY: plain firmware call with valid out-pointer.
+        let s =
+            unsafe { (self.bs.allocate_pages)(AllocateType::MaxAddress, mt::LOADER_CODE, pages as usize, &mut addr) };
+        if is_error(s) { Err("no memory below 4 GiB") } else { Ok(addr) }
     }
 
     fn alloc_zeroed(&self, bytes: u64, tag: Option<MemoryKind>) -> Result<u64> {
@@ -372,11 +387,11 @@ impl Firmware {
         if is_error(s) { ([0; bootinfo::ENTROPY_MAX], 0) } else { (buf, buf.len()) }
     }
 
-    /// Calls `f` with each of the firmware's variables that an operating
-    /// system may read while it runs (those with runtime access): its
-    /// vendor, its attributes, its name (UTF-16, without the NUL) and its
-    /// data.
-    fn for_each_variable(&self, mut f: impl FnMut(&Guid, u32, &[u16], &[u8])) -> Result<()> {
+    /// Calls `f` with each of the firmware's variables: its vendor, its name
+    /// (UTF-16, without the NUL), and what it holds, its attributes and its
+    /// data; `None` for one that cannot be read, or that there is no memory
+    /// for.
+    fn for_each_variable(&self, mut f: impl FnMut(&Guid, &[u16], Option<(u32, &[u8])>)) -> Result<()> {
         // SAFETY: the runtime services are valid during boot.
         let rt = unsafe { &*self.st.runtime_services };
         // Zeroed: the empty name, from which the list starts.
@@ -407,12 +422,22 @@ impl Firmware {
                 // SAFETY: as above.
                 status = unsafe { (rt.get_variable)(name.ptr(), &guid, &mut attributes, &mut size, data.ptr()) };
             }
-            // One it cannot read (or find the memory for) is left out.
-            if status == SUCCESS && attributes & variables::attributes::RUNTIME_ACCESS != 0 {
-                f(&guid, attributes, name.string(), data.bytes(size));
-            }
+            f(&guid, name.string(), (status == SUCCESS).then(|| (attributes, data.bytes(size))));
         }
         Err("the firmware lists too many variables")
+    }
+
+    /// Calls `f` with each of those that an operating system may read while
+    /// it runs (with runtime access), as far as they can be read: its
+    /// vendor, its attributes, its name and its data.
+    fn for_each_runtime_variable(&self, mut f: impl FnMut(&Guid, u32, &[u16], &[u8])) -> Result<()> {
+        self.for_each_variable(|vendor, name, held| {
+            if let Some((attributes, data)) = held
+                && attributes & variables::attributes::RUNTIME_ACCESS != 0
+            {
+                f(vendor, attributes, name, data);
+            }
+        })
     }
 
     /// The firmware's variables that an operating system may read (those
@@ -421,7 +446,7 @@ impl Firmware {
     fn variables(&self) -> Result<PhysRegion> {
         // How much memory they take, then the records.
         let mut size = variables::HEADER_SIZE;
-        self.for_each_variable(|_, _, name, data| {
+        self.for_each_runtime_variable(|_, _, name, data| {
             size = size.saturating_add(variables::record_size(name.len(), data.len()).unwrap_or(usize::MAX));
         })?;
         if size == variables::HEADER_SIZE {
@@ -432,7 +457,7 @@ impl Firmware {
         let out = unsafe { core::slice::from_raw_parts_mut(base as *mut u8, size) };
         let mut records = variables::Writer::new(out).ok_or("no memory for the variables")?;
         let (mut count, mut more) = (0, 0);
-        self.for_each_variable(|guid, attributes, name, data| {
+        self.for_each_runtime_variable(|guid, attributes, name, data| {
             if records.push(&guid.to_bytes(), attributes, name, data) {
                 count += 1;
             } else {
@@ -635,6 +660,10 @@ impl FrameSource for ScratchFrames<'_> {
     fn alloc_zeroed_page(&mut self) -> Result<u64> {
         self.0.alloc_zeroed(PAGE, None)
     }
+
+    fn alloc_low_code(&mut self, pages: u64) -> Result<u64> {
+        self.0.alloc_low_code(pages)
+    }
 }
 
 /// The memory the firmware's memory map says can be cached, as a copy of
@@ -704,6 +733,10 @@ struct TableFrames<'a>(&'a Firmware);
 impl FrameSource for TableFrames<'_> {
     fn alloc_zeroed_page(&mut self) -> Result<u64> {
         self.0.alloc_zeroed(PAGE, Some(MemoryKind::BootData))
+    }
+
+    fn alloc_low_code(&mut self, pages: u64) -> Result<u64> {
+        self.0.alloc_low_code(pages)
     }
 }
 

@@ -307,18 +307,19 @@ pub fn register(fw: &Firmware, found: &Found) {
     }
     let loader = Names::here().loader;
 
-    // The boot options there are: which numbers are taken, and whether one
-    // starts this Veda already (as after an installation over an older
-    // one).
+    // The boot options there are: which numbers are taken (that of one that
+    // cannot be read too: it is another system's), and whether one starts
+    // this Veda already (as after an installation over an older one).
     let mut taken = [0u64; 1024];
     let mut existing = None;
-    let listed = fw.for_each_variable(|vendor, _, name, data| {
+    let listed = fw.for_each_variable(|vendor, name, held| {
         if *vendor != GLOBAL_VARIABLE {
             return;
         }
         let Some(number) = number_of(name) else { return };
         taken[usize::from(number / 64)] |= 1 << (number % 64);
-        if LoadOption::parse(data).is_some_and(|option| option.starts(&found.partition, loader)) {
+        let option = held.and_then(|(_, data)| LoadOption::parse(data));
+        if option.is_some_and(|option| option.starts(&found.partition, loader)) {
             existing.get_or_insert(number);
         }
     });
