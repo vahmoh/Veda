@@ -39,6 +39,7 @@ mod foreign;
 mod fork;
 mod links;
 mod linux;
+mod mapped;
 mod media;
 mod memory;
 mod packages;
@@ -104,7 +105,25 @@ fn test_vfs_read_write() -> TestResult {
     fs.rename(path.clone(), "/home/user/Documents/renamed.txt".into())
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
-    check(fs.stat(path).map_err(|e| e.to_string())? == Err(FsError::NotFound), "old name gone after rename")?;
+    check(fs.stat(path.clone()).map_err(|e| e.to_string())? == Err(FsError::NotFound), "old name gone after rename")?;
+    // An open file is told from one that has its name since.
+    let other = fs
+        .open(path.clone(), open_flags::WRITE | open_flags::CREATE | open_flags::EXCLUSIVE)
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    let open = |fd| fs.stat_open(fd).map_err(|e| e.to_string())?.map_err(|e| e.to_string());
+    let named = |path: &str| fs.stat(path.into()).map_err(|e| e.to_string())?.map_err(|e| e.to_string());
+    let (first, second) = (open(fd)?, open(other)?);
+    check(first.size == data.len() as u64 && second.size == 0, "the sizes of open files")?;
+    let is_same = |a: &proto::fs::Stat, b: &proto::fs::Stat| (a.device, a.inode) == (b.device, b.inode);
+    check(!is_same(&first, &second), "two files have one number")?;
+    check(is_same(&second, &named(&path)?), "an open file is what has its name")?;
+    check(is_same(&first, &named("/home/user/Documents/renamed.txt")?), "an open file is the one that was renamed")?;
+    for fd in [fd, other] {
+        fs.close(fd).map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+    }
+    check(fs.stat_open(fd).map_err(|e| e.to_string())? == Err(FsError::BadFd), "a closed file has a stat")?;
+    fs.remove(path).map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
     fs.remove("/home/user/Documents/renamed.txt".into()).map_err(|e| e.to_string())?.map_err(|e| e.to_string())
 }
 
@@ -404,6 +423,14 @@ fn test_ipc_primitives() -> TestResult {
     let vmo = Vmo::create(8192).map_err(|e| e.to_string())?;
     vmo.write(4096, b"shared").map_err(|e| e.to_string())?;
     a.write(b"vmo", alloc::vec![vmo.into_handle()]).map_err(|e| e.to_string())?;
+    // A read whose handles have nowhere to go (an address of 0), however
+    // many it has room for, leaves the message where it is.
+    let (mut bytes, mut actual) = ([0u8; 3], [0u32; 2]);
+    for room in [1, 1 << 62] {
+        let into = [b.raw() as usize, &raw mut bytes as usize, 3, 0, room, &raw mut actual as usize];
+        let read = runtime::sys::call(abi::nr::CHANNEL_READ, into);
+        check(read == Err(abi::Error::Fault), "a read with nowhere for the handles fails")?;
+    }
     let mut msg = b.read().map_err(|e| e.to_string())?;
     check(msg.handles.len() == 1, "handle received")?;
     let got = Vmo::from_handle(msg.handles.pop().unwrap());
@@ -860,15 +887,51 @@ fn test_software_interrupts() -> TestResult {
 /// A named test.
 type Test = (&'static str, fn() -> TestResult);
 
+/// What user code alone sets of the processor belongs to the thread that set
+/// it: more threads than there are processors each find theirs as they left
+/// it, whichever ran in between, and a new one finds it as at the start.
+fn test_registers_of_threads() -> TestResult {
+    if architecture::own_register().is_none() {
+        println!("registers of threads: there is none that user code sets by itself");
+        return Ok(());
+    }
+    let changes = |n: u64| {
+        move || {
+            architecture::set_own_register(n);
+            let mine = architecture::own_register();
+            (0..500).any(|_| {
+                runtime::thread::yield_now();
+                architecture::own_register() != mine
+            })
+        }
+    };
+    let threads: Vec<_> =
+        (0..=2 * runtime::pool::cpus() as u64).map(|n| runtime::thread::spawn(changes(n + 1))).collect();
+    let mut changed = 0;
+    for thread in threads {
+        changed += usize::from(thread.join().map_err(|e| e.to_string())?);
+    }
+    check(changed == 0, &alloc::format!("{changed} threads found another's value in the register"))?;
+    let new = runtime::thread::spawn(architecture::own_register).join().map_err(|e| e.to_string())?;
+    check(new == Some(0), &alloc::format!("a new thread finds {new:?} in the register"))
+}
+
 fn main() -> i32 {
     match runtime::env::args().get(1).map(|a| a.as_str()) {
         Some("crash") => crash(),
         Some("hold") => return memory::hold(),
         Some("fill") => return memory::fill(),
+        Some("squeeze") => return memory::squeeze(),
         Some("limits") => return policy::limits(runtime::env::args().get(2)),
         Some("homes") => return policy::homes(),
+        Some("leave") => return policy::leave(),
+        Some("left") => return policy::left(),
+        Some("register") => return policy::register(),
         Some("job") => return posix::job(),
+        Some("orphans") => return posix::orphans(runtime::env::args().get(2)),
         Some("end") => return posix::end(runtime::env::args().get(2)),
+        Some("stand-in") => return posix::stand_in(),
+        Some("quiet") => return posix::quiet(),
         Some("restricted") => return posix::restricted(),
         Some("unmapped") => return posix::unmapped(),
         Some("foreign") => return foreign::interrupted(),
@@ -878,10 +941,15 @@ fn main() -> i32 {
             posix::wait();
             return 0;
         }
-        _ => {}
+        Some(what) => {
+            if let Some(code) = architecture::copy(what) {
+                return code;
+            }
+        }
+        None => {}
     }
     println!("starting");
-    let tests: [Test; 87] = [
+    let tests: [Test; 108] = [
         ("starved threads run", test_starved_threads_run),
         ("ipc primitives", test_ipc_primitives),
         ("short sleeps", test_short_sleeps),
@@ -893,7 +961,10 @@ fn main() -> i32 {
         ("waiting on many handles", ports::test_many_handles),
         ("handles on channels", policy::test_channel_handles),
         ("shared channels", policy::test_shared_channels),
+        ("a channel too full for a message", policy::test_refused_writes),
+        ("channels inside channels", policy::test_nested_channels),
         ("network configuration", policy::test_network_configuration),
+        ("a connection after a rest", policy::test_connection_after_a_rest),
         ("bluetooth rights", policy::test_bluetooth_rights),
         ("ipc refusals", policy::test_ipc_refusals),
         ("write-combining memory", test_write_combining_memory),
@@ -901,6 +972,7 @@ fn main() -> i32 {
         ("sockets", posix::test_sockets),
         ("memory protection", posix::test_memory_protection),
         ("private memory", posix::test_private_memory),
+        ("memory replaced in place", posix::test_replaced_memory),
         ("copies of processes", fork::test_fork),
         ("a page mapped twice in a copied process", fork::test_mapped_twice),
         ("what copies have of memory", fork::test_inherit),
@@ -910,12 +982,15 @@ fn main() -> i32 {
         ("memory barriers on every processor", posix::test_barrier_on_every_processor),
         ("clocks read in programs", posix::test_clocks),
         ("thread exit futex", posix::test_exit_futex),
+        ("a futex wakes a sleeping thread", posix::test_futex_wakes_a_sleeper),
         ("futexes in shared memory", posix::test_shared_futex),
         ("threads and locks", test_threads_and_locks),
+        ("registers of threads", test_registers_of_threads),
         ("vfs system image", test_vfs_system_image),
         ("vfs read/write", test_vfs_read_write),
         ("vfs space", test_vfs_space),
         ("vfs open files", posix::test_vfs_open_files),
+        ("vfs files as memory", mapped::test_files_as_memory),
         ("vfs shared memory", posix::test_vfs_shared_memory),
         ("vfs symbolic links", links::test_symbolic_links),
         ("vfs files of several names", links::test_names_of_files),
@@ -936,13 +1011,16 @@ fn main() -> i32 {
         ("media checkasm", media::test_checkasm),
         ("media decoder", media::test_decoder),
         ("killing a job", posix::test_kill_job),
+        ("killing what is left in a job", posix::test_kill_left_in_job),
         ("signalling a job", posix::test_signal_job),
+        ("standing in for another process", posix::test_stand_in),
         ("ended processes go", posix::test_ended_processes_go),
         ("processes killed before they start", posix::test_killed_before_start),
         ("registers of threads not started", posix::test_unstarted_thread_state),
         ("interruptions", posix::test_interruptions),
         ("foreign code", foreign::test_foreign_code),
         ("memory a program supplies", pagers::test_pages),
+        ("pages a program changes", pagers::test_changes),
         ("requests for pages", pagers::test_requests),
         ("pages that cannot be had", pagers::test_failed_pages),
         ("the end of the process that supplies pages", pagers::test_supplier_ends),
@@ -958,21 +1036,32 @@ fn main() -> i32 {
         ("packages", packages::test_packages),
         ("packages' applications", packages::test_applications),
         ("what applications may do", policy::test_application_limits),
+        ("what an application leaves running", policy::test_left_running),
+        ("services of an application that ended", policy::test_ended_services),
+        ("handles of another kind", policy::test_handles_of_another_kind),
+        ("requests without end", policy::test_requests_without_end),
+        ("datagrams without end", policy::test_datagrams_without_end),
+        ("connections wait for a service", policy::test_connections_wait),
         ("the lock", policy::test_the_lock),
         ("accounts", policy::test_accounts),
         ("homes", policy::test_homes),
         ("private directories", policy::test_private_directories),
         ("password of the files", policy::test_files_password),
         ("crash report", test_crash_report),
+        ("the end of the network", linux::test_network_ends),
         ("service restart", test_service_restart),
+        ("what a process made", memory::test_what_a_process_made),
         ("discardable memory", memory::test_discardable),
         ("a large object's memory", memory::test_large_object_goes),
         // Last: they fill the memory, which the others need not see.
         ("memory taken back", memory::test_taken_back),
+        ("memory in pieces", memory::test_memory_in_pieces),
         ("memory running out", memory::test_memory_runs_out),
+        ("memory taken unmapped", memory::test_unmapped_memory_counts),
+        ("services while memory is out", memory::test_services_outlive_memory),
     ];
     let mut failed = 0;
-    for (name, f) in tests {
+    for (name, f) in architecture::TESTS.iter().copied().chain(tests) {
         match f() {
             Ok(()) => println!("{} ... ok", name),
             Err(e) => {

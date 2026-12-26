@@ -6,20 +6,24 @@
 //! than the process whose access found no page, which carries on; and a
 //! process moves only towards the most expendable class. Before it ends
 //! any, it takes back discardable memory (`vmo_flags::DISCARDABLE`), the
-//! oldest first, which until then counts as free. And a large object's
-//! memory is free as soon as the object is gone.
+//! oldest first, which until then counts as free. A large object's memory
+//! is free as soon as the object is gone. And whatever a program takes, the
+//! system's services go on. What a process made is counted as long as it is
+//! there, whoever has it ([`abi::MadeInfo`]).
 
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use abi::{Error, map_flags, memory_class, process_state, vmo_flags};
-use runtime::object::{Channel, Process, Vmo};
+use abi::{Error, map_flags, memory_class, process_state, vmo_flags, vmo_info_flags};
+use ipc::Bytes;
+use proto::fs::open_flags;
+use runtime::object::{Channel, Event, Process, Vmo};
 use runtime::time::Duration;
 use runtime::vm;
 
 use crate::posix::start_copy_with;
-use crate::{TestResult, check};
+use crate::{TestResult, check, vfs_client};
 
 const MIB: usize = 1 << 20;
 const PAGE: usize = abi::PAGE_SIZE;
@@ -111,6 +115,54 @@ pub fn test_large_object_goes() -> TestResult {
         }
     }
     Ok(())
+}
+
+/// What a process made counts for as long as it is there, whoever has it: a
+/// memory object once, by its size, however many handles it has and while
+/// its last waits in a message that no one has read; and that message until
+/// it is read, or gone unread with its channel. What others made counts
+/// only with a message that carries it.
+pub fn test_what_a_process_made() -> TestResult {
+    let before = runtime::object::made().map_err(s)?;
+    // Its memory, its unread messages, and others' memory in those.
+    let since = || {
+        let now = runtime::object::made().map_err(s)?;
+        Ok::<_, String>((now.memory - before.memory, now.messages - before.messages, now.carried - before.carried))
+    };
+    let page = PAGE as u64;
+    let ours = Vmo::create(3 * PAGE - 1).map_err(s)?;
+    let second = ours.0.duplicate(None).map_err(s)?;
+    check(ours.info().map_err(s)?.flags == vmo_info_flags::OWN, "a process's memory object is its own")?;
+    check(since()? == (3 * page, 0, 0), "a memory object counts once, by its size")?;
+    ours.set_size(4 * PAGE).map_err(s)?;
+    check(since()? == (4 * page, 0, 0), "one that grew counts by the size it has now")?;
+    let (end, other) = Channel::create().map_err(s)?;
+    end.write(b"unread", alloc::vec![ours.into_handle()]).map_err(s)?;
+    drop(second);
+    let (memory, unread, carried) = since()?;
+    check(memory == 4 * page && carried == 0, "one whose last handle waits in a message counts still, and once")?;
+    check((6..page).contains(&unread), "a message counts until it is read")?;
+    let message = other.read().map_err(s)?;
+    check(since()? == (4 * page, 0, 0), "a message that was read counts no more")?;
+    drop(message);
+    check(since()? == (0, 0, 0), "a memory object that is gone counts no more")?;
+
+    // The file system's: the copy of a file that it makes for who reads it.
+    let files = vfs_client()?;
+    let path = || String::from("/home/user/Documents/systest-made.txt");
+    let fd = files.open(path(), open_flags::WRITE | open_flags::CREATE).map_err(s)?.map_err(s)?;
+    files.write(fd, 0, Bytes(alloc::vec![7; 5 * PAGE])).map_err(s)?.map_err(s)?;
+    files.close(fd).map_err(s)?.map_err(s)?;
+    let copy = files.read_file(path()).map_err(s)?.map_err(s);
+    files.remove(path()).map_err(s)?.map_err(s)?;
+    let (theirs, _) = copy?;
+    check(theirs.info().map_err(s)?.flags == 0, "another's memory object is not the process's own")?;
+    check(since()? == (0, 0, 0), "another's memory object does not count")?;
+    end.write(b"unread", alloc::vec![theirs.into_handle()]).map_err(s)?;
+    let (memory, unread, carried) = since()?;
+    check(memory == 0 && unread > 0 && carried == 5 * page, "one that an unread message carries counts")?;
+    drop(other);
+    check(since()? == (0, 0, 0), "a message gone unread counts no more, nor what it carried")
 }
 
 /// What a page of discardable memory holds that was written as its page
@@ -301,6 +353,62 @@ fn more_than_memory(expendable: &Process) -> TestResult {
     check(state(expendable) == process_state::RUNNING, "a process is ended for the kernel's buffers")
 }
 
+/// The kernel finds the memory it needs in whatever pieces it is free. A
+/// process that gives back every other page it holds leaves no two free
+/// frames next to each other, and what the kernel keeps for processes takes
+/// more than a frame at a time: the queue of a channel with many messages, the
+/// bytes of a large one, the table of a process's handles. Made only of frames
+/// in a row, the first of them that found none stopped the system.
+pub fn test_memory_in_pieces() -> TestResult {
+    const FLAGS: usize = map_flags::READ | map_flags::WRITE | map_flags::COMMIT;
+    /// What is left free in the end, in pieces, beyond the kernel's reserve.
+    const FREE: usize = 64 * MIB;
+    /// What is given back in pieces: that, and as much as the reserve is at
+    /// most, which may be in one piece before.
+    const PIECES: usize = FREE + 64 * MIB;
+    let before = left();
+    if before < 512 * MIB {
+        return Err(format!("only {} MiB left for programs to start with", before / MIB));
+    }
+    let most = (before - FREE) & !(PAGE - 1);
+    let all = vm::allocate(None, most, 0, FLAGS).map_err(|e| format!("{} MiB: {e}", most / MIB))?;
+    for page in (all..all + 2 * PIECES).step_by(2 * PAGE) {
+        vm::decommit(None, page, PAGE).map_err(s)?;
+    }
+    // The kernel hands frames out in turn, from the last it gave: those
+    // still next to each other go first, and pieces stay.
+    let more = (left() - FREE) & !(PAGE - 1);
+    let rest = vm::allocate(None, more, 0, FLAGS).map_err(|e| format!("{} MiB more: {e}", more / MIB))?;
+    let result = kernel_buffers();
+    vm::unmap(None, rest, more).map_err(s)?;
+    vm::unmap(None, all, most).map_err(s)?;
+    result
+}
+
+/// What the kernel keeps for processes that takes more than a frame.
+fn kernel_buffers() -> TestResult {
+    const MESSAGES: usize = 500;
+    const HANDLES: usize = 5000;
+    let (ours, theirs) = Channel::create().map_err(s)?;
+    for n in 0..MESSAGES {
+        ours.write(&n.to_le_bytes(), Vec::new()).map_err(|e| format!("message {n}: {e}"))?;
+    }
+    let mut events = Vec::with_capacity(HANDLES);
+    for n in 0..HANDLES {
+        events.push(Event::create().map_err(|e| format!("handle {n}: {e}"))?);
+    }
+    let large: Vec<u8> = (0..abi::CHANNEL_MAX_BYTES).map(|i| (i % 253) as u8).collect();
+    ours.write(&large, Vec::new()).map_err(|e| format!("a message of {} KiB: {e}", large.len() / 1024))?;
+    for n in 0..MESSAGES {
+        check(theirs.read().map_err(s)?.bytes == n.to_le_bytes(), "each message is what was sent")?;
+    }
+    check(theirs.read().map_err(s)?.bytes == large, "the large message is what was sent")?;
+    for event in &events {
+        event.signal().map_err(s)?;
+    }
+    Ok(())
+}
+
 /// An application that takes all but a little of the memory, and a smaller
 /// process that made itself expendable: when this process then touches
 /// more memory than is left, the expendable one is ended, not this one, nor
@@ -356,6 +464,92 @@ pub fn test_memory_runs_out() -> TestResult {
     result
 }
 
+/// A process holds the memory of an object it fills with calls as it does
+/// memory it has mapped: when memory runs out, the one that took it so goes,
+/// not another application, which holds less.
+pub fn test_unmapped_memory_counts() -> TestResult {
+    if left() < 256 * MIB {
+        return Err(format!("only {} MiB left for programs to start with", left() / MIB));
+    }
+    let held = start_copy_with(&["hold", &HELD_MIB.to_string()])?;
+    until(20, "the copy holding its memory", || held.info().is_ok_and(|i| i.memory_bytes as usize >= HELD_MIB * MIB))?;
+    let filler = start_copy_with(&["fill", &LEFT_MIB.to_string(), "unmapped"])?;
+    let result = (|| {
+        until(60, "memory filled", || left() <= (LEFT_MIB + 16) * MIB && state(&filler) == process_state::RUNNING)?;
+        check(state(&held) == process_state::RUNNING, "the application that holds less is there")?;
+        let bytes = 2 * LEFT_MIB * MIB;
+        let at = touch(bytes, 1).map_err(s)?;
+        check(state(&held) == process_state::RUNNING, "the application that holds less is not ended")?;
+        check(state(&filler) == process_state::OUT_OF_MEMORY, "the one that filled an object is ended")?;
+        vm::unmap(None, at, bytes).map_err(s)
+    })();
+    let _ = filler.kill();
+    let _ = held.kill();
+    result
+}
+
+/// The system's services go on while a program takes the last of the memory
+/// again and again: a file in the home directory can be written to the disk
+/// after, which the file system and the disk's driver both still have.
+pub fn test_services_outlive_memory() -> TestResult {
+    const FILE: &str = "/home/user/Documents/systest-memory.bin";
+    const SAVED: usize = 64 * 1024;
+    let fs = vfs_client()?;
+    // A service that lost an answer fails the test rather than hangs it.
+    fs.set_timeout(5_000_000_000);
+    let save = |byte: u8| -> TestResult {
+        let data = Vmo::create(SAVED).map_err(s)?;
+        data.write(0, &[byte; SAVED]).map_err(s)?;
+        fs.write_file(FILE.into(), data, SAVED as u64).map_err(s)?.map_err(s)?;
+        fs.sync().map_err(s)?.map_err(s)
+    };
+    let end = runtime::time::deadline_after(Duration::from_secs(4));
+    let mut saved = 0u32;
+    while runtime::time::now_ns() < end {
+        let squeezer = start_copy_with(&["squeeze"])?;
+        while runtime::time::now_ns() < end && state(&squeezer) == process_state::RUNNING {
+            // This process's own calls may fail for want of memory, as any
+            // application's may.
+            saved += u32::from(save(1).is_ok());
+        }
+        let _ = squeezer.kill();
+        until(20, "the copy that takes the memory ending", || state(&squeezer) != process_state::RUNNING)?;
+    }
+    save(2).map_err(|e| format!("a file saved once there is memory again ({saved} times meanwhile): {e}"))?;
+    let (data, len) = fs.read_file(FILE.into()).map_err(s)?.map_err(s)?;
+    let mut last = [0u8; 1];
+    data.read(SAVED - 1, &mut last).map_err(s)?;
+    check(len == SAVED as u64 && last == [2], "the file holds what was saved last")?;
+    fs.remove(FILE.into()).map_err(s)?.map_err(s)
+}
+
+/// `systest squeeze`: takes all the memory there is, by calls that are
+/// refused more rather than by accesses that end someone, then lets the last
+/// of it go and takes it again, until it is ended.
+pub fn squeeze() -> i32 {
+    // What is taken again and again: little, so that it is often.
+    const LAST: usize = 4 * MIB;
+    let all = left() + LAST;
+    let (Ok(()), Ok(most)) = (runtime::process::set_memory_class(None, memory_class::EXPENDABLE), Vmo::create(all))
+    else {
+        return 2;
+    };
+    // A byte to a page: a call with more takes a page of its own meanwhile,
+    // and so leaves one.
+    let mut pages = (0..all).step_by(PAGE);
+    while left() > LAST && pages.next().is_some_and(|at| most.write(at, &[1]).is_ok()) {}
+    loop {
+        let Ok(last) = Vmo::create(all) else { continue };
+        let mut pages = (0..all).step_by(PAGE);
+        let end = runtime::time::deadline_after(Duration::from_millis(5));
+        while runtime::time::now_ns() < end {
+            let _ = pages.next().is_some_and(|at| last.write(at, &[1]).is_ok());
+        }
+        drop(last);
+        runtime::time::sleep(Duration::from_millis(1));
+    }
+}
+
 /// `systest hold MIB [expendable]`: moves itself to the expendable class
 /// if asked, touches MIB of memory, then waits to be ended.
 pub fn hold() -> i32 {
@@ -374,26 +568,49 @@ pub fn hold() -> i32 {
     }
 }
 
-/// `systest fill MIB`: touches memory until only MIB is left to programs,
-/// then waits to be ended. It never touches more than is left, so that its
-/// own accesses end no one.
+/// `systest fill MIB [unmapped]`: takes memory until only MIB is left to
+/// programs, touching its own, or filling an object it does not map, then
+/// waits to be ended.
 pub fn fill() -> i32 {
+    let args = runtime::env::args();
+    let Some(mib) = args.get(2).and_then(|a| a.parse::<usize>().ok()) else { return 2 };
+    let _object = match args.get(3).map(String::as_str) {
+        Some("unmapped") => fill_object(mib * MIB),
+        _ => {
+            fill_private(mib * MIB);
+            None
+        }
+    };
+    loop {
+        runtime::time::sleep(Duration::from_secs(60));
+    }
+}
+
+/// Touches memory until only `target` bytes are left to programs: never
+/// more than is left, so that its accesses end no one.
+fn fill_private(target: usize) {
     const STEP: usize = 16 * MIB;
-    let Some(mib) = runtime::env::args().get(2).and_then(|a| a.parse::<usize>().ok()) else { return 2 };
-    let target = mib * MIB;
     loop {
         let spare = left().saturating_sub(target);
         if spare < PAGE {
-            break;
+            return;
         }
         // A little short of what is spare, as others take memory too.
         let step = spare.min(STEP);
         let len = (step - step / 8) & !(PAGE - 1);
         if len == 0 || touch(len, 0).is_err() {
-            break;
+            return;
         }
     }
-    loop {
-        runtime::time::sleep(Duration::from_secs(60));
+}
+
+/// An object filled until only `target` bytes are left to programs.
+fn fill_object(target: usize) -> Option<Vmo> {
+    let object = Vmo::create(left()).ok()?;
+    let bytes = [1u8; PAGE];
+    let mut at = 0;
+    while left() > target && object.write(at, &bytes).is_ok() {
+        at += PAGE;
     }
+    Some(object)
 }

@@ -2819,6 +2819,7 @@ dependencies = [
  "abi",
  "build",
  "files",
+ "hv",
  "ipc",
  "proto",
  "runtime",

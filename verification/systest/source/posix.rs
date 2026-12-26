@@ -13,12 +13,13 @@
 
 use alloc::format;
 use alloc::string::{String, ToString};
+use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use abi::signals::{PEER_CLOSED, PEER_WRITE_DISABLED, READABLE};
+use abi::signals::{PEER_CLOSED, PEER_WRITE_DISABLED, READABLE, WRITABLE};
 use abi::startup::role;
-use abi::{Error, Rights, map_flags, nr};
+use abi::{Error, Rights, map_flags, nr, shutdown_flags};
 use ipc::Bytes;
 use proto::fs::{FsError, device, file, open_flags, seek, vfs};
 use runtime::object::{Channel, Handle, Process, Socket, Vmo};
@@ -64,6 +65,25 @@ pub fn test_sockets() -> TestResult {
     d.write(b"back").map_err(s)?;
     check(c.read(&mut buf).map_err(s)? == 4, "the other direction still works")?;
 
+    // An endpoint that reads no more ends the other direction the same way.
+    let (c, d) = Socket::create().map_err(s)?;
+    c.write(b"last").map_err(s)?;
+    d.shutdown_read().map_err(s)?;
+    check(c.write(b"more") == Err(Error::BadState), "a write to an endpoint that reads no more")?;
+    check(d.wait(PEER_WRITE_DISABLED, 0).is_ok(), "who waits to read there told")?;
+    check(d.read(&mut buf).map_err(s)? == 4, "what came before still read")?;
+    check(d.read(&mut buf) == Err(Error::PeerClosed), "then the end there too")?;
+    d.write(b"back").map_err(s)?;
+    check(c.read(&mut buf).map_err(s)? == 4, "the other direction goes on")?;
+    let stop = |s: &Socket, what: u32| call(nr::SOCKET_SHUTDOWN, [s.raw() as usize, what as usize, 0, 0, 0, 0]);
+    for unknown in [0, 4] {
+        check(stop(&d, unknown) == Err(Error::InvalidArgs), "shutdown flags it has not")?;
+    }
+    // Both sides or, with a handle that may shut down only one, neither.
+    let writes = d.duplicate(Some(Rights::BASIC | Rights::WRITE)).map_err(s)?;
+    let refused = stop(&writes, shutdown_flags::WRITE | shutdown_flags::READ) == Err(Error::AccessDenied);
+    check(refused && writes.write(b"more").is_ok(), "both sides with the right to one: neither is shut down")?;
+
     // Fill a socket: small writes then go in whole or not at all.
     let (c, d) = Socket::create().map_err(s)?;
     let big = alloc::vec![7u8; 64 * 1024];
@@ -83,6 +103,11 @@ pub fn test_sockets() -> TestResult {
     check(c.write(&[1u8; 4096]) == Err(Error::ShouldWait), "a 4096-byte write is not split")?;
     check(c.write(&[1u8; 2000]).map_err(s)? == 2000, "a smaller one fits")?;
     check(d.wait(READABLE, 0).is_ok(), "readable")?;
+    // Who waits for room is told when none is to come: a write fails now.
+    let _ = c.write(&big);
+    check(c.wait(WRITABLE | PEER_CLOSED, 0).is_err(), "full again")?;
+    c.shutdown().map_err(s)?;
+    check(c.wait(WRITABLE | PEER_CLOSED, 0).is_ok(), "who waits to write waits after a shutdown")?;
     test_socket_handles()
 }
 
@@ -227,6 +252,103 @@ pub fn test_private_memory() -> TestResult {
     check(r == Err(Error::NotSupported), "memory a VMO backs is not decommitted")
 }
 
+/// A mapping takes the place of all that is in its range, in whole or in
+/// part, in one step (`map_flags::REPLACE`): other threads that use the
+/// range or map memory meanwhile find neither nothing nor room there. The
+/// pages of what was there are freed, and what is refused changes nothing.
+pub fn test_replaced_memory() -> TestResult {
+    const PAGE: usize = abi::PAGE_SIZE;
+    const LEN: usize = 32 * PAGE;
+    let rw = map_flags::READ | map_flags::WRITE;
+    let there = map_flags::REPLACE;
+    // SAFETY: only for bytes of the range below, which is always mapped.
+    let peek = |at: usize| unsafe { core::ptr::read_volatile(at as *const u8) };
+    // SAFETY: the same, where it is writable, by this thread alone.
+    let poke = |at: usize, value: u8| unsafe { core::ptr::write_volatile(at as *mut u8, value) };
+    let resident = || runtime::object::process_self_info().map(|i| i.memory_bytes as usize).map_err(s);
+
+    let at = vm::allocate(None, LEN, 0, rw).map_err(s)?;
+    let untouched = resident()?;
+    (0..32).for_each(|page| poke(at + page * PAGE, page as u8 + 1));
+    let vmo = Vmo::create(4 * PAGE).map_err(s)?;
+    vmo.write(0, &[0x55; 4 * PAGE]).map_err(s)?;
+    // Over the middle of one mapping, then over the ends of three.
+    let mapped = vm::map(None, &vmo, 0, 4 * PAGE, at + 8 * PAGE, rw | there).map_err(s)?;
+    let sees = [7, 8, 11, 12].map(|page| peek(at + page * PAGE));
+    check(mapped == at + 8 * PAGE && sees == [8, 0x55, 0x55, 13], "the middle of a mapping is replaced")?;
+    let mapped = vm::allocate(None, 6 * PAGE, at + 7 * PAGE, rw | there).map_err(s)?;
+    let sees = [6, 7, 8, 11, 12, 13].map(|page| peek(at + page * PAGE));
+    check(mapped == at + 7 * PAGE && sees == [7, 0, 0, 0, 0, 14], "parts of three mappings are replaced")?;
+    let mut kept = [0; PAGE];
+    vmo.read(PAGE, &mut kept).map_err(s)?;
+    check(kept == [0x55; PAGE], "a VMO keeps what it holds as its mapping is replaced")?;
+
+    // What is refused.
+    vm::unmap(None, at + 20 * PAGE, PAGE).map_err(s)?;
+    let readable = Rights(vmo.0.basic_info().map_err(s)?.rights & !Rights::WRITE.0);
+    let read_only = Vmo::from_handle(vmo.0.duplicate(Some(readable)).map_err(s)?);
+    let refused = [
+        (vm::map(None, &read_only, 0, PAGE, at, rw | there), Error::AccessDenied),
+        (vm::map(None, &vmo, 0, 5 * PAGE, at, rw | there), Error::OutOfRange),
+        (vm::allocate(None, PAGE, at + 1, rw | there), Error::InvalidArgs),
+        (vm::allocate(None, LEN, abi::USER_SPACE_END - PAGE, rw | there), Error::OutOfRange),
+        (vm::allocate(None, 2 * PAGE, at + 19 * PAGE, rw | map_flags::FIXED), Error::AlreadyExists),
+    ];
+    for (i, (answer, why)) in refused.into_iter().enumerate() {
+        check(answer == Err(why), &format!("refusal {i}: {answer:?}, and not {why:?}"))?;
+    }
+    check(peek(at) == 1 && peek(at + 19 * PAGE) == 20, "what is refused changes nothing")?;
+
+    // Over mappings and what is free between them. No page of theirs is left.
+    vm::allocate(None, LEN, at, rw | there).map_err(s)?;
+    check((0..32).all(|page| peek(at + page * PAGE) == 0), "all of a range is replaced")?;
+    vm::allocate(None, LEN, at, rw | there).map_err(s)?;
+    let left = resident()?.saturating_sub(untouched);
+    check(left <= 4 * PAGE, &format!("{left} bytes of memory that was replaced are left"))?;
+
+    // While others read it, and map memory where there is room near it.
+    let goes_on = Arc::new(AtomicBool::new(true));
+    let going = goes_on.clone();
+    let reader = runtime::thread::spawn(move || {
+        while going.load(Ordering::Relaxed) {
+            // SAFETY: the range is mapped until this thread has ended.
+            (0..32).for_each(|page| _ = unsafe { core::ptr::read_volatile((at + page * PAGE) as *const u8) });
+        }
+    });
+    let going = goes_on.clone();
+    let mapper = runtime::thread::spawn(move || {
+        let mut inside = 0;
+        while going.load(Ordering::Relaxed) {
+            let Ok(near) = vm::allocate(None, PAGE, at, map_flags::READ) else { continue };
+            if (at..at + LEN).contains(&near) {
+                inside += 1;
+            } else {
+                let _ = vm::unmap(None, near, PAGE);
+            }
+        }
+        inside
+    });
+    let mut replaced = Ok(at);
+    for i in 0..5000 {
+        let part = at + i % 24 * PAGE;
+        replaced = match i % 2 {
+            0 => vm::map(None, &vmo, 0, 4 * PAGE, part, rw | there | map_flags::COMMIT),
+            _ => vm::allocate(None, 8 * PAGE, part, rw | there),
+        };
+        if replaced != Ok(part) {
+            break;
+        }
+    }
+    goes_on.store(false, Ordering::Relaxed);
+    let (read, inside) = (reader.join(), mapper.join());
+    vm::unmap(None, at, LEN).map_err(s)?;
+    replaced.map_err(|e| format!("replacing memory that others use: {e}"))?;
+    check(
+        read.is_ok() && inside.as_ref().is_ok_and(|&n| n == 0),
+        "another mapping came into the range as it was replaced",
+    )
+}
+
 /// The clocks a program reads itself (`runtime::time`, without a system
 /// call) are the kernel's: each reading lies between the kernel's before
 /// and after it, and the monotonic one never goes back.
@@ -368,6 +490,11 @@ pub(crate) fn start_copy_with(args: &[&str]) -> Result<Process, String> {
 
 /// The same, with more `handles` than its registry channel, by their roles.
 pub(crate) fn start_copy_given(args: &[&str], handles: Vec<(u32, Handle)>) -> Result<Process, String> {
+    start_copy_as(args, handles, false)
+}
+
+/// The same, in this process's place if `in_place` ([`Spawn::in_place`]).
+fn start_copy_as(args: &[&str], handles: Vec<(u32, Handle)>, in_place: bool) -> Result<Process, String> {
     let fs = vfs_client()?;
     let path = "/system/bin/systest";
     let (vmo, size) = fs.read_file(path.into()).map_err(s)?.map_err(|e| format!("{path}: {e}"))?;
@@ -377,6 +504,7 @@ pub(crate) fn start_copy_given(args: &[&str], handles: Vec<(u32, Handle)>) -> Re
         .map_err(s)?
         .map_err(|e| format!("{e:?}"))?;
     let mut spawn = Spawn::new("systest").path(path).handle(role::REGISTRY, registry.into_handle());
+    spawn.in_place = in_place;
     for (role, handle) in handles {
         spawn = spawn.handle(role, handle);
     }
@@ -468,6 +596,65 @@ pub fn test_kill_job() -> TestResult {
     Ok(())
 }
 
+/// A job is whole whoever of it has ended: killing it ends what a process
+/// its leader started had started in turn, and left running as it ended (a
+/// job in the background, a daemon that detaches as POSIX programs do).
+pub fn test_kill_left_in_job() -> TestResult {
+    let (heard, theirs) = runtime::object::Channel::create().map_err(s)?;
+    let leader = start_copy_given(&["orphans", "leader"], alloc::vec![(role::FD, theirs.into_handle())])?;
+    let deadline = runtime::time::deadline_after(runtime::time::Duration::from_secs(20));
+    let outcome = (|| {
+        // The one its leader started, which has ended once that says so,
+        // and the one that left.
+        let koid = || -> Result<u64, String> {
+            let said = heard.read_blocking(deadline).map_err(|e| format!("the job said nothing: {e}"))?;
+            said.bytes.as_slice().try_into().map(u64::from_le_bytes).map_err(s)
+        };
+        let (between, left) = (koid()?, koid()?);
+        while running(between) {
+            check(runtime::time::now_ns() < deadline, "the process between them ends")?;
+            runtime::time::sleep(runtime::time::Duration::from_millis(5));
+        }
+        check(running(left), "what it left runs on")?;
+        leader.kill_tree().map_err(s)?;
+        leader.join(deadline).map_err(s)?;
+        check(heard.wait(PEER_CLOSED, deadline).is_ok() && !running(left), "what it left ends with the job")
+    })();
+    // (Told so by the closed channel, what is left ends by itself.)
+    let _ = leader.kill_tree();
+    outcome
+}
+
+/// `systest orphans WHO`: a process of [`test_kill_left_in_job`]'s job: its
+/// leader, the one `between`, or the one `left`.
+pub fn orphans(who: Option<&String>) -> i32 {
+    let long = runtime::time::deadline_after(runtime::time::Duration::from_secs(20));
+    let Some(heard) = runtime::env::take_handle(role::FD) else { return 1 };
+    let heard = runtime::object::Channel::from_handle(heard);
+    let me = runtime::object::process_self_info().map_or(0, |i| i.koid);
+    match who.map_or("", String::as_str) {
+        "leader" => {
+            let given = alloc::vec![(role::FD, heard.into_handle())];
+            let Ok(between) = start_copy_given(&["orphans", "between"], given) else { return 1 };
+            let _ = between.join(long);
+            // Waited for and let go of, as programs do: nothing is left of it.
+            drop(between);
+            wait();
+            0
+        }
+        "between" => {
+            let said = heard.write(&me.to_le_bytes(), Vec::new());
+            let given = alloc::vec![(role::FD, heard.into_handle())];
+            i32::from(said.is_err() || start_copy_given(&["orphans", "left"], given).is_err())
+        }
+        _ => {
+            let said = heard.write(&me.to_le_bytes(), Vec::new());
+            let _ = heard.wait(PEER_CLOSED, long);
+            i32::from(said.is_err())
+        }
+    }
+}
+
 /// A signal for a job (`process_signal` with `kill_flags::DESCENDANTS`, as
 /// the Terminal's Ctrl+C sends `SIGINT`) reaches the processes its leader
 /// started too: these take no signals (no signal entry), so one that ends
@@ -517,6 +704,91 @@ pub fn test_signal_job() -> TestResult {
         let _ = leader.kill_tree();
     }
     outcome
+}
+
+/// A process stands in for one it starts in its place
+/// (`process_start_in_place`, as Linux compatibility does for an `execve` of
+/// a program of Veda's): a signal sent to it goes to that one, `SIGKILL`
+/// too, and that one ends with it, however it ends. It stands in for one
+/// only, which it made itself.
+pub fn test_stand_in() -> TestResult {
+    const SIGKILL: usize = 9;
+    const SIGTERM: usize = 15;
+    const SIGWINCH: usize = 28;
+    let deadline = runtime::time::deadline_after(runtime::time::Duration::from_secs(20));
+    let signalled = |signal: usize| abi::EXIT_CODE_SIGNALED - signal as i64;
+    type End = fn(&Process) -> Result<(), Error>;
+    let ends: [(&str, End, i64); 3] = [
+        ("SIGTERM", |p| p.signal(SIGTERM, 0), signalled(SIGTERM)),
+        ("SIGKILL", |p| p.signal(SIGKILL, 0), signalled(SIGKILL)),
+        ("a kill", |p| p.kill(), abi::EXIT_CODE_KILLED),
+    ];
+    for (how, end, expected) in ends {
+        let (heard, given) = runtime::object::Channel::create().map_err(s)?;
+        let process = start_copy_given(&["stand-in"], alloc::vec![(role::FD, given.into_handle())])?;
+        let outcome = (|| {
+            heard.wait(READABLE | PEER_CLOSED, deadline).map_err(s)?;
+            let said = heard.read().map_err(|e| format!("the one that stands in said nothing: {e}"))?;
+            check(said.bytes == [1], "it stands in for two")?;
+            let [made, thread] = said.handles.as_slice() else { return Err("a process it made did not come".into()) };
+            let (entry, stack) = (abi::USER_SPACE_START, abi::USER_SPACE_START + abi::PAGE_SIZE);
+            let of_another =
+                [made.raw() as usize, thread.raw() as usize, entry, stack, abi::INVALID_HANDLE as usize, 0];
+            let started = call(nr::PROCESS_START_IN_PLACE, of_another);
+            check(started == Err(Error::AccessDenied), &format!("standing in for another's process: {started:?}"))?;
+            let program = child_of(process.0.koid()).ok_or("the one that stands in has no child")?;
+            process.signal(SIGWINCH, 0).map_err(s)?;
+            check(running(program) && running(process.0.koid()), "a signal that does nothing ended them")?;
+            end(&process).map_err(s)?;
+            let code = process.join(deadline).map_err(s)?;
+            check(code == expected, &format!("{how} ended the one that stands in with {code}"))?;
+            while running(program) {
+                check(runtime::time::now_ns() < deadline, &format!("{how} left the program running"))?;
+                runtime::time::sleep(runtime::time::Duration::from_millis(5));
+            }
+            Ok(())
+        })();
+        if outcome.is_err() {
+            let _ = process.kill_tree();
+            return outcome;
+        }
+    }
+    Ok(())
+}
+
+/// `systest stand-in`: starts a copy that waits in its place
+/// ([`test_stand_in`]), says whether a second is refused, with a process it
+/// made and has not started, and ends as the copy does.
+pub fn stand_in() -> i32 {
+    let Some(heard) = runtime::env::take_handle(role::FD) else { return 2 };
+    let Ok(program) = start_copy_as(&["wait"], Vec::new(), true) else { return 3 };
+    let second = start_copy_as(&["wait"], Vec::new(), true);
+    let refused = second.is_err_and(|e| e.ends_with(&Error::BadState.to_string()));
+    let Ok(made) = crate::bare_process(0) else { return 5 };
+    let name = "main";
+    let thread =
+        call(nr::THREAD_CREATE, [made.raw() as usize, name.as_ptr() as usize, name.len(), 0, 0, 0]).map(|thread| {
+            // SAFETY: a fresh handle from the kernel.
+            unsafe { Handle::from_raw(thread as u32) }
+        });
+    let handles = [Some(made.0), thread.ok()].into_iter().flatten().collect();
+    let _ = runtime::object::Channel::from_handle(heard).write(&[u8::from(refused)], handles);
+    match program.join(abi::DEADLINE_INFINITE) {
+        Ok(code) => runtime::sys::process_exit(code),
+        Err(_) => 4,
+    }
+}
+
+/// `systest quiet`: says a line on its standard output, closes it, and waits
+/// for its standard input to end, ten seconds at most: a program of Veda's
+/// for the checks of `verification/linux` to have take their place.
+pub fn quiet() -> i32 {
+    let descriptor = |n| runtime::env::take_handle(role::FD + n).map(Socket::from_handle);
+    let (Some(input), Some(output)) = (descriptor(0), descriptor(1)) else { return 2 };
+    let said = output.write(b"quiet\n");
+    drop(output);
+    let _ = input.wait(PEER_CLOSED, runtime::time::deadline_after(runtime::time::Duration::from_secs(10)));
+    i32::from(said.is_err())
 }
 
 /// A thread's interruption (`thread_interrupt`) is for a process that acts
@@ -765,6 +1037,49 @@ fn wake_one(addr: usize) -> bool {
     false
 }
 
+/// A wake-up is a sleeping thread's: one whose wait has ended, but which
+/// has not had a processor since, is passed over for the next. Given to that
+/// one, whose wait still ends as timed out, it would be lost, and whoever it
+/// was meant for would sleep on. Here the first of two waiters is a low
+/// thread whose wait times out as spinning threads keep every processor from
+/// it; then one wake-up is given, and the second waiter has it.
+pub fn test_futex_wakes_a_sleeper() -> TestResult {
+    static WORD: AtomicU32 = AtomicU32::new(1);
+    const TIMES_OUT_MS: u64 = 40;
+    type Waiter = runtime::thread::JoinHandle<Result<usize, Error>>;
+    fn waiter(name: &'static str, priority: usize, ms: u64) -> Result<Waiter, String> {
+        let deadline = runtime::time::deadline_after(runtime::time::Duration::from_millis(ms));
+        let wait = move || call(nr::FUTEX_WAIT, [WORD.as_ptr() as usize, 1, deadline as usize, 0, 0, 0]);
+        runtime::thread::Builder::new().name(name).priority(priority).spawn(wait).map_err(s)
+    }
+    let first = waiter("times out", abi::priority::LOW, TIMES_OUT_MS)?;
+    runtime::time::sleep(runtime::time::Duration::from_millis(10));
+    let second = waiter("sleeps on", abi::priority::HIGH, 3000)?;
+    runtime::time::sleep(runtime::time::Duration::from_millis(10));
+    let stop = Arc::new(AtomicBool::new(false));
+    let busy = crate::spinners(abi::priority::NORMAL, &stop)?;
+    // This thread wakes one of them once the first one's time is over, above
+    // the spinning threads.
+    let waker = runtime::thread::Builder::new()
+        .name("waker")
+        .priority(abi::priority::HIGH)
+        .spawn(|| {
+            runtime::time::sleep(runtime::time::Duration::from_millis(2 * TIMES_OUT_MS));
+            call(nr::FUTEX_WAKE, [WORD.as_ptr() as usize, 1, 0, 0, 0, 0])
+        })
+        .map_err(s)?;
+    let woken = waker.join().map_err(s)?;
+    let second = second.join().map_err(s)?;
+    stop.store(true, Ordering::Relaxed);
+    for spinner in busy {
+        spinner.join().map_err(s)?;
+    }
+    let first = first.join().map_err(s)?;
+    check(first == Err(Error::TimedOut), "the first waiter's time was over")?;
+    check(woken == Ok(1), "one waiter is woken")?;
+    check(second == Ok(0), &format!("the wake-up is the sleeping waiter's: its wait ended with {second:?}"))
+}
+
 /// A futex is the word in its memory, wherever that is mapped: a wait
 /// through one mapping of a VMO is woken through another, as through
 /// another process's; and so is a wait on a thread's exit futex there (as
@@ -870,8 +1185,8 @@ pub fn test_vfs_shared_memory() -> TestResult {
 }
 
 /// The VFS's open files: a shared offset across duplicated connections,
-/// files that outlive their names, renames that replace, exclusive
-/// creation, devices.
+/// files that outlive their names, that are made longer but never shorter
+/// so, renames that replace, exclusive creation, devices.
 pub fn test_vfs_open_files() -> TestResult {
     let fs = vfs_client()?;
     let path = "/tmp/systest-open.txt";
@@ -891,6 +1206,20 @@ pub fn test_vfs_open_files() -> TestResult {
     f.write_at(0, Bytes(b"HELLO".to_vec())).map_err(s)?.map_err(s)?;
     check(g.read_at(0, 5).map_err(s)?.map_err(s)?.0 == b"HELLO", "and writable")?;
     drop((f, g));
+
+    // Made at least so long: what is longer stays as it is.
+    for path in ["/tmp/systest-grown", "/dev/shm/systest-grown"] {
+        let f = open_file(&fs, path, open_flags::READ | open_flags::WRITE | open_flags::CREATE | open_flags::TRUNCATE)?;
+        f.write(Bytes(b"hello".to_vec())).map_err(s)?.map_err(s)?;
+        for (len, expected) in [(3, &b"hello"[..]), (5, b"hello"), (8, b"hello\0\0\0")] {
+            f.grow(len).map_err(s)?.map_err(s)?;
+            let holds = f.read_at(0, 100).map_err(s)?.map_err(s)?.0;
+            check(holds == expected, &format!("{path} grown to {len} bytes holds {holds:?}"))?;
+        }
+        let reads = open_file(&fs, path, open_flags::READ)?;
+        check(reads.grow(100).map_err(s)?.is_err(), "a file opened to read is made longer")?;
+        fs.remove(path.into()).map_err(s)?.map_err(s)?;
+    }
 
     // Exclusive creation and replacing renames.
     let a = "/tmp/systest-a.txt";
@@ -938,13 +1267,27 @@ pub(crate) fn run_with(
     env: &[&str],
     seconds: u64,
 ) -> Result<(i64, String), String> {
-    let (process, ours) = start_c(path, args, cwd, env)?;
+    follow(path, start_c(path, args, cwd, env)?, seconds, |_| Ok(()))
+}
+
+/// Waits for `path`'s process, which [`start_c`] started, to end, for
+/// `seconds` at most: its exit code and its output. `see` is shown what
+/// there is of the output each time there is more.
+pub(crate) fn follow(
+    path: &str,
+    (process, ours): (Process, Socket),
+    seconds: u64,
+    mut see: impl FnMut(&[u8]) -> TestResult,
+) -> Result<(i64, String), String> {
     let deadline = runtime::time::deadline_after(runtime::time::Duration::from_secs(seconds));
     let mut out = Vec::new();
     let mut buf = [0u8; 4096];
     loop {
         match ours.read(&mut buf) {
-            Ok(n) => out.extend_from_slice(&buf[..n]),
+            Ok(n) => {
+                out.extend_from_slice(&buf[..n]);
+                see(&out)?;
+            }
             Err(Error::ShouldWait) => {
                 if ours.wait(READABLE | PEER_CLOSED, deadline) == Err(Error::TimedOut) {
                     let _ = process.kill();

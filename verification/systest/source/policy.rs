@@ -3,22 +3,27 @@
 
 //! The rules that keep one process from harming others: what the kernel
 //! does with handles that travel on channels, how a server answers a request
-//! it cannot serve, what the launcher, the registry and the scheduler let an
-//! application do, who may change how the network is set up, who may change
-//! Bluetooth, who may lock and unlock the screen, who may do what with the
-//! accounts, who reaches each account's home and the system services'
-//! private directories, and who may change the password of encrypted files.
+//! it cannot serve and shares its time among those that ask, what the
+//! launcher, the registry and the scheduler let an application do, whose
+//! what it leaves running is, who may change how the network is set up, that
+//! what is asked of the network has its time however long nothing was, who
+//! may change Bluetooth, who may lock and unlock the screen, who may do what
+//! with the accounts, who reaches each account's home and the system
+//! services' private directories, and who may change the password of
+//! encrypted files.
 
 use alloc::string::{String, ToString};
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use abi::{Error, Rights};
-use ipc::{Bytes, Encoder, FLAG_REQUEST, IpcError, Refusal};
-use proto::fs::{FsError, PasswordError, open_flags};
+use ipc::{Bytes, Encode, Encoder, FLAG_REQUEST, IpcError, Refusal};
+use proto::fs::{FsError, PasswordError, SocketAddress, open_flags, socket_kind};
 use proto::launcher;
 use proto::password::Password;
-use runtime::object::{Channel, Event, Handle, Vmo};
+use runtime::object::{Channel, Event, Handle, Socket, Vmo};
 use runtime::println;
 
 use crate::{TestResult, check, vfs_client};
@@ -96,6 +101,66 @@ pub fn test_shared_channels() -> TestResult {
     Ok(())
 }
 
+/// An end whose write was refused, as the channel has no room for the
+/// message, is not writable until something has been read at the other end:
+/// whoever waits to write it again waits. Told at once, as there is room for
+/// a smaller one, it would ask the kernel without end.
+pub fn test_refused_writes() -> TestResult {
+    use abi::signals::WRITABLE;
+    let err = |e: Error| e.to_string();
+    let large = vec![0; abi::CHANNEL_MAX_BYTES];
+    let (a, b) = Channel::create().map_err(err)?;
+    // One byte, so that large ones do not fill it to the last.
+    a.write(b"x", vec![]).map_err(err)?;
+    let refused = loop {
+        if let Err(e) = a.write(&large, vec![]) {
+            break e;
+        }
+    };
+    check(refused == Error::ShouldWait, "a channel holds so much and no more")?;
+    check(a.wait(WRITABLE, 0).is_err(), "an end whose write was refused is not writable")?;
+    a.write(b"y", vec![]).map_err(|_| "a smaller message has room still")?;
+    for _ in 0..2 {
+        b.read().map_err(err)?;
+    }
+    check(a.wait(WRITABLE, 0).is_ok(), "it is once the other end has read")?;
+    a.write(&large, vec![]).map_err(|_| "and the message has room".to_string())
+}
+
+/// Channels and sockets go however deep they are in one another. Each holds,
+/// in what is queued on it, the only handle to the next, so that closing the
+/// first closes them all: as many as a program makes, far more than the
+/// kernel's stack would hold a call each for. Closed one inside the other,
+/// fewer than two hundred of them took the kernel down.
+pub fn test_nested_channels() -> TestResult {
+    const DEPTH: usize = 20_000;
+    let err = |e: Error| e.to_string();
+    let gone = |end: &Handle| end.wait(abi::signals::PEER_CLOSED, 0).is_ok();
+
+    let (first, mut last) = Channel::create().map_err(err)?;
+    for _ in 0..DEPTH {
+        let (inner, writer) = Channel::create().map_err(err)?;
+        last.write(b"", vec![inner.into_handle()]).map_err(err)?;
+        last = writer;
+    }
+    check(!gone(&last.0), "a channel queued on others is open")?;
+    drop(first);
+    check(gone(&last.0), "closing the first channel closes every one it holds")?;
+
+    // Sockets hold handles too, and channels and sockets each other.
+    let (first, mut last) = Socket::create().map_err(err)?;
+    for _ in 0..DEPTH / 2 {
+        let (inner, channel) = Channel::create().map_err(err)?;
+        last.write_with(b"x", vec![inner.into_handle()]).map_err(err)?;
+        let (inner, socket) = Socket::create().map_err(err)?;
+        channel.write(b"", vec![inner.into_handle()]).map_err(err)?;
+        last = socket;
+    }
+    check(!gone(&last.0), "a socket queued on others is open")?;
+    drop(first);
+    check(gone(&last.0), "closing the first socket closes every one it holds")
+}
+
 ipc::protocol! {
     /// A server whose answers can be too large to send.
     mod big = "systest/big" {
@@ -140,6 +205,335 @@ pub fn test_ipc_refusals() -> TestResult {
     )?;
     let _ = serving.join();
     Ok(())
+}
+
+/// How long a service has to answer where another program could keep it from
+/// it: far longer than it takes.
+const ANSWERS_WITHIN: runtime::time::Duration = runtime::time::Duration::from_secs(3);
+
+/// Asks service `name`, over a connection of its own, for something every
+/// program may ask of it: whether it answers in time.
+fn answers(name: &str) -> TestResult {
+    let connection = proto::connect(name).map_err(|e| alloc::format!("{name}: {e:?}"))?;
+    asks(name, &connection)
+}
+
+/// The same, over `connection`.
+fn asks(name: &str, connection: &Channel) -> TestResult {
+    let deadline = runtime::time::deadline_after(ANSWERS_WITHIN);
+    ipc::call_until(connection, question(name, 1)?, 1, deadline).map(|_| ()).map_err(|e| alloc::format!("{name}: {e}"))
+}
+
+/// The services every program uses.
+const SERVICES: [&str; 4] = [launcher::NAME, proto::vfs::NAME, proto::display::display::NAME, proto::net::net::NAME];
+
+/// The request [`answers`] sends service `name`, one of [`SERVICES`].
+fn question(name: &str, txid: u32) -> Result<Encoder, String> {
+    match name {
+        launcher::NAME => Ok(launcher::request::tasks(txid)),
+        proto::vfs::NAME => Ok(proto::vfs::request::stat(txid, "/system".into())),
+        proto::display::display::NAME => Ok(proto::display::display::request::screen_info(txid)),
+        proto::net::net::NAME => Ok(proto::net::net::request::interfaces(txid)),
+        _ => Err(alloc::format!("nothing to ask {name}")),
+    }
+}
+
+/// What comes with a request is what the request says, or the request is
+/// refused: an object of another kind in place of a channel, and a channel's
+/// end that its server may not wait on, go no further. A server waits on all
+/// its clients in one call, which the kernel refuses for the sake of one such
+/// handle: having taken it, it would answer no one any more. So does a program
+/// that listens on a Unix socket, to which its clients' ends go.
+pub fn test_handles_of_another_kind() -> TestResult {
+    use proto::net::net;
+    let err = |e: Error| e.to_string();
+    // Memory, and an end without the right to wait.
+    let memory = || Vmo::create(1).map(Vmo::into_handle);
+    let deaf = || {
+        let (end, _) = Channel::create_shared()?;
+        end.0.duplicate(Some(Rights::IO | Rights::TRANSFER | Rights::DUPLICATE))
+    };
+    let registry = proto::with_registry(|r| r.clone_registry()).map_err(|e| alloc::format!("{e:?}"))?;
+    let registry = registry.map_err(|e| e.to_string())?.map_err(|e| alloc::format!("{e:?}"))?;
+    let registry = proto::registry::Client::new(registry);
+    let files = vfs_client()?;
+    let network = net::Client::new(proto::connect(net::NAME).map_err(|e| alloc::format!("{e:?}"))?);
+    let anywhere = "127.0.0.1:0".parse().map_err(|_| "an address")?;
+    let refused = Some(IpcError::Refused(Refusal::Malformed));
+    for (what, handle) in [("memory", memory().map_err(err)?), ("an end not to wait on", deaf().map_err(err)?)] {
+        let given = || handle.duplicate(None).map(Channel::from_handle).map_err(err);
+        let listener = registry.register("systest/none".into(), given()?);
+        check(listener.err() == refused, &alloc::format!("{what} as a service's listener"))?;
+        let at = SocketAddress::abstract_name(b"systest-none".to_vec());
+        let inbox = files.bind_socket(at, socket_kind::STREAM, Bytes(Vec::new()), 1, given()?);
+        check(inbox.err() == refused, &alloc::format!("{what} as a socket's inbox"))?;
+        let socket = network.udp_bind(anywhere, false, given()?);
+        check(socket.err() == refused, &alloc::format!("{what} as a socket"))?;
+    }
+    for kind in [socket_kind::STREAM, socket_kind::SEQPACKET] {
+        let at = || SocketAddress::abstract_name(b"systest-listener".to_vec());
+        let fs = |e: FsError| e.to_string();
+        let (inbox, theirs) = Channel::create().map_err(err)?;
+        let bound = files.bind_socket(at(), kind, Bytes(b"\0systest-listener".to_vec()), 1, theirs);
+        files.listen_socket(bound.map_err(|e| e.to_string())?.map_err(fs)?).map_err(|e| e.to_string())?.map_err(fs)?;
+        let connect = |end: Handle| files.connect_socket(at(), kind, 0, 1, vec![end]).map_err(|e| e.to_string());
+        let (a, _b) = Socket::create().map_err(err)?;
+        let (c, _d) = Channel::create_shared().map_err(err)?;
+        let ends = [("a socket's end", a.into_handle()), ("a channel's end", c.into_handle())];
+        let is_right = |i: usize| (i == 0) == (kind == socket_kind::STREAM);
+        for (i, (what, end)) in ends.into_iter().enumerate() {
+            let deaf = end.duplicate(Some(Rights::IO | Rights::TRANSFER)).map_err(err)?;
+            check(connect(deaf)? == Err(FsError::Invalid), &alloc::format!("{what} not to wait on, to type {kind}"))?;
+            check(connect(end)?.is_ok() == is_right(i), &alloc::format!("{what}, to a socket of type {kind}"))?;
+        }
+        let none_after = |inbox: &Channel| matches!(inbox.read(), Err(Error::ShouldWait));
+        check(inbox.read().is_ok() && none_after(&inbox), "one connection comes")?;
+    }
+    for name in SERVICES {
+        answers(name)?;
+    }
+    Ok(())
+}
+
+/// A service gives each of its clients a turn: while one keeps its
+/// connection full of requests, asking faster than it is answered, those of
+/// another are answered in time, and new connections taken.
+pub fn test_requests_without_end() -> TestResult {
+    for name in SERVICES {
+        let connect = || proto::connect(name).map_err(|e| alloc::format!("{name}: {e:?}"));
+        let (busy, other) = (connect()?, connect()?);
+        let request = question(name, 2)?.bytes;
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let asking = runtime::thread::spawn(move || {
+            while !stopped.load(Ordering::Relaxed) {
+                match busy.write(&request, vec![]) {
+                    Ok(()) => {}
+                    // Full: room for the answers to what is in it.
+                    Err(Error::ShouldWait) => while busy.read().is_ok() {},
+                    Err(_) => return,
+                }
+            }
+        });
+        // It has as many waiting as the connection holds.
+        runtime::time::sleep(runtime::time::Duration::from_millis(50));
+        let answered = asks(name, &other).and_then(|()| answers(name));
+        stop.store(true, Ordering::Relaxed);
+        asking.join().map_err(|e| e.to_string())?;
+        answered.map_err(|e| alloc::format!("while another program asks without end, {e}"))?;
+    }
+    Ok(())
+}
+
+/// Datagrams wait in the network service so many at a time, however small: a
+/// program that sends them faster than they go finds its socket full. Here
+/// they are empty, and for a machine that is not there.
+pub fn test_datagrams_without_end() -> TestResult {
+    use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use proto::net::{SocketRequest, net};
+    // More than wait in the service, in its stack and on the channel.
+    const MANY: usize = 8192;
+    let err = |e: Error| e.to_string();
+    let network = net::Client::new(proto::connect(net::NAME).map_err(|e| alloc::format!("{e:?}"))?);
+    let interfaces = network.interfaces().map_err(|e| e.to_string())?;
+    let up = interfaces.iter().filter(|i| i.link_up).flat_map(|i| &i.addresses);
+    let ours =
+        up.filter_map(|a| if let IpAddr::V4(ip) = a.address { Some(ip) } else { None }).find(|a| !a.is_loopback());
+    let Some(ours) = ours else {
+        runtime::println!("datagrams without end: the machine has no network");
+        return Ok(());
+    };
+    // QEMU's network has a few machines, at its first addresses.
+    let [a, b, c, d] = ours.octets();
+    let nobody = SocketAddr::from((Ipv4Addr::new(a, b, c, if d == 77 { 78 } else { 77 }), 9));
+    let mut datagram = Encoder::with_header(0, 0, ipc::FLAG_EVENT);
+    SocketRequest::SendTo { dest: nobody, data: Bytes(Vec::new()) }.encode(&mut datagram);
+    let anywhere = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0));
+    for credit in [true, false] {
+        let (socket, theirs) = Channel::create().map_err(err)?;
+        let bound = match credit {
+            true => network.udp_bind(anywhere, false, theirs),
+            false => network.udp_bind_unmetered(anywhere, false, theirs),
+        };
+        bound.map_err(|e| e.to_string())?.map_err(|e| alloc::format!("{e:?}"))?;
+        let mut sent = 0;
+        while sent < MANY {
+            match socket.write(&datagram.bytes, vec![]) {
+                Ok(()) => sent += 1,
+                Err(Error::ShouldWait) => {
+                    // The service would make room at once if it read on.
+                    let soon = runtime::time::deadline_after(runtime::time::Duration::from_millis(200));
+                    match socket.wait(abi::signals::WRITABLE, soon) {
+                        Ok(_) => {}
+                        Err(Error::TimedOut) => break,
+                        Err(e) => return Err(err(e)),
+                    }
+                }
+                Err(e) => return Err(err(e)),
+            }
+        }
+        check(sent < MANY, "a socket has so many datagrams waiting and no more")?;
+        answers(net::NAME)?;
+    }
+    Ok(())
+}
+
+/// A service that does not take its connections as fast as they come is
+/// there still: those its listener has no room for wait at `init`, as many
+/// as one program may have there, and are taken after the others, in the
+/// order they came.
+pub fn test_connections_wait() -> TestResult {
+    const SLOW: &str = "systest/slow";
+    // More than any listener holds.
+    const MANY: usize = 4096;
+    let err = |e: Error| e.to_string();
+    let soon = || runtime::time::deadline_after(ANSWERS_WITHIN);
+    let listener = proto::register(SLOW).map_err(|e| alloc::format!("register {SLOW}: {e:?}"))?;
+    let take = || {
+        listener.wait(abi::signals::READABLE, soon()).map_err(|e| alloc::format!("no connection came: {e}"))?;
+        proto::accept(&listener).ok_or_else(|| "the service's listener closed".to_string())
+    };
+    let opened: Vec<Channel> = (0..MANY).map_while(|_| proto::connect(SLOW).ok()).collect();
+    check(opened.len() < MANY, "a program has so many connections waiting and no more")?;
+    let listed = proto::with_registry(|r| r.list()).ok().and_then(Result::ok).unwrap_or_default();
+    check(listed.iter().any(|name| name == SLOW), "a service with no room for more connections is there still")?;
+    for (n, connection) in opened.iter().enumerate() {
+        connection.write(&n.to_le_bytes(), vec![]).map_err(err)?;
+    }
+    for n in 0..opened.len() {
+        let first = take()?.read().map_err(err)?;
+        check(first.bytes == n.to_le_bytes(), &alloc::format!("connection {n} of {} in its turn", opened.len()))?;
+    }
+    // All taken, it is as at first.
+    let another = proto::connect(SLOW).map_err(|e| alloc::format!("connect to {SLOW}: {e:?}"))?;
+    another.write(b"another", vec![]).map_err(err)?;
+    check(take()?.read().map_err(err)?.bytes == b"another", "one that comes once they are taken")
+}
+
+/// The service through which what [`test_left_running`]'s application leaves
+/// running reports.
+const LEFT: &str = "systest/left";
+
+/// What an application started and left running as it ended is the
+/// application's still: services know it as they knew the application, with
+/// its account; what it asks the launcher to start runs in the application's
+/// session; and whoever may end the application ends it. Of no one's, it
+/// would outlive its session, and run on in the next one's.
+pub fn test_left_running() -> TestResult {
+    let s = |e: IpcError| e.to_string();
+    let l = launcher::Client::new(proto::connect(launcher::NAME).map_err(|e| alloc::format!("{e:?}"))?);
+    let listener = proto::register(LEFT).map_err(|e| alloc::format!("register {LEFT}: {e:?}"))?;
+    let deadline = runtime::time::deadline_after(runtime::time::Duration::from_secs(20));
+    let heard = || {
+        listener.wait(abi::signals::READABLE, deadline).map_err(|e| alloc::format!("no word: {e}"))?;
+        proto::accept_with_identity(&listener).ok_or_else(|| "no connection came".to_string())
+    };
+    let started = l.launch("/system/bin/systest".into(), vec!["leave".into()]).map_err(s)?;
+    let app = started.map_err(|e| alloc::format!("launch: {e:?}"))?;
+    let (application, of_it) = heard()?;
+    check(of_it.koid == app && of_it.app && of_it.uid != 0, "the application's own identity")?;
+    // Closed, the application ends.
+    drop(application);
+    let (left, of_left) = heard()?;
+    let gone = || -> Result<bool, String> { Ok(!l.tasks().map_err(s)?.iter().any(|t| t.koid == app)) };
+    while !gone()? {
+        check(runtime::time::now_ns() < deadline, "the application ends")?;
+        runtime::time::sleep(runtime::time::Duration::from_millis(10));
+    }
+    let outcome = (|| {
+        check(of_left == of_it, &alloc::format!("what it left is known as {of_left:?}"))?;
+        // Asked now that the application is gone.
+        left.write(b"start", vec![]).map_err(|e| e.to_string())?;
+        let said = left.read_blocking(deadline).map_err(|e| alloc::format!("nothing said: {e}"))?;
+        let koid = said.bytes.as_slice().try_into().map(u64::from_le_bytes).map_err(|_| "what it said")?;
+        check(koid != 0, "what the application left may start a program")?;
+        let tasks = l.tasks().map_err(s)?;
+        check(tasks.iter().any(|t| t.koid == koid && t.is_app), "it is listed, as an application's")?;
+        l.kill(app).map_err(s)?.map_err(|e| alloc::format!("ending what the application left: {e:?}"))?;
+        left.wait(abi::signals::PEER_CLOSED, deadline).map_err(|_| "ending the application's job ends it")?;
+        Ok(())
+    })();
+    if outcome.is_err() {
+        // Closed, it ends by itself.
+        drop(left);
+    }
+    outcome
+}
+
+/// `systest leave`: the application of [`test_left_running`], which starts
+/// a copy that outlives it once the test has heard who it is.
+pub fn leave() -> i32 {
+    let Ok(report) = proto::connect(LEFT) else { return 1 };
+    let long = runtime::time::deadline_after(runtime::time::Duration::from_secs(20));
+    let _ = report.wait(abi::signals::PEER_CLOSED, long);
+    i32::from(crate::posix::start_copy("left").is_err())
+}
+
+/// `systest left`: what it leaves, which waits for the test's word, once
+/// the application has ended, to have the launcher start a program, says
+/// what came of it, and waits for its end.
+pub fn left() -> i32 {
+    let Ok(report) = proto::connect(LEFT) else { return 1 };
+    let long = runtime::time::deadline_after(runtime::time::Duration::from_secs(20));
+    if report.read_blocking(long).is_err() {
+        return 1;
+    }
+    let started = proto::connect(launcher::NAME).ok().and_then(|channel| {
+        let l = launcher::Client::new(channel);
+        l.launch("/system/bin/systest".into(), vec!["end".into(), "exit".into()]).ok()?.ok()
+    });
+    let me = runtime::object::process_self_info().map_or(0, |i| i.koid);
+    // Its own id if the launcher started what it asked for.
+    let _ = report.write(&started.map_or(0, |_| me).to_le_bytes(), vec![]);
+    let _ = report.wait(abi::signals::PEER_CLOSED, long);
+    0
+}
+
+/// The names under which [`test_ended_services`]'s application registers.
+const ENDED: [&str; 2] = ["systest/ended", "systest/ended-too"];
+
+/// An application's services end with it, whatever it gave `init` to tell
+/// them of connections: here ends of connections whose other ends `init`
+/// has, which never close by themselves. Kept, they would soon take all the
+/// room there is for programs' services.
+pub fn test_ended_services() -> TestResult {
+    let s = |e: IpcError| e.to_string();
+    let l = launcher::Client::new(proto::connect(launcher::NAME).map_err(|e| alloc::format!("{e:?}"))?);
+    let listener = proto::register(LEFT).map_err(|e| alloc::format!("register {LEFT}: {e:?}"))?;
+    let deadline = runtime::time::deadline_after(runtime::time::Duration::from_secs(20));
+    let registered = || {
+        let listed = proto::with_registry(|r| r.list()).ok().and_then(Result::ok).unwrap_or_default();
+        ENDED.iter().filter(|name| listed.iter().any(|listed| listed == **name)).count()
+    };
+    let started = l.launch("/system/bin/systest".into(), vec!["register".into()]).map_err(s)?;
+    let app = started.map_err(|e| alloc::format!("launch: {e:?}"))?;
+    listener.wait(abi::signals::READABLE, deadline).map_err(|e| alloc::format!("no word: {e}"))?;
+    let application = proto::accept(&listener).ok_or_else(|| "no connection came".to_string())?;
+    let there = registered();
+    // Closed, the application ends.
+    drop(application);
+    while l.tasks().map_err(s)?.iter().any(|t| t.koid == app) {
+        check(runtime::time::now_ns() < deadline, "the application ends")?;
+        runtime::time::sleep(runtime::time::Duration::from_millis(10));
+    }
+    check(there == ENDED.len(), "an application registers services of its own")?;
+    check(registered() == 0, "the services of an application that has ended are gone")
+}
+
+/// `systest register`: the application of [`test_ended_services`], which
+/// registers its services, then ends once the test has seen them. One hears
+/// of connections on its end of a connection to `init`, the other on its end
+/// of one that waits at `init`, for a service there is none of.
+pub fn register() -> i32 {
+    let its_own = proto::with_registry(|r| r.clone_registry()).ok().and_then(Result::ok).and_then(Result::ok);
+    let waiting = proto::connect("systest/nobody").ok();
+    for (name, end) in ENDED.into_iter().zip([its_own, waiting]) {
+        let Some(end) = end else { return 1 };
+        let _ = proto::with_registry(|r| r.register(name.into(), end));
+    }
+    let Ok(report) = proto::connect(LEFT) else { return 1 };
+    let long = runtime::time::deadline_after(runtime::time::Duration::from_secs(20));
+    i32::from(report.wait(abi::signals::PEER_CLOSED, long).is_err())
 }
 
 /// What the application started by [`test_application_limits`] reports, one
@@ -285,6 +679,30 @@ pub fn test_network_configuration() -> TestResult {
         "a service may not change the DNS servers",
     )?;
     check(refused(c.configure("lo".into(), IpConfig::Dhcp {})), "a service may not configure an interface")
+}
+
+/// The time a connection may take starts when it is asked for, not when the
+/// network service last had something to do: one that may take two seconds
+/// is made after two and a half in which nobody asked for anything.
+pub fn test_connection_after_a_rest() -> TestResult {
+    use proto::net::{NetError, SocketEvent, TcpOptions, net};
+    let e = |e: IpcError| alloc::format!("the network service: {e}");
+    let refused = |e: NetError| alloc::format!("the network service refuses: {e:?}");
+    let pair = || Channel::create().map_err(|e| e.to_string());
+    let c = net::Client::new(proto::connect(net::NAME).map_err(|e| alloc::format!("{e:?}"))?);
+    let (_listener, theirs) = pair()?;
+    let any = "127.0.0.1:0".parse().map_err(|_| "an address")?;
+    let here = c.tcp_listen(any, false, 1, TcpOptions::default(), theirs).map_err(e)?.map_err(refused)?;
+    runtime::time::sleep(runtime::time::Duration::from_millis(2500));
+    let (connection, theirs) = pair()?;
+    let options = TcpOptions { connect_timeout_ms: 2000, ..TcpOptions::default() };
+    c.tcp_connect(here, options, theirs).map_err(e)?.map_err(refused)?;
+    let deadline = runtime::time::deadline_after(runtime::time::Duration::from_secs(10));
+    let news = connection.read_blocking(deadline).map_err(|e| alloc::format!("no news of the connection: {e}"))?;
+    match ipc::decode_event::<SocketEvent>(news).map_err(e)?.1 {
+        SocketEvent::Connected { .. } => Ok(()),
+        other => Err(alloc::format!("the connection: {other:?}")),
+    }
 }
 
 /// Bluetooth is the user's: a program that is not one of their tools

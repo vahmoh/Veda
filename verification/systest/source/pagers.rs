@@ -6,7 +6,8 @@
 //! it is supplied or cannot be had. A call waits so too for the pages it
 //! reads, but fails in the pager's own process. A wait ends with its thread,
 //! its memory and its pager. Whatever reaches the memory keeps it in use;
-//! that the last of it went is told once. No one writes it but its pager.
+//! that the last of it went is told once. No one writes it but its pager,
+//! whose changes everyone sees.
 //!
 //! The pager is this process. The others that need its pages are copies of
 //! it ([`Twin`]). Making one takes a resource ([`RESOURCE`]).
@@ -335,6 +336,51 @@ pub fn test_pages() -> TestResult {
     m.map.vmo().read(3 * PAGE, &mut page).map_err(s)?;
     let as_it_was = holds(m.page(3), 3 * PAGE, PAGE) && holds(page.as_ptr() as usize, 3 * PAGE, PAGE);
     check(as_it_was, "a page that is there stays as it is")
+}
+
+/// What the pager changes in a page that is there everyone sees who has it,
+/// where it is mapped too. A page that is not there is not made by a change,
+/// nor asked for: it comes as it is supplied.
+pub fn test_changes() -> TestResult {
+    let m = Paged::new(200)?;
+    m.supply(0, 3)?;
+    m.supply(4, 190)?;
+    let twin = Twin::new(Vec::new())?;
+    let slice = m.map.vmo().slice(2 * PAGE, 3 * PAGE).map_err(s)?;
+    let other = slice.map(0, 3 * PAGE, map_flags::READ).map_err(s)?;
+    let sees = |at: usize, value: u8| -> Result<bool, String> {
+        twin.peek(at)?;
+        Ok(twin.result()? == Ok(value.into()) && peek(at) == value)
+    };
+    let (before, after) = (m.page(1) + 99, m.page(4) + 100);
+    check(sees(before, byte(PAGE + 99))? && sees(after, byte(4 * PAGE + 100))?, "the pages as they were supplied")?;
+
+    // From inside page 1 to inside page 4, but for page 3.
+    let new = alloc::vec![0xee; 3 * PAGE];
+    m.pager.update(KEY, (PAGE + 100) as u64, &new).map_err(s)?;
+    let changed = (100..2 * PAGE).all(|i| peek(m.page(1) + i) == 0xee) && (0..100).all(|i| peek(m.page(4) + i) == 0xee);
+    check(changed, "what was changed is seen where the pages were mapped before")?;
+    check(sees(before + 1, 0xee)? && sees(after - 1, 0xee)?, "and in another process")?;
+    let elsewhere = peek(other) == 0xee && peek(other + 2 * PAGE + 99) == 0xee;
+    check(elsewhere, "and through a slice")?;
+    let mut read = [0; PAGE];
+    m.map.vmo().read(2 * PAGE, &mut read).map_err(s)?;
+    check(read == [0xee; PAGE], "and by a call")?;
+    let around =
+        holds(m.page(0), 0, PAGE + 100) && holds(after, 4 * PAGE + 100, 196 * PAGE - (4 * PAGE + 100) - 2 * PAGE);
+    check(around, "nothing around it changes")?;
+    check(m.waiting()?.is_empty(), "a change asks for no page")?;
+    twin.peek(m.page(3))?;
+    check(m.asked()? == [(3, 1)], "a page that was not there is not there after a change")?;
+    m.supply(3, 1)?;
+    check(twin.result()? == Ok(byte(3 * PAGE).into()), "it comes as it is supplied")?;
+
+    // Zeros, to the end, more than one step of them.
+    m.pager.clear(KEY, (5 * PAGE + 1) as u64, (195 * PAGE - 1) as u64).map_err(s)?;
+    let cleared = (5 * PAGE + 1..194 * PAGE).all(|i| peek(m.page(0) + i) == 0);
+    check(cleared && holds(after, 4 * PAGE + 100, PAGE - 99), "the bytes from one on are zeros")?;
+    m.pager.update(KEY, 0, &[]).map_err(s)?;
+    vm::unmap(None, other, 3 * PAGE).map_err(s)
 }
 
 /// The end of memory that is no whole number of pages is zeros, whatever
@@ -809,6 +855,7 @@ pub fn test_refusals() -> TestResult {
         (takes.create_vmo(PAGE, KEY + 1).err(), "new memory without WRITE"),
         (takes.supply(KEY, 0, &page).err(), "supplying without WRITE"),
         (takes.fail(KEY, 0, PAGE as u64).err(), "failing without WRITE"),
+        (takes.update(KEY, 0, &page).err(), "changing without WRITE"),
         (supplies.take(&mut [PagerRequest::default()]).err(), "taking requests without READ"),
         (supplies.open_vmo(KEY).err(), "opening memory without READ"),
         (runtime::process::fork(&[m.pager.raw()]).err(), "a pager moved to a copy of the process"),
@@ -831,6 +878,9 @@ pub fn test_refusals() -> TestResult {
         (m.pager.fail(KEY, 0, 0).err(), Error::InvalidArgs, "failing no page"),
         (m.pager.fail(KEY, end, PAGE as u64).err(), Error::OutOfRange, "failing a page past the end"),
         (m.pager.fail(KEY + 1, 0, PAGE as u64).err(), Error::NotFound, "failing a page of no memory"),
+        (m.pager.update(KEY, end - 1, &page[..2]).err(), Error::OutOfRange, "changing bytes past the end"),
+        (m.pager.clear(KEY, 1, u64::MAX).err(), Error::OutOfRange, "clearing more than there is"),
+        (m.pager.update(KEY + 1, 0, &page).err(), Error::NotFound, "changing no memory"),
         (m.pager.open_vmo(KEY + 1).err(), Error::NotFound, "opening no memory"),
     ];
     for (got, expected, what) in refused {

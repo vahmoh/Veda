@@ -33,6 +33,7 @@ pub(crate) static HOST_TLS: [u64; 2] = [0, 0x5eda_0005_7000_0002];
 /// A page of code holding each snippet 64 bytes apart, executable, and a
 /// page of stack: their addresses.
 pub(crate) struct Code {
+    snippets: &'static [&'static [u8]],
     at: usize,
     stack: usize,
 }
@@ -41,25 +42,29 @@ const SNIPPETS: [&[u8]; 5] = [SYSCALL, READ_TLS, INVALID, FAULT, SPIN];
 
 impl Code {
     pub(crate) fn new() -> Result<Code, String> {
+        Code::holding(&SNIPPETS)
+    }
+
+    pub(crate) fn holding(snippets: &'static [&'static [u8]]) -> Result<Code, String> {
         let at = vm::allocate(None, PAGE, 0, map_flags::READ | map_flags::WRITE).map_err(s)?;
-        for (i, code) in SNIPPETS.iter().enumerate() {
+        for (i, code) in snippets.iter().enumerate() {
             // SAFETY: our fresh page, 64 bytes for each snippet.
             unsafe { core::ptr::copy_nonoverlapping(code.as_ptr(), (at + 64 * i) as *mut u8, code.len()) };
         }
         vm::protect(None, at, PAGE, map_flags::READ | map_flags::EXECUTE).map_err(s)?;
         sync_code(at, PAGE);
         let stack = vm::allocate(None, PAGE, 0, map_flags::READ | map_flags::WRITE).map_err(s)?;
-        Ok(Code { at, stack })
+        Ok(Code { snippets, at, stack })
     }
 
     /// Where snippet `code` is.
     pub(crate) fn of(&self, code: &[u8]) -> usize {
-        let i = SNIPPETS.iter().position(|&c| c == code).unwrap_or(0);
+        let i = self.snippets.iter().position(|&c| c == code).unwrap_or(0);
         self.at + 64 * i
     }
 
     /// Foreign code that starts at snippet `code`.
-    fn start(&self, code: &[u8]) -> ForeignState {
+    pub(crate) fn start(&self, code: &[u8]) -> ForeignState {
         self.start_at(self.of(code), FOREIGN_TLS.as_ptr() as usize)
     }
 

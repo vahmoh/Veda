@@ -3,6 +3,38 @@
 
 //! What `systest` does on ARM64 that is the processor's own.
 
+/// The tests of what only ARM64 has.
+pub const TESTS: &[crate::Test] = &[];
+
+/// What a copy of `systest` that a test starts does, if `what` is one of
+/// this architecture's: its exit code.
+pub fn copy(_what: &str) -> Option<i32> {
+    None
+}
+
+/// The bits of FPCR that say how to round and what to do with the smallest
+/// numbers (`RMode`, `FZ`, `DN`).
+const FPCR_MODES: u64 = 0xF << 22;
+
+/// A register that user code sets by itself, and a thread is to find as it
+/// left it, 0 at first: how it computes with floating-point numbers.
+pub fn own_register() -> Option<u64> {
+    let value: u64;
+    // SAFETY: reads the register.
+    unsafe { core::arch::asm!("mrs {}, fpcr", out(reg) value, options(nomem, nostack, preserves_flags)) };
+    Some((value & FPCR_MODES) >> 22)
+}
+
+/// Sets the register to `value`, a small number, of which it keeps what it
+/// has bits for.
+pub fn set_own_register(value: u64) {
+    // SAFETY: only how the calling thread rounds changes, which computes
+    // nothing.
+    unsafe {
+        core::arch::asm!("msr fpcr, {}", in(reg) value << 22 & FPCR_MODES, options(nomem, nostack, preserves_flags));
+    }
+}
+
 /// Faults on purpose, with an undefined instruction (`udf`): the kernel
 /// ends the process.
 pub fn crash() -> ! {

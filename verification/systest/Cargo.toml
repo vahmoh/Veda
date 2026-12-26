@@ -21,6 +21,7 @@ abi = { workspace = true }
 ipc = { workspace = true }
 proto = { workspace = true }
 files = { workspace = true }
+hv = { workspace = true }
 
 [build-dependencies]
 build = { workspace = true }

@@ -3,6 +3,62 @@
 
 //! What `systest` does on AMD64 that is the processor's own.
 
+mod guests;
+
+/// The tests of what only AMD64 has. (The first before any guest runs,
+/// whose exits take a processor's local descriptor table from it too.)
+pub const TESTS: &[crate::Test] = &[
+    ("no local descriptors", test_no_local_descriptors),
+    ("a guest's processor given back", guests::test_processor_given_back),
+    ("a halted guest", guests::test_halted_guest),
+    ("restless guests", guests::test_restless_guests),
+];
+
+/// What a copy of `systest` that a test starts does, if `what` is one of
+/// this architecture's: its exit code.
+pub fn copy(what: &str) -> Option<i32> {
+    (what == "guests").then(guests::restless)
+}
+
+/// Loads a data segment that the local descriptor table is to have first
+/// (`mov eax, 7; mov ds, eax`).
+const LOAD_LOCAL: &[u8] = &[0xb8, 0x07, 0x00, 0x00, 0x00, 0x8e, 0xd8];
+
+/// User code has no local descriptors: the processor refuses a selector of
+/// one (`#GP`). It does not look for the descriptor in memory, as it would
+/// if it still had the table the firmware or its reset left it (one at
+/// address 0, in user space's half).
+fn test_no_local_descriptors() -> crate::TestResult {
+    let code = crate::foreign::Code::holding(&[LOAD_LOCAL])?;
+    let mut state = code.start(LOAD_LOCAL);
+    let ran = runtime::foreign::run(&mut state, 0);
+    let refused = ran == Ok(abi::foreign_exit::EXCEPTION) && state.vector == 13;
+    let found = alloc::format!("{ran:?}, exception {} at address {:#x}", state.vector, state.fault_address);
+    crate::check(refused, &alloc::format!("loading a local descriptor's segment: {found}"))
+}
+
+/// A register that user code sets by itself, and a thread is to find as it
+/// left it, 0 at first: the GS base (`None`: this processor does not let
+/// user code set it).
+pub fn own_register() -> Option<u64> {
+    // SAFETY: CPUID reads the processor's features.
+    let has_it = core::arch::x86_64::__cpuid_count(7, 0).ebx & 1 != 0;
+    has_it.then(|| {
+        let value: u64;
+        // SAFETY: the kernel lets user code use `rdgsbase` where there is
+        // one; it only reads.
+        unsafe { core::arch::asm!("rdgsbase {}", out(reg) value, options(nomem, nostack, preserves_flags)) };
+        value
+    })
+}
+
+/// Sets the register ([`own_register`] has said there is one) to `value`, a
+/// small number.
+pub fn set_own_register(value: u64) {
+    // SAFETY: as above; nothing in this program uses GS.
+    unsafe { core::arch::asm!("wrgsbase {}", in(reg) value, options(nomem, nostack, preserves_flags)) };
+}
+
 /// Faults on purpose, with an invalid-opcode exception (`ud2`): the
 /// kernel ends the process.
 pub fn crash() -> ! {

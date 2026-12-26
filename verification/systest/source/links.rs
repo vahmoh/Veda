@@ -33,12 +33,12 @@ const NO_FOLLOW: u32 = open_flags::NO_FOLLOW;
 type Answer<T> = Result<Result<T, FsError>, IpcError>;
 
 /// What the VFS answered to `what`, which it is to have done.
-fn done<T>(what: &str, answer: Answer<T>) -> Result<T, String> {
+pub(crate) fn done<T>(what: &str, answer: Answer<T>) -> Result<T, String> {
     answer.map_err(|e| format!("{what}: {e}"))?.map_err(|e| format!("{what}: {e}"))
 }
 
 /// Checks that the VFS did not do `what`, for this reason.
-fn refused<T>(what: &str, answer: Answer<T>, why: FsError) -> TestResult {
+pub(crate) fn refused<T>(what: &str, answer: Answer<T>, why: FsError) -> TestResult {
     match answer.map_err(|e| format!("{what}: {e}"))? {
         Err(e) if e == why => Ok(()),
         Err(e) => Err(format!("{what}: {e}, and not: {why}")),
@@ -52,13 +52,13 @@ fn walked<T>(what: &str, result: Result<T, Error>) -> Result<T, String> {
 }
 
 /// A connection to the VFS, and a directory that names are from.
-struct Files {
-    fs: vfs::Client,
+pub(crate) struct Files {
+    pub(crate) fs: vfs::Client,
     dir: &'static str,
 }
 
 impl Files {
-    fn at(&self, name: &str) -> String {
+    pub(crate) fn at(&self, name: &str) -> String {
         format!("{}/{name}", self.dir)
     }
 
@@ -109,7 +109,7 @@ impl Files {
         refused(name, self.fs.stat_link(self.at(name)), FsError::NotFound)
     }
 
-    fn open(&self, name: &str, flags: u32) -> Answer<file::Client> {
+    pub(crate) fn open(&self, name: &str, flags: u32) -> Answer<file::Client> {
         self.fs.open_file(self.at(name), flags).map(|r| r.map(|(channel, _)| file::Client::new(channel)))
     }
 
@@ -128,13 +128,13 @@ impl Files {
         check(names == expected, &format!("{name:?} holds {names:?}, and not {expected:?}"))
     }
 
-    fn remove(&self, name: &str) -> TestResult {
+    pub(crate) fn remove(&self, name: &str) -> TestResult {
         done(name, self.fs.remove(self.at(name)))
     }
 }
 
 /// Runs `test` in a new directory of `/tmp`, and in one of the home.
-fn everywhere(test: impl Fn(&Files) -> TestResult) -> TestResult {
+pub(crate) fn everywhere(test: impl Fn(&Files) -> TestResult) -> TestResult {
     for dir in ["/tmp/systest-links", "/home/user/Documents/systest-links"] {
         // What an earlier run left there, if it failed.
         let all = Fs::connect();
