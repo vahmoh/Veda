@@ -108,8 +108,9 @@ says nothing of what is there. What is or comes to be elsewhere in `/home`
 (another account's home, one kept after its account went, a place no one
 has yet) is out of reach until it is the program's own: nothing is shared
 by being put there. The system's services reach every home, as they act for
-whoever is signed in; a program the registry no longer knows the lineage
-of reaches none.
+whoever is signed in. What a program left running as it ended is still
+its account's, and reaches what it did; a program the registry does not
+know the lineage of reaches none.
 
 Only the accounts service makes, moves or removes a home, or anything else
 directly in `/home`: it makes one, with the folders every home has
@@ -239,6 +240,8 @@ A computer that ran Veda before accounts keeps everything:
 | The lock service crashes | The screen stays locked until `init` starts it again; it shows the lock screen of the session on |
 | The accounts service is away | The lock screen signs no one in and unlocks nothing, and says why |
 | The window system restarts | It starts locked; the lock screen asks for the session's password (unlocking at once one without) |
+| An application ends and leaves programs running | They are the application's still: they run as its account, count as its processes, and end with the session |
+| A program is being started as its session ends | It is not started, or ends with the session |
 | An application outlives its session | It starts nothing more: the launcher starts programs only for the session on |
 
 ## Limits

@@ -21,17 +21,23 @@ protocol! {
     /// The service registry. Every process receives a registry channel at
     /// startup (role `REGISTRY`).
     pub mod registry = "registry" {
-        /// Connects `server_end` to the named service. The connection is
-        /// queued until the service registers, so clients may start first.
-        1 => fn connect(name: String, server_end: Channel) -> Result<(), RegistryError>;
+        /// Connects to the named service: the client's end of the
+        /// connection, which waits until the service has registered and
+        /// has room for it, so clients may start first. The registry makes
+        /// the channel itself: the service's end never was a client's,
+        /// which could have kept it, or given it to another service too,
+        /// and the connection would never close.
+        1 => fn connect(name: String) -> Result<Channel, RegistryError>;
         /// Registers a service. New connections arrive on `listener` as
         /// [`LISTENER_CONNECT`] events carrying the server end and the
         /// client's [`ClientIdentity`]. Names a system service has
-        /// registered stay reserved for system services (`Denied`).
+        /// registered stay reserved for system services (`Denied`), and a
+        /// program registers only so many.
         2 => fn register(name: String, listener: Channel) -> Result<(), RegistryError>;
         /// Names of the registered services.
         3 => fn list() -> Vec<String>;
-        /// A new registry channel (to hand to a child process).
+        /// A new registry channel (to hand to a child process): `Denied`
+        /// to a program that has as many as it may.
         4 => fn clone_registry() -> Result<Channel, RegistryError>;
         /// Confines this channel, for good, to the services `names`: from
         /// now on it connects only to them (`Denied` for any other, the
@@ -128,6 +134,8 @@ message! {
         pub threads: u32,
         pub memory: u64,
         pub cpu_ns: u64,
+        /// The launcher started it as an application, or an application
+        /// that has ended left it running.
         pub is_app: bool,
     }
 }

@@ -446,13 +446,26 @@ each is:
   its system calls with the POSIX layer, in a tree of its own whose `/` is
   a Linux root ([Linux programs on Veda](LINUX.md)).
 - **Services** register by name with the registry in `init`, and clients
-  connect by name; a connection to a service not registered yet waits for
-  it (up to 64 per process). Protocols are declared with `ipc`'s macros,
+  connect by name; a connection to a service not registered yet, or that
+  has no room for it now, waits (up to 64 per process). `init` makes a
+  connection's channel and gives each side its end, so that a service's end
+  never was a client's. Protocols are declared with `ipc`'s macros,
   which generate typed client stubs and server dispatch code; every
   request is answered, and events travel on a channel of their own. A
   registry channel can be confined, for good, to a few services
   (`registry::confine`), as are the channels cloned from it then: it
   connects to no other, lists only them and registers none.
+- **No client has a service to itself.** A service is one loop for all its
+  clients, so none of them may stop it. It answers at most 32 requests of
+  one before the others have their turn (`ipc::turn`). A handle in a
+  message must be one to what the protocol names, with the rights its
+  receiver counts on, or the message does not decode: a handle that cannot
+  be waited on would fail the service's wait on everyone. What a service
+  sends a client that reads nothing, and what it keeps for one, is bounded,
+  and a client beyond a bound loses its connection, not the others theirs.
+  So are the connections, waiting ones and names that programs have at
+  `init` (`implementation/services/init/source/connections.rs`), each with
+  the programs it started, and all together.
 - **Identity.** With each connection the registry gives the service the
   client's identity (`proto::init::ClientIdentity`: process, program name,
   whether it is a system service, an application or a program the kernel

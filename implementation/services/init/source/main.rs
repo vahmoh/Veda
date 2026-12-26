@@ -7,13 +7,15 @@
 //!   each only the capabilities it needs (narrow hardware resources).
 //! * Implements the service **registry**: every process gets a registry
 //!   channel; services register by name and clients connect by name.
-//!   Connections to a service that has not registered yet are queued (a
-//!   bounded number per process). Each connection carries the client's
-//!   identity (its process, which init knows from the registry channel it
-//!   came through). System services may register any name, and the names
-//!   they register stay theirs; other programs only names of their own. A
-//!   registry channel can be confined to a few services, for good
-//!   (`registry::confine`), as are the channels cloned from it.
+//!   Connections to a service that has not registered yet, or has as many
+//!   to take as its listener holds, wait. How many a program may have
+//!   waiting, and at init, is bounded ([`init::connections`]). Each
+//!   connection carries the client's identity (its process, which init
+//!   knows from the registry channel it came through). System services may
+//!   register any name, and the names they register stay theirs; other
+//!   programs only names of their own. A registry channel can be confined
+//!   to a few services, for good (`registry::confine`), as are the channels
+//!   cloned from it.
 //! * Implements the **launcher** service: starting programs of the system
 //!   image and installed applications, the system image's and the
 //!   installed packages' (read through the VFS, never waiting for it: see
@@ -26,7 +28,9 @@
 //! * Holds the **session** at the computer's screen, which the accounts
 //!   service begins and ends (`init::sessions`): what the launcher starts
 //!   runs as its account, which every connection's identity carries, and
-//!   ends with it.
+//!   ends with it. What an application started and left running as it
+//!   ended (a job in the background) is the application's still: init
+//!   keeps who that was for as long.
 
 #![no_std]
 #![no_main]
@@ -48,6 +52,7 @@ use alloc::vec::Vec;
 
 use abi::startup::role;
 use abi::{resource_kind, signals};
+use init::connections::{self, Waiting};
 use init::sessions::{self, Sessions};
 use ipc::WaitSet;
 use proto::fs::vfs;
@@ -73,6 +78,20 @@ enum ConnKind {
 struct Conn {
     channel: Channel,
     kind: ConnKind,
+    /// The program that made it, of whose connections it is one
+    /// ([`connections::CONNECTIONS`]): none for a system service's, and for
+    /// the registry channel a process started with.
+    counts_for: Option<u64>,
+}
+
+/// A service, as a process registered it.
+struct Service {
+    /// Its number among the wait keys ([`SERVICE_KEY`]).
+    number: u64,
+    /// Where it hears of new connections.
+    listener: Channel,
+    /// The process that registered it, as identities name it.
+    owner: u64,
 }
 
 /// Why init started a process, which decides what the process may ask of
@@ -121,6 +140,10 @@ struct Child {
     process: Process,
     origin: Origin,
     runs: RunsAs,
+    /// It has ended, but something it started runs on, which speaks for it,
+    /// as its registry channel is the application's, and ends with its
+    /// session.
+    has_ended: bool,
 }
 
 /// The applications through which an administrator manages the system,
@@ -128,11 +151,6 @@ struct Child {
 /// the Terminal's `kill -f` (the programs the Terminal starts speak for
 /// it).
 const MANAGERS: [&str; 2] = ["task-manager", "terminal"];
-
-/// Connections that may wait for a service to register: from one process,
-/// and from all together. A connection beyond them is refused.
-const PENDING_PER_PROCESS: usize = 64;
-const PENDING_MAX: usize = 1024;
 
 /// How far up its parents init looks for whether a process is an
 /// application's (process trees are shallow; an unknown lineage counts as
@@ -153,11 +171,12 @@ pub struct Init {
     /// The key to the person's files, until the file system service starts:
     /// it is that service's alone.
     home_key: Option<Handle>,
-    services: BTreeMap<String, (Channel, u64)>,
+    services: BTreeMap<String, Service>,
     /// Names registered by system services: only system services may
     /// register them again (after a restart).
     reserved: BTreeSet<String>,
-    pending: BTreeMap<String, Vec<(Channel, ClientIdentity)>>,
+    /// The connections that wait for their service: the services' ends.
+    waiting: Waiting<Channel>,
     conns: BTreeMap<u64, Conn>,
     children: BTreeMap<u64, Child>,
     /// The system image's applications, and every application: those and
@@ -181,6 +200,29 @@ pub struct Init {
 const CHILD_KEY: u64 = 1 << 48;
 /// The wait key of init's connection to the VFS.
 const VFS_KEY: u64 = 1 << 47;
+/// The wait keys of the services that connections wait for.
+const SERVICE_KEY: u64 = 1 << 46;
+
+/// Whether the other end of `channel` has closed.
+fn is_closed(channel: &Channel) -> bool {
+    channel.wait(signals::PEER_CLOSED, 0).is_ok_and(|s| s & signals::PEER_CLOSED != 0)
+}
+
+/// Every process the kernel lists, however many there are (some that have
+/// ended among them).
+fn processes() -> Vec<abi::ProcessInfo> {
+    // With room for more than were there, if they were more than the room
+    // it had.
+    let mut infos = alloc::vec![abi::ProcessInfo::default(); 256];
+    loop {
+        let n = runtime::object::process_list(&mut infos).unwrap_or(0);
+        if n <= infos.len() {
+            infos.truncate(n);
+            return infos;
+        }
+        infos = alloc::vec![abi::ProcessInfo::default(); n + 32];
+    }
+}
 
 /// A program to start: a file of the system image, or one read whole
 /// through the VFS (into a VMO of its own, and its size).
@@ -190,18 +232,27 @@ pub enum Image<'a> {
 }
 
 impl Init {
-    fn add_conn(&mut self, channel: Channel, kind: ConnKind) {
+    /// Makes a connection to init: the other end.
+    fn add_conn(&mut self, kind: ConnKind, counts_for: Option<u64>) -> Result<Channel, abi::Error> {
+        let (ours, theirs) = Channel::create()?;
         self.next_key += 1;
-        self.conns.insert(self.next_key, Conn { channel, kind });
+        self.conns.insert(self.next_key, Conn { channel: ours, kind, counts_for });
+        Ok(theirs)
     }
 
-    /// A fresh registry channel (we keep the server end) belonging to
-    /// process `owner` (0 until a new process's koid is known), confined to
-    /// the services `confined` if it is.
-    fn new_registry_channel(&mut self, owner: u64, confined: Option<BTreeSet<String>>) -> Option<Channel> {
-        let (ours, theirs) = Channel::create().ok()?;
-        self.add_conn(ours, ConnKind::Registry { owner, confined });
-        Some(theirs)
+    /// Makes a connection to init for `client`, which asked for it, if it
+    /// may have one more ([`connections::CONNECTIONS`]).
+    fn add_conn_for(&mut self, client: &ClientIdentity, kind: ConnKind) -> Result<Channel, RegistryError> {
+        let counts_for = (!client.service).then_some(client.koid);
+        if counts_for.is_some() {
+            let counted = self.conns.values().filter_map(|c| c.counts_for);
+            let (own, all) = counted.fold((0, 0), |(own, all), k| (own + usize::from(k == client.koid), all + 1));
+            if !connections::CONNECTIONS.admit(own, all) {
+                println!("{} (process {}) has too many connections to init; refused one", client.name, client.koid);
+                return Err(RegistryError::Denied);
+            }
+        }
+        self.add_conn(kind, counts_for).map_err(|_| RegistryError::Denied)
     }
 
     /// The services registry connection `key` is confined to, if it is.
@@ -273,7 +324,9 @@ impl Init {
         runs: RunsAs,
         image: Image,
     ) -> Result<u64, LaunchError> {
-        let registry = self.new_registry_channel(0, None).ok_or(LaunchError::NoMemory)?;
+        // Whose it is follows once the process has an id.
+        let unknown = ConnKind::Registry { owner: 0, confined: None };
+        let registry = self.add_conn(unknown, None).map_err(|_| LaunchError::NoMemory)?;
         let environment = (runs.session != 0).then(|| sessions::environment(&runs.user));
         let mut spawn = runtime::process::Spawn::new(name).path(path).handle(role::REGISTRY, registry.into_handle());
         for a in args {
@@ -333,16 +386,19 @@ impl Init {
         if let Some(c) = self.conns.get_mut(&self.next_key) {
             c.kind = ConnKind::Registry { owner: koid, confined: None };
         }
-        self.children.insert(koid, Child { name: name.to_string(), process, origin, runs });
+        self.children.insert(koid, Child { name: name.to_string(), process, origin, runs, has_ended: false });
         Ok(koid)
     }
 
     /// What a program the launcher starts for `who` runs as
     /// (`init::sessions`): an application's own account and session, or
-    /// for the system's processes the session on now.
+    /// for the system's processes the session on now. Whoever init does not
+    /// know (what a system service that ended left running) is neither, and
+    /// starts nothing.
     pub fn runs_for(&self, who: &ClientIdentity) -> Result<RunsAs, LaunchError> {
-        let caller = self.children.get(&who.koid).map(|c| &c.runs).filter(|r| r.session != 0);
-        let (session, user) = self.sessions.runs_for(caller.map(|r| (r.session, &r.user)))?;
+        let caller = &self.children.get(&who.koid).ok_or(LaunchError::Denied)?.runs;
+        let of_application = (caller.session != 0).then_some((caller.session, &caller.user));
+        let (session, user) = self.sessions.runs_for(of_application)?;
         Ok(RunsAs { session, user })
     }
 
@@ -363,7 +419,8 @@ impl Init {
     }
 
     /// `launcher::end_session`, for `who`: the accounts service alone. Every
-    /// process that runs in the session ends, with what it started.
+    /// process that runs in the session ends, with what it started, and what
+    /// those that ended before have left.
     fn end_session(&mut self, who: &ClientIdentity, id: u64) -> Result<(), LaunchError> {
         if !sessions::may_change(who) {
             println!("{} may not end a session", who.name);
@@ -372,7 +429,7 @@ impl Init {
         let user = self.sessions.end(id)?;
         let mut ended = 0;
         for child in self.children.values().filter(|c| c.runs.session == id) {
-            if child.process.kill_tree().is_ok() {
+            if child.process.kill_tree().is_ok() && !child.has_ended {
                 ended += 1;
             }
         }
@@ -403,7 +460,7 @@ impl Init {
             }
         };
         if !manages {
-            match self.application_of(&processes, process) {
+            match self.application_of(&processes, koid) {
                 Some(uid) if uid == who.uid => {}
                 Some(_) => {
                     println!("{} may not end process {}, which is another account's", who.name, koid);
@@ -418,71 +475,76 @@ impl Init {
         process.kill_tree().map_err(|_| LaunchError::Failed)
     }
 
-    /// The account `process` runs as, if it is an application or descends
-    /// from one: if the first of its ancestors (itself included) that init
-    /// started was started as an application. A process whose lineage is
-    /// lost (a parent that ended) counts as the system's (`None`).
-    fn application_of(&self, processes: &Resource, process: &Process) -> Option<u32> {
-        let info = process.info().ok()?;
-        let (mut koid, mut parent) = (info.koid, info.parent_koid);
+    /// The account process `koid` runs as, if it is an application or
+    /// descends from one: if the first of its ancestors (itself included)
+    /// that init started was started as an application. One whose lineage
+    /// is lost (what a system service that ended left running) counts as
+    /// the system's (`None`).
+    fn application_of(&self, processes: &Resource, mut koid: u64) -> Option<u32> {
         for _ in 0..MAX_ANCESTORS {
             if let Some(child) = self.children.get(&koid) {
                 return (child.origin != Origin::Service).then_some(child.runs.user.uid);
             }
-            if parent == 0 || parent == self.koid {
+            if koid == 0 || koid == self.koid {
                 return None;
             }
-            let info = runtime::object::process_open(processes, parent).and_then(|p| p.info()).ok()?;
-            (koid, parent) = (info.koid, info.parent_koid);
+            koid = runtime::object::process_open(processes, koid).and_then(|p| p.info()).ok()?.parent_koid;
         }
         None
+    }
+
+    /// Whether the program `koid` may register one more service
+    /// ([`connections::SERVICES`]).
+    fn may_register(&self, koid: u64) -> bool {
+        // The others are the system's, whose names are theirs.
+        let of_programs = self.services.iter().filter(|(name, _)| !self.reserved.contains(*name));
+        let (own, all) = of_programs.fold((0, 0), |(own, all), (_, s)| (own + usize::from(s.owner == koid), all + 1));
+        connections::SERVICES.admit(own, all)
     }
 
     /// Forgets service `name` if the process that registered it is gone (its
     /// listener's other end closed): the name is free to register again, and
     /// connections to it wait for whoever does (a driver started again).
     fn forget_if_gone(&mut self, name: &str) {
-        let gone = self.services.get(name).is_some_and(|(listener, _)| {
-            listener.wait(signals::PEER_CLOSED, 0).is_ok_and(|s| s & signals::PEER_CLOSED != 0)
-        });
-        if gone {
+        if self.services.get(name).is_some_and(|service| is_closed(&service.listener)) {
             println!("service '{}' is gone", name);
             self.services.remove(name);
         }
     }
 
-    /// Hands a new connection to the service `name`, or queues it until the
-    /// service registers: `Denied` if its process has too many queued
-    /// already (or all processes together have).
-    fn connect(&mut self, name: &str, server_end: Channel, client: ClientIdentity) -> Result<(), RegistryError> {
-        self.forget_if_gone(name);
-        if self.services.contains_key(name) {
-            self.deliver(name, server_end, client);
-            return Ok(());
+    /// Connects `client` to the service `name`: its end of the connection,
+    /// which waits until the service takes it. `Denied` if as many of
+    /// `client`'s wait as may.
+    fn connect(&mut self, name: &str, client: ClientIdentity) -> Result<Channel, RegistryError> {
+        let (ours, theirs) = Channel::create().map_err(|_| RegistryError::Denied)?;
+        if let Err((ours, client)) = self.waiting.add(name, ours, client) {
+            // Those whose clients have gone wait no more.
+            self.waiting.retain(|end| !is_closed(end));
+            if let Err((_, client)) = self.waiting.add(name, ours, client) {
+                println!("{} has too many connections waiting; refused one to '{}'", client.name, name);
+                return Err(RegistryError::Denied);
+            }
         }
-        // Connections whose clients have gone stop waiting.
-        self.pending.retain(|_, queued| {
-            queued.retain(|(end, _)| !end.wait(signals::PEER_CLOSED, 0).is_ok_and(|s| s & signals::PEER_CLOSED != 0));
-            !queued.is_empty()
-        });
-        let queued = self.pending.values().flatten();
-        let (all, own) = queued.fold((0, 0), |(all, own), (_, c)| (all + 1, own + usize::from(c.koid == client.koid)));
-        if all >= PENDING_MAX || own >= PENDING_PER_PROCESS {
-            println!("{} has too many connections waiting; refused one to '{}'", client.name, name);
-            return Err(RegistryError::Denied);
-        }
-        self.pending.entry(name.to_string()).or_default().push((server_end, client));
-        Ok(())
+        self.hand_over(name);
+        Ok(theirs)
     }
 
-    /// Hands a connection to the registered service `name`.
-    fn deliver(&mut self, name: &str, server_end: Channel, client: ClientIdentity) {
-        let Some((listener, _)) = self.services.get(name) else { return };
-        if ipc::send_event(listener, LISTENER_CONNECT, (server_end, client)).is_err() {
-            // The service went away; forget it. The connection is lost (the
-            // client will see PEER_CLOSED).
-            println!("service '{}' is gone", name);
-            self.services.remove(name);
+    /// Hands the connections that wait for service `name` over to it, in
+    /// the order they came, as many as its listener has room for. The rest
+    /// wait on: until it has taken those, or for whoever registers next if
+    /// it is gone.
+    fn hand_over(&mut self, name: &str) {
+        while self.waiting.has(name) {
+            let Some(service) = self.services.get(name) else { return };
+            match service.listener.wait(signals::WRITABLE | signals::PEER_CLOSED, 0) {
+                Ok(s) if s & signals::PEER_CLOSED != 0 => return self.forget_if_gone(name),
+                Ok(_) => {}
+                Err(_) => return,
+            }
+            if let Some(connection) = self.waiting.next(name) {
+                // One that cannot be sent closes, as its client sees.
+                let _ = ipc::send_event(&service.listener, LISTENER_CONNECT, connection);
+            }
         }
     }
 
@@ -492,8 +554,12 @@ impl Init {
             key: u64,
         }
         impl registry::Server for Reg<'_> {
-            fn connect(&mut self, name: String, server_end: Channel) -> Result<(), RegistryError> {
+            fn connect(&mut self, name: String) -> Result<Channel, RegistryError> {
                 let client = self.init.identity(self.key);
+                // No service of this name is there, nor will be.
+                if name.len() > connections::MAX_NAME && !self.init.services.contains_key(&name) {
+                    return Err(RegistryError::NotFound);
+                }
                 if !self.init.reaches(self.key, &name) {
                     println!(
                         "{} (process {}), confined, may not reach the service '{}'",
@@ -502,10 +568,9 @@ impl Init {
                     return Err(RegistryError::Denied);
                 }
                 if name == launcher::NAME {
-                    self.init.add_conn(server_end, ConnKind::Launcher { who: client });
-                    return Ok(());
+                    return self.init.add_conn_for(&client, ConnKind::Launcher { who: client.clone() });
                 }
-                self.init.connect(&name, server_end, client)
+                self.init.connect(&name, client)
             }
 
             fn register(&mut self, name: String, listener: Channel) -> Result<(), RegistryError> {
@@ -528,16 +593,18 @@ impl Init {
                 };
                 if client.service {
                     self.init.reserved.insert(name.clone());
-                } else if self.init.reserved.contains(&name) || !own(&name) {
+                } else if self.init.reserved.contains(&name) || !own(&name) || name.len() > connections::MAX_NAME {
                     println!("{} may not register the service name '{}'", client.name, name);
+                    return Err(RegistryError::Denied);
+                } else if !self.init.may_register(client.koid) {
+                    println!("{} has registered too many services; refused '{}'", client.name, name);
                     return Err(RegistryError::Denied);
                 }
                 println!("service '{}' registered", name);
-                self.init.services.insert(name.clone(), (listener, client.koid));
-                for (ch, client) in self.init.pending.remove(&name).unwrap_or_default() {
-                    // Queued again should the service be gone already.
-                    let _ = self.init.connect(&name, ch, client);
-                }
+                self.init.next_key += 1;
+                let service = Service { number: self.init.next_key, listener, owner: client.koid };
+                self.init.services.insert(name.clone(), service);
+                self.init.hand_over(&name);
                 // What packages installed is read from the moment the file
                 // system is there.
                 if client.service && name == vfs::NAME {
@@ -558,12 +625,16 @@ impl Init {
             fn clone_registry(&mut self) -> Result<Channel, RegistryError> {
                 // Whoever receives the copy speaks for the same process, and
                 // reaches what this channel does.
-                let owner = self.init.identity(self.key).koid;
+                let client = self.init.identity(self.key);
                 let confined = self.init.confinement(self.key).cloned();
-                self.init.new_registry_channel(owner, confined).ok_or(RegistryError::Denied)
+                self.init.add_conn_for(&client, ConnKind::Registry { owner: client.koid, confined })
             }
 
             fn confine(&mut self, names: Vec<String>) -> Result<(), RegistryError> {
+                // Each copy of the channel holds the names too.
+                if names.len() > connections::MAX_CONFINED || names.iter().any(|n| n.len() > connections::MAX_NAME) {
+                    return Err(RegistryError::Denied);
+                }
                 let narrowed: BTreeSet<String> = names.into_iter().filter(|n| self.init.reaches(self.key, n)).collect();
                 match self.init.conns.get_mut(&self.key) {
                     Some(Conn { kind: ConnKind::Registry { confined, .. }, .. }) => {
@@ -586,7 +657,9 @@ impl Init {
         let who = who.clone();
         // Starting an application is answered apart: an installed
         // package's once its program is read.
-        if ipc::Header::parse(&msg.bytes).is_ok_and(|h| matches!(h.ordinal, apps::LAUNCH_APP | apps::LAUNCH_HEADLESS)) {
+        if ipc::Header::of_request(&msg.bytes)
+            .is_ok_and(|h| matches!(h.ordinal, apps::LAUNCH_APP | apps::LAUNCH_HEADLESS))
+        {
             return self.launch_app_call(key, &who, msg);
         }
         struct Launch<'a> {
@@ -620,18 +693,12 @@ impl Init {
             }
 
             fn tasks(&mut self) -> Vec<TaskInfo> {
-                // Every process the kernel lists, however many there are
-                // (the ones that ended among them): with room for more than
-                // were there, if they were more than the room it had.
-                let mut infos = alloc::vec![abi::ProcessInfo::default(); 256];
-                let n = loop {
-                    let n = runtime::object::process_list(&mut infos).unwrap_or(0);
-                    if n <= infos.len() {
-                        break n;
-                    }
-                    infos = alloc::vec![abi::ProcessInfo::default(); n + 32];
+                let is_app = |p: &abi::ProcessInfo| {
+                    let started = self.init.children.get(&p.koid);
+                    let left = self.init.children.get(&p.parent_koid).filter(|parent| parent.has_ended);
+                    started.or(left).is_some_and(|c| c.origin != Origin::Service)
                 };
-                infos[..n]
+                processes()
                     .iter()
                     .filter(|p| p.state == abi::process_state::RUNNING)
                     .map(|p| TaskInfo {
@@ -641,7 +708,7 @@ impl Init {
                         threads: p.threads,
                         memory: p.memory_bytes,
                         cpu_ns: p.cpu_time_ns,
-                        is_app: self.init.children.get(&p.koid).is_some_and(|c| c.origin != Origin::Service),
+                        is_app: is_app(p),
                     })
                     .collect()
             }
@@ -669,9 +736,7 @@ impl Init {
                     return Err(LaunchError::Denied);
                 }
                 // Watchers that went away make room.
-                self.init
-                    .watchers
-                    .retain(|w| !w.wait(signals::PEER_CLOSED, 0).is_ok_and(|s| s & signals::PEER_CLOSED != 0));
+                self.init.watchers.retain(|w| !is_closed(w));
                 if self.init.watchers.len() >= MAX_WATCHERS {
                     return Err(LaunchError::Denied);
                 }
@@ -710,31 +775,48 @@ impl Init {
     }
 
     fn on_child_exit(&mut self, koid: u64) {
-        let Some(child) = self.children.remove(&koid) else { return };
+        let Some(child) = self.children.get_mut(&koid).filter(|c| !c.has_ended) else { return };
+        child.has_ended = true;
+        let (name, origin) = (child.name.clone(), child.origin);
         let code = child.process.info().map(|i| i.exit_code).unwrap_or(0);
         match code {
-            abi::EXIT_CODE_CRASHED => println!("{} crashed", child.name),
-            abi::EXIT_CODE_PANICKED => println!("{} panicked", child.name),
-            abi::EXIT_CODE_OUT_OF_MEMORY => println!("{} was ended: memory ran out", child.name),
+            abi::EXIT_CODE_CRASHED => println!("{} crashed", name),
+            abi::EXIT_CODE_PANICKED => println!("{} panicked", name),
+            abi::EXIT_CODE_OUT_OF_MEMORY => println!("{} was ended: memory ran out", name),
             // A POSIX program's fault: a program on the standard library
             // that panics aborts.
-            c if abi::crashed(c) => println!("{} crashed (signal {})", child.name, abi::exit_signal(c).unwrap_or(0)),
-            _ => println!("{} exited with code {}", child.name, code),
+            c if abi::crashed(c) => println!("{} crashed (signal {})", name, abi::exit_signal(c).unwrap_or(0)),
+            _ => println!("{} exited with code {}", name, code),
         }
-        if child.origin != Origin::Service && abi::crashed(code) {
+        if origin != Origin::Service && abi::crashed(code) {
             // The shell shows a notification.
-            self.tell(TaskEvent::Crashed { koid, name: child.name.clone() });
+            self.tell(TaskEvent::Crashed { koid, name: name.clone() });
         }
-        // Drop the services it provided.
-        self.services.retain(|name, (_, owner)| {
-            let keep = *owner != koid;
-            if !keep {
-                println!("service '{}' unregistered", name);
+        // The services it provided are gone, but for those that something it
+        // left running has the listener of.
+        let provided = self.services.iter().filter(|(_, service)| service.owner == koid);
+        for service in provided.map(|(name, _)| name.clone()).collect::<Vec<_>>() {
+            self.forget_if_gone(&service);
+        }
+        self.forget_ended();
+        if origin == Origin::Service {
+            self.supervise(&name);
+        }
+    }
+
+    /// Forgets the processes that have ended, but for the applications that
+    /// left something running: its parent, for the kernel, is the process
+    /// init started, whoever between them has ended too. The services of
+    /// those forgotten go with them, their listeners' other ends closed or
+    /// not: init may have one itself, of a connection of the program's own.
+    fn forget_ended(&mut self) {
+        let running = processes().into_iter().filter(|p| p.state == abi::process_state::RUNNING);
+        let parents: BTreeSet<u64> = running.map(|p| p.parent_koid).collect();
+        let runs = |koid: &u64, c: &Child| !c.has_ended || (c.origin != Origin::Service && parents.contains(koid));
+        for (koid, _) in self.children.extract_if(.., |koid, child| !runs(koid, child)) {
+            for (name, _) in self.services.extract_if(.., |_, service| service.owner == koid) {
+                println!("service '{name}' is gone");
             }
-            keep
-        });
-        if child.origin == Origin::Service {
-            self.supervise(&child.name);
         }
     }
 
@@ -775,8 +857,12 @@ impl Init {
             for (&k, c) in &self.conns {
                 ws.add(c.channel.raw(), signals::READABLE | signals::PEER_CLOSED, k);
             }
-            for (&koid, c) in &self.children {
+            for (&koid, c) in self.children.iter().filter(|(_, c)| !c.has_ended) {
                 ws.add(c.process.raw(), signals::TERMINATED, CHILD_KEY | koid);
+            }
+            for service in self.waiting.services().filter_map(|name| self.services.get(name)) {
+                let room = signals::WRITABLE | signals::PEER_CLOSED;
+                ws.add(service.listener.raw(), room, SERVICE_KEY | service.number);
             }
             if let Some(vfs) = &self.installed.vfs {
                 ws.add(vfs.raw(), signals::READABLE | signals::PEER_CLOSED, VFS_KEY);
@@ -785,6 +871,7 @@ impl Init {
                 Ok(r) => r,
                 Err(e) => {
                     println!("wait failed: {}", e);
+                    runtime::time::sleep(runtime::time::Duration::from_millis(10));
                     continue;
                 }
             };
@@ -797,16 +884,24 @@ impl Init {
                     self.take_vfs_answers(observed);
                     continue;
                 }
-                if observed & signals::READABLE != 0 {
-                    // Drain everything queued on this connection.
-                    while let Some(conn) = self.conns.get(&key) {
-                        let Ok(msg) = conn.channel.read() else { break };
-                        match conn.kind {
-                            ConnKind::Registry { .. } => self.handle_registry(key, msg),
-                            ConnKind::Launcher { .. } => self.handle_launcher(key, msg),
-                        }
+                if key & SERVICE_KEY != 0 {
+                    let number = key & !SERVICE_KEY;
+                    let name = self.services.iter().find(|(_, s)| s.number == number).map(|(name, _)| name.clone());
+                    if let Some(name) = name {
+                        self.hand_over(&name);
                     }
-                } else if observed & signals::PEER_CLOSED != 0 {
+                    continue;
+                }
+                let is_open = ipc::turn(|| {
+                    let conn = self.conns.get(&key).ok_or(abi::Error::PeerClosed)?;
+                    let msg = conn.channel.read()?;
+                    match conn.kind {
+                        ConnKind::Registry { .. } => self.handle_registry(key, msg),
+                        ConnKind::Launcher { .. } => self.handle_launcher(key, msg),
+                    }
+                    Ok(())
+                });
+                if !is_open {
                     self.conns.remove(&key);
                 }
             }
@@ -835,7 +930,7 @@ fn main() -> i32 {
         home_key: runtime::env::take_handle(role::HOME_KEY),
         services: BTreeMap::new(),
         reserved: BTreeSet::new(),
-        pending: BTreeMap::new(),
+        waiting: Waiting::new(),
         conns: BTreeMap::new(),
         children: BTreeMap::new(),
         system_apps: Vec::new(),

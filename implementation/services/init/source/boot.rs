@@ -102,9 +102,15 @@ fn pager_resource(init: &Init) -> Option<(u32, Handle)> {
 }
 
 /// The capabilities a program that the kernel command line asks for is
-/// started with: none, but for the system's tests, which test pagers.
+/// started with: none, but for the system's tests, which test pagers and
+/// virtual machines.
 fn handles_for_requested(init: &Init, name: &str) -> Vec<(u32, Handle)> {
-    (name == "systest").then(|| pager_resource(init)).flatten().into_iter().collect()
+    if name != "systest" {
+        return Vec::new();
+    }
+    let hypervisor = init_resource(init, resource_kind::HYPERVISOR, 0, 0);
+    let hypervisor = hypervisor.map(|h| (proto::startup::systest::HYPERVISOR_RESOURCE, h));
+    pager_resource(init).into_iter().chain(hypervisor).collect()
 }
 
 /// The capabilities a system service is started with.

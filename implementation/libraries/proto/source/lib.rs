@@ -42,14 +42,15 @@ pub mod wlan;
 pub use fs::vfs;
 pub use init::{launcher, registry};
 
+use alloc::vec::Vec;
+
 use runtime::object::Channel;
 
 /// Connects to a named service through the registry channel the process
 /// received at startup. Returns the client end of a new connection.
 pub fn connect(name: &str) -> Result<Channel, ServiceError> {
-    let (client, server) = Channel::create().map_err(|_| ServiceError::Unavailable)?;
-    match with_registry(|r| r.connect(name.into(), server))? {
-        Ok(Ok(())) => Ok(client),
+    match with_registry(|r| r.connect(name.into()))? {
+        Ok(Ok(connection)) => Ok(connection),
         Ok(Err(_)) => Err(ServiceError::NotFound),
         Err(_) => Err(ServiceError::Unavailable),
     }
@@ -102,6 +103,19 @@ pub fn register(name: &str) -> Result<Channel, ServiceError> {
 /// Reads one pending connection from a service listener.
 pub fn accept(listener: &Channel) -> Option<Channel> {
     accept_with_identity(listener).map(|(ch, _)| ch)
+}
+
+/// How many of the connections that wait a service takes in one turn
+/// ([`accept_waiting`]).
+const ACCEPT_BUDGET: usize = 16;
+
+/// The connections that wait on a service's listener, each with who opened
+/// it: as many as the service takes before it looks after those it has. A
+/// program that opens connections faster than they are taken, or refused,
+/// would otherwise keep it from them for as long as it goes on. What is left
+/// keeps the listener readable, so that the next wait returns at once.
+pub fn accept_waiting(listener: &Channel) -> Vec<(Channel, init::ClientIdentity)> {
+    (0..ACCEPT_BUDGET).map_while(|_| accept_with_identity(listener)).collect()
 }
 
 /// Reads one pending connection and who opened it.

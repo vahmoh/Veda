@@ -19,7 +19,8 @@
 //!   identity (`ClientIdentity::uid`, `home`, `admin`), by which services
 //!   (the file system first) know whose it is; no process changes it.
 //! * **Ending one** ends every process that runs in it, with the processes
-//!   each started (its job): nothing of an account's outlives its session.
+//!   each started (its job), also what is left of the job of one that has
+//!   ended: nothing of an account's outlives its session.
 //! * **The programs the kernel command line asks for** (`run=`, `systest`)
 //!   start in the first session, as its account: chosen by the machine's
 //!   owner, they run for whoever signs in first, at once on a computer of

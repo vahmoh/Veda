@@ -106,7 +106,7 @@ impl Registry {
                     continue;
                 }
             };
-            for (key, observed) in ready {
+            for (key, _) in ready {
                 if key == ADDED {
                     let _ = self.added.clear();
                     let mut c = self.channels.lock();
@@ -117,18 +117,15 @@ impl Registry {
                     }
                     continue;
                 }
-                if observed & signals::READABLE != 0 {
-                    loop {
-                        let msg = match self.channels.lock().by_key.get(&key).map(Channel::read) {
-                            Some(Ok(msg)) => msg,
-                            _ => break,
-                        };
-                        let reply = registry::dispatch(&mut Narrowed(self), msg);
-                        if let (Ok(reply), Some(ch)) = (reply, self.channels.lock().by_key.get(&key)) {
-                            let _ = reply.send(ch);
-                        }
+                let is_open = ipc::turn(|| {
+                    let msg = self.channels.lock().by_key.get(&key).ok_or(Error::PeerClosed)?.read()?;
+                    let reply = registry::dispatch(&mut Narrowed(self), msg);
+                    if let (Ok(reply), Some(ch)) = (reply, self.channels.lock().by_key.get(&key)) {
+                        let _ = reply.send(ch);
                     }
-                } else if observed & signals::PEER_CLOSED != 0 {
+                    Ok(())
+                });
+                if !is_open {
                     ws.remove(key);
                     self.channels.lock().by_key.remove(&key);
                 }
@@ -141,11 +138,11 @@ impl Registry {
 struct Narrowed<'a>(&'a Registry);
 
 impl registry::Server for Narrowed<'_> {
-    fn connect(&mut self, name: String, server_end: Channel) -> Result<(), RegistryError> {
+    fn connect(&mut self, name: String) -> Result<Channel, RegistryError> {
         if !self.0.role.connects().contains(&name.as_str()) {
             return Err(RegistryError::Denied);
         }
-        match proto::with_registry(|r| r.connect(name, server_end)) {
+        match proto::with_registry(|r| r.connect(name)) {
             Ok(Ok(result)) => result,
             _ => Err(RegistryError::Denied),
         }

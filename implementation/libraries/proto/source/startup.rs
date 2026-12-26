@@ -40,6 +40,13 @@ pub mod application {
     pub const HEADLESS: u32 = super::USER + 0x100;
 }
 
+/// What `init` hands the system's tests (`systest`), if the kernel command
+/// line asks for them.
+pub mod systest {
+    /// Virtual machines.
+    pub const HYPERVISOR_RESOURCE: u32 = super::USER + 1;
+}
+
 /// What the device manager hands a driver it starts.
 pub mod driver {
     /// The `pcidev` channel of the driver's device ([`crate::pci`]).

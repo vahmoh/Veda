@@ -103,25 +103,20 @@ impl Instance {
     /// Accepts connections and answers their requests: the files handed
     /// over (absolute paths) that `accept` takes, in order.
     pub fn poll(&mut self, accept: impl Fn(&str) -> bool) -> Vec<String> {
-        while let Some(ch) = crate::accept(&self.listener) {
+        for (channel, _) in crate::accept_waiting(&self.listener) {
             if self.clients.len() < MAX_CLIENTS {
-                self.clients.push(ch);
+                self.clients.push(channel);
             }
         }
         let mut files = Vec::new();
-        self.clients.retain(|c| {
-            loop {
-                match c.read() {
-                    Ok(msg) => {
-                        let mut handler = Handler { accept: &accept, files: &mut files };
-                        if let Ok(reply) = instance::dispatch(&mut handler, msg) {
-                            let _ = reply.send(c);
-                        }
-                    }
-                    Err(abi::Error::ShouldWait) => break true,
-                    Err(_) => break false,
+        self.clients.retain(|client| {
+            ipc::turn(|| {
+                let mut handler = Handler { accept: &accept, files: &mut files };
+                if let Ok(reply) = instance::dispatch(&mut handler, client.read()?) {
+                    let _ = reply.send(client);
                 }
-            }
+                Ok(())
+            })
         });
         files
     }

@@ -167,14 +167,13 @@ impl Init {
             return true;
         }
         self.forget_if_gone(vfs::NAME);
-        let owner = self.services.get(vfs::NAME).map(|(_, owner)| *owner);
+        let owner = self.services.get(vfs::NAME).map(|service| service.owner);
         if !owner.is_some_and(|owner| self.children.get(&owner).is_some_and(|c| c.origin == Origin::Service)) {
             return false;
         }
-        let Ok((ours, theirs)) = Channel::create() else { return false };
         let me = ClientIdentity { koid: self.koid, name: "init".into(), service: true, ..Default::default() };
-        self.deliver(vfs::NAME, theirs, me);
-        self.installed.vfs = Some(ours);
+        let Ok(vfs) = self.connect(vfs::NAME, me) else { return false };
+        self.installed.vfs = Some(vfs);
         let place = Place { path: PACKAGES.into(), write: false };
         self.send(CONFINE, vec![place], Want::Confine).is_ok()
     }
@@ -367,7 +366,7 @@ impl Init {
     /// the window system's token): at once, or once the program of an
     /// installed package's application is read.
     pub fn launch_app_call(&mut self, conn: u64, who: &ClientIdentity, mut msg: runtime::Message) {
-        let Ok((header, mut d)) = ipc::open(&mut msg) else { return };
+        let Ok((header, mut d)) = ipc::open_request(&mut msg) else { return };
         let headless = header.ordinal == LAUNCH_HEADLESS;
         let call = (|| -> Result<(String, Vec<String>, Option<Event>), ipc::DecodeError> {
             let id = String::decode(&mut d)?;
@@ -435,9 +434,14 @@ impl Init {
     }
 
     /// Starts the installed package's application `start` from its program,
-    /// as read.
+    /// as read: unless the session it was to run in has ended meanwhile.
     fn start_installed(&mut self, start: Start, file: Result<(Vmo, u64), FsError>) {
+        let is_on = self.sessions.current().is_some_and(|(id, _)| id == start.runs.session);
         let result = match file {
+            Ok(_) if !is_on => {
+                println!("{} does not start: its session has ended", start.id);
+                Err(LaunchError::Denied)
+            }
             Ok((vmo, len)) => {
                 let image = Image::Read(&vmo, len as usize);
                 self.spawn_image(&start.id, &start.path, &start.args, start.extra, Origin::Launched, start.runs, image)
