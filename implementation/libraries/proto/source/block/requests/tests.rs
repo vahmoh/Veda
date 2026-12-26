@@ -8,7 +8,7 @@ use alloc::vec;
 use core::cell::RefMut;
 
 use disks::memory::Memory as Image;
-use ipc::{Decode, FLAG_REQUEST};
+use ipc::{Decode, FLAG_REQUEST, Handle};
 
 use super::super::tests::{Fake, Ram, Told, disk};
 use super::*;
@@ -126,7 +126,8 @@ impl Rig {
     }
 
     fn buffer(&mut self, key: u64, bytes: usize) -> Done {
-        self.call::<Result<Vmo, BlockError>>(key, BUFFER, bytes as u32).map(drop)
+        // The fake's memory is no kernel object: its handle is not to one.
+        self.call::<Result<Handle, BlockError>>(key, BUFFER, bytes as u32).map(drop)
     }
 
     /// The memory connection `key` shares, as its client has it.

@@ -6,13 +6,18 @@
 //! Values are encoded little-endian in declaration order. Strings and
 //! sequences are length-prefixed (`u32`). Handles travel in the channel
 //! message's handle list; the byte stream records their index so a decoder
-//! can validate the pairing.
+//! can validate the pairing. What a protocol calls a channel, or a memory
+//! object, is one once decoded: a handle to something else, or one that
+//! lacks the rights its type needs, does not decode. Whoever sends one
+//! could otherwise have a service wait on what cannot be waited on, which
+//! fails its wait on all its clients.
 
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
+use abi::{ObjectType, Rights};
 use runtime::object::{Channel, Event, Handle, Interrupt, IoPorts, Process, Resource, Socket, Thread, Vmo};
 
 /// Decoding failure (malformed or hostile message).
@@ -22,6 +27,9 @@ pub enum DecodeError {
     BadUtf8,
     BadTag(u32),
     MissingHandle,
+    /// A handle to an object of another type, or without the rights that
+    /// its type needs.
+    WrongHandle,
     TooLarge,
     TrailingData,
 }
@@ -33,6 +41,7 @@ impl fmt::Display for DecodeError {
             DecodeError::BadUtf8 => f.write_str("invalid UTF-8 string"),
             DecodeError::BadTag(t) => write!(f, "invalid tag {t}"),
             DecodeError::MissingHandle => f.write_str("missing handle"),
+            DecodeError::WrongHandle => f.write_str("a handle that is not what the message says"),
             DecodeError::TooLarge => f.write_str("length exceeds message"),
             DecodeError::TrailingData => f.write_str("trailing bytes"),
         }
@@ -112,6 +121,13 @@ impl<'a> Decoder<'a> {
     pub fn take_handle(&mut self) -> Result<Handle, DecodeError> {
         let i = self.get_u32()? as usize;
         self.handles.get_mut(i).and_then(Option::take).ok_or(DecodeError::MissingHandle)
+    }
+
+    /// Takes a handle that must be one to an object of type `to`, with at
+    /// least `rights`.
+    fn take_handle_to(&mut self, to: ObjectType, rights: Rights) -> Result<Handle, DecodeError> {
+        self.take_handle()
+            .and_then(|handle| if handle.is_to(to, rights) { Ok(handle) } else { Err(DecodeError::WrongHandle) })
     }
 
     pub fn remaining(&self) -> usize {
@@ -466,8 +482,11 @@ impl Decode for Handle {
     }
 }
 
+/// The types of handles in messages, each with the rights that whoever is
+/// sent one counts on: what can be waited on may be, and a channel is read
+/// and written.
 macro_rules! handle_type {
-    ($($t:ident),*) => {$(
+    ($($t:ident: $rights:expr),* $(,)?) => {$(
         impl Encode for $t {
             fn encode(self, e: &mut Encoder) {
                 e.put_handle(self.into_handle())
@@ -475,13 +494,23 @@ macro_rules! handle_type {
         }
         impl Decode for $t {
             fn decode(d: &mut Decoder) -> Result<Self, DecodeError> {
-                Ok($t::from_handle(d.take_handle()?))
+                d.take_handle_to(ObjectType::$t, $rights).map($t::from_handle)
             }
         }
     )*};
 }
 
-handle_type!(Channel, Vmo, Event, Process, Thread, Interrupt, IoPorts, Resource, Socket);
+handle_type!(
+    Channel: Rights::IO.union(Rights::WAIT),
+    Socket: Rights::WAIT,
+    Event: Rights::WAIT,
+    Process: Rights::WAIT,
+    Thread: Rights::WAIT,
+    Interrupt: Rights::WAIT,
+    Vmo: Rights::NONE,
+    IoPorts: Rights::NONE,
+    Resource: Rights::NONE,
+);
 
 /// Declares a struct whose fields are encoded in order.
 ///
@@ -586,6 +615,7 @@ macro_rules! union {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use abi::HandleBasicInfo;
     use alloc::string::ToString;
     use alloc::vec;
 
@@ -667,5 +697,19 @@ mod tests {
         assert!(Vec::<u64>::decode(&mut d).is_err());
         let mut d = Decoder::new(&[0, 0, 0, 0], Vec::new());
         assert_eq!(Handle::decode(&mut d).map(|h| h.into_raw()), Err(DecodeError::MissingHandle));
+    }
+
+    #[test]
+    fn a_handle_is_what_the_message_says_or_nothing() {
+        let info =
+            |to: ObjectType, rights: Rights| HandleBasicInfo { koid: 1, object_type: to as u32, rights: rights.0 };
+        let channel = Rights::IO | Rights::WAIT;
+        let is_channel = |i: &HandleBasicInfo| i.is_to(ObjectType::Channel, channel);
+        assert!(is_channel(&info(ObjectType::Channel, channel | Rights::TRANSFER)));
+        // Something else, or an end that cannot be waited on.
+        assert!(!is_channel(&info(ObjectType::Vmo, Rights::ALL)));
+        assert!(!is_channel(&info(ObjectType::Channel, Rights::IO)));
+        // Memory that may not be written is memory still.
+        assert!(info(ObjectType::Vmo, Rights::READ).is_to(ObjectType::Vmo, Rights::NONE));
     }
 }
