@@ -993,7 +993,7 @@ pub fn image_files(with_media_decoder: bool) -> Result<Vec<(String, Vec<u8>)>> {
         }
         let tests = media_tests()?;
         if decoder.is_some() || !tests.is_empty() {
-            licensed.extend(["ffmpeg", "dav1d"]);
+            licensed.extend(["ffmpeg", "dav1d", "checkasm"]);
         }
         files.extend(decoder.map(|exe| ("bin/media-decoder".to_string(), exe)));
         files.extend(tests.into_iter().map(|(name, exe)| (format!("tests/media/{name}"), exe)));
@@ -1011,7 +1011,7 @@ pub fn image_files(with_media_decoder: bool) -> Result<Vec<(String, Vec<u8>)>> {
 /// (`libraries.sh`, `cmake/`).
 fn ports_fingerprint() -> Result<String> {
     let dir = ports::dir();
-    let mut names = vec!["binutils", "gcc", "gmp", "mpfr", "mpc", "musl", "dav1d", "ffmpeg", "rust"];
+    let mut names = PORTS.to_vec();
     names.extend(curl::PORTS);
     let mut extra = vec![dir.join("build.sh"), ports::settings()];
     extra.extend(ports::library_build_files()?);
@@ -1045,13 +1045,13 @@ fn check_ports() {
     }
 }
 
-/// The ports the toolchain is built from: C's, the media libraries' and
-/// Rust's.
+/// The ports the toolchain is built from: C's, the media libraries' (with
+/// what dav1d's assembly is checked with) and Rust's.
+const PORTS: [&str; 10] = ["binutils", "gcc", "gmp", "mpfr", "mpc", "musl", "checkasm", "dav1d", "ffmpeg", "rust"];
+
+/// [`PORTS`], as their `port.toml`s declare them.
 fn toolchain_ports() -> Result<Vec<Port>> {
-    ["binutils", "gcc", "gmp", "mpfr", "mpc", "musl", "dav1d", "ffmpeg", "rust"]
-        .iter()
-        .map(|p| Port::named(p))
-        .collect()
+    PORTS.iter().map(|p| Port::named(p)).collect()
 }
 
 /// Rust's name for this machine (its target), as the Rust that runs
@@ -1121,13 +1121,13 @@ fn fetch_rust_stage0(downloads: &Path, host: &str) -> Result<Vec<String>> {
 }
 
 /// The programs the build needs from the system: compilers and GNU tools,
-/// curl for the downloads, meson and ninja for the media libraries, CMake
-/// and Python for Rust's (its LLVM, its build program), and curl's
-/// (`curl::BUILD_TOOLS`); and the architecture's own
+/// curl and Git for the downloads, meson and ninja for the media
+/// libraries, CMake and Python for Rust's (its LLVM, its build program),
+/// and curl's (`curl::BUILD_TOOLS`); and the architecture's own
 /// (`architecture::current().port_tools`). `documentation/C.md` names the
 /// packages.
-const BUILD_TOOLS: [&str; 12] =
-    ["gcc", "g++", "make", "m4", "bison", "flex", "patch", "curl", "meson", "ninja", "cmake", "python3"];
+const BUILD_TOOLS: [&str; 13] =
+    ["gcc", "g++", "make", "m4", "bison", "flex", "patch", "curl", "git", "meson", "ninja", "cmake", "python3"];
 
 /// The shell that runs `implementation/ports/build.sh`, once the build tools
 /// are there.
@@ -1220,6 +1220,20 @@ fn is_newer(target: &Path, inputs: &[&Path]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{certificates, linux};
+
+    /// GitHub's runners keep the heavy builds, the toolchain and the driver
+    /// VM's Linux, until one of the files the workflow names has changed: a
+    /// port it left out could change, and the tests go on with the old build.
+    #[test]
+    fn the_runners_build_again_for_every_port() {
+        let workflow = util::workspace_root().join(".github").join("workflows").join("architecture.yml");
+        let workflow = util::read_to_string(&workflow).unwrap();
+        let toolchain = PORTS.iter().chain(curl::PORTS).chain(&[certificates::PORT, databases::PORT]).copied();
+        for port in toolchain.chain(linux::built_ports()) {
+            assert!(workflow.contains(&format!("'implementation/ports/{port}/**'")), "architecture.yml: no {port}");
+        }
+    }
 
     #[test]
     fn stage0_pins_are_its_key_value_lines() {

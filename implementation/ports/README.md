@@ -18,15 +18,18 @@ Each port is a directory:
 
 | File | What it holds |
 |------|---------------|
-| `port.toml` | The name, version, download address, the archive's SHA-256 and the licence; `archive`, the name the download is kept under where its address's last part will not do (GitHub's archives of tags and commits); for a port of several files (`files`), the file that lists each one's SHA-256 and path under the address |
+| `port.toml` | The name, version, download address, the archive's SHA-256 and the licence; `archive`, the name the download is kept under where its address's last part will not do (GitHub's archives of tags and commits); for a project that publishes no archives, `commit`, the commit of the Git repository at the address that the archive is made of; for a port of several files (`files`), the file that lists each one's SHA-256 and path under the address |
 | `veda.patch` | Veda's changes, applied with `patch -p1` to the unpacked archive |
 | `architectures/<architecture>/` | The architecture's `veda.patch`, applied after the port's, and its other files, such as the driver VM kernel's options |
 
 The `cargo automation` command that builds a port downloads its archive
-first, refusing one whose SHA-256 differs from the pin. For Rust it also
-fetches its stage 0 (the compiler, standard library and Cargo of the
-release that builds it), checked against the SHA-256s in the release's
-`src/stage0`.
+first (or makes it, of the port's commit), refusing one whose SHA-256
+differs from the pin. For Rust it also fetches its stage 0 (the compiler,
+standard library and Cargo of the release that builds it), checked
+against the SHA-256s in the release's `src/stage0`. The builds themselves
+download nothing: what a project's own build would fetch is a port too
+(`checkasm`, which dav1d's names in a `subprojects/*.wrap`), and Meson is
+told to fetch nothing (`--wrap-mode=nodownload`).
 
 The scripts (`build.sh`, `curl/build.sh`, `linux/build.sh`,
 `wpewebkit/build.sh`, `python/build.sh`, `crates.sh`; `common.sh` holds
@@ -57,6 +60,7 @@ the release vendors.
 | `musl` | 1.2.6 | MIT | The C library |
 | `rust` | 1.99.0 | MIT OR Apache-2.0; its LLVM Apache-2.0 WITH LLVM-exception | Compiler, standard library for Veda's target, Clippy |
 | `dav1d` | 1.5.4 | BSD-2-Clause | AV1, in FFmpeg |
+| `checkasm` | 1.2.0 | BSD-2-Clause | The tests of dav1d's assembly |
 | `ffmpeg` | 9.0.2 | LGPL-2.1-or-later | `media-decoder`, the sandboxed decoder of Videos |
 
 And the data the C library reads, which the image installs with the
@@ -131,7 +135,8 @@ What the patches change:
   `library/unwind` (`libgcc_eh` static, `libgcc_s.so.1` for what is linked
   dynamically), shared with C++; `AT_EXECFN` for `library/backtrace`.
   See [Rust on Veda](../../documentation/RUST.md#how-it-works).
-* **ffmpeg**: `veda` as a `--target-os` in `configure`. **dav1d**: none.
+* **ffmpeg**: `veda` as a `--target-os` in `configure`. **dav1d**,
+  **checkasm**: none.
 
 dav1d (8- and 16-bit) and FFmpeg are built static, with the architecture's
 assembler (nasm on AMD64, GCC's on ARM64) and their `checkasm` (static, position-independent
@@ -691,6 +696,10 @@ browser.
    `src/stage0`). A crate on crates.io has no signature: its SHA-256 is
    the checksum crates.io's index gives, which a `Cargo.lock` with the
    release shows.
+   For a port with a `commit`, take that of the release's tag; the
+   SHA-256 is that of the archive the build makes of it, which the build
+   names as it refuses the old one. Which release of checkasm dav1d wants
+   is in dav1d's `subprojects/checkasm.wrap`.
 2. Put the new version, address and SHA-256 in `port.toml`, and a crate's
    version in the workspace's `Cargo.toml` too. Check that the files its
    build's `LICENCE_FILES` names still hold the release's licence.

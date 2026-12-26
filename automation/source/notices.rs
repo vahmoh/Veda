@@ -66,6 +66,7 @@ const PARTS: &[(&str, &str, &str)] = &[
     ("mpc", "MPC", "Complex arithmetic in any precision, in the C compiler"),
     ("ffmpeg", "FFmpeg", "The demuxers, decoders, scaler and resampler of the video decoder, media-decoder"),
     ("dav1d", "dav1d", "The AV1 decoder, in the video decoder"),
+    ("checkasm", "checkasm", "What dav1d's assembly is checked with, in the system's tests"),
     (
         "rust",
         "Rust",

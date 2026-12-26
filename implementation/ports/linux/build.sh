@@ -242,7 +242,7 @@ stage_src_mesa() { unpack mesa; }
 stage src_mesa +mesa
 
 MESA_OPTIONS=(
-	--buildtype=release -Ddefault_library=static -Dvulkan-drivers=
+	--wrap-mode=nodownload --buildtype=release -Ddefault_library=static -Dvulkan-drivers=
 	-Dplatforms= -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Degl=disabled -Dglx=disabled
 	-Dgbm=disabled -Dllvm=disabled -Dmesa-clc=auto -Dzlib=disabled -Dzstd=disabled -Dexpat=disabled
 	-Dxmlconfig=disabled -Dshader-cache=disabled -Dbuild-tests=false -Dvalgrind=disabled

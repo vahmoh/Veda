@@ -115,7 +115,7 @@ fn ports_fingerprint() -> Result<String> {
 
 /// The ports the Linux build makes with Veda's patches, for this
 /// architecture.
-fn built_ports() -> Vec<&'static str> {
+pub fn built_ports() -> Vec<&'static str> {
     let mut ports = vec!["zlib", "elfutils", "linux", "mesa"];
     if architecture::current().nvidia_gpus {
         ports.extend([NVIDIA_MODULES, GAWK, GLIBC]);

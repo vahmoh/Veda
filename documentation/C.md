@@ -358,13 +358,13 @@ are missing.
 | For | Tools | Debian and Ubuntu packages |
 |-----|-------|----------------------------|
 | Compiling | `gcc`, `g++`, `make`, `patch`, `m4`, `bison`, `flex`; GMP, MPFR, MPC | `build-essential`, `m4`, `bison`, `flex`, `libgmp-dev`, `libmpfr-dev`, `libmpc-dev` |
-| Downloading | `curl` | `curl` |
+| Downloading | `curl`, `git` | `curl`, `git` |
 | The media libraries, which decode videos | `meson`, `ninja`; on AMD64 `nasm` 2.14 or newer | `meson`, `ninja-build`, `nasm` |
 | Rust's LLVM and build program | `cmake`, `python3` | `cmake`, `python3` |
 | curl's build (OpenSSL's configuration, curl's manual) | `perl` | `perl` |
 
 ```bash
-sudo apt install build-essential m4 bison flex curl libgmp-dev libmpfr-dev libmpc-dev nasm meson ninja-build cmake python3 perl
+sudo apt install build-essential m4 bison flex curl git libgmp-dev libmpfr-dev libmpc-dev nasm meson ninja-build cmake python3 perl
 ```
 
 ### The ports
@@ -377,6 +377,7 @@ sudo apt install build-essential m4 bison flex curl libgmp-dev libmpfr-dev libmp
 | `musl` | 1.2.6 | Its hooks into the POSIX layer (system calls, `_start`, thread entry points, `__init_libc`, `posix_spawn`, the main thread's stack, the time zone), name lookups, its databases in `/system/etc`, the program in `dl_iterate_phdr` and `dladdr`; its dynamic linker in `libc.so` with the layer (the startup message, where libraries are found, how they are mapped) |
 | `rust` | 1.99.0 | Veda's target in the compiler, the standard library on the C library |
 | `dav1d` | 1.5.4 | None: built as released (meson) |
+| `checkasm` | 1.2.0 | None: dav1d's tests are built with it |
 | `ffmpeg` | 9.0.2 | `veda` as a target operating system in `configure`; only the demuxers, decoders and parsers the media decoder uses |
 
 Each port is a directory with `port.toml` (version, address, SHA-256,

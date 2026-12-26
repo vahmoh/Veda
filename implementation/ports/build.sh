@@ -221,8 +221,15 @@ stage gcc_runtime_cross gcc_cross musl
 # POSIX layer only relinks those.
 MEDIA=$ROOT/media
 
-stage_src_dav1d() { unpack dav1d; }
-stage src_dav1d +dav1d
+stage_src_checkasm() { unpack checkasm; }
+stage src_checkasm +checkasm
+# dav1d's tests are written with checkasm, which its build looks for among
+# its subprojects, and would download if it were let (DAV1D_OPTIONS).
+stage_src_dav1d() {
+	unpack dav1d
+	cp -r "$SRC/checkasm" "$SRC/dav1d/subprojects/checkasm"
+}
+stage src_dav1d +dav1d src_checkasm
 stage_src_ffmpeg() { unpack ffmpeg; }
 stage src_ffmpeg +ffmpeg
 
@@ -245,7 +252,7 @@ expect_defines() {
 # them dynamically (-pie).
 DAV1D_OPTIONS=(
 	--prefix=/system --libdir=lib --buildtype=release --default-library=static -Db_pie=false
-	-Denable_asm=true -Denable_tests=true -Denable_tools=false -Dbitdepths=8,16 -Dtrim_dsp=false
+	--wrap-mode=nodownload -Denable_asm=true -Denable_tests=true -Denable_tools=false -Dbitdepths=8,16 -Dtrim_dsp=false
 )
 
 stage_dav1d() {
@@ -589,25 +596,26 @@ stage rust src_rust rust_stage0 @RUST_HOST @RUST_TARGET @RUST_LLVM_TARGETS @TARG
 # ask of whoever passes on what the image has of them. The image has every
 # port above: GCC's runtime (libgcc, libstdc++, libatomic) and musl in every
 # C program and every program on Rust's standard library, binutils, GCC,
-# GMP, MPFR and MPC as its C toolchain, FFmpeg and dav1d in media-decoder, and
-# Rust's standard library in its programs: Rust's own parts, and LLVM's
-# unwinder, which the driver VM's programs link (Rust's release for Linux
-# on musl has it). Each port has its texts here, and Rust's also those of
-# the crates its standard library for Veda is built from, as the release
-# vendors them; a port added without them fails the build.
+# GMP, MPFR and MPC as its C toolchain, FFmpeg and dav1d in media-decoder,
+# checkasm in what tests dav1d, and Rust's standard library in its
+# programs: Rust's own parts, and LLVM's unwinder, which the driver VM's
+# programs link (Rust's release for Linux on musl has it). Each port has
+# its texts here, and Rust's also those of the crates its standard library
+# for Veda is built from, as the release vendors them; a port added without
+# them fails the build.
 LICENCES=$ROOT/licences
 LICENCE_FILES=(
 	binutils:COPYING binutils:COPYING3 binutils:COPYING.LIB binutils:COPYING3.LIB
 	gcc:COPYING gcc:COPYING3 gcc:COPYING.LIB gcc:COPYING3.LIB gcc:COPYING.RUNTIME
 	gmp:COPYING gmp:COPYINGv2 gmp:COPYINGv3 gmp:COPYING.LESSERv3 mpfr:COPYING mpfr:COPYING.LESSER
-	mpc:COPYING.LESSER musl:COPYRIGHT dav1d:COPYING ffmpeg:LICENSE.md ffmpeg:COPYING.LGPLv2.1
+	mpc:COPYING.LESSER musl:COPYRIGHT dav1d:COPYING checkasm:LICENSE ffmpeg:LICENSE.md ffmpeg:COPYING.LGPLv2.1
 	rust:COPYRIGHT rust:LICENSE-APACHE rust:LICENSE-MIT rust:LICENSES/Unicode-3.0.txt
 	rust:library/backtrace/LICENSE-APACHE rust:library/backtrace/LICENSE-MIT
 	rust:library/compiler-builtins/LICENSE.txt rust:library/portable-simd/LICENSE-APACHE
 	rust:library/portable-simd/LICENSE-MIT rust:library/stdarch/LICENSE-APACHE rust:library/stdarch/LICENSE-MIT
 	rust:src/llvm-project/libunwind/LICENSE.TXT
 )
-LICENCE_PORTS=(binutils gcc gmp mpfr mpc musl dav1d ffmpeg rust)
+LICENCE_PORTS=(binutils gcc gmp mpfr mpc musl dav1d checkasm ffmpeg rust)
 
 stage_licences() {
 	local entry port file rlib crate dir name texts
@@ -643,7 +651,7 @@ stage_licences() {
 		done
 	done
 }
-stage licences src_binutils src_gcc src_gmp src_mpfr src_mpc src_musl src_dav1d src_ffmpeg src_rust rust \
+stage licences src_binutils src_gcc src_gmp src_mpfr src_mpc src_musl src_dav1d src_checkasm src_ffmpeg src_rust rust \
 	@LICENCE_FILES @LICENCE_PORTS @ROOT @RUST_TARGET
 
 log Finished "the toolchain ($ROOT)"

@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# checkasm: VideoLAN's checks of assembly functions against their C ones,
+# which dav1d's tests are written with. Its releases are tags of its
+# repository, without archives.
+name = "checkasm"
+version = "1.2.0"
+url = "https://code.videolan.org/videolan/checkasm.git"
+commit = "0df02535c7435cf3969ca141c9e3ff7b1c1e6c28"
+archive = "checkasm-1.2.0.tar"
+sha256 = "45dcab887c233172b127c63c3d83994891b78c62d5218f3466819297c83bda07"
+license = "BSD-2-Clause"

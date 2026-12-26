@@ -67,8 +67,12 @@ pub struct Port {
     pub version: String,
     /// Its licence, as SPDX writes it (`license` in `port.toml`).
     pub licence: String,
-    /// The archive's address; a set's, where its files' paths start.
+    /// The archive's address; with a `commit`, its repository's; a set's,
+    /// where its files' paths start.
     url: String,
+    /// The commit its archive is made of (`commit` in `port.toml`), where
+    /// its releases are tags of its Git repository, without archives.
+    commit: Option<String>,
     sha256: String,
     /// The name its archive is kept under (`archive` in `port.toml`), where
     /// the address's own does not tell it from others' (a tag's archive on
@@ -107,6 +111,7 @@ impl Port {
             version: value("version")?,
             licence: value("license")?,
             url,
+            commit: value("commit").ok(),
             sha256,
             file,
             set,
@@ -120,10 +125,12 @@ impl Port {
     /// (the GPL's and the LGPL's offer of the source), this is the part the
     /// image can carry.
     pub fn source_note(&self) -> String {
-        let release = if self.set.is_empty() {
-            format!("  {}\n  SHA-256 {}", self.url, self.sha256)
-        } else {
+        let release = if !self.set.is_empty() {
             format!("  {} files under {},\n  each pinned by its SHA-256", self.set.len(), self.url)
+        } else if let Some(commit) = &self.commit {
+            format!("  {}\n  commit {commit}", self.url)
+        } else {
+            format!("  {}\n  SHA-256 {}", self.url, self.sha256)
         };
         let dir = dir().join(&self.name);
         let patches: Vec<String> =
@@ -239,18 +246,42 @@ pub fn curl(url: &str, to: &Path) -> Command {
     cmd
 }
 
-/// Downloads a port's source archive into `downloads` unless it is there,
-/// and checks it against the SHA-256 the port pins. An archive another
-/// build has (the toolchain's, the driver VM's Linux's or the crates') is
-/// copied.
+/// Makes `to`, the archive (tar) of `commit` of the Git repository at `url`,
+/// with one top directory, `top`. A repository's owner can move a tag, but a
+/// commit is named by the hash of what it holds: its archive is the same
+/// whoever makes it, whatever their umask.
+fn archive_commit(url: &str, commit: &str, top: &str, to: &Path) -> Result {
+    let repository = to.with_extension("git");
+    let _ = std::fs::remove_dir_all(&repository);
+    let git = |command: &str| {
+        let mut git = Command::new("git");
+        git.arg("--git-dir").arg(&repository).args(["-c", "tar.umask=0022", command]);
+        git
+    };
+    util::run(Command::new("git").args(["init", "--quiet", "--bare"]).arg(&repository))?;
+    util::run(git("fetch").args(["--quiet", "--depth", "1", url, commit]))?;
+    util::run(git("archive").arg(format!("--prefix={top}/")).arg("--output").arg(to).args(["--format=tar", commit]))?;
+    std::fs::remove_dir_all(&repository).map_err(|e| format!("removing {}: {e}", repository.display()))
+}
+
+/// Downloads a port's source archive into `downloads` unless it is there
+/// ([`archive_commit`] makes that of a port with a commit), and checks it
+/// against the SHA-256 the port pins. An archive another build has (the
+/// toolchain's, the driver VM's Linux's or the crates') is copied.
 pub fn fetch(port: &Port, downloads: &Path) -> Result {
     let pinned_by = format!("implementation/ports/{}/port.toml", port.name);
     if port.set.is_empty() {
-        return download_as(&port.url, &port.file, &port.sha256, &pinned_by, downloads).map(|_| ());
+        let top = format!("{}-{}", port.name, port.version);
+        let get = |to: &Path| match &port.commit {
+            Some(commit) => archive_commit(&port.url, commit, &top, to),
+            None => util::run(&mut curl(&port.url, to)),
+        };
+        return download_as(&port.url, &port.file, &port.sha256, &pinned_by, downloads, get).map(|_| ());
     }
     for (path, sha256) in &port.set {
         let url = format!("{}{}", port.url, url_path(path));
-        download_as(&url, &port.set_file(path), sha256, &pinned_by, downloads)?;
+        let get = |to: &Path| util::run(&mut curl(&url, to));
+        download_as(&url, &port.set_file(path), sha256, &pinned_by, downloads, get)?;
     }
     Ok(())
 }
@@ -260,11 +291,19 @@ pub fn fetch(port: &Port, downloads: &Path) -> Result {
 /// archive another build has (the toolchain's, the driver VM's Linux's, the
 /// crates', the web engine's or Python's) is copied.
 pub fn download(url: &str, sha256: &str, pinned_by: &str, downloads: &Path) -> Result<PathBuf> {
-    download_as(url, file_name(url), sha256, pinned_by, downloads)
+    download_as(url, file_name(url), sha256, pinned_by, downloads, |to| util::run(&mut curl(url, to)))
 }
 
-/// [`download`], keeping the archive as `file` in `downloads`.
-fn download_as(url: &str, file: &str, sha256: &str, pinned_by: &str, downloads: &Path) -> Result<PathBuf> {
+/// [`download`], keeping the archive as `file` in `downloads`, where `get`
+/// fetches it.
+fn download_as(
+    url: &str,
+    file: &str,
+    sha256: &str,
+    pinned_by: &str,
+    downloads: &Path,
+    get: impl FnOnce(&Path) -> Result,
+) -> Result<PathBuf> {
     let archive = downloads.join(file);
     if archive.is_file() && sha256_of(&archive)? == sha256 {
         return Ok(archive);
@@ -283,7 +322,7 @@ fn download_as(url: &str, file: &str, sha256: &str, pinned_by: &str, downloads: 
     util::status("Downloading", url);
     util::create_dir_all(archive.parent().unwrap_or(downloads))?;
     let partial = archive.with_extension("part");
-    util::run(&mut curl(url, &partial))?;
+    get(&partial)?;
     let got = util::sha256_file(&partial)?;
     if got != sha256 {
         util::remove_file(&partial)?;
@@ -356,6 +395,89 @@ mod tests {
         assert!(note.contains(env!("CARGO_PKG_REPOSITORY")), "{note}");
         // A port without patches is its release as it is.
         assert!(Port::named("dav1d").unwrap().source_note().contains("\nas released, built by"));
+    }
+
+    #[test]
+    fn releases_without_archives_are_made_from_their_commit() {
+        let dir = std::env::temp_dir().join(format!("automation-commits-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repository = dir.join("upstream");
+        util::create_dir_all(&repository).unwrap();
+        // A repository that is the same on every machine, and so the ids of
+        // its commits: whatever Git is set up to do there, and at any time.
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(&repository)
+                .args(args)
+                .envs([("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_CONFIG_NOSYSTEM", "1")])
+                .envs([("GIT_AUTHOR_NAME", "A"), ("GIT_AUTHOR_EMAIL", "a@example.org")])
+                .envs([("GIT_COMMITTER_NAME", "A"), ("GIT_COMMITTER_EMAIL", "a@example.org")])
+                .envs([("GIT_AUTHOR_DATE", "1700000000 +0000"), ("GIT_COMMITTER_DATE", "1700000000 +0000")])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        git(&["init", "--quiet", "--object-format=sha1"]);
+        util::write(&repository.join("p.c"), "int main(void) { return 0; }\n").unwrap();
+        git(&["add", "p.c"]);
+        git(&["commit", "--quiet", "--message", "p 1.0"]);
+        let commit = git(&["rev-parse", "HEAD"]);
+        git(&["tag", "v1.0"]);
+        let port = |commit: &str, sha256: &str| {
+            let url = repository.display();
+            util::write(
+                &dir.join("port.toml"),
+                format!(
+                    "name = \"p\"\nversion = \"1.0\"\nurl = \"{url}\"\ncommit = \"{commit}\"\narchive = \"p-1.0.tar\"\n\
+                     sha256 = \"{sha256}\"\nlicense = \"MIT\"\n"
+                ),
+            )
+            .unwrap();
+            Port::load(&dir).unwrap()
+        };
+        let released = "222a8c70ae9ccf4211b15c0ca0bea1cc549d1ec97dcecf20420509396d0a9f0e";
+        let downloads = dir.join("downloads");
+        // Another archive than the port pins is refused, and leaves nothing.
+        let refused = fetch(&port(&commit, &"0".repeat(64)), &downloads).unwrap_err();
+        assert!(refused.contains(&format!("SHA-256 {released}")), "{refused}");
+        assert_eq!(std::fs::read_dir(&downloads).unwrap().count(), 0);
+        // The release: one directory, as the scripts unpack archives.
+        let release = port(&commit, released);
+        fetch(&release, &downloads).unwrap();
+        let archive = release.archive(&downloads);
+        let listed = Command::new("tar").arg("-tf").arg(&archive).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&listed.stdout), "p-1.0/\np-1.0/p.c\n");
+        assert!(release.source_note().contains(&format!("commit {commit}")), "{}", release.source_note());
+        // Its tag moves to something else: the port is what it was.
+        util::write(&repository.join("p.c"), "int main(void) { return 1; }\n").unwrap();
+        git(&["commit", "--quiet", "--all", "--message", "p 1.0, again"]);
+        git(&["tag", "--force", "v1.0"]);
+        util::remove_file(&archive).unwrap();
+        fetch(&release, &downloads).unwrap();
+        // And no network is needed for what is there already.
+        std::fs::remove_dir_all(&repository).unwrap();
+        fetch(&release, &downloads).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What a build needs is downloaded before, against a pin: Meson would
+    /// otherwise fetch what it does not find by itself (a project's
+    /// `subprojects/*.wrap`), as dav1d's did.
+    #[test]
+    fn builds_with_meson_download_nothing() {
+        let scripts = util::files_under(&dir()).unwrap();
+        let mut run = 0;
+        for script in scripts.iter().filter(|p| p.extension().is_some_and(|e| e == "sh")) {
+            let text = util::read_to_string(script).unwrap();
+            if text.contains("meson setup") {
+                run += 1;
+                let forbidden = text.contains("--wrap-mode=nodownload") || text.contains("wrap_mode = 'nodownload'");
+                assert!(forbidden, "{}: Meson may download", script.display());
+            }
+        }
+        assert!(run > 0);
     }
 
     #[test]
