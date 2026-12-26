@@ -17,9 +17,10 @@ An operating system written in Rust, with an agent built into the system: use it
 
 </div>
 
-Veda 0.1.0 on film, four minutes, told by Veda itself:
+Veda 0.2.0 on film, under four minutes, about an operating system whose
+agent works with the Wi-Fi off:
 
-[![Veda 0.1.0: The First Release, on YouTube: requests spoken to Veda in Agentic Mode, a release it prepares and stops to ask about, and that request followed down to the microkernel and back](documentation/images/film.jpg)](https://www.youtube.com/watch?v=1hg_dS8yBz0)
+[![Veda 0.2.0: The Local LLMs, on YouTube: the Wi-Fi turned off and Veda still answering in a voice made on the computer, a reminder set by talking to it, and a bug in the scheduler found, fixed and tested](documentation/images/film.jpg)](https://www.youtube.com/watch?v=W1jP7KZsgck)
 
 Say *"Hey Veda, switch my wallpaper to the dunes"* and it is done. The agent
 works in every application through the same code as your keyboard and
