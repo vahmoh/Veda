@@ -112,7 +112,7 @@ computer's other systems, where it is the first the firmware starts.
 
 | Module | Responsibility |
 |--------|----------------|
-| `architecture` | the processor architecture and its platform, behind one interface (`source/architectures/mod.rs`, each architecture in a directory beside it); on AMD64 the GDT, TSS, IDT and entry paths, APICs, timers, SMP bring-up, TLB shootdowns, page tables, the context switch, VMX and EPT, and the IOMMU (VT-d) |
+| `architecture` | the processor architecture and its platform, behind one interface (`source/architectures/mod.rs`, each architecture in a directory beside it); on AMD64 the GDT, TSS, IDT and entry paths, APICs, timers, SMP bring-up, TLB shootdowns, page tables, the context switch, VMX and EPT or SVM and nested paging, and the IOMMU (VT-d or AMD-Vi) |
 | `memory` | frame allocator, page tables, kernel heap and its memory in pieces (`pieces`), kernel stacks and MMIO windows, VMOs, those whose pages a program supplies (`pager`) or the kernel can take back (`discardable`), the frames of large ones that wait to be freed (`freeing`), address spaces and their copies (copy-on-write, `cow`), user copies |
 | `scheduler` | processes and threads, priority round-robin scheduling, blocking with timeouts, idle loop, what the kernel keeps for each CPU (`percpu`), and foreign code (`foreign`) |
 | `capability` | handles, through which user space reaches kernel objects, and the objects' signals |
@@ -564,15 +564,16 @@ gives every other device to Linux in [the driver VM](DRIVERVM.md).
   pin's interrupt from its controller's line with `irq_raise`: an
   interrupt a program raises, which reaches a driver or a guest's processor
   as a line's does.
-- **The IOMMU.** Where there is one (VT-d), the kernel remaps every
-  interrupt, so a device raises only its own MSIs (`msi_create` takes a
+- **The IOMMU.** Where there is one (VT-d or AMD-Vi), the kernel remaps
+  every interrupt, so a device raises only its own MSIs (`msi_create` takes a
   resource naming the PCI function, which `device-manager` holds). Devices
   reach memory untranslated until one is given to a guest; one whose
-  reserved memory (an RMRR) is not whole pages stays the host's. A device
-  that is refused can go on asking, without end, and each refusal is
-  recorded and interrupts the kernel. So the kernel looks at 256 records a
-  second of a unit (`iommu::allowance`); the rest wait in it, and its
-  interrupt with them, until there is time for them again.
+  reserved memory (an RMRR, or an IVMD block) is not whole pages stays the
+  host's. A device that is refused can go on asking, without end, and each
+  refusal is recorded and interrupts the kernel. So the kernel looks at 256
+  records a second of a unit (`iommu::allowance`); the rest wait in it, and
+  its interrupt with them, until there is time for them again (an AMD-Vi
+  unit, which would raise one for each, has it turned off until then).
 - **The driver VM.** `driver-virtual-machine` gives its Linux guest every
   device but the disks and the platform's own functions, whole, their DMA
   confined by the IOMMU. It starts when the processors run virtual machines,
@@ -1737,8 +1738,8 @@ reached through its `architecture` module
 | `implementation/libraries/posix` | Linux's system call numbers and the calls only x86-64 has, the thread pointer |
 | `implementation/libraries/elf` | the executables' machine type and relative relocation (on every host, for the tools) |
 | `implementation/libraries/build` | the user programs' target |
-| `implementation/libraries/{hv,iommu}` | the guests' local APIC, CPUID, memory map, platform discovery and Linux's boot protocol; Intel VT-d's tables (on every host, for the tests) |
-| `implementation/services/{device-manager,driver-virtual-machine,init}` | the PC's own devices (keyboard controller, DMAR), the guest's memory map and boot, the I/O ports and IRQs `init` hands out |
+| `implementation/libraries/{hv,iommu}` | the guests' local APIC, CPUID, memory map, platform discovery, Linux's boot protocol and SVM's formats; the tables of VT-d and AMD-Vi (on every host, for the tests) |
+| `implementation/services/{device-manager,driver-virtual-machine,init}` | the PC's own devices (keyboard controller, DMAR or IVRS), the guest's memory map and boot, the I/O ports and IRQs `init` hands out |
 | `verification/{systest,c,ui}` | what the tests expect of the architecture, and the GUI scripts that hold only on QEMU's PC |
 | `automation/` | the Rust and C targets, the loader's boot path, QEMU's PC (q35, OVMF), its ACPI test tables |
 | `.cargo/`, `implementation/ports/` | Cargo's settings of the targets; the ports' settings, patches (binutils, GCC, musl, Linux) and the driver VM kernel's options |
