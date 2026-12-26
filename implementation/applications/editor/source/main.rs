@@ -9,12 +9,17 @@
 //! This module is the application around it: tabs, menus, files, dialogs,
 //! the find bar and the status bar; [`agent`] lets the voice agent read and
 //! write documents.
+//!
+//! Saving over a file never loses without a question what the user does not
+//! see here: what could not be read as text, and what another program wrote
+//! to it meanwhile ([`Loss`]).
 
 mod agent;
 mod view;
 
 use core::fmt;
 
+use files::Stamp;
 use files::format::human_size;
 use files::path::{file_name, parent};
 use gfx::{Align, Color, Rect};
@@ -24,7 +29,7 @@ use proto::input::keys;
 use proto::vfs;
 use runtime::object::Vmo;
 use text::highlight::Language;
-use text::{Document, Pos};
+use text::{Document, Search};
 use ui::{App, FileDialog, FileDialogResult, Font, Icon, Menu, MenuItem, Ui, WindowSpec};
 
 use view::{Command, TextView, ViewOptions};
@@ -92,6 +97,11 @@ fn read_text(vfs: &vfs::Client, path: &str) -> Result<(String, bool), OpenError>
     })
 }
 
+/// Which file `path` leads to, and how it is now.
+fn stamp(vfs: &vfs::Client, path: &str) -> Option<Stamp> {
+    vfs.stat(path.into()).ok()?.ok().map(|stat| Stamp::of(&stat))
+}
+
 fn write_text(vfs: Option<&vfs::Client>, path: &str, text: &str) -> Result<(), String> {
     let vfs = vfs.ok_or_else(|| String::from("the file system is not available"))?;
     let vmo = Vmo::create(text.len().max(1)).map_err(|_| String::from("out of memory"))?;
@@ -119,6 +129,9 @@ struct Tab {
     read_only: bool,
     /// The file was not valid UTF-8; invalid bytes were replaced.
     lossy: bool,
+    /// The file as it was when it was last read or written here (none:
+    /// there was none).
+    stamp: Option<Stamp>,
     /// What the file holds was saved by the voice agent (or replaced with
     /// the user's consent): the agent's own `save` may replace it again.
     /// Anything else in a file the agent replaces only with consent.
@@ -137,11 +150,12 @@ impl Tab {
             view: TextView::new(),
             read_only: false,
             lossy: false,
+            stamp: None,
             agent_file: false,
         }
     }
 
-    fn from_file(id: TabId, path: &str, text: &str, read_only: bool, lossy: bool) -> Tab {
+    fn from_file(id: TabId, path: &str, text: &str, stamp: Option<Stamp>) -> Tab {
         Tab {
             id,
             doc: Document::from_text(text),
@@ -149,8 +163,9 @@ impl Tab {
             title: file_name(path).into(),
             lang: Language::for_path(path),
             view: TextView::new(),
-            read_only,
-            lossy,
+            read_only: false,
+            lossy: false,
+            stamp,
             agent_file: false,
         }
     }
@@ -165,6 +180,33 @@ impl Tab {
     }
 }
 
+/// What saving a document over its file would lose, that its text does not
+/// have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Loss {
+    /// Bytes that were not UTF-8, for which the text has a mark.
+    unreadable: bool,
+    /// What another program wrote since the file was read or written here.
+    changes: bool,
+}
+
+impl Loss {
+    /// What is lost of the file called `title`, for the user or the agent.
+    fn of(self, title: &str) -> String {
+        match (self.unreadable, self.changes) {
+            (true, false) => format!("Parts of {title} could not be read as text. Saving over it would lose them."),
+            (true, true) => format!(
+                "Parts of {title} could not be read as text, and another program has changed it since. Saving over \
+                 it would lose both."
+            ),
+            _ => format!(
+                "Another program has changed {title} since it was opened or saved here. Saving over it would lose \
+                 those changes."
+            ),
+        }
+    }
+}
+
 /// What to do after a "save changes?" question is settled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Then {
@@ -175,10 +217,26 @@ enum Then {
 
 enum Modal {
     Open(FileDialog),
-    SaveAs { dialog: FileDialog, tab: TabId, then: Then },
-    ConfirmClose { tab: TabId, then: Then },
+    SaveAs {
+        dialog: FileDialog,
+        tab: TabId,
+        then: Then,
+    },
+    /// Saving over the tab's file would lose something.
+    ConfirmLoss {
+        tab: TabId,
+        loss: Loss,
+        then: Then,
+    },
+    ConfirmClose {
+        tab: TabId,
+        then: Then,
+    },
     GotoLine(String),
-    Message { title: String, text: String },
+    Message {
+        title: String,
+        text: String,
+    },
     Shortcuts,
     About,
 }
@@ -187,22 +245,21 @@ impl Modal {
     /// The tab a question is about, and what follows it.
     fn about(&self) -> Option<(TabId, Then)> {
         match self {
-            Modal::SaveAs { tab, then, .. } | Modal::ConfirmClose { tab, then } => Some((*tab, *then)),
+            Modal::SaveAs { tab, then, .. }
+            | Modal::ConfirmLoss { tab, then, .. }
+            | Modal::ConfirmClose { tab, then } => Some((*tab, *then)),
             _ => None,
         }
     }
 }
 
 /// The find (and replace) bar.
+#[derive(Default)]
 struct Find {
-    query: String,
+    search: Search,
     replacement: String,
     show_replace: bool,
-    case_sensitive: bool,
     focus_query: bool,
-    /// What `matches` was computed for: (tab, revision, query, case).
-    key: Option<(TabId, u64, String, bool)>,
-    matches: Vec<(Pos, Pos)>,
 }
 
 struct Editor {
@@ -307,13 +364,16 @@ impl Editor {
         let Some(vfs) = &self.vfs else {
             return self.message("Couldn't open the file", "The file system is not available.".into());
         };
+        // Before it is read: what is written while it is read counts as
+        // written since.
+        let stat = vfs.stat(path.into()).ok().and_then(|r| r.ok());
         let tab = match read_text(vfs, path) {
             Ok((text, lossy)) => {
-                let st = vfs.stat(path.into()).ok().and_then(|r| r.ok());
-                let read_only = path.starts_with("/system/") || st.is_some_and(|s| s.read_only);
-                Tab::from_file(self.new_id(), path, &text, read_only, lossy)
+                let read_only = path.starts_with("/system/") || stat.is_some_and(|s| s.read_only);
+                let stamp = stat.map(|s| Stamp::of(&s));
+                Tab { read_only, lossy, ..Tab::from_file(self.new_id(), path, &text, stamp) }
             }
-            Err(OpenError::Fs(FsError::NotFound)) if create => Tab::from_file(self.new_id(), path, "", false, false),
+            Err(OpenError::Fs(FsError::NotFound)) if create => Tab::from_file(self.new_id(), path, "", None),
             Err(e) => return self.message("Couldn't open the file", format!("{path}: {e}.")),
         };
         if self.tabs[self.active].is_pristine() {
@@ -329,26 +389,56 @@ impl Editor {
         self.modal = Some(Modal::Open(FileDialog::open("Open", &dir)));
     }
 
-    /// Saves a tab (asking for a name if it has none), then continues with `then`.
+    /// Saves a tab (asking for a name if it has none, and first if
+    /// something would be lost), then continues with `then`.
     fn save(&mut self, ui: &mut Ui, i: usize, then: Then) {
         let tab = &self.tabs[i];
         let Some(path) = tab.path.clone().filter(|_| !tab.read_only) else {
             return self.save_as(i, then);
         };
-        let text = tab.doc.text();
-        match write_text(self.vfs.as_ref(), &path, &text) {
-            Ok(()) => {
-                let tab = &mut self.tabs[i];
-                tab.doc.mark_saved();
-                tab.lossy = false;
-                // The user saved it: the file holds the user's work now.
-                tab.agent_file = false;
-                let msg = format!("Saved {}", tab.title);
-                self.show_toast(msg, ui.now());
-                self.after(then);
-            }
+        if let Some(loss) = self.loss(i) {
+            self.modal = Some(Modal::ConfirmLoss { tab: tab.id, loss, then });
+            return;
+        }
+        self.write(ui, i, &path, then);
+    }
+
+    /// What saving tab `i` over its file would lose.
+    fn loss(&self, i: usize) -> Option<Loss> {
+        let tab = &self.tabs[i];
+        let now = self.vfs.as_ref().zip(tab.path.as_deref()).and_then(|(vfs, path)| stamp(vfs, path));
+        let loss = Loss { unreadable: tab.lossy && now.is_some(), changes: Stamp::is_another(now, tab.stamp) };
+        (loss.unreadable || loss.changes).then_some(loss)
+    }
+
+    /// Saves a tab to `path`, whatever is there, for the user, then
+    /// continues with `then`.
+    fn write(&mut self, ui: &mut Ui, i: usize, path: &str, then: Then) {
+        match self.save_to(i, path, false, ui.now()) {
+            Ok(()) => self.after(then),
             Err(e) => self.message("Couldn't save the file", format!("{path}: {e}.")),
         }
+    }
+
+    /// Saves tab `i` to `path`, which is its file from then on; `by_agent`
+    /// says whose what it holds is ([`Tab::agent_file`]).
+    fn save_to(&mut self, i: usize, path: &str, by_agent: bool, now: u64) -> Result<(), String> {
+        write_text(self.vfs.as_ref(), path, &self.tabs[i].doc.text())?;
+        let stamp = self.vfs.as_ref().and_then(|vfs| stamp(vfs, path));
+        let tab = &mut self.tabs[i];
+        if tab.path.as_deref() != Some(path) {
+            tab.path = Some(path.into());
+            tab.title = file_name(path).into();
+            tab.lang = Language::for_path(path);
+        }
+        tab.read_only = false;
+        tab.lossy = false;
+        tab.stamp = stamp;
+        tab.agent_file = by_agent;
+        tab.doc.mark_saved();
+        let msg = format!("Saved {}", tab.title);
+        self.show_toast(msg, now);
+        Ok(())
     }
 
     fn save_as(&mut self, i: usize, then: Then) {
@@ -374,17 +464,14 @@ impl Editor {
     fn remove_tab(&mut self, i: usize) {
         let id = self.tabs.remove(i).id;
         if self.tabs.is_empty() {
-            self.untitled = 1;
-            let id = self.new_id();
-            self.tabs.push(Tab::untitled(id, 1));
+            // Under a name of its own: what the agent asked about the
+            // document that had the last is not about this one.
+            self.new_tab();
         }
         if i < self.active {
             self.active -= 1;
         }
         self.active = self.active.min(self.tabs.len() - 1);
-        if let Some(f) = &mut self.find {
-            f.key = None;
-        }
         if let Some((tab, then)) = self.modal.as_ref().and_then(Modal::about)
             && tab == id
         {
@@ -446,17 +533,9 @@ impl Editor {
         let tab = &self.tabs[self.active];
         let selected = tab.doc.selected_text();
         let read_only = tab.read_only;
-        let f = self.find.get_or_insert_with(|| Find {
-            query: String::new(),
-            replacement: String::new(),
-            show_replace: false,
-            case_sensitive: false,
-            focus_query: true,
-            key: None,
-            matches: Vec::new(),
-        });
+        let f = self.find.get_or_insert_default();
         if !selected.is_empty() && !selected.contains('\n') {
-            f.query = selected;
+            f.search.query = selected;
         }
         f.show_replace = replace && !read_only;
         f.focus_query = true;
@@ -598,9 +677,9 @@ impl Editor {
     /// Selects the next (or previous) match of the find query.
     fn find_step(&mut self, ui: &mut Ui, forward: bool) {
         let Some(f) = &self.find else { return self.open_find(ui, false) };
-        let (query, case) = (f.query.clone(), f.case_sensitive);
+        let (query, case) = (&f.search.query, f.search.case_sensitive);
         let tab = &mut self.tabs[self.active];
-        let found = if forward { tab.doc.find_next(&query, case) } else { tab.doc.find_prev(&query, case) };
+        let found = if forward { tab.doc.find_next(query, case) } else { tab.doc.find_prev(query, case) };
         if found {
             tab.view.reveal_cursor();
         }
@@ -620,27 +699,21 @@ impl Editor {
             f.focus_query = false;
         }
         let input_w = (row.w - 330).clamp(180, 360);
-        let q = ui.text_input(Rect::new(row.x, row.y, input_w, 30), "find-query", &mut f.query, "Find");
+        let q = ui.text_input(Rect::new(row.x, row.y, input_w, 30), "find-query", &mut f.search.query, "Find");
 
-        // Matches for highlighting and the counter.
-        let key = (tab.id, tab.doc.revision(), f.query.clone(), f.case_sensitive);
-        if f.key.as_ref() != Some(&key) {
-            f.matches = tab.doc.buffer().find_all(&f.query, f.case_sensitive, 10_000);
-            f.key = Some(key);
-        }
-        if q.changed && !f.query.is_empty() {
+        if q.changed && !f.search.query.is_empty() {
             // Incremental search from the start of the selection.
             let start = tab.doc.selection().start();
             tab.doc.set_cursor(start, false);
-            if tab.doc.find_next(&f.query, f.case_sensitive) {
+            if tab.doc.find_next(&f.search.query, f.search.case_sensitive) {
                 tab.view.reveal_cursor();
             }
         }
         if q.submitted {
             let found = if ui.input.shift() {
-                tab.doc.find_prev(&f.query, f.case_sensitive)
+                tab.doc.find_prev(&f.search.query, f.search.case_sensitive)
             } else {
-                tab.doc.find_next(&f.query, f.case_sensitive)
+                tab.doc.find_next(&f.search.query, f.search.case_sensitive)
             };
             if found {
                 tab.view.reveal_cursor();
@@ -649,14 +722,15 @@ impl Editor {
 
         let mut x = row.x + input_w + 10;
         let sel = tab.doc.selection();
-        let current = f.matches.binary_search(&(sel.start(), sel.end())).ok();
-        let count = match (f.matches.len(), current) {
-            (_, _) if f.query.is_empty() => String::new(),
+        let places = f.search.places(&tab.doc);
+        let (found, current) = (places.len(), places.binary_search(&(sel.start(), sel.end())).ok());
+        let count = match (found, current) {
+            (_, _) if f.search.query.is_empty() => String::new(),
             (0, _) => "No results".into(),
             (n, Some(i)) => format!("{} of {n}", i + 1),
             (n, None) => format!("{n} matches"),
         };
-        let count_color = if f.matches.is_empty() && !f.query.is_empty() { t.danger } else { t.text_dim };
+        let count_color = if found == 0 && !f.search.query.is_empty() { t.danger } else { t.text_dim };
         ui.label(Rect::new(x, row.y, 92, 30), &count, Font::Regular, t.small_size + 0.5, count_color, Align::Left);
         x += 96;
         let mut step = None;
@@ -668,9 +742,9 @@ impl Editor {
         }
         if let Some(forward) = step {
             let found = if forward {
-                tab.doc.find_next(&f.query, f.case_sensitive)
+                tab.doc.find_next(&f.search.query, f.search.case_sensitive)
             } else {
-                tab.doc.find_prev(&f.query, f.case_sensitive)
+                tab.doc.find_prev(&f.search.query, f.search.case_sensitive)
             };
             if found {
                 tab.view.reveal_cursor();
@@ -680,15 +754,16 @@ impl Editor {
         // Match case toggle.
         let case_r = Rect::new(x, row.y, 36, 30);
         let case_resp = ui.interact(ui.id("find-case"), case_r);
-        if f.case_sensitive {
+        let case_sensitive = &mut f.search.case_sensitive;
+        if *case_sensitive {
             ui.canvas.fill_rounded_rect(case_r, t.radius, t.accent.with_alpha(70));
             ui.canvas.stroke_rounded_rect(case_r, t.radius, 1.0, t.accent);
         } else if case_resp.hovered {
             ui.canvas.fill_rounded_rect(case_r, t.radius, Color::rgba(255, 255, 255, 20));
         }
-        ui.label(case_r, "Aa", Font::Bold, 13.0, if f.case_sensitive { t.text } else { t.text_dim }, Align::Center);
+        ui.label(case_r, "Aa", Font::Bold, 13.0, if *case_sensitive { t.text } else { t.text_dim }, Align::Center);
         if case_resp.clicked {
-            f.case_sensitive = !f.case_sensitive;
+            *case_sensitive = !*case_sensitive;
         }
         x += 40;
         if !tab.read_only && ui.icon_button(Rect::new(x, row.y, 30, 30), Icon::Edit, "Toggle replace (Ctrl+H)") {
@@ -706,13 +781,13 @@ impl Editor {
             );
             let bx = row2.x + input_w + 10;
             if ui.button(Rect::new(bx, row2.y, 92, 30), "Replace")
-                && !f.query.is_empty()
-                && tab.doc.replace_next(&f.query, &f.replacement, f.case_sensitive)
+                && !f.search.query.is_empty()
+                && tab.doc.replace_next(&f.search.query, &f.replacement, f.search.case_sensitive)
             {
                 tab.view.reveal_cursor();
             }
-            if ui.button(Rect::new(bx + 100, row2.y, 110, 30), "Replace All") && !f.query.is_empty() {
-                let n = tab.doc.replace_all(&f.query, &f.replacement, f.case_sensitive);
+            if ui.button(Rect::new(bx + 100, row2.y, 110, 30), "Replace All") && !f.search.query.is_empty() {
+                let n = tab.doc.replace_all(&f.search.query, &f.replacement, f.search.case_sensitive);
                 let msg =
                     if n == 1 { "Replaced 1 occurrence".to_string() } else { format!("Replaced {n} occurrences") };
                 self.toast = Some((msg, ui.now() + TOAST_NS));
@@ -875,18 +950,33 @@ impl Editor {
                     // The tab is still there (a question about a tab goes
                     // when it closes).
                     if let Some(i) = self.index_of(*tab) {
-                        let t = &mut self.tabs[i];
-                        t.title = file_name(&path).into();
-                        t.lang = Language::for_path(&path);
-                        t.path = Some(path);
-                        t.read_only = false;
-                        self.save(ui, i, then);
+                        // The dialog asked before replacing a file.
+                        self.write(ui, i, &path, then);
                     }
                     false
                 }
                 Some(FileDialogResult::Cancelled) => false,
                 None => true,
             },
+            Modal::ConfirmLoss { tab, loss, then } => {
+                let then = *then;
+                let Some(i) = self.index_of(*tab) else { return };
+                let text = loss.of(&self.tabs[i].title);
+                match ui.message_box("Replace the file?", &text, &["Save As...", "Replace", "Cancel"]) {
+                    Some(0) => {
+                        self.save_as(i, then);
+                        false
+                    }
+                    Some(1) => {
+                        if let Some(path) = self.tabs[i].path.clone() {
+                            self.write(ui, i, &path, then);
+                        }
+                        false
+                    }
+                    Some(_) => false,
+                    None => true,
+                }
+            }
             Modal::ConfirmClose { tab, then } => {
                 let (id, then) = (*tab, *then);
                 let Some(i) = self.index_of(id) else { return };
@@ -1014,13 +1104,11 @@ impl App for Editor {
             self.find_bar(ui, find_r);
         }
         let editor_r = Rect::new(0, find_r.bottom(), w, status.y - find_r.bottom());
-        let empty: Vec<(Pos, Pos)> = Vec::new();
         let opts = self.opts;
         let Editor { tabs, active, find, .. } = self;
         let tab = &mut tabs[*active];
-        let matches =
-            find.as_ref().filter(|f| f.key.as_ref().is_some_and(|k| k.0 == tab.id)).map_or(&empty, |f| &f.matches);
-        tab.view.update(ui, editor_r, &mut tab.doc, tab.lang, opts, tab.read_only, matches);
+        let search = find.as_mut().map(|f| &mut f.search);
+        tab.view.update(ui, editor_r, &mut tab.doc, tab.lang, opts, tab.read_only, search);
         if let Some(problem) = tab.view.take_problem() {
             self.copy_failed(problem);
         }

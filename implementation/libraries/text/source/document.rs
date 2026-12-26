@@ -11,7 +11,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use crate::buffer::{Buffer, Pos, end_of, ordered};
+use crate::buffer::{Buffer, LineEnding, Pos, end_of, ordered};
 use crate::layout::display_col;
 
 /// A selection: `anchor` stays put while `cursor` moves. Empty selections
@@ -82,6 +82,9 @@ struct Change {
     at: Pos,
     removed: String,
     inserted: String,
+    /// What ended the lines that end in `removed`. As many of those of
+    /// `inserted` end the same.
+    endings: Vec<LineEnding>,
 }
 
 /// Changes undone and redone together.
@@ -382,23 +385,24 @@ impl Document {
     fn apply(&mut self, a: Pos, b: Pos, text: &str) -> Change {
         let (a, b) = ordered(self.buffer.clamp(a), self.buffer.clamp(b));
         let count = self.buffer.line_count();
+        let endings = self.buffer.endings(a, b).to_vec();
         let removed = if a == b { String::new() } else { self.buffer.delete(a, b) };
         let inserted = if text.contains('\r') { text.replace("\r\n", "\n") } else { text.to_string() };
         if !inserted.is_empty() {
-            self.buffer.insert(a, &inserted);
+            self.buffer.insert_ended(a, &inserted, &endings);
         }
         self.note_change(a.line, b.line, count);
         self.changed_from = self.changed_from.min(a.line);
-        Change { at: a, removed, inserted }
+        Change { at: a, removed, inserted, endings }
     }
 
-    /// Replaces the text `removed` at `at` with `inserted` again (undoing
-    /// or redoing a change).
-    fn reapply(&mut self, at: Pos, removed: &str, inserted: &str) {
+    /// Replaces the text `removed` at `at` with `inserted` again, the lines
+    /// that end in it ending with `endings` (undoing or redoing a change).
+    fn reapply(&mut self, at: Pos, removed: &str, inserted: &str, endings: &[LineEnding]) {
         let count = self.buffer.line_count();
         let end = end_of(at, removed);
         self.buffer.delete(at, end);
-        self.buffer.insert(at, inserted);
+        self.buffer.insert_ended(at, inserted, endings);
         self.note_change(at.line, end.line, count);
         self.changed_from = self.changed_from.min(at.line);
     }
@@ -614,7 +618,9 @@ impl Document {
             (first, last + 1, alloc::format!("{other}\n{block}"))
         };
         let change = self.apply(Pos::new(lo, 0), self.buffer.line_end(hi), &text);
-        let shift = |p: Pos| Pos::new(if up { p.line - 1 } else { p.line + 1 }, p.col);
+        // A selection that took in the block's last line break ends after
+        // the last line now, where there is none.
+        let shift = |p: Pos| self.buffer.clamp(Pos::new(if up { p.line - 1 } else { p.line + 1 }, p.col));
         self.sel = Selection::new(shift(before.anchor), shift(before.cursor));
         self.goal_x = None;
         self.record(vec![change], Kind::Other, before);
@@ -625,7 +631,7 @@ impl Document {
     pub fn undo(&mut self) -> bool {
         let Some(g) = self.undo.pop_back() else { return false };
         for c in g.changes.iter().rev() {
-            self.reapply(c.at, &c.inserted, &c.removed);
+            self.reapply(c.at, &c.inserted, &c.removed, &c.endings);
         }
         self.sel = g.before;
         self.state = g.state_before;
@@ -638,7 +644,7 @@ impl Document {
     pub fn redo(&mut self) -> bool {
         let Some(g) = self.redo.pop() else { return false };
         for c in &g.changes {
-            self.reapply(c.at, &c.removed, &c.inserted);
+            self.reapply(c.at, &c.removed, &c.inserted, &c.endings);
         }
         self.sel = g.after;
         self.state = g.state_after;
@@ -826,6 +832,101 @@ mod tests {
         d.undo();
         d.undo();
         assert_eq!(d.text(), "1\n2\n3");
+    }
+
+    #[test]
+    fn whole_lines_move_to_the_end() {
+        for (text, moved) in [("1\n2\n3", "1\n3\n2"), ("a\nb\n", "a\n\nb"), ("x\nab\n\u{e9}", "x\n\u{e9}\nab")] {
+            let mut d = Document::from_text(text);
+            d.select_line(1);
+            let before = d.selection();
+            for _ in 0..2 {
+                d.move_lines(false);
+                assert_eq!(d.text(), moved);
+                // The line's last break went, and what is selected is there.
+                assert_eq!(d.selection(), Selection::new(Pos::new(2, 0), d.buffer().end()));
+                assert_eq!(d.selected_text(), text.lines().nth(1).unwrap());
+                assert!(d.undo());
+                assert_eq!((d.text().as_str(), d.selection()), (text, before));
+                assert!(d.redo());
+                assert_eq!((d.text().as_str(), d.selection().cursor), (moved, d.buffer().end()));
+                assert!(d.undo());
+            }
+        }
+    }
+
+    /// A file that ends its lines in both ways, edited: a line keeps its
+    /// ending, no `\r` is left in one, and what is undone is as it was.
+    #[test]
+    fn each_line_keeps_its_ending() {
+        const MIXED: &str = "one\r\ntwo\r\nthree\nfour\r\n";
+        type Edit = fn(&mut Document);
+        let edits: [(Pos, Edit, &str); 9] = [
+            (Pos::new(0, 0), |d| d.motion(Motion::LineEnd, false), MIXED),
+            (Pos::new(0, 3), |d| d.type_text("X"), "oneX\r\ntwo\r\nthree\nfour\r\n"),
+            // A line broken in two ends both as it did.
+            (Pos::new(1, 1), Document::newline, "one\r\nt\r\nwo\r\nthree\nfour\r\n"),
+            (Pos::new(2, 5), Document::newline, "one\r\ntwo\r\nthree\n\nfour\r\n"),
+            (Pos::new(1, 0), |d| d.backspace(false), "onetwo\r\nthree\nfour\r\n"),
+            (Pos::new(2, 5), |d| d.delete_forward(false), "one\r\ntwo\r\nthreefour\r\n"),
+            (Pos::new(2, 0), |d| d.move_lines(true), "one\r\nthree\r\ntwo\nfour\r\n"),
+            // A line cut, and pasted elsewhere, ends as those there.
+            (
+                Pos::new(2, 0),
+                |d| {
+                    d.select_line(2);
+                    let line = d.cut();
+                    assert_eq!(line, "three\n");
+                    d.set_cursor(Pos::new(0, 0), false);
+                    d.paste(&line);
+                },
+                "three\r\none\r\ntwo\r\nfour\r\n",
+            ),
+            // All of it, copied over itself.
+            (
+                Pos::new(0, 0),
+                |d| {
+                    d.select_all();
+                    d.paste(&d.selected_text());
+                },
+                MIXED,
+            ),
+        ];
+        for (at, edit, after) in edits {
+            let mut d = doc(MIXED, at);
+            edit(&mut d);
+            assert_eq!(d.text(), after);
+            assert!(d.buffer().lines().all(|line| !line.contains('\r')), "{after:?}");
+            while d.undo() {}
+            assert_eq!(d.text(), MIXED);
+            while d.redo() {}
+            assert_eq!(d.text(), after);
+        }
+    }
+
+    /// Any text goes in, and undoing takes just that away again.
+    #[test]
+    fn a_carriage_return_is_pasted_and_undone() {
+        for (text, at, pasted, then) in [
+            ("\u{e9}", Pos::new(0, 0), "abc\r", "abc\r\u{e9}"),
+            ("ab\ncd", Pos::new(0, 2), "x\r", "abx\r\ncd"),
+            ("hello world", Pos::new(0, 2), "1\r", "he1\rllo world"),
+            ("ab", Pos::new(0, 1), "1\r\n2\r\r\n\r", "a1\n2\r\n\rb"),
+        ] {
+            let mut d = doc(text, at);
+            d.paste(pasted);
+            assert_eq!(d.text(), then);
+            // The caret is after what was pasted, which is before the rest.
+            let (after, end) = (d.cursor(), d.buffer().end());
+            assert_eq!(d.buffer().slice(after, end), Buffer::from_text(text).slice(at, Pos::new(9, 0)));
+            d.motion(Motion::Left, false);
+            d.motion(Motion::Right, false);
+            assert_eq!(d.cursor(), after);
+            assert!(d.undo());
+            assert_eq!(d.text(), text);
+            assert!(d.redo());
+            assert_eq!(d.text(), then);
+        }
     }
 
     #[test]

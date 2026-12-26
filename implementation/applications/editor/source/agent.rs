@@ -10,16 +10,18 @@
 //! `save` never replaces what a file holds unless the agent saved that
 //! itself: replacing the user's work (a file the agent opened, wrote over
 //! and saves) is `replace_file`, which asks the user.
+//!
+//! What asks the user names the document it is about, and the user may take
+//! minutes to answer, with other documents in front by then: it is done to
+//! the document of that name, or to none.
 
-use files::path::file_name;
-use text::highlight::Language;
 use text::{Document, Pos, Selection};
 use ui::agent::{
     self, Action, AppAgentInfo, Risk, Value, arg_bool, arg_f64, arg_opt_int, arg_opt_str, arg_path, arg_str, clip,
     json, show_path,
 };
 
-use crate::{DEFAULT_FONT_SIZE, Editor, Modal, Tab, write_text};
+use crate::{DEFAULT_FONT_SIZE, Editor, Modal, Tab};
 
 /// The most text of a document the agent gets at once.
 const MAX_TEXT: usize = 6000;
@@ -74,15 +76,16 @@ pub fn info() -> AppAgentInfo {
             Action::new(
                 "save",
                 "Saves the current document to its file, if that is new or holds only what the agent saved; \
-                 otherwise replace_file with the same path does it, asking the user. An untitled document needs a path \
-                 for a new file.",
+                 otherwise replace_file with the document's name and the same path does it, asking the user. An \
+                 untitled document needs a path for a new file.",
             )
             .param("path", "string", "Where to save an untitled document (the file must not exist yet)", false)
             .build(),
             Action::new(
                 "replace_file",
-                "Saves the current document to a file, replacing what that file holds (its own file, or another)",
+                "Saves an open document to a file, replacing what that file holds (its own file, or another)",
             )
+            .param("name", "string", "The document's title, as listed in the editor's documents", true)
             .param("path", "string", "The file", true)
             .risk(Risk::Sensitive)
             .build(),
@@ -93,7 +96,7 @@ pub fn info() -> AppAgentInfo {
                 .param("name", "string", "Its title or file name (the current document if not given)", false)
                 .build(),
             Action::new("discard_changes", "Closes a document, throwing away its unsaved changes")
-                .param("name", "string", "Its title or file name, as listed in the editor's documents", true)
+                .param("name", "string", "Its title, as listed in the editor's documents", true)
                 .risk(Risk::Destructive)
                 .build(),
             Action::new("view", "Changes how documents look")
@@ -151,6 +154,7 @@ pub fn state(ed: &Editor) -> Value {
     let dialog = ed.modal.as_ref().map(|m| match m {
         Modal::Open(_) => "Open file",
         Modal::SaveAs { .. } => "Save as",
+        Modal::ConfirmLoss { .. } => "Replace the file?",
         Modal::ConfirmClose { .. } => "Save changes?",
         Modal::GotoLine(_) => "Go to line",
         Modal::Message { .. } => "Message",
@@ -201,40 +205,32 @@ impl Editor {
         Ok(())
     }
 
-    /// Saves tab `i` to `path` (its own file, or a new one).
-    fn save_to(&mut self, i: usize, path: &str) -> Result<(), String> {
-        let text = self.tabs[i].doc.text();
-        write_text(self.vfs.as_ref(), path, &text)?;
-        let tab = &mut self.tabs[i];
-        if tab.path.as_deref() != Some(path) {
-            tab.path = Some(path.into());
-            tab.title = file_name(path).into();
-            tab.lang = Language::for_path(path);
-            tab.read_only = false;
+    /// The open document called `name`: its title or, where several have
+    /// one title, its file.
+    fn tab_called(&self, name: &str) -> Result<usize, String> {
+        let name = name.trim();
+        let called = |t: &Tab| t.title.to_lowercase() == name.to_lowercase();
+        let has_file = |t: &Tab| t.path.as_deref().is_some_and(|p| p == name || show_path(p) == name);
+        if let Some(i) = self.tabs.iter().position(has_file) {
+            return Ok(i);
         }
-        tab.doc.mark_saved();
-        tab.lossy = false;
-        // What the file holds now is the agent's to replace again.
-        tab.agent_file = true;
-        let msg = format!("Saved {}", tab.title);
-        self.show_toast(msg, runtime::time::now_ns());
-        Ok(())
+        let mut found = self.tabs.iter().enumerate().filter(|(_, t)| called(t)).map(|(i, _)| i);
+        match (found.next(), found.next()) {
+            (Some(i), None) => Ok(i),
+            (Some(_), Some(_)) => Err(format!("several open documents are called {name}: name the one by its file")),
+            (None, _) => {
+                let open: Vec<&str> = self.tabs.iter().map(|t| t.title.as_str()).collect();
+                Err(format!("no open document is called {name}; open: {}", open.join(", ")))
+            }
+        }
     }
 
-    /// The open document called `name` (its title or file name; with
-    /// `fuzzy`, also a title containing it).
-    fn find_tab(&self, name: &str, fuzzy: bool) -> Result<usize, String> {
-        let name = name.trim().to_lowercase();
-        let by_file = |t: &Tab| t.path.as_deref().is_some_and(|p| file_name(p).to_lowercase() == name);
-        self.tabs
-            .iter()
-            .position(|t| t.title.to_lowercase() == name)
-            .or_else(|| self.tabs.iter().position(by_file))
-            .or_else(|| self.tabs.iter().position(|t| fuzzy && t.title.to_lowercase().contains(&name)))
-            .ok_or_else(|| {
-                let open: Vec<&str> = self.tabs.iter().map(|t| t.title.as_str()).collect();
-                format!("no open document is called {name}; open: {}", open.join(", "))
-            })
+    /// The open document called `name`, or else one whose title has it: to
+    /// show a document, or close one without changes.
+    fn tab_like(&self, name: &str) -> Result<usize, String> {
+        let part = name.trim().to_lowercase();
+        let like = || self.tabs.iter().position(|t| t.title.to_lowercase().contains(&part));
+        self.tab_called(name).or_else(|e| like().ok_or(e))
     }
 
     fn file_exists(&self, path: &str) -> bool {
@@ -401,34 +397,46 @@ impl Editor {
                         return Err("this document has no file yet: give a path such as ~/Documents/notes.txt".into());
                     }
                 };
-                // A routine save never replaces the user's work.
-                if !self.tabs[i].agent_file && self.file_exists(&path) {
+                // A routine save never replaces the user's work, nor what
+                // another program wrote to the file.
+                let tab = &self.tabs[i];
+                let is_own = tab.path.as_deref() == Some(path.as_str());
+                if self.file_exists(&path) && !(is_own && tab.agent_file && self.loss(i).is_none()) {
                     return Err(format!(
-                        "saving would replace what {} holds, which the agent did not save: replace_file with this path \
-                         does it, asking the user",
-                        show_path(&path)
+                        "saving would replace what {} holds, which the agent did not save: replace_file with the name \
+                         {} and this path does it, asking the user",
+                        show_path(&path),
+                        tab.title
                     ));
                 }
-                self.save_to(i, &path)?;
+                self.save_to(i, &path, true, runtime::time::now_ns())?;
                 Ok(json!({ "saved": show_path(&path) }))
             }
             "replace_file" => {
+                let i = self.tab_called(arg_str(args, "name")?)?;
                 let path = arg_path(args, "path")?;
                 if files::path::is_read_only(&path) {
                     return Err(format!("{} is in the read-only system folder", show_path(&path)));
                 }
-                let replaced = self.tabs[i].path.as_deref() != Some(path.as_str()) && self.file_exists(&path);
-                self.save_to(i, &path)?;
+                let tab = &self.tabs[i];
+                let is_own = tab.path.as_deref() == Some(path.as_str());
+                // The user was asked about replacing the file, not about
+                // losing what neither they nor the agent see of it.
+                if let Some(loss) = self.loss(i).filter(|loss| is_own && loss.unreadable) {
+                    return Err(format!("{} The user can, or give a path for a new file.", loss.of(&tab.title)));
+                }
+                let replaced = !is_own && self.file_exists(&path);
+                self.save_to(i, &path, true, runtime::time::now_ns())?;
                 Ok(json!({ "saved": show_path(&path), "replaced_a_file": replaced }))
             }
             "switch_document" => {
-                let k = self.find_tab(arg_str(args, "name")?, true)?;
+                let k = self.tab_like(arg_str(args, "name")?)?;
                 self.active = k;
                 Ok(json!({ "showing": self.tabs[k].title.as_str() }))
             }
             "close_document" => {
                 let i = match arg_opt_str(args, "name") {
-                    Some(name) => self.find_tab(name, true)?,
+                    Some(name) => self.tab_like(name)?,
                     None => i,
                 };
                 let tab = &self.tabs[i];
@@ -445,7 +453,7 @@ impl Editor {
             "discard_changes" => {
                 // By name: the user approved discarding this document,
                 // whichever is in front by now.
-                let i = self.find_tab(arg_str(args, "name")?, false)?;
+                let i = self.tab_called(arg_str(args, "name")?)?;
                 let title = self.tabs[i].title.clone();
                 // A question the user has open about it goes with it.
                 self.remove_tab(i);

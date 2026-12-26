@@ -4,7 +4,8 @@
 # The Text Editor's agent interface, with the script as the agent's language
 # model: the agent writes a document, reads what the editor shows, replaces
 # a word and saves the file, as the user would with the keyboard. Throwing
-# away unsaved changes waits for the user's OK.
+# away unsaved changes waits for the user's OK. What the agent says that
+# cannot be read is refused, before anyone is asked.
 fail-on "PANIC"
 wait-serial "desktop ready" 120
 agent-connected 120
@@ -33,6 +34,13 @@ shot target/veda/agent-app-editor.png
 agent-call use_app '{"app":"editor","action":"new_document","arguments":{"text":"Other"}}' 30
 agent-call use_app '{"app":"editor","action":"save","arguments":{"path":"~/Documents/shopping.txt"}}' 30
 agent-result "already exists"
+# To replace a file it says which document with, as the user is asked about
+# it; another document may be in front by the time they answer.
+agent-call use_app '{"app":"editor","action":"replace_file","arguments":{"path":"~/Documents/shopping.txt"}}' 30
+agent-result "the argument name is missing"
+agent-call use_app '{"app":"editor","action":"go_to_line","arguments":{"line":"the last"}}' 30
+agent-result "the argument line must be a whole number"
+reject-serial "approval 1 requested"
 # Throwing the new document's changes away needs the user's consent.
 agent-call use_app '{"app":"editor","action":"discard_changes","arguments":{"name":"Untitled 2"}}' 30
 agent-result waiting_for_approval
@@ -55,3 +63,43 @@ agent-call use_app '{"app":"editor","action":"switch_document","arguments":{"nam
 agent-result "no open document"
 agent-call read_app '{"app":"editor"}' 30
 agent-result '"title":"shopping.txt","file":"~/Documents/shopping.txt","unsaved_changes":true'
+# What another program wrote to the document's file since the editor did is
+# not replaced: the agent's own save is refused, and the user's asks first.
+agent-call files '{"operation":"append","path":"~/Documents/shopping.txt","text":"\nEggs"}' 30
+agent-result saved
+agent-call use_app '{"app":"editor","action":"save"}' 30
+agent-result "which the agent did not save"
+agent-call window '{"operation":"focus","window":"editor"}' 30
+wait 2
+key ctrl-s
+wait 2
+shot target/veda/agent-app-editor-changed.png
+key esc
+wait 1
+agent-call files '{"operation":"read","path":"~/Documents/shopping.txt"}' 30
+agent-result "Eggs"
+# The user moves a line, selected with its line break, to the end of the
+# text, where no line follows it any more.
+agent-call use_app '{"app":"editor","action":"new_document","arguments":{"text":"one\ntwo"}}' 30
+wait 1
+key ctrl-home
+key shift-down
+key alt-down
+wait 1
+agent-call read_app '{"app":"editor"}' 30
+agent-result "two\none"
+# And deletes in front of what the find bar found, among letters longer than
+# a byte: what it found lies elsewhere from then on.
+agent-call use_app '{"app":"editor","action":"new_document","arguments":{"text":"aé aé"}}' 30
+key meta_l-up
+wait 2
+key ctrl-f
+type "a"
+wait 1
+click 0.5 0.6
+key ctrl-home
+key delete
+wait 1
+agent-call read_app '{"app":"editor"}' 30
+agent-result '"text":"é aé"'
+reject-serial "editor crashed"

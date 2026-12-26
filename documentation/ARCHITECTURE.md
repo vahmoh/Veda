@@ -1581,6 +1581,11 @@ same code as the keyboard and mouse.
   in their own time. The agent paints with up to 2000 strokes in one call
   (`paint_strokes`), each with its own colour, size, opacity and hardness,
   as one step to undo: a picture is a few hundred calls, not one a stroke.
+- **Text Editor and Paint** keep how the file was as they read or wrote it.
+  Saving over one that another program has changed since asks first, as
+  does saving a text of which parts could not be read: neither is lost
+  without the user's word, nor by the agent, which has an action of its
+  own to replace a file (`replace_file`), one that asks the user.
 - **The Browser** (`implementation/applications/browser`) is WPE WebKit,
   ported to Veda with the libraries it stands on and linked into one
   program, which is also WebKit's web and network processes; the window,

@@ -9,7 +9,7 @@ use gfx::{Align, Color, Rect};
 use proto::display::modifiers;
 use proto::input::keys;
 use text::highlight::{self, Language, Span, State, Token};
-use text::{Document, Layout, Motion, Pos, Selection, char_width};
+use text::{Document, Layout, Motion, Pos, Search, Selection, char_width};
 use ui::{Cursor, Font, MenuItem, Ui};
 
 /// View settings shared by all tabs.
@@ -382,8 +382,8 @@ impl TextView {
         }
     }
 
-    /// Draws the view in `r` and handles its input. `matches` are search
-    /// results to highlight (sorted).
+    /// Draws the view in `r` and handles its input; where `search` finds
+    /// what it looks for is highlighted.
     #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
@@ -393,7 +393,7 @@ impl TextView {
         lang: Language,
         opts: ViewOptions,
         read_only: bool,
-        matches: &[(Pos, Pos)],
+        search: Option<&mut Search>,
     ) {
         let t = ui.theme().clone();
         let id = TextView::id(ui);
@@ -545,6 +545,9 @@ impl TextView {
                 self.key(ui, doc, lang, read_only, wrap, &k);
             }
         }
+
+        // In the text as it is after what was typed.
+        let matches = search.map_or(&[][..], |s| s.places(doc));
 
         // ---- scrolling ----
         let layout = self.ensure_layout(doc, wrap);

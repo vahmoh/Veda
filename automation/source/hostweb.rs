@@ -823,6 +823,10 @@ document.addEventListener('click', () => {
 /// type a page shows, which the browser saves in Downloads under its name.
 const DOWNLOAD: &str = "Downloaded from the host.\n";
 
+/// A text (`/files/menu.txt`) as another system wrote it: in ISO 8859-1,
+/// so that three of its bytes are no UTF-8, with a line's end of each kind.
+const MENU: &[u8] = b"Caf\xe9 cr\xe8me\r\n2,50 \xa3\nMerci\n";
+
 /// What the PDF (`/files/veda.pdf`) says.
 const PDF_TEXT: &str = "A PDF from the host";
 
@@ -1054,6 +1058,7 @@ fn answer(mut stream: TcpStream) {
         b"/hog" => Some((html, HOG.as_bytes().into())),
         b"/webgl" => Some((html, WEBGL.as_bytes().into())),
         b"/files/veda-download.txt" => Some(("application/octet-stream", DOWNLOAD.as_bytes().into())),
+        b"/files/menu.txt" => Some(("text/plain; charset=iso-8859-1", MENU.into())),
         b"/files/veda.pdf" => Some(("application/pdf", pdf().into())),
         b"/media/countdown.webm" => {
             std::fs::read(util::generated_dir().join(COUNTDOWN)).ok().map(|video| ("video/webm", video.into()))
@@ -1189,6 +1194,8 @@ mod tests {
         let pdf = get(port, "/files/veda.pdf");
         assert!(pdf.starts_with("HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\n"), "{pdf}");
         assert!(pdf.contains("\r\n\r\n%PDF-1.4\n") && pdf.ends_with("%%EOF\n"), "{pdf}");
+        let menu = get_range(port, "/files/menu.txt", "bytes=0-");
+        assert!(menu.ends_with(MENU) && std::str::from_utf8(&menu).is_err(), "{menu:?}");
     }
 
     /// The PDF's cross-reference table, which a reader goes by, has where

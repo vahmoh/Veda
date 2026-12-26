@@ -24,7 +24,7 @@ impl Pos {
     }
 }
 
-/// The line terminator a buffer is saved with.
+/// What ends a line in a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LineEnding {
     #[default]
@@ -100,6 +100,10 @@ fn find_in(hay: &str, needle: &str, start: usize, case_sensitive: bool) -> Optio
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Buffer {
     lines: Vec<String>,
+    /// What ends each line in the file, the last as if one came after it:
+    /// a text may end its lines in both ways.
+    endings: Vec<LineEnding>,
+    /// What ends most lines of the text as it was read.
     pub line_ending: LineEnding,
 }
 
@@ -111,20 +115,44 @@ impl Default for Buffer {
 
 impl Buffer {
     pub fn new() -> Buffer {
-        Buffer { lines: vec![String::new()], line_ending: LineEnding::Lf }
+        Buffer { lines: vec![String::new()], endings: vec![LineEnding::Lf], line_ending: LineEnding::Lf }
     }
 
-    /// Splits text into lines. `\r\n` and `\n` both end a line; a buffer
-    /// read from a `\r\n` file is saved with `\r\n` again.
+    /// Splits text into lines, so that [`Buffer::text`] is the same text
+    /// again, whatever it was: each line keeps its own ending. A `\r` with
+    /// no `\n` after it ends no line, and is a character like others.
     pub fn from_text(text: &str) -> Buffer {
-        let line_ending = if text.contains("\r\n") { LineEnding::CrLf } else { LineEnding::Lf };
-        let lines = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).to_string()).collect();
-        Buffer { lines, line_ending }
+        let breaks = text.matches('\n').count();
+        let crlf = text.matches("\r\n").count();
+        let line_ending = if 2 * crlf > breaks { LineEnding::CrLf } else { LineEnding::Lf };
+        let (mut lines, mut endings) = (Vec::with_capacity(breaks + 1), Vec::with_capacity(breaks + 1));
+        let mut rest = text;
+        while let Some((line, after)) = rest.split_once('\n') {
+            let without = line.strip_suffix('\r');
+            endings.push(if without.is_some() { LineEnding::CrLf } else { LineEnding::Lf });
+            lines.push(String::from(without.unwrap_or(line)));
+            rest = after;
+        }
+        endings.push(line_ending);
+        lines.push(String::from(rest));
+        Buffer { lines, endings, line_ending }
     }
 
-    /// The whole text, joined with the buffer's line ending.
+    /// The whole text, each line with its ending.
     pub fn text(&self) -> String {
-        self.lines.join(self.line_ending.as_str())
+        let mut text = String::with_capacity(self.len() + self.lines.len());
+        for (i, line) in self.lines.iter().enumerate() {
+            if let Some(before) = i.checked_sub(1) {
+                text.push_str(self.endings[before].as_str());
+            }
+            text.push_str(line);
+        }
+        text
+    }
+
+    /// What ends the lines that end between two positions, `a` the first.
+    pub(crate) fn endings(&self, a: Pos, b: Pos) -> &[LineEnding] {
+        &self.endings[a.line..b.line]
     }
 
     pub fn line_count(&self) -> usize {
@@ -273,11 +301,19 @@ impl Buffer {
         (Pos::new(p.line, a), Pos::new(p.line, b))
     }
 
-    /// Inserts `text` (with `\n` or `\r\n` line breaks) at `at`; returns the
-    /// position after it.
+    /// Inserts `text`, whose lines end with `\n`, at `at`; returns the
+    /// position after it. All of it is there then, a `\r` too:
+    /// [`Buffer::delete`] from `at` to that position takes away just `text`.
+    /// Its lines end in the file as the line it goes into does.
     pub fn insert(&mut self, at: Pos, text: &str) -> Pos {
+        self.insert_ended(at, text, &[])
+    }
+
+    /// The same, but for the first lines that end in `text`, which end in
+    /// the file as `endings` says.
+    pub(crate) fn insert_ended(&mut self, at: Pos, text: &str, endings: &[LineEnding]) -> Pos {
         let at = self.clamp(at);
-        let mut parts = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l));
+        let mut parts = text.split('\n');
         let first = parts.next().unwrap_or("");
         let mut rest: Vec<String> = parts.map(|s| s.to_string()).collect();
         let line = &mut self.lines[at.line];
@@ -291,6 +327,9 @@ impl Buffer {
         let end_col = rest[n - 1].len();
         rest[n - 1].push_str(&tail);
         self.lines.splice(at.line + 1..at.line + 1, rest);
+        // The last of the lines ends as the one that was split did.
+        let same = self.endings[at.line];
+        self.endings.splice(at.line..at.line, (0..n).map(|i| endings.get(i).copied().unwrap_or(same)));
         Pos::new(at.line + n, end_col)
     }
 
@@ -321,6 +360,7 @@ impl Buffer {
             self.lines[a.line].truncate(a.col);
             self.lines[a.line].push_str(&tail);
             self.lines.drain(a.line + 1..=b.line);
+            self.endings.drain(a.line..b.line);
         }
         removed
     }
@@ -435,10 +475,20 @@ mod tests {
 
     #[test]
     fn round_trip_and_line_endings() {
-        for text in ["", "a", "a\n", "one\ntwo\nthree", "\n\n", "x\r\ny\r\n"] {
-            assert_eq!(buf(text).text(), text, "{text:?}");
+        // Lines that end in one way, in both, and with a `\r` that ends none.
+        let texts =
+            ["", "a", "a\n", "one\ntwo\nthree", "\n\n", "x\r\ny\r\n", "a\r\nb\nc\r\n", "a\rb\r", "\r\r\n", "\r\n\r"];
+        for text in texts {
+            let b = buf(text);
+            assert_eq!(b.text(), text, "{text:?}");
+            assert!(b.lines().all(|l| !l.contains('\n')), "{text:?}");
         }
-        assert_eq!(buf("a\r\nb").line_ending, LineEnding::CrLf);
+        // What ends a line is no part of it; a file is named by most of its.
+        let of = |text| (buf(text).line_ending, String::from(buf(text).line(0)));
+        assert_eq!(of("a\r\nb"), (LineEnding::CrLf, "a".into()));
+        assert_eq!(of("a\r\nb\nc\r\n"), (LineEnding::CrLf, "a".into()));
+        assert_eq!(of("a\r\nb\nc\n"), (LineEnding::Lf, "a".into()));
+        assert_eq!(of("a\r\r\nb"), (LineEnding::CrLf, "a\r".into()));
         assert_eq!(buf("a\nb").line(1), "b");
         assert_eq!(buf("ab\ncd").len(), 5);
     }
@@ -452,9 +502,14 @@ mod tests {
         assert_eq!(b.slice(Pos::new(0, 3), Pos::new(1, 2)), "lo,\nbi");
         assert_eq!(b.delete(Pos::new(1, 2), Pos::new(0, 3)), "lo,\nbi");
         assert_eq!(b.text(), "helg world");
-        let end = b.insert(Pos::new(0, 0), "a\r\nb\r\n");
-        assert_eq!(end, Pos::new(2, 0));
-        assert_eq!(b.line_count(), 3);
+        // What was inserted is what is there up to the position returned.
+        for text in ["a\nb\n", "\r", "é\r", "a\r\nb\r"] {
+            let (before, at) = (b.clone(), Pos::new(0, 2));
+            let end = b.insert(at, text);
+            assert_eq!(end, end_of(at, text), "{text:?}");
+            assert_eq!(b.delete(at, end), text);
+            assert_eq!(b, before, "{text:?}");
+        }
         assert_eq!(end_of(Pos::new(4, 2), "xy\nabc"), Pos::new(5, 3));
         assert_eq!(end_of(Pos::new(4, 2), "xy"), Pos::new(4, 4));
     }
