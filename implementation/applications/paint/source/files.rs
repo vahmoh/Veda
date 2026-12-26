@@ -14,6 +14,7 @@ use std::thread;
 use std::time::Instant;
 
 use abi::RawHandle;
+use files::Stamp;
 use gfx::Bitmap;
 use image::Format;
 use paint::codec::{self, Opened};
@@ -30,10 +31,10 @@ enum Job {
     Save { path: String, picture: Bitmap, format: Format, doc: u64, version: u64 },
 }
 
-/// What it did.
+/// What it did, and the file as it was when it was read, or written.
 pub enum Done {
-    Opened { path: String, result: Result<Opened, String> },
-    Saved { path: String, format: Format, doc: u64, version: u64, result: Result<usize, String> },
+    Opened { path: String, stamp: Option<Stamp>, result: Result<Opened, String> },
+    Saved { path: String, stamp: Option<Stamp>, format: Format, doc: u64, version: u64, result: Result<usize, String> },
 }
 
 /// The window's side of the worker.
@@ -112,6 +113,8 @@ fn work(fs: &files::Fs, job: Job) -> Done {
     let ms = || started.elapsed().as_millis();
     match job {
         Job::Open { path, max_pixels } => {
+            // Before it is read: what is written while it is read counts as written since.
+            let stamp = fs.stamp(&path);
             let result = fs
                 .read_limited(&path, MAX_FILE)
                 .map_err(|e| match e {
@@ -129,7 +132,7 @@ fn work(fs: &files::Fs, job: Job) -> Done {
                 ),
                 Err(e) => println!("cannot open {path}: {e}"),
             }
-            Done::Opened { path, result }
+            Done::Opened { path, stamp, result }
         }
         Job::Save { path, picture, format, doc, version } => {
             let result = codec::encode(&picture, format, JPEG_QUALITY)
@@ -139,7 +142,7 @@ fn work(fs: &files::Fs, job: Job) -> Done {
                 Ok(n) => println!("saved {path} ({n} bytes, {}) in {} ms", format.name(), ms()),
                 Err(e) => println!("cannot save {path}: {e}"),
             }
-            Done::Saved { path, format, doc, version, result }
+            Done::Saved { stamp: fs.stamp(&path), path, format, doc, version, result }
         }
     }
 }

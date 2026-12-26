@@ -6,7 +6,7 @@
 # (many in one step), fills, reads a colour, undoes, and saves a new file, as
 # the user would with the mouse; the window shows each step. Opening another
 # picture over unsaved changes is refused, and throwing them away waits for
-# the user's OK.
+# the user's OK. What the user saves is not replaced without it either.
 fail-on "PANIC"
 wait-serial "desktop ready" 120
 agent-connected 120
@@ -59,3 +59,14 @@ agent-result "unsaved changes"
 agent-call use_app '{"app":"paint","action":"discard_changes","arguments":{"name":"Sunny.png"}}' 30
 agent-result waiting_for_approval
 wait-serial "approval 1 requested" 10
+# The user saves it instead: what the file holds is theirs now.
+agent-call window '{"operation":"focus","window":"paint"}' 30
+wait 2
+checkpoint
+key ctrl-s
+wait-serial "saved /home/user/Pictures/Sunny.png" 30
+agent-call use_app '{"app":"paint","action":"undo"}' 30
+agent-result '"undo":["Sepia"]'
+agent-call use_app '{"app":"paint","action":"save"}' 30
+agent-result "holds the user's picture"
+reject-serial "paint crashed"

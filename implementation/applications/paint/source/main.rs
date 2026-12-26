@@ -62,13 +62,21 @@ enum Then {
 enum Modal {
     New(NewPicture),
     Open(FileDialog),
-    SaveAs { dialog: FileDialog, then: Then },
+    SaveAs {
+        dialog: FileDialog,
+        then: Then,
+    },
+    /// Another program changed the picture's file, which saving would replace.
+    Changed(Then),
     Unsaved(Then),
     Resize(ResizePicture),
     CanvasSize(CanvasSize),
     Adjust(Adjust),
     Color(ColorDialog),
-    Message { title: String, text: String },
+    Message {
+        title: String,
+        text: String,
+    },
     Shortcuts,
     About,
 }
@@ -129,6 +137,12 @@ struct PaintApp {
     settings_due: Option<u64>,
     /// The picture's file holds what the voice agent saved (it may replace it again).
     pub agent_file: bool,
+    /// The picture's file as it was when it was last read or written here (none: there was
+    /// none).
+    stamp: Option<::files::Stamp>,
+    /// How many new pictures there have been. Each has a name of its own until it has a file, so
+    /// that the voice agent never means one and gets another.
+    untitled: u32,
 }
 
 impl PaintApp {
@@ -155,6 +169,8 @@ impl PaintApp {
             settings_written,
             settings_due: None,
             agent_file: false,
+            stamp: None,
+            untitled: 1,
         };
         if let Some(p) = path {
             app.open_path(p);
@@ -189,7 +205,11 @@ impl PaintApp {
 
     /// The picture's name, as the title and dialogs say it.
     fn title(&self) -> String {
-        self.doc.path.as_deref().map_or_else(|| String::from("Untitled"), |p| String::from(::files::path::file_name(p)))
+        match (self.doc.path.as_deref(), self.untitled) {
+            (Some(path), _) => String::from(::files::path::file_name(path)),
+            (None, 1) => String::from("Untitled"),
+            (None, n) => format!("Untitled {n}"),
+        }
     }
 
     fn dir(&self) -> String {
@@ -235,15 +255,33 @@ impl PaintApp {
         self.doc = Document::new(w, h, background, self.budget);
         self.canvas.fit_next = true;
         self.agent_file = false;
+        self.stamp = None;
+        self.untitled += 1;
         println!("new picture {w}x{h}");
     }
 
-    /// Saves to the picture's file, or asks where; then `then`.
+    /// Saves to the picture's file, or asks where; then `then`. What another program wrote to
+    /// the file meanwhile is not replaced without a question.
     fn save(&mut self, then: Then) {
         match self.doc.path.clone() {
-            Some(path) if !path.starts_with("/system/") && format_of(&path).is_some() => self.save_to(&path, then),
+            Some(path) if !path.starts_with("/system/") && format_of(&path).is_some() => {
+                // While a save of Paint's own is under way, the file may already have changed by
+                // it.
+                let busy = self.files.as_ref().is_some_and(Files::busy);
+                if !busy && self.file_changed(&path) {
+                    self.modal = Some(Modal::Changed(then));
+                } else {
+                    self.save_to(&path, then);
+                }
+            }
             _ => self.save_as(then),
         }
+    }
+
+    /// Whether `path`, the picture's file, holds something else than what was last read from it
+    /// or written to it here.
+    fn file_changed(&self, path: &str) -> bool {
+        ::files::Stamp::is_another(self.fs.stamp(path), self.stamp)
     }
 
     fn save_as(&mut self, then: Then) {
@@ -266,6 +304,8 @@ impl PaintApp {
         };
         let (picture, version) = self.doc.snapshot();
         files.save(&path, picture, format, self.doc.id(), version);
+        // The file holds the user's work now.
+        self.agent_file = false;
         self.busy = Some(format!("Saving {}", ::files::path::file_name(&path)));
         self.after_save = then;
     }
@@ -276,11 +316,12 @@ impl PaintApp {
         let (finished, busy) = (files.take(), files.busy());
         for done in finished {
             match done {
-                Done::Opened { path, result } => match result {
+                Done::Opened { path, stamp, result } => match result {
                     Ok(o) => {
                         self.doc = Document::from_picture(o.picture, Some(path.clone()), o.format, self.budget);
                         self.canvas.fit_next = true;
                         self.agent_file = false;
+                        self.stamp = stamp;
                         if o.damaged {
                             self.show_toast("The file is damaged: what could be read is shown", now);
                         }
@@ -288,7 +329,7 @@ impl PaintApp {
                     Err(e) => self
                         .message("Couldn't open the picture", format!("{}: {e}.", ::files::path::display_path(&path))),
                 },
-                Done::Saved { path, format, doc, version, result } => match result {
+                Done::Saved { path, stamp, format, doc, version, result } => match result {
                     Ok(_) => {
                         // Another picture may have taken the saved one's place meanwhile
                         // (opened or started): the file is not that one's, and what was to
@@ -297,6 +338,7 @@ impl PaintApp {
                         let same = doc == self.doc.id();
                         if same {
                             self.doc.saved_version(version, &path, format);
+                            self.stamp = stamp;
                         }
                         self.show_toast(&format!("Saved {}", ::files::path::file_name(&path)), now);
                         if same {
@@ -773,13 +815,33 @@ impl PaintApp {
             Modal::SaveAs { dialog, then } => match dialog.show(ui) {
                 Some(FileDialogResult::Chosen(path)) => {
                     let then = core::mem::replace(then, Then::Nothing);
-                    self.agent_file = false;
                     self.save_to(&path, then);
                     false
                 }
                 Some(FileDialogResult::Cancelled) => false,
                 None => true,
             },
+            Modal::Changed(then) => {
+                let text = format!(
+                    "Another program has changed {} since it was opened or saved here. Saving over it would lose those \
+                     changes.",
+                    self.title()
+                );
+                let answer = ui.message_box("Replace the file?", &text, &["Save As...", "Replace", "Cancel"]);
+                let then = answer.map(|_| core::mem::replace(then, Then::Nothing));
+                match (answer, then, self.doc.path.clone()) {
+                    (None, ..) => true,
+                    (Some(0), Some(then), _) => {
+                        self.save_as(then);
+                        false
+                    }
+                    (Some(1), Some(then), Some(path)) => {
+                        self.save_to(&path, then);
+                        false
+                    }
+                    _ => false,
+                }
+            }
             Modal::Unsaved(then) => {
                 let text = format!("Do you want to save the changes you made to {}?", self.title());
                 match ui.message_box("Save changes?", &text, &["Save", "Don't Save", "Cancel"]) {

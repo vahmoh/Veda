@@ -227,12 +227,13 @@ pub fn info() -> AppAgentInfo {
             Action::new(
                 "save",
                 "Saves the picture to its file, if that is new or holds only what the agent saved; otherwise \
-                 replace_file with the same path does it, asking the user. A new picture needs a path for a new file \
-                 (.png, .jpg, .bmp or .qoi).",
+                 replace_file with the picture's name and the same path does it, asking the user. A new picture needs \
+                 a path for a new file (.png, .jpg, .bmp or .qoi).",
             )
             .param("path", "string", "Where to save a new picture (the file must not exist yet)", false)
             .build(),
             Action::new("replace_file", "Saves the picture to a file, replacing what that file holds")
+                .param("name", "string", "The picture's name, as read_app tells it, or its file", true)
                 .param("path", "string", "The file (.png, .jpg, .bmp or .qoi)", true)
                 .risk(Risk::Sensitive)
                 .build(),
@@ -240,7 +241,7 @@ pub fn info() -> AppAgentInfo {
                 "discard_changes",
                 "Throws away the picture's unsaved changes: back to its file, or a blank picture if it has none",
             )
-            .param("name", "string", "The picture's name, as Paint shows it (Untitled for a new one)", true)
+            .param("name", "string", "The picture's name, as read_app tells it, or its file", true)
             .risk(Risk::Destructive)
             .build(),
         ],
@@ -346,6 +347,18 @@ fn no_unsaved(app: &PaintApp) -> Result<(), String> {
     Ok(())
 }
 
+/// Refuses unless the picture shown is the one the argument `name` says, by its name or its file:
+/// the user may take minutes to allow what they are asked about, with another picture shown by
+/// then.
+fn picture_named(app: &PaintApp, args: &Value) -> Result<(), String> {
+    let name = arg_str(args, "name")?.trim();
+    let file = app.doc.path.as_deref().is_some_and(|p| p == name || show_path(p) == name);
+    if file || app.title().eq_ignore_ascii_case(name) {
+        return Ok(());
+    }
+    Err(format!("Paint shows {}, not {name}", app.title()))
+}
+
 /// A path to save to, with an extension Paint writes.
 fn save_path(args: &Value) -> Result<(String, image::Format), String> {
     let path = arg_path(args, "path")?;
@@ -362,6 +375,7 @@ fn write(app: &mut PaintApp, path: &str, format: image::Format) -> Result<Value,
     let (picture, version) = app.doc.snapshot();
     let bytes = codec::encode(&picture, format, 92).map_err(|e| e.to_string())?;
     app.fs.write(path, &bytes).map_err(|e| format!("{} could not be written: {e}", show_path(path)))?;
+    app.stamp = app.fs.stamp(path);
     app.doc.saved_version(version, path, format);
     app.agent_file = true;
     println!("the agent saved {path}");
@@ -370,6 +384,8 @@ fn write(app: &mut PaintApp, path: &str, format: image::Format) -> Result<Value,
 
 /// Opens `path` now (the agent waits for its answer).
 fn open(app: &mut PaintApp, path: &str) -> Result<Value, String> {
+    // Before it is read: what is written while it is read counts as written since.
+    let stamp = app.fs.stamp(path);
     let bytes =
         app.fs.read_limited(path, 256 << 20).map_err(|e| format!("{} could not be read: {e}", show_path(path)))?;
     let o =
@@ -378,6 +394,7 @@ fn open(app: &mut PaintApp, path: &str) -> Result<Value, String> {
     app.doc = Document::from_picture(o.picture, Some(path.into()), o.format, app.budget);
     app.canvas.fit_next = true;
     app.agent_file = false;
+    app.stamp = stamp;
     Ok(json!({ "opened": show_path(path), "width": w, "height": h, "damaged": o.damaged }))
 }
 
@@ -667,10 +684,12 @@ pub fn invoke(app: &mut PaintApp, action: &str, args: &Value) -> Result<Value, S
         }
         "save" => match (&app.doc.path.clone(), arg_opt_str(args, "path")) {
             (Some(path), None) => {
-                let replaceable = app.agent_file || !app.fs.exists(path);
+                // Nor what another program wrote to it since the agent saved it.
+                let replaceable = !app.fs.exists(path) || (app.agent_file && !app.file_changed(path));
                 if !replaceable {
                     return Err(format!(
-                        "{} holds the user's picture: replace_file with that path does it (asking the user)",
+                        "{} holds the user's picture: replace_file with the picture's name and that path does it \
+                         (asking the user)",
                         show_path(path)
                     ));
                 }
@@ -691,15 +710,12 @@ pub fn invoke(app: &mut PaintApp, action: &str, args: &Value) -> Result<Value, S
             }
         },
         "replace_file" => {
+            picture_named(app, args)?;
             let (path, format) = save_path(args)?;
             write(app, &path, format)
         }
         "discard_changes" => {
-            // The picture named, still: an approval may come minutes after it was asked for.
-            let name = arg_str(args, "name")?;
-            if !app.title().eq_ignore_ascii_case(name.trim()) {
-                return Err(format!("Paint shows {}, not {name}", app.title()));
-            }
+            picture_named(app, args)?;
             app.doc.cancel();
             match app.doc.path.clone().filter(|p| app.fs.exists(p)) {
                 Some(path) => {

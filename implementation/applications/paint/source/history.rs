@@ -124,12 +124,11 @@ impl History {
         History { undo: Vec::new(), redo: Vec::new(), open: None, budget, used: 0, next_id: 1, base: 0, saved: Some(0) }
     }
 
-    /// Forgets every step: a new picture, as saved.
+    /// Forgets every step: a new picture, as saved. It has a number that
+    /// no picture before it had.
     pub fn clear(&mut self) {
-        let budget = self.budget;
-        *self = History::new(budget);
-        self.base = self.next_id;
-        self.saved = Some(self.base);
+        let base = self.next_id;
+        *self = History { next_id: base + 1, base, saved: Some(base), ..History::new(self.budget) };
     }
 
     /// The number of the picture as it is now.
@@ -299,12 +298,20 @@ impl History {
         Some(Undone { name: open.name, area: change.area() })
     }
 
+    /// Swaps what `step` holds with the picture's: it then holds a picture of another size, if
+    /// that is what it changed.
+    fn swap(&mut self, step: &mut Step, image: &mut Bitmap) -> Undone {
+        self.used -= step.change.bytes();
+        step.change.swap(image);
+        self.used += step.change.bytes();
+        Undone { name: step.name.clone(), area: step.change.area() }
+    }
+
     /// Undoes the last step (ending an edit under way first, which is then the last step).
     pub fn undo(&mut self, image: &mut Bitmap) -> Option<Undone> {
         self.commit();
         let mut step = self.undo.pop()?;
-        step.change.swap(image);
-        let undone = Undone { name: step.name.clone(), area: step.change.area() };
+        let undone = self.swap(&mut step, image);
         self.redo.push(step);
         Some(undone)
     }
@@ -313,8 +320,7 @@ impl History {
     pub fn redo(&mut self, image: &mut Bitmap) -> Option<Undone> {
         self.commit();
         let mut step = self.redo.pop()?;
-        step.change.swap(image);
-        let redone = Undone { name: step.name.clone(), area: step.change.area() };
+        let redone = self.swap(&mut step, image);
         self.undo.push(step);
         Some(redone)
     }
@@ -502,7 +508,45 @@ mod tests {
         assert!(h.is_modified());
         h.redo(&mut b);
         assert!(!h.is_modified());
+        let old = h.version();
         h.clear();
         assert!(!h.is_modified() && !h.can_undo());
+        // The first edit of a new picture is one to save, and a save of the picture before it
+        // says nothing of this one.
+        h.begin("First", &b);
+        paint(&mut h, &mut b, Rect::new(0, 0, 1, 1), 1);
+        h.commit();
+        assert!(h.is_modified());
+        assert_ne!(h.version(), old);
+        h.undo(&mut b);
+        assert!(!h.is_modified());
+    }
+
+    /// What the steps take is counted, whatever size of picture each holds: undone, redone,
+    /// and forgotten.
+    #[test]
+    fn steps_that_change_the_size_are_counted() {
+        let mut b = picture(20, 10);
+        let mut h = History::new(1 << 20);
+        let counted = |h: &History| h.undo.iter().chain(&h.redo).map(|s| s.change.bytes()).sum::<usize>();
+        let dot = |h: &mut History, b: &mut Bitmap| {
+            h.begin("Dot", b);
+            paint(h, b, Rect::new(0, 0, 1, 1), 7);
+            h.commit();
+        };
+        dot(&mut h, &mut b);
+        h.begin("Enlarge", &b);
+        h.replace_whole(core::mem::replace(&mut b, picture(200, 100)));
+        h.commit();
+        for _ in 0..2 {
+            assert!(h.undo(&mut b).is_some());
+            assert_eq!((b.width, h.bytes()), (20, counted(&h)));
+            assert!(h.redo(&mut b).is_some());
+            assert_eq!((b.width, h.bytes()), (200, counted(&h)));
+        }
+        h.undo(&mut b);
+        // A new step forgets the undone one, and no other.
+        dot(&mut h, &mut b);
+        assert_eq!((h.names().count(), h.bytes()), (2, counted(&h)));
     }
 }
