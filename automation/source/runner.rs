@@ -243,6 +243,9 @@ fn opengl_tests() -> Result {
     let gl = |package: &str| {
         let mut cmd = util::cargo();
         cmd.args(["test", "--quiet", "--package", package]);
+        // glibc fills the memory a program takes, so that what the renderer
+        // or Mesa reads of it before setting it is wrong every time.
+        cmd.env("MALLOC_PERTURB_", "85");
         cmd
     };
     // Through Veda's renderer, where it has been built: on softpipe; on

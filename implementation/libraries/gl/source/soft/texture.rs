@@ -244,7 +244,10 @@ impl Sampled {
     /// 3.8.10.4; `c` is 0).
     fn choose(&self, lambda: f32) -> Choice {
         let st = &self.state;
-        let lambda = if lambda.is_nan() { 0.0 } else { lambda.clamp(st.min_lod, st.max_lod) };
+        // Not `clamp`, which panics where the limits are the wrong way round
+        // or not numbers: what they do then is for the implementation to say.
+        // And within what levels are counted in.
+        let lambda = if lambda.is_nan() { 0.0 } else { lambda.max(st.min_lod).min(st.max_lod).min(1e6) };
         let q = self.levels.len() - 1;
         if lambda <= 0.0 {
             return Choice { level: 0, next: None, filter: st.mag };
@@ -260,7 +263,7 @@ impl Sampled {
                 Choice { level: d, next: None, filter: st.min }
             }
             Some(Filter::Linear) => {
-                let fl = (lambda.min(1e6) as usize) as f32;
+                let fl = (lambda as usize) as f32;
                 let d1 = (fl as usize).min(q);
                 if d1 >= q {
                     Choice { level: q, next: None, filter: st.min }

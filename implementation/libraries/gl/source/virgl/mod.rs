@@ -52,6 +52,7 @@ mod transport;
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
@@ -89,7 +90,8 @@ pub enum Unsupported {
     /// than the front end offers applications, or needs uniform blocks
     /// further apart.
     Limits,
-    /// Too little shared memory.
+    /// Too little shared memory, or none on the host for the buffers every
+    /// context has.
     Memory,
     /// The device failed.
     Lost,
@@ -101,7 +103,7 @@ impl core::fmt::Display for Unsupported {
             Unsupported::Caps => "its capabilities are missing or too old",
             Unsupported::Transfers => "it cannot copy between resources and memory in its commands",
             Unsupported::Limits => "it has fewer draw buffers, vertex attributes or uniform blocks than contexts offer",
-            Unsupported::Memory => "too little memory is shared with it, or not where queries need it",
+            Unsupported::Memory => "it has or shares too little memory for a context, or not where queries need it",
             Unsupported::Lost => "the device failed",
         })
     }
@@ -128,9 +130,9 @@ struct Shadow {
     data: Vec<u8>,
     /// Whether `data` is current (not if the GPU wrote the buffer since).
     valid: bool,
-    /// The highest index of ranges looked at, by (offset, count, index
-    /// bytes, restart).
-    ranges: BTreeMap<(usize, u32, u8, bool), draw::Highest>,
+    /// The indices of ranges looked at, by (offset, count, index bytes,
+    /// restart).
+    ranges: BTreeMap<(usize, u32, u8, bool), draw::Indices>,
 }
 
 /// A sampler view's description.
@@ -189,6 +191,10 @@ pub struct VirglBackend {
     /// Resources to destroy on the host once the commands that may name
     /// them have been submitted, with the query result slots to free then.
     doomed: Vec<(u32, Option<usize>)>,
+    /// Whether anything was sent since the GPU was last waited for: the
+    /// host counts the memory of what was destroyed, and of what is copied,
+    /// until the GPU is done with it.
+    busy: bool,
     /// Object handles: the next new one, and destroyed ones to reuse.
     next_handle: u32,
     free_handles: Vec<u32>,
@@ -240,16 +246,7 @@ impl VirglBackend {
             return Err(Unsupported::Memory);
         }
         let staging_size = (shared - QUERY_AREA) / QUERY_SLOT * QUERY_SLOT;
-        let args = ResourceArgs {
-            target: TARGET_BUFFER,
-            format: format::R8_UNORM,
-            bind: BIND_STAGING,
-            width: staging_size as u32,
-            height: 1,
-            depth: 1,
-            array_size: 1,
-            ..Default::default()
-        };
+        let args = buffer_args(BIND_STAGING, staging_size as u32);
         let staging = t.create_resource(&args, Some(0..staging_size)).map_err(|_| Unsupported::Memory)?;
         // A submission must hold the longest command (shaders are split to
         // fit one).
@@ -260,7 +257,7 @@ impl VirglBackend {
         let caps = caps_for(&host);
         let tgsi = glsl::tgsi::Options { shadow_lod: host.has2(CAP2_TEXTURE_SHADOW_LOD) };
         let flat_3d = host.has(CAP_HOST_IS_GLES);
-        Ok(VirglBackend {
+        let mut b = VirglBackend {
             t,
             host,
             caps,
@@ -274,6 +271,7 @@ impl VirglBackend {
             resources: BTreeMap::new(),
             pool: pool::Pool::default(),
             doomed: Vec::new(),
+            busy: false,
             next_handle: 1,
             free_handles: Vec::new(),
             views: BTreeMap::new(),
@@ -291,7 +289,9 @@ impl VirglBackend {
             flat_3d,
             feedback_on_host: None,
             guest_programs: BTreeMap::new(),
-        })
+        };
+        b.make_internal_buffers().map_err(|_| Unsupported::Memory)?;
+        Ok(b)
     }
 
     // ---- Commands ---------------------------------------------------------
@@ -318,6 +318,7 @@ impl VirglBackend {
 
     /// Sends the queued commands, and destroys what waited for them.
     fn send(&mut self) {
+        self.busy |= !self.cmds.is_empty() || !self.doomed.is_empty();
         if !self.cmds.is_empty() {
             if !self.lost && self.t.submit(&self.cmds).is_err() {
                 self.lost = true;
@@ -359,6 +360,7 @@ impl VirglBackend {
         if !self.lost && self.t.wait(f, u64::MAX).is_err() {
             self.lost = true;
         }
+        self.busy = false;
     }
 
     fn new_handle(&mut self) -> u32 {
@@ -479,21 +481,9 @@ impl VirglBackend {
     fn create_new(&mut self, desc: &ResourceDesc) -> Result<u32, OutOfMemory> {
         let capacity = pool::Pool::capacity(desc.width);
         let (args, host) = match desc.target {
-            Target::Buffer => (
-                ResourceArgs {
-                    target: TARGET_BUFFER,
-                    format: format::R8_UNORM,
-                    // virglrenderer takes exactly one buffer binding; a GL
-                    // buffer may later be bound anywhere.
-                    bind: BIND_VERTEX_BUFFER,
-                    width: capacity,
-                    height: 1,
-                    depth: 1,
-                    array_size: 1,
-                    ..Default::default()
-                },
-                None,
-            ),
+            // virglrenderer takes exactly one buffer binding; a GL buffer
+            // may later be bound anywhere.
+            Target::Buffer => (buffer_args(BIND_VERTEX_BUFFER, capacity), None),
             _ => {
                 let hf = formats::host_format(&self.host, desc.format).ok_or(OutOfMemory)?;
                 let depth_class = matches!(desc.format.class(), Class::Depth | Class::DepthStencil | Class::Stencil);
@@ -529,9 +519,31 @@ impl VirglBackend {
             }
         };
         let record = Self::record(desc, args.width, host)?;
-        let handle = self.t.create_resource(&args, Some(self.dummy_backing()))?;
+        let handle = self.host_resource(&args)?;
         self.resources.insert(handle, record);
         Ok(handle)
+    }
+
+    /// A resource of the host's. Refused, it is asked for once more when
+    /// all this context let go of is gone: the buffers kept for new ones,
+    /// what waits for the next submission, and what the GPU was not done
+    /// with (the host counts it until then, and does not wait itself). A
+    /// window's image, made anew at each of its sizes, would otherwise be
+    /// refused for the memory of the one before it.
+    fn host_resource(&mut self, args: &ResourceArgs) -> Result<u32, OutOfMemory> {
+        let backing = self.dummy_backing();
+        if let Ok(handle) = self.t.create_resource(args, Some(backing.clone())) {
+            return Ok(handle);
+        }
+        for id in self.pool.empty() {
+            self.doom(id, None);
+        }
+        self.send();
+        if !self.busy {
+            return Err(OutOfMemory);
+        }
+        self.sync();
+        self.t.create_resource(args, Some(backing))
     }
 
     /// The storage every resource but staging and query results gets.
@@ -687,22 +699,14 @@ impl VirglBackend {
     }
 
     /// Zeroes the first `len` bytes of a buffer: copies of a buffer of
-    /// zeros, made once (or, if there is no memory for it, zeros through
-    /// staging).
+    /// zeros, made once (or, while there is no memory for it, zeros through
+    /// staging: it is not worth waiting for).
     fn zero_buffer(&mut self, id: u32, len: usize) {
         let zero = match self.internal.zero {
             Some(z) => Some(z),
             None => {
-                let desc = ResourceDesc {
-                    target: Target::Buffer,
-                    format: Format::R8Uint,
-                    width: ZERO_BYTES as u32,
-                    height: 1,
-                    depth: 1,
-                    levels: 1,
-                    samples: 0,
-                };
-                let z = self.create(&desc).ok();
+                let args = buffer_args(BIND_VERTEX_BUFFER, ZERO_BYTES as u32);
+                let z = self.t.create_resource(&args, Some(self.dummy_backing())).ok();
                 if let Some(z) = z {
                     self.upload_bytes(z, 0, ZERO_BYTES, |_, staged| staged.fill(0));
                 }
@@ -842,9 +846,9 @@ impl VirglBackend {
         out: &mut [u8],
         row_pitch: usize,
         image_pitch: usize,
-    ) {
-        let Some(r) = self.resources.get(&id) else { return };
-        let (Some(hf), fmt) = (r.host, r.desc.format) else { return };
+    ) -> Result<(), OutOfMemory> {
+        let Some(r) = self.resources.get(&id) else { return Ok(()) };
+        let (Some(hf), fmt) = (r.host, r.desc.format) else { return Ok(()) };
         if self.is_flat_3d(id) {
             return self.read_3d(id, level, region, out, row_pitch, image_pitch);
         }
@@ -890,6 +894,7 @@ impl VirglBackend {
                 }
             }
         }
+        Ok(())
     }
 
     /// Reads an image the host cannot read back directly (or a
@@ -903,15 +908,15 @@ impl VirglBackend {
         out: &mut [u8],
         row_pitch: usize,
         image_pitch: usize,
-    ) {
-        let Some(r) = self.resources.get(&id) else { return };
+    ) -> Result<(), OutOfMemory> {
+        let Some(r) = self.resources.get(&id) else { return Ok(()) };
         let fmt = r.desc.format;
         let wide = match fmt.class() {
             Class::Uint => Format::Rgba32Uint,
             Class::Sint => Format::Rgba32Sint,
             Class::Unorm | Class::Snorm | Class::Float => Format::Rgba32Float,
             // Depth and stencil cannot be read in OpenGL ES.
-            _ => return,
+            _ => return Ok(()),
         };
         let desc = ResourceDesc {
             target: Target::Renderbuffer,
@@ -923,15 +928,16 @@ impl VirglBackend {
             samples: 0,
         };
         let row = region.w as usize * 16;
-        let Some(mut texels) = crate::pixels::try_zeroed(row * region.h as usize) else { return };
-        let Ok(tmp) = self.create(&desc) else { return };
+        let mut texels = crate::pixels::try_zeroed(row * region.h as usize).ok_or(OutOfMemory)?;
+        let tmp = self.create(&desc)?;
+        let mut read = Ok(());
         for z in 0..region.d {
             let src = Surface { resource: id, level, layer: region.z + z };
             let dst = Surface { resource: tmp, level: 0, layer: 0 };
             let from = [region.x as i32, region.y as i32, region.w as i32, region.h as i32];
             let to = [0, 0, region.w as i32, region.h as i32];
             self.blit_surface(src, from, dst, to, MASK_RGBA, false, None);
-            self.read_texture(
+            read = self.read_texture(
                 tmp,
                 0,
                 Region::new(0, 0, 0, region.w, region.h, 1),
@@ -939,6 +945,9 @@ impl VirglBackend {
                 row,
                 row * region.h as usize,
             );
+            if read.is_err() {
+                break;
+            }
             for y in 0..region.h as usize {
                 let d = &mut out[z as usize * image_pitch + y * row_pitch..][..region.w as usize * fmt.bytes()];
                 for (s, t) in texels[y * row..][..row].as_chunks::<16>().0.iter().zip(d.chunks_exact_mut(fmt.bytes())) {
@@ -947,6 +956,7 @@ impl VirglBackend {
             }
         }
         self.destroy(tmp);
+        read
     }
 
     // ---- Queries ----------------------------------------------------------------
@@ -990,16 +1000,7 @@ impl VirglBackend {
         let slot = self.query_slots.pop()?;
         let at = self.staging_size + slot * QUERY_SLOT;
         self.shared_mut(at, QUERY_SLOT).fill(0);
-        let args = ResourceArgs {
-            target: TARGET_BUFFER,
-            format: format::R8_UNORM,
-            bind: BIND_CUSTOM,
-            width: QUERY_SLOT as u32,
-            height: 1,
-            depth: 1,
-            array_size: 1,
-            ..Default::default()
-        };
+        let args = buffer_args(BIND_CUSTOM, QUERY_SLOT as u32);
         let Ok(resource) = self.t.create_resource(&args, Some(at..at + QUERY_SLOT)) else {
             self.query_slots.push(slot);
             return None;
@@ -1090,6 +1091,17 @@ impl VirglBackend {
         }
         let fence = q.fence;
         if wait {
+            // Here rather than in the renderer, which serves other programs
+            // too: the results come with the fence `end` queued.
+            if let Some(f) = fence {
+                self.wait_fence(f, u64::MAX);
+            }
+            let q = self.queries.get(&id)?;
+            if let Some(p) = self.passed(q) {
+                return Some(u64::from(p));
+            }
+            // Some of virglrenderer's hosts have them a moment later, and
+            // wait for them when asked to.
             let pending: Vec<u32> = q.parts.iter().filter(|p| !self.part_done(p)).map(|p| p.object).collect();
             for o in pending {
                 self.emit(CMD_GET_QUERY_RESULT, 0, &[o, 1]);
@@ -1153,6 +1165,20 @@ impl VirglBackend {
             s.valid = true;
             s.ranges.clear();
         }
+    }
+}
+
+/// A buffer of `bytes`, as the host is asked for one.
+fn buffer_args(bind: u32, bytes: u32) -> ResourceArgs {
+    ResourceArgs {
+        target: TARGET_BUFFER,
+        format: format::R8_UNORM,
+        bind,
+        width: bytes,
+        height: 1,
+        depth: 1,
+        array_size: 1,
+        ..Default::default()
     }
 }
 
@@ -1314,14 +1340,17 @@ impl Backend for VirglBackend {
         out: &mut [u8],
         row_pitch: usize,
         image_pitch: usize,
-    ) {
-        let Some(d) = self.resources.get(&id).map(|r| r.desc) else { return };
+    ) -> Result<(), OutOfMemory> {
+        let Some(d) = self.resources.get(&id).map(|r| r.desc) else { return Ok(()) };
         let texel = if d.target == Target::Buffer { 1 } else { d.format.bytes() };
         if transfer_bytes(&region, texel, row_pitch, image_pitch).is_none_or(|n| out.len() < n) {
-            return;
+            return Ok(());
         }
         match d.target {
-            Target::Buffer => self.read_buffer(id, region.x as usize, &mut out[..region.w as usize]),
+            Target::Buffer => {
+                self.read_buffer(id, region.x as usize, &mut out[..region.w as usize]);
+                Ok(())
+            }
             _ => self.unqueried(|b| b.read_texture(id, level, region, out, row_pitch, image_pitch)),
         }
     }
@@ -1356,7 +1385,7 @@ impl Backend for VirglBackend {
         self.unqueried(|b| b.mipmap(id, base, last));
     }
 
-    fn create_program(&mut self, program: Arc<glsl::program::Program>) -> ProgramId {
+    fn create_program(&mut self, program: Arc<glsl::program::Program>) -> Result<ProgramId, String> {
         self.program(program)
     }
 

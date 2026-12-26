@@ -99,6 +99,13 @@ impl Pool {
         }
     }
 
+    /// Lets go of every buffer it keeps, whatever their fences: they are
+    /// returned, to destroy.
+    pub fn empty(&mut self) -> Vec<u32> {
+        self.bytes = 0;
+        core::mem::take(&mut self.kept).into_iter().map(|k| k.id).collect()
+    }
+
     /// How many buffers it keeps.
     #[cfg(test)]
     pub fn len(&self) -> usize {
@@ -158,5 +165,11 @@ mod tests {
         }
         assert_eq!(p.keep(8, LARGEST), [0]);
         assert_eq!(p.keep(9, 64), [1]);
+        // All of them, and then there is room for as many again.
+        assert_eq!(p.empty(), [2, 3, 4, 5, 6, 7, 8, 9]);
+        assert_eq!(p.len(), 0);
+        for id in 0..8 {
+            assert!(p.keep(id, LARGEST).is_empty());
+        }
     }
 }

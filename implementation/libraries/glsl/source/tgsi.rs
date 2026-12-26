@@ -28,6 +28,14 @@
 //! * Samplers indexed by a variable: a test per array element, as hosts
 //!   running GLSL ES 3.10 accept only constant indices.
 //! * Half-float conversion (`packHalf2x16`): integer arithmetic.
+//! * Branches nested deeper than TGSI's interpreter can follow (a long
+//!   chain of `else if`): each goes beside the one it is in, under a flag
+//!   that says where it runs.
+//!
+//! Between the stages goes what the fragment shader reads and what transform
+//! feedback captures, and no more ([`Interface`]). What the renderer would
+//! refuse is refused here, as the program is linked: more registers, deeper
+//! nesting or longer text than it takes ([`translate`] says which).
 //!
 //! Every constant is a 32-bit integer immediate, so floats reach the host
 //! exactly (virglrenderer prints float immediates with 8 digits). As
@@ -43,13 +51,32 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt::Write;
+use core::ops::Range;
 
 use crate::Stage;
 use crate::builtins::TexLod;
-use crate::ir::{self, Block, BuiltinIn, BuiltinOut, CopyStep, Func, InstId, InstOp, Jump, Node, TexOp, Value};
+use crate::ir::{self, Block, BuiltinIn, BuiltinOut, CopyStep, Func, IfNode, InstId, InstOp, Jump, Node, TexOp, Value};
 use crate::link::{Interpolation, Linked};
 use crate::ops::Op;
+use crate::program::Program;
 use crate::types::{Dim, Sampler, Scalar};
+
+/// The most temporary registers a shader may have: their numbers in TGSI
+/// have 16 bits and a sign, and the renderer adds a few of its own.
+/// (Constants, numbered alike, are fewer than the values the linker lets a
+/// shader have.)
+pub const MAX_TEMPS: usize = 32_000;
+/// The most branches inside one another that TGSI's interpreter can follow
+/// (`TGSI_EXEC_MAX_COND_NESTING`), and so the most the renderer takes.
+pub const MAX_BRANCHES: usize = 32;
+/// The most loops inside one another (`TGSI_EXEC_MAX_LOOP_NESTING`).
+pub const MAX_LOOPS: usize = 32;
+/// The most registers between the stages: Mesa numbers them (`GENERIC`) from
+/// 0 to 31.
+pub const MAX_VARYINGS: usize = 32;
+/// The most text a shader may come to: the renderer takes 16 MiB of it, and
+/// of tokens 4 Mi.
+pub const MAX_TEXT: usize = 12 << 20;
 
 /// What the host supports beyond the basics.
 #[derive(Clone, Copy, Debug, Default)]
@@ -71,8 +98,10 @@ pub struct Shader {
     /// `gl_PointSize`.
     pub position: Option<u32>,
     pub point_size: Option<u32>,
-    /// Vertex shaders: the output register of each varying slot.
-    pub varyings: Vec<u32>,
+    /// Vertex shaders: the output register and its component that each
+    /// component of a varying (by its slot and component) that goes to the
+    /// fragment shader, or is captured, is in.
+    pub varyings: BTreeMap<(u32, u8), (u32, u8)>,
     /// Vertex shaders: the attribute locations they read, in the order of
     /// their input registers (the first location's is IN[0]). The inputs
     /// are packed, as Gallium's drivers take them (one compiles only the
@@ -81,18 +110,78 @@ pub struct Shader {
     pub attributes: Vec<u32>,
     /// The samplers (program sampler indices) the shader reads.
     pub samplers: Vec<u32>,
-    /// The uniform blocks (program block indices) it reads; block `b` is
-    /// constant buffer `b + 1`.
+    /// The uniform blocks (program block indices) it reads: the first is
+    /// constant buffer 1, and so on (a host has few for each stage, where a
+    /// program may have as many blocks as both together).
     pub blocks: Vec<u32>,
 }
 
-/// Translates a stage of a linked program.
-pub fn translate(f: &Func, linked: &Linked, options: &Options) -> Shader {
-    let mut t = Translator::new(f, linked, options);
+/// Translates a stage of a linked program; or says why the renderer would
+/// not take it: too many registers, loops too deep inside one another, too
+/// much code. Which that is depends on the translation, so that no limit of
+/// the language says it.
+pub fn translate(p: &Program, stage: Stage, options: &Options) -> Result<Shader, String> {
+    let f = match stage {
+        Stage::Vertex => &p.vertex,
+        Stage::Fragment => &p.fragment,
+    };
+    let mut t = Translator::new(f, &p.linked, Interface::new(&p.fragment, &p.linked), options);
     t.scan();
     t.place();
     t.list(&f.body, &Ctx { end: End::Top, lp: None });
     t.finish()
+}
+
+// ---- Between the stages -----------------------------------------------------
+
+/// The registers that carry varyings from the vertex shader to the fragment
+/// shader (`GENERIC[0]` and on), and what each of their components carries:
+/// every component of a varying that the fragment shader's code reads, or
+/// transform feedback captures, one after the other. Drivers have 32 of
+/// these registers; what passes fits half of them, as the link counts it
+/// ([`crate::link`]), when it shares them, and the register a varying's slot
+/// would give it alone may be any number: an array nothing reads has a slot
+/// for each element. Only what is interpolated alike shares a register.
+struct Interface {
+    /// The register and component of each varying's component, by its slot
+    /// and component.
+    places: BTreeMap<(u32, u8), (u32, u8)>,
+    /// How each register is interpolated.
+    modes: Vec<Interpolation>,
+}
+
+impl Interface {
+    /// The interface of a program whose fragment shader's code is `fragment`:
+    /// the same for both of its stages.
+    fn new(fragment: &Func, linked: &Linked) -> Interface {
+        let mut passed = BTreeSet::new();
+        for b in fragment.block_order() {
+            for &i in &fragment.blocks[b.0 as usize].insts {
+                if let InstOp::LoadInput { slot, comp } = fragment.inst(i).op {
+                    passed.insert((slot, comp));
+                }
+            }
+        }
+        for captured in linked.feedback.iter().filter(|c| !c.position && !c.point_size) {
+            passed.extend(captured.places());
+        }
+        // The varying a slot belongs to: the last that begins at or before it.
+        let varyings: BTreeMap<u32, Interpolation> =
+            linked.varyings.iter().filter(|v| v.slots > 0).map(|v| (v.slot, v.interpolation)).collect();
+        let mode_of = |slot: u32| varyings.range(..=slot).next_back().map_or(Interpolation::Smooth, |(_, m)| *m);
+        let mut places = BTreeMap::new();
+        let mut modes = Vec::new();
+        for mode in [Interpolation::Smooth, Interpolation::Flat, Interpolation::Centroid] {
+            let alike = passed.iter().filter(|(slot, _)| mode_of(*slot) == mode);
+            for (n, &component) in alike.enumerate() {
+                if n % 4 == 0 {
+                    modes.push(mode);
+                }
+                places.insert(component, (modes.len() as u32 - 1, (n % 4) as u8));
+            }
+        }
+        Interface { places, modes }
+    }
 }
 
 // ---- Operands ---------------------------------------------------------------
@@ -110,7 +199,7 @@ enum Src {
     System(u32),
     /// A default-block uniform: (slot, component).
     Uniform(u32, u8),
-    /// A uniform block's component: (block, vec4, component).
+    /// A uniform block's component: (constant buffer, vec4, component).
     Ubo(u32, u32, u8),
 }
 
@@ -128,7 +217,7 @@ impl Src {
             Src::Input(r, c) => format!("IN[{r}].{}", SWIZZLE[c as usize]),
             Src::System(r) => format!("SV[{r}].xxxx"),
             Src::Uniform(s, c) => format!("CONST[{s}].{}", SWIZZLE[c as usize]),
-            Src::Ubo(b, i, c) => format!("CONST[{}][{i}].{}", b + 1, SWIZZLE[c as usize]),
+            Src::Ubo(b, i, c) => format!("CONST[{b}][{i}].{}", SWIZZLE[c as usize]),
         }
     }
 
@@ -190,6 +279,7 @@ struct Ctx {
 struct Translator<'a> {
     f: &'a Func,
     linked: &'a Linked,
+    interface: Interface,
     options: &'a Options,
     /// Each block's successors ([`ir::successors`]).
     succs: Vec<Vec<(Block, usize)>>,
@@ -203,8 +293,17 @@ struct Translator<'a> {
     imm_vectors: BTreeMap<[u32; 4], u32>,
     code: String,
     depth: usize,
+    /// The branches and the loops that are open, and the most that were.
+    branches: usize,
+    loops: usize,
+    most_branches: usize,
+    most_loops: usize,
+    /// Whether branches nested as the source has them would be too deep
+    /// ([`MAX_BRANCHES`]).
+    is_deep: bool,
     /// Declarations found by `scan`.
     attributes: Vec<u32>,
+    /// The interface's registers the fragment shader reads, in order.
     varyings_in: Vec<u32>,
     input_regs: BTreeMap<u32, u32>,
     frag_coord: Option<u32>,
@@ -225,7 +324,7 @@ struct Translator<'a> {
     broadcast: bool,
 }
 
-/// An output, as the IR names it.
+/// An output: as the IR names it, or a register of the [`Interface`].
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum OutKey {
     Varying(u32),
@@ -236,10 +335,11 @@ enum OutKey {
 }
 
 impl<'a> Translator<'a> {
-    fn new(f: &'a Func, linked: &'a Linked, options: &'a Options) -> Translator<'a> {
+    fn new(f: &'a Func, linked: &'a Linked, interface: Interface, options: &'a Options) -> Translator<'a> {
         Translator {
             f,
             linked,
+            interface,
             options,
             succs: ir::successors(&f.preds()),
             loc: vec![None; f.values.len()],
@@ -249,6 +349,11 @@ impl<'a> Translator<'a> {
             imm_vectors: BTreeMap::new(),
             code: String::new(),
             depth: 1,
+            branches: 0,
+            loops: 0,
+            most_branches: 0,
+            most_loops: 0,
+            is_deep: nest(f, &f.body, MAX_BRANCHES).is_none(),
             attributes: Vec::new(),
             varyings_in: Vec::new(),
             input_regs: BTreeMap::new(),
@@ -278,17 +383,17 @@ impl<'a> Translator<'a> {
     /// Finds the inputs, outputs, uniforms and samplers the code uses.
     fn scan(&mut self) {
         let mut attributes = Vec::new();
-        let mut slots = Vec::new();
+        let mut varyings = Vec::new();
         let mut builtins = Vec::new();
         for b in self.f.block_order() {
             for &i in &self.f.blocks[b.0 as usize].insts {
                 let inst = self.f.inst(i);
                 match &inst.op {
-                    InstOp::LoadInput { slot, .. } => {
+                    InstOp::LoadInput { slot, comp } => {
                         if self.vertex() {
                             attributes.push(*slot);
                         } else {
-                            slots.push(*slot);
+                            varyings.push(self.interface.places[&(*slot, *comp)].0);
                         }
                     }
                     InstOp::LoadBuiltin(bi) => builtins.push(*bi),
@@ -316,18 +421,18 @@ impl<'a> Translator<'a> {
         }
         attributes.sort_unstable();
         attributes.dedup();
-        slots.sort_unstable();
-        slots.dedup();
+        varyings.sort_unstable();
+        varyings.dedup();
         self.blocks.sort_unstable();
         self.blocks.dedup();
         self.attributes = attributes;
         // Fragment inputs: the varyings read, then the built-ins.
         let mut reg = 0;
-        for &s in &slots {
-            self.input_regs.insert(s, reg);
+        for &v in &varyings {
+            self.input_regs.insert(v, reg);
             reg += 1;
         }
-        self.varyings_in = slots;
+        self.varyings_in = varyings;
         for bi in builtins {
             match bi {
                 BuiltinIn::FragCoord(_) if self.frag_coord.is_none() => {
@@ -354,12 +459,14 @@ impl<'a> Translator<'a> {
         // Outputs.
         let mut out = 0;
         if self.vertex() {
+            // In the order of Mesa's numbers for what they mean: iris takes a
+            // captured output's register for its place in that order.
             self.declare_output(OutKey::Position, &mut out, "POSITION".into());
-            for s in 0..self.linked.varying_slots {
-                self.declare_output(OutKey::Varying(s), &mut out, format!("GENERIC[{s}]"));
-            }
             if self.linked.writes_point_size {
                 self.declare_output(OutKey::PointSize, &mut out, "PSIZE".into());
+            }
+            for v in 0..self.interface.modes.len() as u32 {
+                self.declare_output(OutKey::Varying(v), &mut out, format!("GENERIC[{v}]"));
             }
         } else {
             for o in &self.linked.outputs {
@@ -440,11 +547,17 @@ impl<'a> Translator<'a> {
                         self.loc[results[0].0 as usize] = Some(Src::Uniform(*slot, *comp));
                     }
                     InstOp::LoadBlock { block, offset, .. } if inst.args.is_empty() => {
-                        self.loc[results[0].0 as usize] = Some(Src::Ubo(*block, offset / 16, ((offset / 4) % 4) as u8));
+                        let buffer = self.constant_buffer(*block);
+                        self.loc[results[0].0 as usize] = Some(Src::Ubo(buffer, offset / 16, ((offset / 4) % 4) as u8));
                     }
                     InstOp::LoadInput { slot, comp } => {
-                        let r = if self.vertex() { self.attribute_reg(*slot) } else { self.input_regs[slot] };
-                        self.loc[results[0].0 as usize] = Some(Src::Input(r, *comp));
+                        let (r, c) = if self.vertex() {
+                            (self.attribute_reg(*slot), *comp)
+                        } else {
+                            let (v, c) = self.interface.places[&(*slot, *comp)];
+                            (self.input_regs[&v], c)
+                        };
+                        self.loc[results[0].0 as usize] = Some(Src::Input(r, c));
                     }
                     InstOp::LoadBuiltin(bi) => {
                         let s = match bi {
@@ -507,10 +620,23 @@ impl<'a> Translator<'a> {
         self.line(s);
     }
 
-    fn reopen(&mut self, s: &str) {
+    /// Opens a branch taken where `c` is not zero.
+    fn open_if(&mut self, c: Src) {
+        self.branches += 1;
+        self.most_branches = self.most_branches.max(self.branches);
+        self.open(&format!("UIF {}", c.text()));
+    }
+
+    /// Goes on with where the open branch was not taken.
+    fn open_else(&mut self) {
         self.depth -= 1;
-        self.line(s);
+        self.line("ELSE");
         self.depth += 1;
+    }
+
+    fn close_if(&mut self) {
+        self.branches -= 1;
+        self.close("ENDIF");
     }
 
     fn op1(&mut self, name: &str, d: u32, a: &str) {
@@ -584,11 +710,16 @@ impl<'a> Translator<'a> {
     /// that what follows in the loop body must be skipped). It recurses once
     /// per level of nesting, so a block's work is done out of line.
     fn list(&mut self, list: &[Node], ctx: &Ctx) -> bool {
+        self.part(list, 0..list.len(), ctx)
+    }
+
+    /// Emits a part of a list, as [`list`](Translator::list) does all of it.
+    fn part(&mut self, list: &[Node], part: Range<usize>, ctx: &Ctx) -> bool {
         let mut continued = false;
         // Whether a guard skipping the rest of the list is open.
         let mut guarded = false;
-        for (k, n) in list.iter().enumerate() {
-            match n {
+        for k in part.clone() {
+            match &list[k] {
                 Node::Block(b) => {
                     continued |= self.block(*b, list.get(k + 1), ctx);
                     if self.f.blocks[b.0 as usize].jump.is_some() {
@@ -597,20 +728,22 @@ impl<'a> Translator<'a> {
                     }
                 }
                 Node::If(i) => {
-                    let merge = match list.get(k + 1) {
-                        Some(Node::Block(m)) => *m,
-                        _ => Block(u32::MAX),
+                    let inner = Ctx { end: End::Merge(block_after(list, k)), lp: ctx.lp };
+                    let room = MAX_BRANCHES.saturating_sub(self.branches);
+                    let has_continued = if self.is_deep && nest(self.f, &list[k..=k], room).is_none() {
+                        self.flat(i, inner);
+                        has_continue(self.f, &list[k..=k])
+                    } else {
+                        self.open_if(self.at(i.cond));
+                        let a = self.list(&i.then, &inner);
+                        self.open_else();
+                        let b = self.list(&i.otherwise, &inner);
+                        self.close_if();
+                        a || b
                     };
-                    let inner = Ctx { end: End::Merge(merge), lp: ctx.lp };
-                    let c = self.at(i.cond).text();
-                    self.open(&format!("UIF {c}"));
-                    let a = self.list(&i.then, &inner);
-                    self.reopen("ELSE");
-                    let b = self.list(&i.otherwise, &inner);
-                    self.close("ENDIF");
-                    if a || b {
+                    if has_continued {
                         continued = true;
-                        if k + 1 < list.len()
+                        if k + 1 < part.end
                             && let Some(flag) = ctx.lp.and_then(|lp| lp.flag)
                         {
                             // Skip the rest of this list once continued. The
@@ -619,21 +752,20 @@ impl<'a> Translator<'a> {
                             // what guards nested in one another would,
                             // without nesting deeper for every `continue`.
                             if guarded {
-                                self.close("ENDIF");
+                                self.close_if();
                             }
-                            self.open(&format!("UIF {}", Src::Temp(flag).text()));
-                            self.reopen("ELSE");
+                            self.open_if(Src::Temp(flag));
+                            self.open_else();
                             guarded = true;
                         }
                     }
                 }
                 Node::Loop(l) => {
                     let header = ir::first_block(&l.body).unwrap_or(Block(u32::MAX));
-                    let exit = match list.get(k + 1) {
-                        Some(Node::Block(m)) => *m,
-                        _ => Block(u32::MAX),
-                    };
+                    let exit = block_after(list, k);
                     let flag = has_continue(self.f, &l.body).then(|| self.fresh());
+                    self.loops += 1;
+                    self.most_loops = self.most_loops.max(self.loops);
                     self.open("BGNLOOP");
                     if let Some(fl) = flag {
                         let off = self.imm(0);
@@ -642,13 +774,90 @@ impl<'a> Translator<'a> {
                     let inner = Ctx { end: End::Header(header), lp: Some(LoopCtx { header, exit, flag }) };
                     self.list(&l.body, &inner);
                     self.close("ENDLOOP");
+                    self.loops -= 1;
                 }
             }
         }
         if guarded {
-            self.close("ENDIF");
+            self.close_if();
         }
         continued
+    }
+
+    /// Emits an `if` whose branches would nest too deep, its branches' context
+    /// `ctx`: each branch comes beside what it is in rather than inside it,
+    /// where a flag says that it runs, and so does each `if` in one that is
+    /// again too deep to be there. However deep the source goes, as a chain of
+    /// `else if` does by one with every link, this takes a level and what
+    /// fits in it.
+    #[inline(never)]
+    fn flat(&mut self, node: &IfNode, ctx: Ctx) {
+        /// A branch begun.
+        struct Branch<'n> {
+            list: &'n [Node],
+            /// The nodes emitted.
+            done: usize,
+            ctx: Ctx,
+            /// Set where it runs.
+            on: Src,
+        }
+        let f = self.f;
+        // Each beside the one before, which holds the `if` it is of; and of
+        // an `if`'s own two, the one it takes last.
+        let mut begun: Vec<Branch<'_>> = Vec::new();
+        let mut next = Some((node, ctx));
+        loop {
+            if let Some((node, ctx)) = next.take() {
+                let mut on = self.at(node.cond);
+                let zero = self.imm(0).text();
+                let mut off = self.calc("USEQ", &[&on.text(), &zero]);
+                if let Some(outer) = begun.last().map(|b| b.on) {
+                    let outer = self.unless_continued(outer, &ctx).text();
+                    on = self.calc("AND", &[&outer, &on.text()]);
+                    off = self.calc("AND", &[&outer, &off.text()]);
+                }
+                for (list, on) in [(&node.otherwise, off), (&node.then, on)] {
+                    begun.push(Branch { list: up_to_jump(f, list), done: 0, ctx, on });
+                }
+            }
+            let Some(branch) = begun.last() else { return };
+            let (list, start, ctx, mut on) = (branch.list, branch.done, branch.ctx, branch.on);
+            // As far as an `if` that is again too deep inside a branch here.
+            let room = MAX_BRANCHES.saturating_sub(self.branches + 1);
+            let deep = (start..list.len()).find_map(|k| match &list[k] {
+                Node::If(i) if nest(f, &list[k..=k], room).is_none() => Some((k, i)),
+                _ => None,
+            });
+            let end = deep.map_or(list.len(), |(k, _)| k);
+            if start < end {
+                if start > 0 {
+                    on = self.unless_continued(on, &ctx);
+                }
+                self.open_if(on);
+                self.part(list, start..end, &ctx);
+                self.close_if();
+            }
+            match deep {
+                Some((k, i)) => {
+                    if let Some(branch) = begun.last_mut() {
+                        branch.done = k + 1;
+                    }
+                    next = Some((i, Ctx { end: End::Merge(block_after(list, k)), lp: ctx.lp }));
+                }
+                None => {
+                    begun.pop();
+                }
+            }
+        }
+    }
+
+    /// `on`, but for the invocations that have run a `continue` of the
+    /// innermost loop.
+    fn unless_continued(&mut self, on: Src, ctx: &Ctx) -> Src {
+        let Some(flag) = ctx.lp.and_then(|lp| lp.flag) else { return on };
+        let zero = self.imm(0).text();
+        let goes_on = self.calc("USEQ", &[&Src::Temp(flag).text(), &zero]).text();
+        self.calc("AND", &[&on.text(), &goes_on])
     }
 
     /// A block's instructions, its copies into its successors' φs and its
@@ -757,10 +966,13 @@ impl<'a> Translator<'a> {
                 let (c, a, b) = (self.opaque(c), self.opaque(a), self.opaque(b));
                 self.op3("UCMP", d, &c.text(), &a.text(), &b.text());
             }
-            InstOp::StoreOutput { slot, comp } => {
-                let key = if self.vertex() { OutKey::Varying(*slot) } else { OutKey::Color(*slot) };
-                self.store(key, *comp, inst.args[0]);
+            InstOp::StoreOutput { slot, comp } if self.vertex() => {
+                // What nothing reads or captures goes nowhere.
+                if let Some(&(v, c)) = self.interface.places.get(&(*slot, *comp)) {
+                    self.store(OutKey::Varying(v), c, inst.args[0]);
+                }
             }
+            InstOp::StoreOutput { slot, comp } => self.store(OutKey::Color(*slot), *comp, inst.args[0]),
             InstOp::StoreBuiltin(b) => {
                 let (key, comp) = match b {
                     BuiltinOut::Position(c) => (OutKey::Position, *c),
@@ -828,7 +1040,7 @@ impl<'a> Translator<'a> {
 
     /// `d` = the 32 bits of block `block` at `offset + i * stride` bytes.
     fn load_block(&mut self, d: u32, block: u32, offset: u32, stride: u32, i: Src) {
-        let cb = block + 1;
+        let cb = self.constant_buffer(block);
         if stride.is_multiple_of(16) {
             let i = if stride == 16 {
                 i
@@ -1319,7 +1531,8 @@ impl<'a> Translator<'a> {
     }
 
     /// Emits a lookup for a constant sampler, or for each sampler an index
-    /// may select (clamped to the array), chosen by tests.
+    /// may select (clamped to the array), chosen by tests: one after the
+    /// other, so that they nest no deeper for a longer array (see [`nest`]).
     fn for_each_sampler(&mut self, first: u32, index: Option<Value>, count: u32, emit: impl Fn(&mut Self, u32)) {
         let Some(index) = index else {
             emit(self, first);
@@ -1331,23 +1544,30 @@ impl<'a> Translator<'a> {
             emit(self, first + k);
             return;
         }
-        let n = count.max(1);
-        for k in 0..n - 1 {
+        for k in 0..count.max(1) {
             let kk = self.imm(k).text();
-            let eq = self.calc("USEQ", &[&i.text(), &kk]);
-            self.open(&format!("UIF {}", eq.text()));
+            let is_it = self.calc("USEQ", &[&i.text(), &kk]);
+            self.open_if(is_it);
             emit(self, first + k);
-            self.reopen("ELSE");
-        }
-        emit(self, first + n - 1);
-        for _ in 0..n - 1 {
-            self.close("ENDIF");
+            self.close_if();
         }
     }
 
     // ---- The text ---------------------------------------------------------
 
-    fn finish(mut self) -> Shader {
+    /// The whole text; or why the renderer would not take it.
+    fn finish(mut self) -> Result<Shader, String> {
+        let temps = self.temps.div_ceil(4);
+        for (n, most, what) in [
+            (self.interface.modes.len(), MAX_VARYINGS, "varyings (in vectors)"),
+            (temps as usize, MAX_TEMPS, "temporary registers"),
+            (self.most_branches, MAX_BRANCHES, "branches inside one another"),
+            (self.most_loops, MAX_LOOPS, "loops inside one another"),
+        ] {
+            if n > most {
+                return Err(format!("too many {what}: {n}, where the GPU's renderer takes {most}"));
+            }
+        }
         // Vertex outputs the code never writes still get a value, so that
         // the host's linker sees every varying written.
         if self.vertex() {
@@ -1382,20 +1602,14 @@ impl<'a> Translator<'a> {
                 let _ = writeln!(t, "DCL IN[{r}]");
             }
         } else {
-            for &s in &self.varyings_in {
-                let r = self.input_regs[&s];
-                let interp = self
-                    .linked
-                    .varyings
-                    .iter()
-                    .find(|v| s >= v.slot && s < v.slot + v.slots)
-                    .map_or(Interpolation::Smooth, |v| v.interpolation);
-                let mode = match interp {
+            for &v in &self.varyings_in {
+                let r = self.input_regs[&v];
+                let mode = match self.interface.modes[v as usize] {
                     Interpolation::Smooth => "PERSPECTIVE",
                     Interpolation::Flat => "CONSTANT",
                     Interpolation::Centroid => "PERSPECTIVE, CENTROID",
                 };
-                let _ = writeln!(t, "DCL IN[{r}], GENERIC[{s}], {mode}");
+                let _ = writeln!(t, "DCL IN[{r}], GENERIC[{v}], {mode}");
             }
             if let Some(r) = self.frag_coord {
                 let _ = writeln!(t, "DCL IN[{r}], POSITION, LINEAR");
@@ -1427,7 +1641,7 @@ impl<'a> Translator<'a> {
         }
         for &b in &self.blocks {
             let size = self.linked.blocks.get(b as usize).map_or(16, |info| info.size).max(16);
-            let _ = writeln!(t, "DCL CONST[{}][0..{}]", b + 1, size.div_ceil(16) - 1);
+            let _ = writeln!(t, "DCL CONST[{}][0..{}]", self.constant_buffer(b), size.div_ceil(16) - 1);
         }
         if let Some(r) = self.vertex_id {
             let _ = writeln!(t, "DCL SV[{r}], VERTEXID");
@@ -1435,8 +1649,8 @@ impl<'a> Translator<'a> {
         if let Some(r) = self.instance_id {
             let _ = writeln!(t, "DCL SV[{r}], INSTANCEID");
         }
-        if self.temps > 0 {
-            let _ = writeln!(t, "DCL TEMP[0..{}]", self.temps.div_ceil(4) - 1);
+        if temps > 0 {
+            let _ = writeln!(t, "DCL TEMP[0..{}]", temps - 1);
         }
         if self.uses_address {
             t.push_str("DCL ADDR[0]\n");
@@ -1449,29 +1663,44 @@ impl<'a> Translator<'a> {
         }
         t.push_str(&label_branches(&self.code));
         t.push_str("END\n");
-        // A token is never shorter than a character of text.
-        let tokens = t.len() as u32 + 16;
+        if t.len() > MAX_TEXT {
+            return Err(format!("too much code: {} bytes of TGSI, where the GPU's renderer takes {MAX_TEXT}", t.len()));
+        }
+        // The text takes at least four characters for every token (`END` and
+        // its line's end one), after those that head them all.
+        let tokens = t.len() as u32 / 4 + 16;
         let position = self.output_regs.get(&OutKey::Position).copied().filter(|_| self.vertex());
         let point_size = self.output_regs.get(&OutKey::PointSize).copied();
-        let varyings = (0..self.linked.varying_slots)
-            .map(|s| self.output_regs.get(&OutKey::Varying(s)).copied().unwrap_or(0))
+        // A fragment shader has no varyings among its outputs, and no
+        // attributes.
+        let varyings = self
+            .interface
+            .places
+            .iter()
+            .filter_map(|(&from, &(v, c))| Some((from, (*self.output_regs.get(&OutKey::Varying(v))?, c))))
             .collect();
-        Shader {
+        Ok(Shader {
             text: t,
             tokens,
             position,
             point_size,
-            varyings: if self.vertex() { varyings } else { Vec::new() },
-            attributes: if self.vertex() { self.attributes } else { Vec::new() },
+            varyings,
+            attributes: self.attributes,
             samplers: self.samplers.keys().copied().collect(),
             blocks: self.blocks,
-        }
+        })
     }
 
     /// The input register of attribute location `slot` (one the shader
     /// reads): its place among them.
     fn attribute_reg(&self, slot: u32) -> u32 {
         self.attributes.binary_search(&slot).map_or(0, |r| r as u32)
+    }
+
+    /// The constant buffer of uniform block `block` (one the shader reads):
+    /// its place among them, after the buffer of the plain uniforms.
+    fn constant_buffer(&self, block: u32) -> u32 {
+        self.blocks.binary_search(&block).map_or(0, |b| b as u32) + 1
     }
 }
 
@@ -1533,6 +1762,59 @@ fn target_name(s: Sampler) -> &'static str {
         (Dim::D2Array, false) => "2D_ARRAY",
         (Dim::D2Array, true) => "SHADOW2D_ARRAY",
     }
+}
+
+/// The block after the node at `k` of a list: where the branches of an `if`
+/// meet again, or what a loop goes on with.
+fn block_after(list: &[Node], k: usize) -> Block {
+    match list.get(k + 1) {
+        Some(Node::Block(b)) => *b,
+        _ => Block(u32::MAX),
+    }
+}
+
+/// What of a list runs: nothing after a jump does.
+fn up_to_jump<'n>(f: &Func, list: &'n [Node]) -> &'n [Node] {
+    let jumps = |n: &Node| matches!(n, Node::Block(b) if f.blocks[b.0 as usize].jump.is_some());
+    list.iter().position(jumps).map_or(list, |k| &list[..=k])
+}
+
+/// Whether the branches in a list, written as [`Translator::list`] nests
+/// them, go at most `room` deep: `None` if deeper, or whether a `continue` in
+/// the list may run. It looks no deeper than `room`.
+fn nest(f: &Func, list: &[Node], mut room: usize) -> Option<bool> {
+    let mut continued = false;
+    for (k, n) in list.iter().enumerate() {
+        match n {
+            Node::Block(b) => {
+                let block = &f.blocks[b.0 as usize];
+                // A lookup in an array of samplers is a branch for each.
+                let chooses = |i: &InstId| {
+                    matches!(
+                        &f.inst(*i).op,
+                        InstOp::Tex(TexOp { dynamic: true, .. }) | InstOp::TexSize { dynamic: true, .. }
+                    )
+                };
+                if room == 0 && block.insts.iter().any(chooses) {
+                    return None;
+                }
+                continued |= block.jump == Some(Jump::Continue);
+            }
+            Node::If(i) => {
+                let inside = room.checked_sub(1)?;
+                let has_continued = nest(f, &i.then, inside)? | nest(f, &i.otherwise, inside)?;
+                // What follows then is in a guard, the same for all of it.
+                if has_continued && !continued && k + 1 < list.len() {
+                    room -= 1;
+                }
+                continued |= has_continued;
+            }
+            Node::Loop(l) => {
+                nest(f, &l.body, room)?;
+            }
+        }
+    }
+    Some(continued)
 }
 
 /// Whether a loop body has a `continue` of its own (not of an inner loop).

@@ -43,6 +43,15 @@ use crate::virgl::{Lost, ResourceArgs, Transport};
 type Device = *mut c_void;
 type Ctx = *mut c_void;
 
+/// `struct vr_memory`: this machine's, and that of virgl's host.
+#[cfg(test)]
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Memories {
+    here: u64,
+    host: u64,
+}
+
 /// How the library makes a device: on its own (softpipe, virgl over
 /// vtest), or on the GPU of a render node it is given (an open one).
 #[derive(Clone, Copy)]
@@ -62,6 +71,10 @@ struct Lib {
     context_create: unsafe extern "C" fn(Device, *mut u8, usize) -> Ctx,
     context_destroy: unsafe extern "C" fn(Ctx),
     context_error: unsafe extern "C" fn(Ctx) -> *const c_char,
+    #[cfg(test)]
+    context_memory: unsafe extern "C" fn(Ctx) -> Memories,
+    #[cfg(test)]
+    context_set_memory: unsafe extern "C" fn(Ctx, Memories),
     resource_create: unsafe extern "C" fn(Ctx, *const ResourceArgs, u64, u64, *mut u32) -> c_int,
     resource_import: unsafe extern "C" fn(Ctx, *const ResourceArgs, c_int, *mut c_void, u32, *mut u32) -> c_int,
     resource_destroy: unsafe extern "C" fn(Ctx, u32),
@@ -129,6 +142,10 @@ fn lib() -> Option<&'static Lib> {
                 context_create: sym(m, "vr_context_create"),
                 context_destroy: sym(m, "vr_context_destroy"),
                 context_error: sym(m, "vr_context_error"),
+                #[cfg(test)]
+                context_memory: sym(m, "vr_context_memory"),
+                #[cfg(test)]
+                context_set_memory: sym(m, "vr_context_set_memory"),
                 resource_create: sym(m, "vr_resource_create"),
                 resource_import: sym(m, "vr_resource_import"),
                 resource_destroy: sym(m, "vr_resource_destroy"),
@@ -264,6 +281,25 @@ impl GalliumTransport {
         match unsafe { (self.lib.submit)(self.ctx, commands.as_ptr(), commands.len()) } {
             0 => Ok(()),
             _ => Err(self.error()),
+        }
+    }
+
+    /// The memory the renderer counts for the context: for tests of its
+    /// bound, as [`GalliumTransport::leave_memory`] is.
+    #[cfg(test)]
+    pub fn memory(&self) -> u64 {
+        // SAFETY: a context of this transport.
+        let used = unsafe { (self.lib.context_memory)(self.ctx) };
+        used.here + used.host
+    }
+
+    /// Lets the context take `bytes` more from now on, of either memory.
+    #[cfg(test)]
+    pub fn leave_memory(&mut self, bytes: u64) {
+        // SAFETY: a context of this transport.
+        unsafe {
+            let used = (self.lib.context_memory)(self.ctx);
+            (self.lib.context_set_memory)(self.ctx, Memories { here: used.here + bytes, host: used.host + bytes });
         }
     }
 }

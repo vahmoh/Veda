@@ -360,8 +360,9 @@ Where QEMU has the 3D GPU, `test` also runs the OpenGL ES tests on the
 host's GPU through the system's virglrenderer (`libvirglrenderer1` on
 Debian and Ubuntu); once the driver VM's Linux is built, also through
 Veda's renderer, on softpipe, on Mesa's virgl over `virgl_test_server`
-(`virgl-server`), and on the machine's Intel GPU if it has one. By
-hand:
+(`virgl-server`), and on the machine's Intel GPU if it has one. The memory
+they take is filled first (`MALLOC_PERTURB_=85`, for glibc), so that what
+the renderer or Mesa reads of it unset is wrong every time. By hand:
 
 ```bash
 GL_TEST_BACKEND=virgl cargo test -p gl                      # on the host's GPU (desktop OpenGL)

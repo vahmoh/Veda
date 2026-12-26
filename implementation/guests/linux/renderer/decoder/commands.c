@@ -9,14 +9,16 @@
  * reaches the driver.
  */
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "internal.h"
 
+#include "compiler/nir/nir.h"
+#include "nir/tgsi_to_nir.h"
 #include "tgsi/tgsi_dump.h"
-#include "tgsi/tgsi_exec.h"
 #include "tgsi/tgsi_parse.h"
 #include "tgsi/tgsi_text.h"
 #include "util/format/u_format.h"
@@ -27,6 +29,11 @@
 /* The most a shader's text and tokens may take. */
 #define MAX_SHADER_TEXT (16u << 20)
 #define MAX_SHADER_TOKENS (4u << 20)
+/* The furthest into a vertex an element may begin: as far as OpenGL ES asks
+ * of every GPU (`gl` begins them all at 0). */
+#define MAX_ELEMENT_OFFSET 2047u
+/* The most read back at once: the GPU is waited for with each piece. */
+#define READ_PIECE (8u << 20)
 
 /* A command: the words after its header, which virgl_protocol.h numbers
  * from 1. */
@@ -137,14 +144,21 @@ level_layers(const struct pipe_resource *t, unsigned level)
    return t->target == PIPE_TEXTURE_3D ? u_minify(t->depth0, level) : t->array_size;
 }
 
-/* A box from words, if it fits one: sizes may be negative where `signed_size`. */
+/* Further than any image reaches, and near enough that an edge can be told
+ * from a corner and a size, whichever way it goes. */
+#define FAR (INT32_MAX / 2)
+
+/* A box from words, if it fits one: sizes may be negative where `signed_size`
+ * (a blit that mirrors). */
 static bool
 make_box(struct vr_context *ctx, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, uint32_t d,
          bool signed_size, struct pipe_box *box)
 {
    int32_t sw = (int32_t)w, sh = (int32_t)h, sd = (int32_t)d;
-   bool sizes_ok = signed_size ? sd >= INT16_MIN && sd <= INT16_MAX : w <= INT32_MAX && h <= INT32_MAX && d <= INT16_MAX;
-   if (x > INT32_MAX || y > INT32_MAX || z > INT16_MAX || !sizes_ok)
+   bool ok = signed_size ? x <= FAR && y <= FAR && sw >= -FAR && sw <= FAR && sh >= -FAR && sh <= FAR &&
+                              sd >= -INT16_MAX && sd <= INT16_MAX
+                         : x <= INT32_MAX && y <= INT32_MAX && w <= INT32_MAX && h <= INT32_MAX && d <= INT16_MAX;
+   if (!ok || z > INT16_MAX)
       return vr_fail(ctx, "a box at (%u, %u, %u), %d x %d x %d", x, y, z, sw, sh, sd);
    box->x = x;
    box->y = y;
@@ -178,22 +192,41 @@ boxes_overlap(const struct pipe_box *a, const struct pipe_box *b)
 }
 
 /* Whether a format may stand for a resource's in a view, a surface or a
- * blit: one of the same block size and kind. */
+ * blit: one of the same block size, with depth or stencil where the resource
+ * has them and nowhere else (iris keeps a resource's stencil apart, and
+ * follows a format that has some to it). */
 static bool
 compatible(enum pipe_format view, enum pipe_format resource)
 {
    if (view == resource)
       return true;
+   const struct util_format_description *v = util_format_description(view), *r = util_format_description(resource);
    return util_format_get_blocksize(view) == util_format_get_blocksize(resource) &&
           util_format_get_blockwidth(view) == util_format_get_blockwidth(resource) &&
           util_format_get_blockheight(view) == util_format_get_blockheight(resource) &&
-          util_format_is_depth_or_stencil(view) == util_format_is_depth_or_stencil(resource);
+          util_format_has_depth(v) == util_format_has_depth(r) &&
+          util_format_has_stencil(v) == util_format_has_stencil(r);
 }
 
 /* ---- State objects ------------------------------------------------------ */
 
+/* Only what OpenGL ES 3.0 has of them. Gallium's have more (what desktop
+ * OpenGL draws with), some of which drivers take only as Mesa's own front
+ * end prepares it, or not at all: with more, iris writes a state for the GPU
+ * that means something else. */
+
+/* Bits of a state's words that a client may set. */
+#define BLEND_BITS (VIRGL_OBJ_BLEND_S0_DITHER(1) | VIRGL_OBJ_BLEND_S0_ALPHA_TO_COVERAGE(1))
+#define RASTERIZER_BITS \
+   (VIRGL_OBJ_RS_S0_DEPTH_CLIP(1) | VIRGL_OBJ_RS_S0_RASTERIZER_DISCARD(1) | VIRGL_OBJ_RS_S0_SPRITE_COORD_MODE(1) | \
+    VIRGL_OBJ_RS_S0_POINT_QUAD_RASTERIZATION(1) | VIRGL_OBJ_RS_S0_CULL_FACE(3) | VIRGL_OBJ_RS_S0_SCISSOR(1) | \
+    VIRGL_OBJ_RS_S0_FRONT_CCW(1) | VIRGL_OBJ_RS_S0_OFFSET_TRI(1) | VIRGL_OBJ_RS_S0_POINT_SIZE_PER_VERTEX(1) | \
+    VIRGL_OBJ_RS_S0_MULTISAMPLE(1) | VIRGL_OBJ_RS_S0_HALF_PIXEL_CENTER(1))
+#define DSA_BITS \
+   (VIRGL_OBJ_DSA_S0_DEPTH_ENABLE(1) | VIRGL_OBJ_DSA_S0_DEPTH_WRITEMASK(1) | VIRGL_OBJ_DSA_S0_DEPTH_FUNC(7))
+
 static bool
-blend_factor_ok(struct vr_context *ctx, unsigned f)
+blend_factor_ok(unsigned f)
 {
    switch (f) {
    case PIPE_BLENDFACTOR_ONE:
@@ -212,14 +245,17 @@ blend_factor_ok(struct vr_context *ctx, unsigned f)
    case PIPE_BLENDFACTOR_INV_CONST_COLOR:
    case PIPE_BLENDFACTOR_INV_CONST_ALPHA:
       return true;
-   case PIPE_BLENDFACTOR_SRC1_COLOR:
-   case PIPE_BLENDFACTOR_SRC1_ALPHA:
-   case PIPE_BLENDFACTOR_INV_SRC1_COLOR:
-   case PIPE_BLENDFACTOR_INV_SRC1_ALPHA:
-      return ctx->dev->screen->caps.max_dual_source_render_targets > 0;
    default:
       return false;
    }
+}
+
+/* The smaller or the larger of two colors has no factors, whichever are set:
+ * drivers multiply by them all the same. */
+static bool
+has_factors(unsigned func)
+{
+   return func != PIPE_BLEND_MIN && func != PIPE_BLEND_MAX;
 }
 
 static bool
@@ -231,32 +267,30 @@ create_blend(struct vr_context *ctx, const struct cmd *c)
    if (!o)
       return false;
    struct pipe_blend_state *b = &o->u.blend;
-   uint32_t s0 = arg(c, VIRGL_OBJ_BLEND_S0);
-   b->independent_blend_enable = s0 & 1;
-   b->logicop_enable = (s0 >> 1) & 1;
+   uint32_t s0 = arg(c, VIRGL_OBJ_BLEND_S0), s1 = arg(c, VIRGL_OBJ_BLEND_S1);
    b->dither = (s0 >> 2) & 1;
    b->alpha_to_coverage = (s0 >> 3) & 1;
-   b->alpha_to_one = (s0 >> 4) & 1;
-   b->logicop_func = arg(c, VIRGL_OBJ_BLEND_S1) & 0xf;
-   for (unsigned i = 0; i < VIRGL_MAX_COLOR_BUFS; i++) {
-      uint32_t s2 = arg(c, VIRGL_OBJ_BLEND_S2(i));
-      struct pipe_rt_blend_state *rt = &b->rt[i];
-      rt->blend_enable = s2 & 1;
-      rt->rgb_func = (s2 >> 1) & 7;
-      rt->rgb_src_factor = (s2 >> 4) & 0x1f;
-      rt->rgb_dst_factor = (s2 >> 9) & 0x1f;
-      rt->alpha_func = (s2 >> 14) & 7;
-      rt->alpha_src_factor = (s2 >> 17) & 0x1f;
-      rt->alpha_dst_factor = (s2 >> 22) & 0x1f;
-      rt->colormask = (s2 >> 27) & 0xf;
-      if (rt->rgb_func > PIPE_BLEND_MAX || rt->alpha_func > PIPE_BLEND_MAX ||
-          !blend_factor_ok(ctx, rt->rgb_src_factor) || !blend_factor_ok(ctx, rt->rgb_dst_factor) ||
-          !blend_factor_ok(ctx, rt->alpha_src_factor) || !blend_factor_ok(ctx, rt->alpha_dst_factor)) {
-         free(o);
-         return vr_fail(ctx, "blending of render target %u: 0x%08x", i, s2);
-      }
+   /* The first render target's: all of them blend alike. */
+   uint32_t s2 = arg(c, VIRGL_OBJ_BLEND_S2(0));
+   struct pipe_rt_blend_state *rt = &b->rt[0];
+   rt->blend_enable = s2 & 1;
+   rt->rgb_func = (s2 >> 1) & 7;
+   rt->rgb_src_factor = (s2 >> 4) & 0x1f;
+   rt->rgb_dst_factor = (s2 >> 9) & 0x1f;
+   rt->alpha_func = (s2 >> 14) & 7;
+   rt->alpha_src_factor = (s2 >> 17) & 0x1f;
+   rt->alpha_dst_factor = (s2 >> 22) & 0x1f;
+   rt->colormask = (s2 >> 27) & 0xf;
+   if (s0 & ~BLEND_BITS || s1 || rt->rgb_func > PIPE_BLEND_MAX || rt->alpha_func > PIPE_BLEND_MAX ||
+       !blend_factor_ok(rt->rgb_src_factor) || !blend_factor_ok(rt->rgb_dst_factor) ||
+       !blend_factor_ok(rt->alpha_src_factor) || !blend_factor_ok(rt->alpha_dst_factor)) {
+      free(o);
+      return vr_fail(ctx, "a blend state of 0x%x, 0x%x, 0x%08x", s0, s1, s2);
    }
-   b->max_rt = b->independent_blend_enable ? VIRGL_MAX_COLOR_BUFS - 1 : 0;
+   if (!has_factors(rt->rgb_func))
+      rt->rgb_src_factor = rt->rgb_dst_factor = PIPE_BLENDFACTOR_ONE;
+   if (!has_factors(rt->alpha_func))
+      rt->alpha_src_factor = rt->alpha_dst_factor = PIPE_BLENDFACTOR_ONE;
    return vr_object_put(ctx, arg(c, VIRGL_OBJ_BLEND_HANDLE), o);
 }
 
@@ -269,52 +303,32 @@ create_rasterizer(struct vr_context *ctx, const struct cmd *c)
    if (!o)
       return false;
    struct pipe_rasterizer_state *r = &o->u.rasterizer;
-   uint32_t s0 = arg(c, VIRGL_OBJ_RS_S0);
-   r->flatshade = s0 & 1;
+   uint32_t s0 = arg(c, VIRGL_OBJ_RS_S0), s3 = arg(c, VIRGL_OBJ_RS_S3);
+   uint32_t sprites = arg(c, VIRGL_OBJ_RS_SPRITE_COORD_ENABLE);
+   if (s0 & ~RASTERIZER_BITS || s3 || sprites) {
+      free(o);
+      return vr_fail(ctx, "a rasterizer state of 0x%08x, 0x%x, 0x%x", s0, sprites, s3);
+   }
    r->depth_clip_near = r->depth_clip_far = (s0 >> 1) & 1;
    r->depth_clamp = !r->depth_clip_near;
-   r->clip_halfz = (s0 >> 2) & 1;
    r->rasterizer_discard = (s0 >> 3) & 1;
-   r->flatshade_first = (s0 >> 4) & 1;
-   r->light_twoside = (s0 >> 5) & 1;
    r->sprite_coord_mode = (s0 >> 6) & 1;
    r->point_quad_rasterization = (s0 >> 7) & 1;
    r->cull_face = (s0 >> 8) & 3;
-   r->fill_front = (s0 >> 10) & 3;
-   r->fill_back = (s0 >> 12) & 3;
    r->scissor = (s0 >> 14) & 1;
    r->front_ccw = (s0 >> 15) & 1;
-   r->clamp_vertex_color = (s0 >> 16) & 1;
-   r->clamp_fragment_color = (s0 >> 17) & 1;
-   r->offset_line = (s0 >> 18) & 1;
-   r->offset_point = (s0 >> 19) & 1;
    r->offset_tri = (s0 >> 20) & 1;
-   r->poly_smooth = (s0 >> 21) & 1;
-   r->poly_stipple_enable = (s0 >> 22) & 1;
-   r->point_smooth = (s0 >> 23) & 1;
    r->point_size_per_vertex = (s0 >> 24) & 1;
    r->multisample = (s0 >> 25) & 1;
-   r->line_smooth = (s0 >> 26) & 1;
-   r->line_stipple_enable = (s0 >> 27) & 1;
-   r->line_last_pixel = (s0 >> 28) & 1;
    r->half_pixel_center = (s0 >> 29) & 1;
-   r->bottom_edge_rule = (s0 >> 30) & 1;
-   r->force_persample_interp = (s0 >> 31) & 1;
-   r->point_size = argf(c, VIRGL_OBJ_RS_POINT_SIZE);
-   r->sprite_coord_enable = arg(c, VIRGL_OBJ_RS_SPRITE_COORD_ENABLE);
-   uint32_t s3 = arg(c, VIRGL_OBJ_RS_S3);
-   r->line_stipple_pattern = s3 & 0xffff;
-   r->line_stipple_factor = (s3 >> 16) & 0xff;
-   r->clip_plane_enable = (s3 >> 24) & 0xff;
-   r->line_width = argf(c, VIRGL_OBJ_RS_LINE_WIDTH);
+   /* No wider than the driver has: it writes them into fields of the GPU's
+    * state that are only just wide enough. */
+   const struct pipe_caps *caps = &ctx->dev->screen->caps;
+   r->point_size = CLAMP(argf(c, VIRGL_OBJ_RS_POINT_SIZE), 0, caps->max_point_size);
+   r->line_width = CLAMP(argf(c, VIRGL_OBJ_RS_LINE_WIDTH), 0, caps->max_line_width);
    r->offset_units = argf(c, VIRGL_OBJ_RS_OFFSET_UNITS);
    r->offset_scale = argf(c, VIRGL_OBJ_RS_OFFSET_SCALE);
    r->offset_clamp = argf(c, VIRGL_OBJ_RS_OFFSET_CLAMP);
-   if (r->fill_front > PIPE_POLYGON_MODE_POINT || r->fill_back > PIPE_POLYGON_MODE_POINT) {
-      unsigned front = r->fill_front, back = r->fill_back;
-      free(o);
-      return vr_fail(ctx, "polygon modes %u and %u", front, back);
-   }
    return vr_object_put(ctx, arg(c, VIRGL_OBJ_RS_HANDLE), o);
 }
 
@@ -328,11 +342,15 @@ create_dsa(struct vr_context *ctx, const struct cmd *c)
       return false;
    struct pipe_depth_stencil_alpha_state *d = &o->u.dsa;
    uint32_t s0 = arg(c, VIRGL_OBJ_DSA_S0);
+   if (s0 & ~DSA_BITS) {
+      free(o);
+      return vr_fail(ctx, "a depth-stencil state of 0x%x", s0);
+   }
    d->depth_enabled = s0 & 1;
-   d->depth_writemask = (s0 >> 1) & 1;
    d->depth_func = (s0 >> 2) & 7;
-   d->alpha_enabled = (s0 >> 8) & 1;
-   d->alpha_func = (s0 >> 9) & 7;
+   /* As Mesa's own front end gives it to drivers: nothing is written
+    * without the test, nor where only the same depth passes. */
+   d->depth_writemask = d->depth_enabled && d->depth_func != PIPE_FUNC_EQUAL && (s0 >> 1) & 1;
    for (unsigned i = 0; i < 2; i++) {
       uint32_t s = arg(c, VIRGL_OBJ_DSA_S1 + i);
       struct pipe_stencil_state *st = &d->stencil[i];
@@ -344,8 +362,22 @@ create_dsa(struct vr_context *ctx, const struct cmd *c)
       st->valuemask = (s >> 13) & 0xff;
       st->writemask = (s >> 21) & 0xff;
    }
-   d->alpha_ref_value = argf(c, VIRGL_OBJ_DSA_ALPHA_REF);
    return vr_object_put(ctx, arg(c, VIRGL_OBJ_DSA_HANDLE), o);
+}
+
+static bool
+wrap_ok(unsigned wrap)
+{
+   return wrap == PIPE_TEX_WRAP_REPEAT || wrap == PIPE_TEX_WRAP_CLAMP_TO_EDGE || wrap == PIPE_TEX_WRAP_MIRROR_REPEAT;
+}
+
+/* A limit of the level of detail, as Mesa's own front end gives drivers one:
+ * a number, and not below 0, which magnifies as well as any below it does.
+ * softpipe takes it for a level's number as it is. */
+static float
+level_of_detail(float limit)
+{
+   return limit > 0 ? MIN2(limit, PIPE_MAX_TEXTURE_LEVELS) : 0;
 }
 
 static bool
@@ -368,15 +400,17 @@ create_sampler_state(struct vr_context *ctx, const struct cmd *c)
    s->compare_func = (s0 >> 16) & 7;
    s->seamless_cube_map = (s0 >> 19) & 1;
    s->max_anisotropy = (s0 >> 20) & 0x1f;
-   s->lod_bias = argf(c, VIRGL_OBJ_SAMPLER_STATE_LOD_BIAS);
-   s->min_lod = argf(c, VIRGL_OBJ_SAMPLER_STATE_MIN_LOD);
-   s->max_lod = argf(c, VIRGL_OBJ_SAMPLER_STATE_MAX_LOD);
+   s->lod_bias = CLAMP(argf(c, VIRGL_OBJ_SAMPLER_STATE_LOD_BIAS), -PIPE_MAX_TEXTURE_LEVELS, PIPE_MAX_TEXTURE_LEVELS);
+   float min_lod = level_of_detail(argf(c, VIRGL_OBJ_SAMPLER_STATE_MIN_LOD));
+   float max_lod = level_of_detail(argf(c, VIRGL_OBJ_SAMPLER_STATE_MAX_LOD));
+   s->min_lod = MIN2(min_lod, max_lod);
+   s->max_lod = MAX2(min_lod, max_lod);
    for (unsigned i = 0; i < 4; i++)
       s->border_color.ui[i] = arg(c, VIRGL_OBJ_SAMPLER_STATE_BORDER_COLOR(i));
-   if (s->min_mip_filter > PIPE_TEX_MIPFILTER_NONE) {
-      unsigned filter = s->min_mip_filter;
+   if (s->min_mip_filter > PIPE_TEX_MIPFILTER_NONE || !wrap_ok(s->wrap_s) || !wrap_ok(s->wrap_t) ||
+       !wrap_ok(s->wrap_r)) {
       free(o);
-      return vr_fail(ctx, "mipmap filter %u", filter);
+      return vr_fail(ctx, "a sampler state of 0x%x", s0);
    }
    return vr_object_put(ctx, arg(c, VIRGL_OBJ_SAMPLER_STATE_HANDLE), o);
 }
@@ -401,8 +435,8 @@ create_vertex_elements(struct vr_context *ctx, const struct cmd *c)
       uint32_t virgl = arg(c, VIRGL_OBJ_VERTEX_ELEMENTS_V0_SRC_FORMAT(i));
       enum pipe_format f = vr_format_from_virgl(virgl);
       /* Gallium keeps the low 8 bits of a vertex format. */
-      if (offset > 0xffff || vb >= PIPE_MAX_ATTRIBS || f == PIPE_FORMAT_NONE || f > 0xff ||
-          util_format_is_depth_or_stencil(f) || util_format_is_compressed(f)) {
+      if (offset > MAX_ELEMENT_OFFSET || vb >= PIPE_MAX_ATTRIBS || f == PIPE_FORMAT_NONE || f > 0xff ||
+          util_format_is_depth_or_stencil(f) || util_format_is_compressed(f) || !vr_vertex_supported(ctx->dev, f)) {
          free(o);
          return vr_fail(ctx, "vertex element %u: buffer %u, offset %u, format %u", i, vb, offset, virgl);
       }
@@ -416,62 +450,32 @@ create_vertex_elements(struct vr_context *ctx, const struct cmd *c)
 
 /* ---- Shaders ------------------------------------------------------------ */
 
-/* Whether a shader's control flow is one TGSI's interpreter can follow:
- * every IF and UIF names its ELSE or ENDIF, every ELSE its ENDIF (it jumps
- * there; anywhere else it would loop for ever or run past the end), no
- * subroutines, and no deeper nesting than its stacks hold. */
+/* Has the driver make a shader of `tokens`. One that takes no TGSI (iris)
+ * gets the NIR it would make of them itself, for us to see which vertex
+ * elements are left to give it: it compiles only the inputs that make a
+ * difference, and numbers those one after the other, with gl_VertexID behind
+ * the last. Mesa's own front end asks its compiler the same. */
 static bool
-control_flow_ok(const struct tgsi_token *tokens)
+create_driver_shader(struct vr_context *ctx, struct vr_shader *s, const struct tgsi_token *tokens)
 {
-   struct tgsi_parse_context p;
-   if (tgsi_parse_init(&p, tokens) != TGSI_PARSE_OK)
-      return false;
-   unsigned n = 0, ifs = 0, loops = 0;
-   /* Where each open IF or ELSE says to go on. */
-   unsigned target[TGSI_EXEC_MAX_COND_NESTING];
-   bool ok = true;
-   while (ok && !tgsi_parse_end_of_tokens(&p)) {
-      tgsi_parse_token(&p);
-      if (p.FullToken.Token.Type != TGSI_TOKEN_TYPE_INSTRUCTION)
-         continue;
-      const struct tgsi_full_instruction *inst = &p.FullToken.FullInstruction;
-      unsigned label = inst->Instruction.Label ? inst->Label.Label : 0;
-      switch (inst->Instruction.Opcode) {
-      case TGSI_OPCODE_IF:
-      case TGSI_OPCODE_UIF:
-         ok = ifs < TGSI_EXEC_MAX_COND_NESTING;
-         if (ok)
-            target[ifs++] = label;
-         break;
-      case TGSI_OPCODE_ELSE:
-         ok = ifs && target[ifs - 1] == n;
-         if (ok)
-            target[ifs - 1] = label;
-         break;
-      case TGSI_OPCODE_ENDIF:
-         ok = ifs && target[--ifs] == n;
-         break;
-      case TGSI_OPCODE_BGNLOOP:
-         ok = loops++ < TGSI_EXEC_MAX_LOOP_NESTING;
-         break;
-      case TGSI_OPCODE_ENDLOOP:
-         ok = loops-- > 0;
-         break;
-      case TGSI_OPCODE_CAL:
-      case TGSI_OPCODE_RET:
-      case TGSI_OPCODE_BGNSUB:
-      case TGSI_OPCODE_ENDSUB:
-      case TGSI_OPCODE_SWITCH:
-      case TGSI_OPCODE_CASE:
-      case TGSI_OPCODE_DEFAULT:
-      case TGSI_OPCODE_ENDSWITCH:
-         ok = false;
-         break;
-      }
-      n++;
+   struct pipe_context *pipe = ctx->pipe;
+   struct pipe_screen *screen = ctx->dev->screen;
+   struct pipe_shader_state state;
+   memset(&state, 0, sizeof(state));
+   state.stream_output = s->so;
+   s->elements = ~0u;
+   if (screen->shader_caps[s->stage].supported_irs & (1 << PIPE_SHADER_IR_TGSI)) {
+      state.type = PIPE_SHADER_IR_TGSI;
+      state.tokens = tokens;
+   } else {
+      nir_shader *nir = tgsi_to_nir(tokens, screen, false);
+      s->elements = nir->info.inputs_read >> VERT_ATTRIB_GENERIC0;
+      /* The driver takes it over. */
+      state.type = PIPE_SHADER_IR_NIR;
+      state.ir.nir = nir;
    }
-   tgsi_parse_free(&p);
-   return ok && !ifs && !loops;
+   s->cso = s->stage == MESA_SHADER_VERTEX ? pipe->create_vs_state(pipe, &state) : pipe->create_fs_state(pipe, &state);
+   return s->cso || vr_fail(ctx, "the driver could not compile a shader");
 }
 
 static bool
@@ -500,9 +504,9 @@ compile_shader(struct vr_context *ctx, struct vr_shader *s)
       free(tokens);
       return vr_fail(ctx, "a shader of another stage");
    }
-   if (!control_flow_ok(tokens)) {
+   if (!vr_shader_ok(ctx->dev, tokens, s)) {
       free(tokens);
-      return vr_fail(ctx, "a shader whose branches go astray:\n%.400s", s->text);
+      return vr_fail(ctx, "a shader the driver may not take:\n%.400s", s->text);
    }
    struct tgsi_token *adapted;
    if (!vr_adapt_fragment_inputs(tokens, ctx->dev->screen, &adapted)) {
@@ -514,18 +518,12 @@ compile_shader(struct vr_context *ctx, struct vr_shader *s)
       tgsi_dump_to_file(adapted, 0, stderr);
       fflush(stderr);
    }
-   struct pipe_shader_state state;
-   memset(&state, 0, sizeof(state));
-   state.type = PIPE_SHADER_IR_TGSI;
-   state.tokens = adapted ? adapted : tokens;
-   state.stream_output = s->so;
-   struct pipe_context *pipe = ctx->pipe;
-   s->cso = s->stage == MESA_SHADER_VERTEX ? pipe->create_vs_state(pipe, &state) : pipe->create_fs_state(pipe, &state);
+   bool ok = create_driver_shader(ctx, s, adapted ? adapted : tokens);
    tgsi_free_tokens(adapted);
    free(tokens);
    free(s->text);
    s->text = NULL;
-   return s->cso || vr_fail(ctx, "the driver could not compile a shader");
+   return ok;
 }
 
 /* Adds text (from `words`) to a shader, and compiles it once it is all
@@ -633,14 +631,15 @@ create_sampler_view(struct vr_context *ctx, const struct cmd *c)
    templ.swizzle_g = (swizzle >> 3) & 7;
    templ.swizzle_b = (swizzle >> 6) & 7;
    templ.swizzle_a = (swizzle >> 9) & 7;
-   struct pipe_screen *s = ctx->dev->screen;
-   unsigned samples = t->nr_samples;
    if (f == PIPE_FORMAT_NONE || !compatible(f, t->format) || target != t->target ||
-       !s->is_format_supported(s, f, target, samples, samples, PIPE_BIND_SAMPLER_VIEW))
+       !vr_image_supported(ctx->dev, f, target, t->nr_samples, PIPE_BIND_SAMPLER_VIEW))
       return vr_fail(ctx, "a view of resource %u as format %u, target %u", id, fw & 0xffffff, target);
    if (templ.u.tex.first_level > templ.u.tex.last_level || templ.u.tex.last_level > t->last_level ||
        templ.u.tex.first_layer > templ.u.tex.last_layer || templ.u.tex.last_layer >= level_layers(t, 0))
       return vr_fail(ctx, "a view of levels 0x%x, layers 0x%x of resource %u", levels, layers, id);
+   /* A cube has six faces: drivers divide by them. */
+   if (target == PIPE_TEXTURE_CUBE && templ.u.tex.last_layer - templ.u.tex.first_layer != 5)
+      return vr_fail(ctx, "a view of layers 0x%x of a cube map", layers);
    if (templ.swizzle_r > PIPE_SWIZZLE_1 || templ.swizzle_g > PIPE_SWIZZLE_1 || templ.swizzle_b > PIPE_SWIZZLE_1 ||
        templ.swizzle_a > PIPE_SWIZZLE_1)
       return vr_fail(ctx, "swizzle 0x%x", swizzle);
@@ -669,11 +668,10 @@ create_surface(struct vr_context *ctx, const struct cmd *c)
    uint32_t level = arg(c, VIRGL_OBJ_SURFACE_TEXTURE_LEVEL);
    uint32_t layers = arg(c, VIRGL_OBJ_SURFACE_TEXTURE_LAYERS);
    unsigned first = layers & 0xffff, last = layers >> 16;
-   struct pipe_screen *s = ctx->dev->screen;
    bool zs = util_format_is_depth_or_stencil(f);
    unsigned bind = zs ? PIPE_BIND_DEPTH_STENCIL : PIPE_BIND_RENDER_TARGET;
    if (f == PIPE_FORMAT_NONE || !compatible(f, t->format) ||
-       !s->is_format_supported(s, f, t->target, t->nr_samples, t->nr_storage_samples, bind))
+       !vr_image_supported(ctx->dev, f, t->target, t->nr_samples, bind))
       return vr_fail(ctx, "a surface of resource %u as format %u", id, virgl);
    if (level > t->last_level || first > last || last >= level_layers(t, level))
       return vr_fail(ctx, "a surface of level %u, layers 0x%x of resource %u", level, layers, id);
@@ -735,7 +733,9 @@ create_streamout_target(struct vr_context *ctx, const struct cmd *c)
    if (!b)
       return false;
    uint32_t offset = arg(c, VIRGL_OBJ_STREAMOUT_BUFFER_OFFSET), size = arg(c, VIRGL_OBJ_STREAMOUT_BUFFER_SIZE);
-   if (offset % 4 || offset > b->width0 || size > b->width0 - offset)
+   /* Drivers give the GPU a size less than there is, in whole numbers: that
+    * of nothing would be one. */
+   if (offset % 4 || offset > b->width0 || !size || size % 4 || size > b->width0 - offset)
       return vr_fail(ctx, "a stream output target of %u bytes at %u", size, offset);
    struct vr_object *o = new_object(ctx, VIRGL_OBJECT_STREAMOUT_TARGET);
    if (!o)
@@ -789,9 +789,8 @@ bind_object(struct vr_context *ctx, uint32_t type, const struct cmd *c)
    enum pipe_error e = PIPE_OK;
    switch (type) {
    case VIRGL_OBJECT_BLEND:
-      if (o)
-         e = cso_set_blend(ctx->cso, &o->u.blend);
       ctx->blend = h;
+      ctx->blend_dirty = true;
       break;
    case VIRGL_OBJECT_DSA:
       if (o)
@@ -815,6 +814,19 @@ bind_object(struct vr_context *ctx, uint32_t type, const struct cmd *c)
 
 /* ---- Fixed state -------------------------------------------------------- */
 
+/* Whether OpenGL ES asks for such a viewport: of numbers, no further out
+ * than a window can be, and not mirrored from side to side (as it may be
+ * upside down), which iris takes for granted. */
+static bool
+viewport_ok(const struct pipe_viewport_state *v)
+{
+   for (unsigned i = 0; i < 3; i++) {
+      if (!(fabsf(v->scale[i]) <= 0x1p32f && fabsf(v->translate[i]) <= 0x1p32f))
+         return false;
+   }
+   return v->scale[0] >= 0;
+}
+
 static bool
 set_viewports(struct vr_context *ctx, const struct cmd *c)
 {
@@ -837,6 +849,9 @@ set_viewports(struct vr_context *ctx, const struct cmd *c)
       vp[i].swizzle_y = PIPE_VIEWPORT_SWIZZLE_POSITIVE_Y;
       vp[i].swizzle_z = PIPE_VIEWPORT_SWIZZLE_POSITIVE_Z;
       vp[i].swizzle_w = PIPE_VIEWPORT_SWIZZLE_POSITIVE_W;
+      if (!viewport_ok(&vp[i]))
+         return vr_fail(ctx, "viewport %u of (%g, %g, %g) from (%g, %g, %g)", start + i, vp[i].scale[0],
+                        vp[i].scale[1], vp[i].scale[2], vp[i].translate[0], vp[i].translate[1], vp[i].translate[2]);
    }
    if (n)
       ctx->pipe->set_viewport_states(ctx->pipe, start, n, vp);
@@ -873,7 +888,7 @@ set_framebuffer(struct vr_context *ctx, const struct cmd *c)
       return vr_fail(ctx, "a framebuffer of %u color buffers", n);
    struct pipe_framebuffer_state fb;
    memset(&fb, 0, sizeof(fb));
-   uint32_t width = UINT32_MAX, height = UINT32_MAX, colors = 0, zs = 0;
+   uint32_t width = UINT32_MAX, height = UINT32_MAX, colors = 0, integers = 0, opaque = 0, zs = 0;
    unsigned samples = 0;
    bool any = false;
    for (unsigned i = 0; i <= n; i++) {
@@ -899,17 +914,24 @@ set_framebuffer(struct vr_context *ctx, const struct cmd *c)
       if (i) {
          fb.cbufs[i - 1] = *s;
          colors |= 1u << (i - 1);
+         integers |= util_format_is_pure_integer(s->format) ? 1u << (i - 1) : 0;
+         opaque |= util_format_has_alpha(s->format) ? 0 : 1u << (i - 1);
       } else {
          fb.zsbuf = *s;
          zs = (util_format_has_depth(desc) ? PIPE_CLEAR_DEPTH : 0) |
               (util_format_has_stencil(desc) ? PIPE_CLEAR_STENCIL : 0);
       }
    }
-   fb.nr_cbufs = n;
+   /* Without those at the end that are not set: virgl's host stops the whole
+    * context at a framebuffer of color buffers of which none is. */
+   fb.nr_cbufs = util_last_bit(colors);
    fb.width = any ? width : 0;
    fb.height = any ? height : 0;
    cso_set_framebuffer(ctx->cso, &fb);
+   ctx->blend_dirty |= colors != ctx->fb_colors || integers != ctx->fb_integers || opaque != ctx->fb_opaque;
    ctx->fb_colors = colors;
+   ctx->fb_integers = integers;
+   ctx->fb_opaque = opaque;
    ctx->fb_zs = zs;
    return true;
 }
@@ -918,8 +940,12 @@ static bool
 set_vertex_buffers(struct vr_context *ctx, const struct cmd *c)
 {
    uint32_t n = c->len / 3;
-   if (c->len % 3 || n > PIPE_MAX_ATTRIBS)
+   if (c->len % 3)
       return vr_fail(ctx, "vertex buffers in %u words", c->len);
+   /* Vertices from more buffers a cso context may put together itself, as it
+    * does those of formats the driver lacks (vr_vertex_supported). */
+   if (n > MIN2(ctx->dev->screen->caps.max_vertex_buffers, PIPE_MAX_ATTRIBS))
+      return vr_fail(ctx, "%u vertex buffers", n);
    unsigned max_stride = ctx->dev->screen->caps.max_vertex_attrib_stride;
    struct pipe_vertex_buffer vb[PIPE_MAX_ATTRIBS];
    memset(vb, 0, sizeof(vb));
@@ -929,7 +955,11 @@ set_vertex_buffers(struct vr_context *ctx, const struct cmd *c)
          return vr_fail(ctx, "a vertex stride of %u", stride);
       if (id && !(vb[i].buffer.resource = buffer_of(ctx, id)))
          return false;
-      vb[i].buffer_offset = arg(c, VIRGL_SET_VERTEX_BUFFER_OFFSET(i));
+      uint32_t offset = arg(c, VIRGL_SET_VERTEX_BUFFER_OFFSET(i));
+      /* Drivers take the rest of the buffer for what there is to read. */
+      if (id && offset > vb[i].buffer.resource->width0)
+         return vr_fail(ctx, "vertices from %u, past the end of their buffer", offset);
+      vb[i].buffer_offset = offset;
    }
    for (unsigned i = 0; i < PIPE_MAX_ATTRIBS; i++) {
       if (i < n) {
@@ -984,6 +1014,8 @@ set_constant_buffer(struct vr_context *ctx, const struct cmd *c)
       return vr_fail(ctx, "%u bytes of constants", size);
    void *copy = NULL;
    if (size) {
+      if (!vr_memory_copy(ctx, size))
+         return false;
       copy = malloc(size);
       if (!copy)
          return vr_fail(ctx, "out of memory");
@@ -993,6 +1025,7 @@ set_constant_buffer(struct vr_context *ctx, const struct cmd *c)
    ctx->pipe->set_constant_buffer(ctx->pipe, stage, 0, size ? &cb : NULL);
    free(ctx->constants[stage]);
    ctx->constants[stage] = copy;
+   ctx->constant_bytes[stage][0] = size;
    return true;
 }
 
@@ -1011,6 +1044,7 @@ set_uniform_buffer(struct vr_context *ctx, const struct cmd *c)
       return vr_fail(ctx, "uniform buffer %u", index);
    if (!id) {
       ctx->pipe->set_constant_buffer(ctx->pipe, stage, index, NULL);
+      ctx->constant_bytes[stage][index] = 0;
       return true;
    }
    struct pipe_resource *b = buffer_of(ctx, id);
@@ -1021,6 +1055,7 @@ set_uniform_buffer(struct vr_context *ctx, const struct cmd *c)
       return vr_fail(ctx, "a uniform buffer of %u bytes at %u", len, offset);
    struct pipe_constant_buffer cb = {.buffer = b, .buffer_offset = offset, .buffer_size = len};
    ctx->pipe->set_constant_buffer(ctx->pipe, stage, index, &cb);
+   ctx->constant_bytes[stage][index] = len;
    return true;
 }
 
@@ -1048,6 +1083,8 @@ set_sampler_views(struct vr_context *ctx, const struct cmd *c)
          return vr_fail(ctx, "object %u is not a sampler view", h);
       views[i] = o ? o->u.view : NULL;
    }
+   for (unsigned i = 0; i < n; i++)
+      ctx->views[stage][start + i] = arg(c, VIRGL_SET_SAMPLER_VIEWS_V0_HANDLE + i);
    if (n)
       ctx->pipe->set_sampler_views(ctx->pipe, stage, start, n, 0, views);
    return true;
@@ -1150,27 +1187,126 @@ clear(struct vr_context *ctx, const struct cmd *c)
    return true;
 }
 
-/* Sets what the next draw needs that waited for it: vertex elements with
- * the buffers' strides, and stream output for its primitive. */
+/* Whether the constant buffers bound to a shader's stage hold all that it
+ * declares. What it reads by a fixed number a driver may put in registers
+ * before the shader runs, from where the buffer begins and whatever its size
+ * (iris does): past its end are other clients' buffers. */
+static bool
+constants_ok(struct vr_context *ctx, const struct vr_shader *s)
+{
+   for (unsigned i = 0; i < PIPE_MAX_CONSTANT_BUFFERS; i++) {
+      uint32_t bytes = ctx->constant_bytes[s->stage][i];
+      if (bytes / 16 < s->constants[i])
+         return vr_fail(ctx, "a draw with %u bytes in constant buffer %u, of which its shader declares %u vectors",
+                        bytes, i, s->constants[i]);
+   }
+   return true;
+}
+
+/* What a factor is for a color buffer without alpha, whose alpha is one:
+ * drivers may keep the buffer in a format with alpha, and what was last
+ * drawn there. */
+static unsigned
+opaque_factor(unsigned factor)
+{
+   switch (factor) {
+   case PIPE_BLENDFACTOR_DST_ALPHA:
+      return PIPE_BLENDFACTOR_ONE;
+   case PIPE_BLENDFACTOR_INV_DST_ALPHA:
+   case PIPE_BLENDFACTOR_SRC_ALPHA_SATURATE:
+      return PIPE_BLENDFACTOR_ZERO;
+   default:
+      return factor;
+   }
+}
+
+/* Sets the blend state for the framebuffer's color buffers, as Mesa's front
+ * end does before it calls a driver. Those of integers are not blended (left
+ * to it, an Intel GPU writes other numbers), nor does the first's alpha cover
+ * samples when it is one of them; those without alpha are opaque. */
+static bool
+set_blend(struct vr_context *ctx)
+{
+   const struct pipe_caps *caps = &ctx->dev->screen->caps;
+   struct pipe_blend_state b = vr_object(ctx, ctx->blend)->u.blend;
+   const struct pipe_rt_blend_state all = b.rt[0];
+   if (ctx->fb_integers & 1)
+      b.alpha_to_coverage = 0;
+   b.max_rt = MAX2(util_last_bit(ctx->fb_colors), 1) - 1;
+   bool differ = false;
+   for (unsigned i = 0; all.blend_enable && i <= b.max_rt; i++) {
+      struct pipe_rt_blend_state *rt = &b.rt[i];
+      *rt = all;
+      if (ctx->fb_integers >> i & 1) {
+         rt->blend_enable = 0;
+      } else if (ctx->fb_opaque >> i & 1) {
+         rt->rgb_src_factor = opaque_factor(rt->rgb_src_factor);
+         rt->rgb_dst_factor = opaque_factor(rt->rgb_dst_factor);
+         rt->alpha_src_factor = opaque_factor(rt->alpha_src_factor);
+         rt->alpha_dst_factor = opaque_factor(rt->alpha_dst_factor);
+      }
+      differ |= memcmp(rt, &b.rt[0], sizeof(*rt)) != 0;
+   }
+   if (differ) {
+      b.independent_blend_enable = caps->indep_blend_enable && caps->indep_blend_func;
+      /* Else it is virgl on an old host, whose OpenGL knows all this. */
+      if (!b.independent_blend_enable)
+         b.rt[0] = all;
+   }
+   ctx->blend_dirty = false;
+   return cso_set_blend(ctx->cso, &b) == PIPE_OK || vr_fail(ctx, "out of memory");
+}
+
+/* Sets the vertex elements that the vertex shader has inputs for, with their
+ * buffers and strides. */
+static bool
+set_vertices(struct vr_context *ctx, const struct cso_velems_state *all, uint32_t which)
+{
+   struct cso_velems_state v = {0};
+   unsigned buffers = 0;
+   for (unsigned i = 0; i < all->count; i++) {
+      unsigned vb = all->velems[i].vertex_buffer_index;
+      if (vb >= ctx->num_vbufs || !ctx->vbufs[vb].buffer.resource)
+         return vr_fail(ctx, "vertex element %u reads vertex buffer %u, which is not set", i, vb);
+      if (!(which >> i & 1))
+         continue;
+      struct pipe_vertex_element *e = &v.velems[v.count++];
+      *e = all->velems[i];
+      e->src_stride = ctx->strides[vb];
+      buffers = MAX2(buffers, vb + 1);
+   }
+   cso_set_vertex_buffers_and_elements(ctx->cso, &v, buffers, false, ctx->vbufs);
+   ctx->vertex_elements = which;
+   ctx->vertex_dirty = false;
+   return true;
+}
+
+/* Sets what the next draw needs that waited for it, and checks what its
+ * shaders need: blending, vertex elements with the buffers' strides, stream
+ * output for its primitive, constants. */
 static bool
 prepare_draw(struct vr_context *ctx, enum mesa_prim mode)
 {
    if (!ctx->vs || !ctx->fs || !ctx->blend || !ctx->dsa || !ctx->rasterizer || !ctx->elements)
       return vr_fail(ctx, "a draw without shaders, blending, depth-stencil, rasterizer or vertex state");
-   if (ctx->vertex_dirty) {
-      struct vr_object *o = vr_object_of(ctx, ctx->elements, VIRGL_OBJECT_VERTEX_ELEMENTS);
-      struct cso_velems_state v = o->u.elements;
-      unsigned count = 0;
-      for (unsigned i = 0; i < v.count; i++) {
-         unsigned vb = v.velems[i].vertex_buffer_index;
-         if (vb >= ctx->num_vbufs || !ctx->vbufs[vb].buffer.resource)
-            return vr_fail(ctx, "vertex element %u reads vertex buffer %u, which is not set", i, vb);
-         v.velems[i].src_stride = ctx->strides[vb];
-         count = MAX2(count, vb + 1);
-      }
-      cso_set_vertex_buffers_and_elements(ctx->cso, &v, count, false, ctx->vbufs);
-      ctx->vertex_dirty = false;
-   }
+   /* virgl's host stops the whole context at one. */
+   if (!ctx->fb_colors && !ctx->fb_zs)
+      return vr_fail(ctx, "a draw into no buffer");
+   const struct vr_shader *vs = &vr_object(ctx, ctx->vs)->u.shader, *fs = &vr_object(ctx, ctx->fs)->u.shader;
+   if (!constants_ok(ctx, vs) || !constants_ok(ctx, fs))
+      return false;
+   struct vr_object *o = vr_object_of(ctx, ctx->elements, VIRGL_OBJECT_VERTEX_ELEMENTS);
+   /* An input nothing fills would have what the GPU last kept there. */
+   if (o->u.elements.count < vs->inputs)
+      return vr_fail(ctx, "a draw of %u vertex elements, of which its shader reads %u", o->u.elements.count,
+                     vs->inputs);
+   if (fs->varyings & ~vs->varyings)
+      return vr_fail(ctx, "a draw whose fragments are to have 0x%x, which its vertices do not pass",
+                     fs->varyings & ~vs->varyings);
+   if (ctx->blend_dirty && !set_blend(ctx))
+      return false;
+   if ((ctx->vertex_dirty || ctx->vertex_elements != vs->elements) && !set_vertices(ctx, &o->u.elements, vs->elements))
+      return false;
    enum mesa_prim prim = u_reduced_prim(mode);
    if (ctx->so_dirty || (ctx->num_so && prim != ctx->so_prim)) {
       /* Targets set again for another primitive go on where they were. */
@@ -1197,7 +1333,7 @@ draw_vbo(struct vr_context *ctx, const struct cmd *c)
    uint32_t mode = arg(c, VIRGL_DRAW_VBO_MODE), count = arg(c, VIRGL_DRAW_VBO_COUNT);
    uint32_t instances = arg(c, VIRGL_DRAW_VBO_INSTANCE_COUNT);
    bool indexed = arg(c, VIRGL_DRAW_VBO_INDEXED);
-   if (mode >= MESA_PRIM_COUNT || !(ctx->dev->screen->caps.supported_prim_modes & (1u << mode)))
+   if (mode > MESA_PRIM_TRIANGLE_FAN || !(ctx->dev->screen->caps.supported_prim_modes & (1u << mode)))
       return vr_fail(ctx, "primitive %u", mode);
    if (arg(c, VIRGL_DRAW_VBO_COUNT_FROM_SO))
       return vr_fail(ctx, "a draw of what stream output captured");
@@ -1279,23 +1415,23 @@ blit(struct vr_context *ctx, const struct cmd *c)
    info.alpha_blend = (s0 >> 12) & 1;
    uint32_t lo = arg(c, VIRGL_CMD_BLIT_SCISSOR_MINX_MINY), hi = arg(c, VIRGL_CMD_BLIT_SCISSOR_MAXX_MAXY);
    info.scissor = (struct pipe_scissor_state){lo & 0xffff, lo >> 16, hi & 0xffff, hi >> 16};
-   if (info.mask & ~PIPE_MASK_RGBAZS || info.filter > PIPE_TEX_FILTER_LINEAR)
+   /* All of a color or none of it: drivers copy no part (iris). */
+   unsigned color = info.mask & PIPE_MASK_RGBA;
+   if (info.mask & ~PIPE_MASK_RGBAZS || (color && color != PIPE_MASK_RGBA) || info.filter > PIPE_TEX_FILTER_LINEAR)
       return vr_fail(ctx, "a blit of mask 0x%x, filter %u", info.mask, info.filter);
    if (!blit_side(ctx, c, VIRGL_CMD_BLIT_DST_RES_HANDLE, true, &info.dst.resource, &info.dst.level,
                   &info.dst.format, &info.dst.box) ||
        !blit_side(ctx, c, VIRGL_CMD_BLIT_SRC_RES_HANDLE, false, &info.src.resource, &info.src.level,
                   &info.src.format, &info.src.box))
       return false;
-   /* Gallium mirrors by the source's sizes only. */
+   /* Gallium mirrors by the source's sizes only, and images are neither
+    * mirrored nor scaled behind each other, as OpenGL never has them (nor
+    * iris). */
    struct pipe_box *d = &info.dst.box, *s = &info.src.box;
-   int32_t dz = d->z, dd = d->depth, sz = s->z, sd = s->depth;
+   if (d->depth < 0 || d->depth != s->depth)
+      return vr_fail(ctx, "a blit of %d images to %d", s->depth, d->depth);
    flip(&d->x, &d->width, &s->x, &s->width);
    flip(&d->y, &d->height, &s->y, &s->height);
-   flip(&dz, &dd, &sz, &sd);
-   d->z = dz;
-   d->depth = dd;
-   s->z = sz;
-   s->depth = sd;
    /* The source's box, its sizes made positive, lies inside it too. */
    struct pipe_box src = *s;
    if (src.width < 0) {
@@ -1305,10 +1441,6 @@ blit(struct vr_context *ctx, const struct cmd *c)
    if (src.height < 0) {
       src.y += src.height;
       src.height = -src.height;
-   }
-   if (src.depth < 0) {
-      src.z += src.depth;
-      src.depth = -src.depth;
    }
    if (!box_inside(info.dst.resource, info.dst.level, d) || !box_inside(info.src.resource, info.src.level, &src))
       return vr_fail(ctx, "a blit outside its images");
@@ -1323,14 +1455,13 @@ blit(struct vr_context *ctx, const struct cmd *c)
                                        util_format_is_depth_or_stencil(info.src.format))))
       return vr_fail(ctx, "a blit of mask 0x%x between formats %s and %s", info.mask,
                      util_format_name(info.src.format), util_format_name(info.dst.format));
-   struct pipe_screen *scr = ctx->dev->screen;
    unsigned ds = info.dst.resource->nr_samples, ss = info.src.resource->nr_samples;
    if (MAX2(ds, 1) > 1 && ds != ss)
       return vr_fail(ctx, "a blit from %u samples to %u", ss, ds);
-   if (!zs && (!scr->is_format_supported(scr, info.dst.format, info.dst.resource->target, ds, ds,
-                                         PIPE_BIND_RENDER_TARGET) ||
-               !scr->is_format_supported(scr, info.src.format, info.src.resource->target, ss, ss,
-                                         PIPE_BIND_SAMPLER_VIEW)))
+   if (!zs && (!vr_image_supported(ctx->dev, info.dst.format, info.dst.resource->target, ds,
+                                   PIPE_BIND_RENDER_TARGET) ||
+               !vr_image_supported(ctx->dev, info.src.format, info.src.resource->target, ss,
+                                   PIPE_BIND_SAMPLER_VIEW)))
       return vr_fail(ctx, "a blit from %s to %s", util_format_name(info.src.format),
                      util_format_name(info.dst.format));
    ctx->pipe->blit(ctx->pipe, &info);
@@ -1377,7 +1508,6 @@ transfer_box(struct vr_context *ctx, struct vr_resource *r, unsigned level, cons
    struct pipe_resource *t = r->pres;
    uint64_t row = util_format_get_stride(t->format, box->width);
    uint64_t rows = util_format_get_nblocksy(t->format, box->height);
-   uint64_t size = (uint64_t)(box->depth - 1) * layer_stride + (rows - 1) * stride + row;
    /* Depth kept the other way round from the client's texels (vr_format). */
    bool rotated = t->target != PIPE_BUFFER && vr_format_rotated(ctx->dev, r->format);
    if (read) {
@@ -1396,16 +1526,24 @@ transfer_box(struct vr_context *ctx, struct vr_resource *r, unsigned level, cons
          pipe->texture_unmap(pipe, x);
       if (rotated)
          vr_rotate_depth(mem, box->depth, rows, row, stride, layer_stride, false);
-   } else if (t->target == PIPE_BUFFER) {
+      return true;
+   }
+   uint64_t image = row * rows;
+   if (!vr_memory_copy(ctx, image * box->depth))
+      return false;
+   if (t->target == PIPE_BUFFER) {
       pipe->buffer_subdata(pipe, t, PIPE_MAP_WRITE, box->x, box->width, mem);
    } else if (rotated) {
       /* Rotated in a copy: the shared memory is the client's. */
-      uint8_t *copy = malloc(size);
+      uint8_t *copy = malloc(image * box->depth);
       if (!copy)
          return vr_fail(ctx, "out of memory");
-      memcpy(copy, mem, size);
-      vr_rotate_depth(copy, box->depth, rows, row, stride, layer_stride, true);
-      pipe->texture_subdata(pipe, t, level, PIPE_MAP_WRITE, box, copy, stride, layer_stride);
+      for (int z = 0; z < box->depth; z++) {
+         for (uint64_t y = 0; y < rows; y++)
+            memcpy(copy + z * image + y * row, mem + z * layer_stride + y * stride, row);
+      }
+      vr_rotate_depth(copy, box->depth, rows, row, row, image, true);
+      pipe->texture_subdata(pipe, t, level, PIPE_MAP_WRITE, box, copy, row, image);
       free(copy);
    } else {
       pipe->texture_subdata(pipe, t, level, PIPE_MAP_WRITE, box, mem, stride, layer_stride);
@@ -1444,7 +1582,7 @@ copy_transfer(struct vr_context *ctx, const struct cmd *c)
    uint64_t image = (rows - 1) * stride + row;
    uint64_t layer_stride = arg(c, VIRGL_RESOURCE_IW_LAYER_STRIDE) ? arg(c, VIRGL_RESOURCE_IW_LAYER_STRIDE)
                                                                    : stride * rows;
-   if (stride < row || (box.depth > 1 && layer_stride < image) || stride > UINT32_MAX)
+   if (stride < row || (box.depth > 1 && layer_stride < image) || stride > INT32_MAX)
       return vr_fail(ctx, "a transfer of %llu-byte rows %llu bytes apart", (unsigned long long)row,
                      (unsigned long long)stride);
    uint64_t size = (uint64_t)(box.depth - 1) * layer_stride + image;
@@ -1455,19 +1593,13 @@ copy_transfer(struct vr_context *ctx, const struct cmd *c)
    bool read = arg(c, VIRGL_COPY_TRANSFER3D_FLAGS) & VIRGL_COPY_TRANSFER3D_FLAGS_READ_FROM_HOST;
    if (!read && r->readonly)
       return vr_fail(ctx, "a transfer to resource %u, which is only sampled", id);
-   /* A cube map's faces one at a time, as Mesa's OpenGL moves them: virgl's
-    * host takes no more in one transfer. */
-   if (t->target == PIPE_TEXTURE_CUBE) {
-      for (int z = 0; z < box.depth; z++) {
-         struct pipe_box face = box;
-         face.z += z;
-         face.depth = 1;
-         if (!transfer_box(ctx, r, level, &face, mem + z * layer_stride, stride, layer_stride, read))
-            return false;
-      }
-      return true;
+   struct pipe_box piece = {0};
+   while (vr_next_piece(t, &box, read ? READ_PIECE : VR_PIECE, &piece)) {
+      uint8_t *at = mem + (piece.x - box.x) + (piece.y - box.y) / bh * stride + (piece.z - box.z) * layer_stride;
+      if (!transfer_box(ctx, r, level, &piece, at, stride, layer_stride, read))
+         return false;
    }
-   return transfer_box(ctx, r, level, &box, mem, stride, layer_stride, read);
+   return true;
 }
 
 /* ---- Queries ------------------------------------------------------------ */
@@ -1491,6 +1623,10 @@ begin_query(struct vr_context *ctx, const struct cmd *c)
       return false;
    if (q->active)
       return vr_fail(ctx, "a query begun twice");
+   /* What it counted before is gone, and a result that was yet to be
+    * written with it. */
+   q->ended = false;
+   vr_query_forget_result(ctx, q);
    if (!ctx->pipe->begin_query(ctx->pipe, q->pq))
       return vr_fail(ctx, "the driver could not begin a query");
    q->active = true;
@@ -1507,6 +1643,7 @@ end_query(struct vr_context *ctx, const struct cmd *c)
       return vr_fail(ctx, "a query ended that had not begun");
    ctx->pipe->end_query(ctx->pipe, q->pq);
    q->active = false;
+   q->ended = true;
    return true;
 }
 
@@ -1516,13 +1653,12 @@ get_query_result(struct vr_context *ctx, const struct cmd *c)
    struct vr_query *q = query_of(ctx, c);
    if (!q || !need(ctx, c, VIRGL_QUERY_RESULT_SIZE, "a query result"))
       return false;
-   if (q->active)
-      return vr_fail(ctx, "the result of a query still running");
-   if (arg(c, VIRGL_QUERY_RESULT_WAIT)) {
-      vr_query_write(ctx, q, true);
-      return true;
-   }
-   /* Now if it is in, otherwise once the next fence signals. */
+   /* Before it has one, drivers have nowhere to look for it. */
+   if (!q->ended)
+      return vr_fail(ctx, "the result of a query that has not ended");
+   /* Now if it is in, otherwise once the next fence signals. A client that
+    * would have it waited for (VIRGL_QUERY_RESULT_WAIT) waits for that fence
+    * itself: here, all the others would wait with it. */
    return vr_query_write(ctx, q, false) || vr_query_wait_later(ctx, arg(c, VIRGL_QUERY_RESULT_HANDLE));
 }
 
@@ -1610,6 +1746,7 @@ vr_submit(struct vr_context *ctx, const uint32_t *words, size_t count)
 {
    if (ctx->lost)
       return VR_LOST;
+   ctx->waited = 0;
    size_t at = 0;
    while (at < count) {
       uint32_t h = words[at];
@@ -1625,13 +1762,14 @@ vr_submit(struct vr_context *ctx, const uint32_t *words, size_t count)
          fprintf(stderr, "\n");
          fflush(stderr);
       }
-      if (!command(ctx, h & 0xff, (h >> 8) & 0xff, &c)) {
+      if (!vr_memory_copy(ctx, VR_COMMAND_MEMORY) || !command(ctx, h & 0xff, (h >> 8) & 0xff, &c)) {
          char why[sizeof(ctx->error)];
          memcpy(why, ctx->error, sizeof(why));
          vr_fail(ctx, "command %u (object %u) at word %zu: %s", h & 0xff, (h >> 8) & 0xff, at, why);
-         return VR_INVALID;
+         return ctx->lost ? VR_LOST : VR_INVALID;
       }
       at += 1 + c.len;
    }
-   return VR_OK;
+   vr_memory_tidy(ctx);
+   return ctx->lost ? VR_LOST : VR_OK;
 }

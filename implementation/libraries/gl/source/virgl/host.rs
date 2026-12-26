@@ -225,6 +225,8 @@ fn gpu() -> Option<&'static Mutex<Sender<Job>>> {
         let (ready_tx, ready_rx) = channel::<bool>();
         std::thread::Builder::new()
             .name(String::from("virgl"))
+            // As QEMU's has, for the host's compiler (Rust's have 2 MiB).
+            .stack_size(8 << 20)
             .spawn(move || {
                 // SAFETY: loading the libraries and calling them as their
                 // headers declare.

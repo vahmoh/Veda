@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# The GPU's contexts are apart from each other: `gputest` draws in one, has
+# another send what OpenGL on QEMU's side refuses (after which virgl's host
+# does nothing more for whoever sent it), and draws in the first and in a
+# new one again, reading each drawing back.
+gpu on
+boot-cmdline "run=gputest"
+fail-on "PANIC"
+fail-on "gputest: FAIL"
+wait-serial "renderer: serving gpu on virgl" 90
+wait-serial "gputest: PASS" 60

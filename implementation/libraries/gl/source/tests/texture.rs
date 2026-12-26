@@ -3,6 +3,8 @@
 
 //! Texture tests.
 
+use std::format;
+
 use super::*;
 
 /// A full-viewport quad with texture coordinates 0 to 1 (attributes `pos`
@@ -117,6 +119,48 @@ fn selects_mipmap_levels() {
 }
 
 #[test]
+fn any_limits_of_the_level_of_detail_draw() {
+    let mut c = context(2, 2);
+    textured(&mut c, FS_TEX);
+    let t = c.gen_texture();
+    c.bind_texture(gl::TEXTURE_2D, t);
+    let levels = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]];
+    for (level, rgba) in levels.iter().enumerate() {
+        let size = 4 >> level;
+        let texels = rgba.repeat(size * size);
+        let (level, size) = (level as i32, size as i32);
+        c.tex_image_2d(gl::TEXTURE_2D, level, gl::RGBA8, size, size, 0, gl::RGBA, gl::UNSIGNED_BYTE, &texels[..]);
+    }
+    let mut drawn = |filter: u32, min: f32, max: f32| {
+        c.tex_parameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, filter as i32);
+        c.tex_parameterf(gl::TEXTURE_2D, gl::TEXTURE_MIN_LOD, min);
+        c.tex_parameterf(gl::TEXTURE_2D, gl::TEXTURE_MAX_LOD, max);
+        c.draw_arrays(gl::TRIANGLES, 0, 6);
+        no_error(&mut c);
+        px(&read_rgba(&mut c, 2, 2), 2, 0, 0)
+    };
+    // Two texels per pixel, level 1, unless the limits say otherwise.
+    for filter in [gl::NEAREST_MIPMAP_NEAREST, gl::NEAREST_MIPMAP_LINEAR] {
+        assert_eq!(drawn(filter, -1000.0, 1000.0), levels[1]);
+        assert_eq!(drawn(filter, 2.0, 1000.0), levels[2]);
+        assert_eq!(drawn(filter, -1000.0, 0.0), levels[0]);
+        // The wrong way round, or not numbers: some level's color.
+        for (min, max) in [(3.0, -1.0), (2.0, 1.0), (f32::NAN, 1000.0), (0.0, f32::NAN), (f32::NAN, f32::NAN)] {
+            let color = drawn(filter, min, max);
+            assert!(levels.contains(&color), "limits of {min} and {max}: {color:?}");
+        }
+    }
+    if !virgl_requested() {
+        // Numbers no level comes near, which the software renderer takes
+        // for the last (what GPUs keep of them is theirs to say).
+        for limit in [1e30, f32::INFINITY] {
+            assert_eq!(drawn(gl::NEAREST_MIPMAP_NEAREST, limit, limit), levels[2]);
+            assert_eq!(drawn(gl::NEAREST_MIPMAP_LINEAR, limit, limit), levels[2]);
+        }
+    }
+}
+
+#[test]
 fn explicit_lod_and_generated_mipmaps() {
     let mut c = context(1, 1);
     textured(
@@ -175,6 +219,45 @@ fn generates_mipmaps_of_3d_textures() {
 }
 
 #[test]
+fn textures_deeper_than_wide_have_all_their_levels() {
+    let mut c = context(1, 1);
+    let p = textured(
+        &mut c,
+        "#version 300 es
+        precision highp float; uniform highp sampler3D t; uniform ivec2 at; out vec4 color;
+        void main() { color = texelFetch(t, ivec3(0, 0, at.x), at.y); }",
+    );
+    let at = c.get_uniform_location(p, "at");
+    for (w, h, d) in [(1i32, 1i32, 7i32), (3, 1, 5), (2, 4, 16)] {
+        let t = c.gen_texture();
+        c.bind_texture(gl::TEXTURE_3D, t);
+        let levels = d.ilog2() as i32 + 1;
+        c.tex_storage_3d(gl::TEXTURE_3D, levels, gl::RGBA8, w, h, d);
+        // virglrenderer counts them by width and height alone. That is no
+        // memory for the texture, and the context goes on.
+        let error = c.get_error();
+        if error == gl::OUT_OF_MEMORY && on_virgl() {
+            continue;
+        }
+        assert_eq!(error, gl::NO_ERROR, "{w}x{h}x{d}");
+        for level in 0..levels {
+            let (w, h, d) = ((w >> level).max(1), (h >> level).max(1), (d >> level).max(1));
+            let texels: Vec<u8> =
+                (0..d).flat_map(|z| [level as u8 + 1, z as u8, 0, 255].repeat((w * h) as usize)).collect();
+            c.tex_sub_image_3d(gl::TEXTURE_3D, level, 0, 0, 0, w, h, d, gl::RGBA, gl::UNSIGNED_BYTE, &texels[..]);
+            c.uniform2i(at, d - 1, level);
+            c.draw_arrays(gl::TRIANGLES, 0, 6);
+            assert_eq!(read_rgba(&mut c, 1, 1), [level as u8 + 1, d as u8 - 1, 0, 255], "level {level} of {w}x{h}x{d}");
+        }
+        no_error(&mut c);
+    }
+    // What is drawn after is drawn.
+    c.clear_color(0.0, 1.0, 0.0, 1.0);
+    c.clear(gl::COLOR_BUFFER_BIT);
+    assert_eq!(read_rgba(&mut c, 1, 1), [0, 255, 0, 255]);
+}
+
+#[test]
 fn fetches_texels() {
     let mut c = context(1, 1);
     textured(
@@ -226,6 +309,85 @@ fn samples_cube_maps() {
     no_error(&mut c);
     let img = read_rgba(&mut c, 6, 1);
     assert_eq!((0..6).map(|x| px(&img, 6, x, 0)[0]).collect::<Vec<_>>(), [0, 40, 80, 120, 160, 200]);
+}
+
+#[test]
+fn cube_maps_continue_across_their_edges() {
+    /// Texels along a face's side.
+    const N: usize = 4;
+    // The middle of each of the twelve edges, a little to the side, so that
+    // both faces that meet there have it beside one of their texels.
+    let edges: Vec<[f32; 3]> = [(0, 1, 2), (0, 2, 1), (1, 2, 0)]
+        .iter()
+        .flat_map(|&(a, b, along)| {
+            [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)].map(|(x, y)| {
+                let mut d = [0.0; 3];
+                (d[a], d[b], d[along]) = (x, y, 0.2);
+                d
+            })
+        })
+        .collect();
+    // The texel of `face` that direction `d`, on its edge, is beside.
+    let texel = |face: usize, d: [f32; 3]| -> (usize, usize) {
+        let [x, y, z] = d;
+        let (s, t) = [(-z, -y), (z, -y), (x, z), (x, -z), (x, -y), (-x, -y)][face];
+        let at = |c: f32| (((c + 1.0) * 0.5 * N as f32) as usize).min(N - 1);
+        (at(s), at(t))
+    };
+    // Every texel of a face differs from the others in its row and column,
+    // and those of the same place from face to face.
+    let value = |face: usize, (i, j): (usize, usize)| (face * 30 + i * 20 + j * 5) as u8;
+    let mut c = context(edges.len() as u32, 1);
+    let p = textured(
+        &mut c,
+        "#version 300 es
+        precision highp float; uniform samplerCube t; uniform vec3 d[12]; out vec4 color;
+        void main() { color = textureLod(t, d[int(gl_FragCoord.x)], 0.0); }",
+    );
+    let loc = c.get_uniform_location(p, "d");
+    c.uniformfv(loc, 3, edges.as_flattened());
+    let t = c.gen_texture();
+    c.bind_texture(gl::TEXTURE_CUBE_MAP, t);
+    c.tex_storage_2d(gl::TEXTURE_CUBE_MAP, 1, gl::RGBA8, N as i32, N as i32);
+    for face in 0..6 {
+        let texels: Vec<u8> = (0..N * N).flat_map(|k| [value(face, (k % N, k / N)), 0, 0, 255]).collect();
+        let target = gl::TEXTURE_CUBE_MAP_POSITIVE_X + face as u32;
+        c.tex_sub_image_2d(target, 0, 0, 0, N as i32, N as i32, gl::RGBA, gl::UNSIGNED_BYTE, &texels[..]);
+    }
+    // How a texture wraps makes no difference to a cube map.
+    for wrap in [gl::REPEAT, gl::MIRRORED_REPEAT, gl::CLAMP_TO_EDGE] {
+        for name in [gl::TEXTURE_WRAP_S, gl::TEXTURE_WRAP_T, gl::TEXTURE_WRAP_R] {
+            c.tex_parameteri(gl::TEXTURE_CUBE_MAP, name, wrap as i32);
+        }
+        for filter in [gl::NEAREST, gl::LINEAR] {
+            for name in [gl::TEXTURE_MIN_FILTER, gl::TEXTURE_MAG_FILTER] {
+                c.tex_parameteri(gl::TEXTURE_CUBE_MAP, name, filter as i32);
+            }
+            c.draw_arrays(gl::TRIANGLES, 0, 6);
+            no_error(&mut c);
+            for (d, got) in edges.iter().zip(read_rgba(&mut c, edges.len() as u32, 1).as_chunks::<4>().0) {
+                let faces: Vec<usize> =
+                    (0..3).filter(|&a| d[a].abs() == 1.0).map(|a| 2 * a + usize::from(d[a] < 0.0)).collect();
+                let [a, b] = [faces[0], faces[1]].map(|f| i32::from(value(f, texel(f, *d))));
+                let got = i32::from(got[0]);
+                let what = format!("wrapping {wrap:#x}, filter {filter:#x}, at {d:?}: {got}, beside {a} and {b}");
+                if filter == gl::NEAREST {
+                    // Either face's: the edge belongs to both.
+                    assert!((got - a).abs() <= 1 || (got - b).abs() <= 1, "{what}");
+                } else {
+                    // Halfway between the texels of the faces, a tenth of the
+                    // way from the middle of one pair to that of the next.
+                    let (a, b) = (faces[0], faces[1]);
+                    let mut want = 0.0;
+                    for (along, weight) in [(0.25, 0.9), (-0.25, 0.1)] {
+                        let d = d.map(|x| if x.abs() == 1.0 { x } else { along });
+                        want += weight * 0.5 * (f64::from(value(a, texel(a, d))) + f64::from(value(b, texel(b, d))));
+                    }
+                    assert!((f64::from(got) - want).abs() <= 2.0, "{what}, not {want}");
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -373,6 +535,80 @@ fn samples_depth_stencil_textures() {
     let img = read_rgba(&mut c, 4, 1);
     // The depths, a quarter, three quarters, a half and one, as red.
     assert_close(&(0..4).map(|x| px(&img, 4, x, 0)[0]).collect::<Vec<_>>(), &[64, 191, 128, 255]);
+}
+
+#[test]
+fn depth_stencil_layers_upload_together() {
+    // Several layers in one upload: a renderer whose GPU keeps depth and
+    // stencil apart (iris) puts each layer's together by itself.
+    const LAYERS: usize = 5;
+    let mut c = context(8, 8);
+    let sampling = textured(
+        &mut c,
+        "#version 300 es
+        precision highp float; uniform highp sampler2DArray tex; uniform float layer; in vec2 uv; out vec4 color;
+        void main() { color = vec4(texture(tex, vec3(uv, layer)).r, 0, 0, 1); }",
+    );
+    let layer_of = c.get_uniform_location(sampling, "layer");
+    let white = textured(
+        &mut c,
+        "#version 300 es
+        precision mediump float; out vec4 color; void main() { color = vec4(1); }",
+    );
+    // Each layer's depth, in eighths, and stencil.
+    let depth = |layer: usize| (layer + 1) as u32;
+    let stencil = |layer: usize| (layer * 50 + 5) as u32;
+    let all = |texel: &dyn Fn(usize) -> Vec<u8>| -> Vec<u8> { (0..LAYERS).flat_map(|z| texel(z).repeat(64)).collect() };
+    let float = |z: usize| [(depth(z) as f32 / 8.0).to_bits().to_le_bytes(), stencil(z).to_le_bytes()].concat();
+    let uploads = [
+        (
+            gl::DEPTH24_STENCIL8,
+            gl::UNSIGNED_INT_24_8,
+            all(&|z| ((depth(z) << 21) << 8 | stencil(z)).to_le_bytes().to_vec()),
+        ),
+        (gl::DEPTH32F_STENCIL8, gl::FLOAT_32_UNSIGNED_INT_24_8_REV, all(&float)),
+    ];
+    for (format, kind, texels) in &uploads {
+        let t = c.gen_texture();
+        c.bind_texture(gl::TEXTURE_2D_ARRAY, t);
+        c.tex_storage_3d(gl::TEXTURE_2D_ARRAY, 1, *format, 8, 8, LAYERS as i32);
+        let target = gl::TEXTURE_2D_ARRAY;
+        c.tex_sub_image_3d(target, 0, 0, 0, 0, 8, 8, LAYERS as i32, gl::DEPTH_STENCIL, *kind, &texels[..]);
+        c.tex_parameteri(target, gl::TEXTURE_MIN_FILTER, gl::NEAREST as i32);
+        c.tex_parameteri(target, gl::TEXTURE_MAG_FILTER, gl::NEAREST as i32);
+        no_error(&mut c);
+        let f = c.gen_framebuffer();
+        for layer in 0..LAYERS {
+            c.use_program(sampling);
+            c.uniform1f(layer_of, layer as f32);
+            c.draw_arrays(gl::TRIANGLES, 0, 6);
+            let img = read_rgba(&mut c, 8, 8);
+            for (x, y) in [(0, 0), (7, 0), (3, 4), (7, 7)] {
+                assert_close(&px(&img, 8, x, y)[..1], &[((depth(layer) * 255 + 4) / 8) as u8]);
+            }
+            // Its stencil, where a draw only passes at that value.
+            let color = c.gen_renderbuffer();
+            c.bind_renderbuffer(gl::RENDERBUFFER, color);
+            c.renderbuffer_storage(gl::RENDERBUFFER, gl::RGBA8, 8, 8);
+            c.bind_framebuffer(gl::FRAMEBUFFER, f);
+            c.framebuffer_renderbuffer(gl::FRAMEBUFFER, gl::COLOR_ATTACHMENT0, gl::RENDERBUFFER, color);
+            c.framebuffer_texture_layer(gl::FRAMEBUFFER, gl::DEPTH_STENCIL_ATTACHMENT, t, 0, layer as i32);
+            assert_eq!(c.check_framebuffer_status(gl::FRAMEBUFFER), gl::FRAMEBUFFER_COMPLETE);
+            c.clear(gl::COLOR_BUFFER_BIT);
+            c.use_program(white);
+            c.enable(gl::STENCIL_TEST);
+            c.stencil_func(gl::EQUAL, stencil(layer) as i32, 0xFF);
+            c.draw_arrays(gl::TRIANGLES, 0, 6);
+            c.disable(gl::STENCIL_TEST);
+            no_error(&mut c);
+            let img = read_rgba(&mut c, 8, 8);
+            assert!(img.iter().all(|v| *v == 255), "{format:#x}, layer {layer}: a stencil value of another");
+            c.bind_framebuffer(gl::FRAMEBUFFER, 0);
+            c.delete_renderbuffers(&[color]);
+        }
+        c.delete_framebuffers(&[f]);
+        c.delete_textures(&[t]);
+    }
 }
 
 #[test]

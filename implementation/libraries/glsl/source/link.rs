@@ -172,6 +172,21 @@ pub struct Feedback {
     pub point_size: bool,
 }
 
+impl Feedback {
+    /// The varying slot and component of everything it captures, in the
+    /// order that is recorded: nothing for `gl_Position` and `gl_PointSize`,
+    /// which are no varyings.
+    pub fn places(&self) -> impl Iterator<Item = (u32, u8)> + use<> {
+        let (rows, components) = match self.ty {
+            Basic::Matrix(columns, rows) => (u32::from(columns), rows),
+            other => (1, other.components() as u8),
+        };
+        let rows = if self.position || self.point_size { 0 } else { self.size * rows };
+        let first = self.slot;
+        (0..rows).flat_map(move |row| (0..components).map(move |c| (first + row, c)))
+    }
+}
+
 /// Where one stage's variables are, for code generation.
 #[derive(Clone, Debug, Default)]
 pub struct StageLayout {

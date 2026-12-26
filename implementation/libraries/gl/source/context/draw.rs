@@ -205,7 +205,7 @@ impl Context {
         break_feedback_loops(&fb, &mut scratch.textures);
         self.resolve_attribs(&mut scratch.attribs);
         self.resolve_blocks(exe, &mut scratch.blocks);
-        let has_feedback = feedback && self.resolve_feedback(exe, &mut scratch.feedback);
+        let has_feedback = feedback && self.resolve_feedback(exe, feedback_vertices, &mut scratch.feedback);
         let s = &self.local.state;
         let v = s.viewport;
         let x = self.programs.exe(exe);
@@ -480,16 +480,17 @@ impl Context {
         if cap == u64::MAX { 0 } else { cap }
     }
 
-    /// The ranges the next vertices are recorded into (after the ones
-    /// recorded so far).
-    fn resolve_feedback(&self, exe: ExeKey, out: &mut Vec<BufferRange>) -> bool {
+    /// The ranges the next `vertices` vertices are recorded into (after the
+    /// ones recorded so far), which there is room for; false if there are
+    /// none. Not the rest of the buffers: hosts lose the context at a range
+    /// of nothing, as is left of a full one, or of an odd number of bytes.
+    fn resolve_feedback(&self, exe: ExeKey, vertices: u64, out: &mut Vec<BufferRange>) -> bool {
         out.clear();
         let written = self.tf().vertices as usize;
         for (i, stride) in self.feedback_strides(exe).into_iter().enumerate() {
-            let Some((buffer, offset, size)) = self.feedback_available(i) else { return false };
-            let done = written * stride;
-            out.push(BufferRange { buffer, offset: offset + done, size: size.saturating_sub(done) });
+            let Some((buffer, offset, _)) = self.feedback_available(i) else { return false };
+            out.push(BufferRange { buffer, offset: offset + written * stride, size: vertices as usize * stride });
         }
-        true
+        vertices > 0
     }
 }

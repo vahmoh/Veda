@@ -6,7 +6,7 @@
 //! (`BlitFramebuffer`).
 
 use super::{ReadColor, natural_read};
-use crate::backend::{Blit, Clear, Filter, Rect, Region};
+use crate::backend::{Blit, Clear, Filter, Rect, Region, clip_blit};
 use crate::context::{Context, DRAW_BUFFERS};
 use crate::format::{self, Class, Client, Format, Internal, clamp01};
 use crate::gl;
@@ -34,54 +34,7 @@ fn color_bits(f: Format, c: [f32; 4]) -> [u32; 4] {
 
 /// The largest coordinate the renderers' blits take: their arithmetic on
 /// rectangles cannot overflow, and is exact in 32-bit floats.
-const BLIT_RANGE: f64 = (1 << 24) as f64;
-
-/// A blit's rectangles (x0, y0, x1, y1, either corner first) as the
-/// renderers take them, for framebuffers of sizes `src` and `dst`: as given
-/// if every coordinate is within [`BLIT_RANGE`]; otherwise each is clipped
-/// to its framebuffer, the other following at the blit's scale (out to
-/// whole pixels), as GPU drivers clip. `None` if nothing is left.
-fn blit_rects(
-    src: [i32; 4],
-    dst: [i32; 4],
-    src_size: (u32, u32),
-    dst_size: (u32, u32),
-) -> Option<([i32; 4], [i32; 4])> {
-    if src.iter().chain(&dst).all(|&v| f64::from(v).abs() <= BLIT_RANGE) {
-        return Some((src, dst));
-    }
-    let (mut s, mut d) = (src.map(f64::from), dst.map(f64::from));
-    // Clips `a`'s ends on an axis to `0..size`, moving `b`'s with them.
-    let clip = |a: &mut [f64; 4], b: &mut [f64; 4], axis: usize, size: u32| {
-        let (a0, a1, b0, b1) = (a[axis], a[axis + 2], b[axis], b[axis + 2]);
-        let (lo, hi) = (a0.min(a1).max(0.0), a0.max(a1).min(f64::from(size)));
-        if a0 == a1 || lo >= hi {
-            return false;
-        }
-        let scale = (b1 - b0) / (a1 - a0);
-        let (n0, n1) = if a0 < a1 { (lo, hi) } else { (hi, lo) };
-        [a[axis], a[axis + 2]] = [n0, n1];
-        [b[axis], b[axis + 2]] = [b0 + (n0 - a0) * scale, b0 + (n1 - a0) * scale];
-        true
-    };
-    for (axis, ds, ss) in [(0, dst_size.0, src_size.0), (1, dst_size.1, src_size.1)] {
-        if !clip(&mut d, &mut s, axis, ds) || !clip(&mut s, &mut d, axis, ss) {
-            return None;
-        }
-    }
-    // Out to whole pixels, keeping each rectangle's direction.
-    let whole = |r: [f64; 4]| {
-        let mut out = [0; 4];
-        for axis in 0..2 {
-            let (a, b) = (r[axis], r[axis + 2]);
-            let lo = libm::floor(a.min(b).clamp(-BLIT_RANGE, BLIT_RANGE)) as i32;
-            let hi = (libm::ceil(a.max(b).clamp(-BLIT_RANGE, BLIT_RANGE)) as i32).max(lo + 1);
-            [out[axis], out[axis + 2]] = if a <= b { [lo, hi] } else { [hi, lo] };
-        }
-        out
-    };
-    Some((whole(s), whole(d)))
-}
+const BLIT_RANGE: u32 = 1 << 24;
 
 impl Context {
     // ---- Clearing ---------------------------------------------------------------------
@@ -349,7 +302,7 @@ impl Context {
     /// laid out as the buffer's texels are (with red and blue swapped then
     /// in place, if that is all that differs: how WebKit reads its frames
     /// back, whole, every frame), otherwise through the texels, converted
-    /// as they are packed. `false` if there is no memory to convert them.
+    /// as they are packed. `false` if there is no memory to read them with.
     fn read_rect(
         &mut self,
         src: &ReadColor,
@@ -362,7 +315,9 @@ impl Context {
         let swap = pixels::swaps_red_blue(client, f);
         if swap || pixels::same_layout(client, f) {
             let Some(dst) = dst.get_mut(layout.start..) else { return true };
-            self.backend.read(s.resource, s.level, region, dst, layout.row, layout.image);
+            if self.backend.read(s.resource, s.level, region, dst, layout.row, layout.image).is_err() {
+                return false;
+            }
             if swap {
                 pixels::swap_red_blue_rows(dst, region.h as usize, layout.row, layout.row_bytes);
             }
@@ -370,7 +325,9 @@ impl Context {
         }
         let row = region.w as usize * f.bytes();
         let Some(mut texels) = pixels::try_zeroed(row * region.h as usize) else { return false };
-        self.backend.read(s.resource, s.level, region, &mut texels, row, row * region.h as usize);
+        if self.backend.read(s.resource, s.level, region, &mut texels, row, row * region.h as usize).is_err() {
+            return false;
+        }
         pixels::pack(f, &texels, region.w, region.h, client, layout, dst);
         true
     }
@@ -476,11 +433,14 @@ impl Context {
         if !(color || depth || stencil) {
             return;
         }
-        let Some((src_rect, dst_rect)) =
-            blit_rects(src_rect, dst_rect, (src.width, src.height), (dst.width, dst.height))
-        else {
-            return;
-        };
+        // As given, as far as the renderers' numbers go: they leave out what
+        // lies outside the framebuffers themselves.
+        let (mut src_rect, mut dst_rect) = (src_rect, dst_rect);
+        if src_rect.iter().chain(&dst_rect).any(|v| v.unsigned_abs() > BLIT_RANGE) {
+            let inside = clip_blit(src_rect, dst_rect, (src.width, src.height), (dst.width, dst.height));
+            let Some(rects) = inside else { return };
+            (src_rect, dst_rect) = rects;
+        }
         let blit = Blit {
             src,
             src_color: if color { read } else { None },

@@ -13,6 +13,11 @@
 //! reaches the driver) and of its libdrm (`drm/`), around this, its Rust
 //! half, which serves the `gpu` protocol over the bridge.
 //!
+//! All clients' contexts are on one device, but on virgl, where each has a
+//! device of its own, through a file of its own of the render node: Linux
+//! has a context on virgl's host for each file, and once OpenGL there has
+//! refused one command, the host carries out no more for that context.
+//!
 //! Each connection gets a context and a block of Veda's memory both sides
 //! map: a page whose first word is the number of the last fence that
 //! signaled, the command area submissions are read from, and the shared
@@ -43,10 +48,12 @@
 //! GPU, and what to log.
 
 use std::ffi::{CStr, c_char, c_int, c_void};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd};
+use std::fs::File;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::path::{Path, PathBuf};
 use std::ptr::{NonNull, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use std::collections::BTreeMap;
 
@@ -83,6 +90,13 @@ const TOTAL_IMPORT_BYTES: u64 = 1 << 30;
 /// render into or sample: mapped here until softpipe lets go of them
 /// ([`Device::reap`]), which may be after their resources are destroyed.
 const MAX_IMPORTS: usize = 16;
+/// The memory of virgl's host, which keeps the images there: how much it
+/// has, no one says.
+const HOST_MEMORY: u64 = 2 << 30;
+/// How long a client is served before others have their turn, whatever it
+/// has left to ask: a request may take long (a shader compiled, an image
+/// read that the GPU is still at work with).
+const TURN: Duration = Duration::from_millis(4);
 /// How often a context's pending fences are looked at when no file stands
 /// for them (the GPU's driver gave none).
 const POLL_NS: u64 = 1_000_000;
@@ -115,6 +129,14 @@ mod ffi {
         pub flags: u32,
     }
 
+    /// `struct vr_memory`.
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct Memory {
+        pub here: u64,
+        pub host: u64,
+    }
+
     /// `enum vr_result`'s failures that are not the client's.
     pub const NO_MEMORY: c_int = -2;
     pub const LOST: c_int = -3;
@@ -127,14 +149,20 @@ mod ffi {
     unsafe extern "C" {
         pub fn vr_device_create_softpipe() -> *mut Device;
         pub fn vr_device_create_drm(fd: c_int) -> *mut Device;
+        pub fn vr_device_destroy(dev: *mut Device);
+        pub fn vr_device_for_one(dev: *mut Device) -> bool;
         pub fn vr_device_name(dev: *mut Device) -> *const c_char;
         pub fn vr_device_caps(dev: *mut Device, out: *mut c_void, len: usize) -> usize;
         pub fn vr_device_import(dev: *mut Device) -> c_int;
         pub fn vr_device_imports(dev: *mut Device) -> u32;
         pub fn vr_device_released(dev: *mut Device, out: *mut *mut c_void, max: usize) -> usize;
         pub fn vr_context_create(dev: *mut Device, shared: *mut u8, len: usize) -> *mut Context;
+        pub fn vr_context_close(ctx: *mut Context) -> u64;
         pub fn vr_context_destroy(ctx: *mut Context);
         pub fn vr_context_error(ctx: *const Context) -> *const c_char;
+        pub fn vr_context_memory(ctx: *mut Context) -> Memory;
+        pub fn vr_context_least() -> Memory;
+        pub fn vr_context_set_memory(ctx: *mut Context, most: Memory);
         pub fn vr_resource_create(
             ctx: *mut Context,
             args: *const ResourceArgs,
@@ -158,9 +186,105 @@ mod ffi {
     }
 }
 
-/// The device every client renders on.
-struct Device {
+impl ffi::Memory {
+    /// Each kind of memory of both, combined by `f`.
+    fn with(self, other: ffi::Memory, f: impl Fn(u64, u64) -> u64) -> ffi::Memory {
+        ffi::Memory { here: f(self.here, other.here), host: f(self.host, other.host) }
+    }
+}
+
+/// How much clients may take of the memory that images, buffers and shaders
+/// are in, and what the GPU is at work with. Nothing refuses them more than
+/// there is (iris ends the program for every client when Linux has no pages
+/// for its work), so the renderer does before.
+struct Shares {
+    /// One process, a program's.
+    process: ffi::Memory,
+    /// All programs': the system's services can always have more (the window
+    /// system, which has every window's picture).
+    programs: ffi::Memory,
+    /// All processes.
+    all: ffi::Memory,
+}
+
+impl Shares {
+    /// The shares of `memory`. What is left is for what else runs in the
+    /// guest.
+    fn of(memory: ffi::Memory) -> Shares {
+        let eighths = |n: u64| ffi::Memory { here: memory.here / 8 * n, host: memory.host / 8 * n };
+        Shares { process: eighths(4), programs: eighths(5), all: eighths(7) }
+    }
+
+    /// The most a client may take, whose process's other clients take
+    /// `others.process`, and all the other clients the rest of `others`.
+    fn left(&self, others: &Others, service: bool) -> ffi::Memory {
+        let least = |a: ffi::Memory, b| a.with(b, u64::min);
+        let left = |share: ffi::Memory, used: &Usage| share.with(used.gpu, u64::saturating_sub);
+        let most = left(self.all, &others.all);
+        if service {
+            return most;
+        }
+        least(most, least(left(self.process, &others.process), left(self.programs, &others.programs)))
+    }
+}
+
+/// What Linux has for programs now (`MemAvailable`).
+fn available_memory() -> u64 {
+    let kib = std::fs::read_to_string("/proc/meminfo").ok().and_then(|text| {
+        let line = text.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?;
+        line.split_whitespace().next()?.parse::<u64>().ok()
+    });
+    // It always says; if not, what the smallest driver VM has.
+    kib.map_or(128 << 20, |kib| kib << 10)
+}
+
+/// A Gallium driver, started: a device of the decoder's.
+struct Driver {
     dev: NonNull<ffi::Device>,
+    /// The file of the render node it reaches the GPU through, which stays
+    /// open while it lives (softpipe has none).
+    _node: Option<File>,
+}
+
+impl Driver {
+    /// softpipe, or the driver of the GPU of the render node at `node`.
+    fn start(node: Option<&Path>) -> Option<Driver> {
+        let open = |path: &Path| {
+            let opened = File::options().read(true).write(true).open(path);
+            opened.map_err(|e| println!("renderer: {}: {e}", path.display()))
+        };
+        let node = node.map(open).transpose().ok()?;
+        let dev = match &node {
+            // SAFETY: a render node's descriptor, open until the device is
+            // destroyed (`drop`).
+            Some(file) => unsafe { ffi::vr_device_create_drm(file.as_raw_fd()) },
+            // SAFETY: no arguments.
+            None => unsafe { ffi::vr_device_create_softpipe() },
+        };
+        let Some(dev) = NonNull::new(dev) else {
+            println!("renderer: no Gallium driver of Mesa's for this GPU, or it did not start");
+            return None;
+        };
+        Some(Driver { dev, _node: node })
+    }
+}
+
+impl Drop for Driver {
+    fn drop(&mut self) {
+        // SAFETY: a device the decoder made, destroyed once, after the one
+        // context on it (`Context::_own`) or never (`Device`).
+        unsafe { ffi::vr_device_destroy(self.dev.as_ptr()) };
+    }
+}
+
+/// What clients render on.
+struct Device {
+    /// The driver all clients' contexts are on; where each has one of its own
+    /// (`each`), the one that says what it can do.
+    driver: Driver,
+    /// The render node each client has a driver of its own through
+    /// (`vr_device_for_one`), or none if all are on `driver`.
+    each: Option<PathBuf>,
     name: String,
     /// Its capability set 2 (`struct virgl_caps_v2`), for clients.
     caps: Vec<u8>,
@@ -168,6 +292,7 @@ struct Device {
     /// what memory (`proto::gpu::IMPORT_*`).
     import: c_int,
     imports: u32,
+    shares: Shares,
 }
 
 impl Device {
@@ -179,7 +304,7 @@ impl Device {
         let mut released = [null_mut::<c_void>(); 16];
         loop {
             // SAFETY: a live device, and room for `released.len()` addresses.
-            let n = unsafe { ffi::vr_device_released(self.dev.as_ptr(), released.as_mut_ptr(), released.len()) };
+            let n = unsafe { ffi::vr_device_released(self.driver.dev.as_ptr(), released.as_mut_ptr(), released.len()) };
             for &at in &released[..n] {
                 for ctx in clients.iter_mut().filter_map(|c| c.context.as_mut()) {
                     ctx.retired.retain(|m| m.as_ptr().cast::<c_void>() != at);
@@ -214,6 +339,8 @@ struct Context {
     /// sampled: kept until softpipe lets go of them (what the context bound
     /// may still use them), or the context goes.
     retired: Vec<Mapping>,
+    /// The driver it is on, if that is its own ([`Device::each`]).
+    _own: Option<Driver>,
 }
 
 impl Context {
@@ -233,15 +360,27 @@ impl Context {
         self.pending() && self.waiting.is_none()
     }
 
-    /// What it uses: its memory, the memory it renders into.
+    /// What it uses: its memory, the memory it renders into, and what the
+    /// GPU has for it.
     fn usage(&self) -> Usage {
         let retired: u64 = self.retired.iter().map(|m| m.len() as u64).sum();
         Usage {
-            clients: 1,
             memory: self.memory.len() as u64,
             imports: self.imports.len(),
             import_bytes: self.imports.values().map(|(bytes, _)| bytes).sum::<u64>() + retired,
+            // SAFETY: a live context, or a closed one.
+            gpu: unsafe { ffi::vr_context_memory(self.ctx.as_ptr()) },
         }
+    }
+
+    /// Lets go of all the GPU has for it, its client gone. What the GPU is
+    /// still at work with counts until the last fence has signaled
+    /// ([`Context::pending`]), and so does the memory it renders into.
+    fn close(&mut self) {
+        // SAFETY: a live context, of which only fences and memory are asked
+        // for from now on.
+        self.queued = unsafe { ffi::vr_context_close(self.ctx.as_ptr()) };
+        self.publish();
     }
 
     /// softpipe's mappings of memory from outside.
@@ -286,7 +425,8 @@ impl Context {
 
 impl Drop for Context {
     fn drop(&mut self) {
-        // Its resources go before the memory they use (the fields).
+        // Its resources go before the memory they use and the driver it is
+        // on (the fields).
         // SAFETY: a context the decoder made, destroyed once.
         unsafe { ffi::vr_context_destroy(self.ctx.as_ptr()) };
     }
@@ -340,59 +480,93 @@ impl Watched {
 }
 
 struct Client {
+    /// Its connection; `None` once that is gone, and the client is kept only
+    /// until the GPU is done with what it asked for.
+    connection: Option<Connection>,
+    context: Option<Context>,
+    /// Its process (its id; 0 if the registry did not say), and whether that
+    /// is a system service.
+    process: u64,
+    service: bool,
+}
+
+struct Connection {
     /// Its channel readable or closed, waited for (the watch goes before
     /// the channel does).
     requests: Watched,
     channel: Channel,
-    context: Option<Context>,
-    /// Its process (its id; 0 if the registry did not say).
-    process: u64,
 }
 
-/// What clients use of the renderer: connections, their contexts' memory,
-/// the memory they give to render into.
+impl Client {
+    /// Its connection goes, and with it all it had.
+    fn leave(&mut self) {
+        self.connection = None;
+        if let Some(context) = &mut self.context {
+            context.close();
+        }
+    }
+
+    /// Whether it is there, or what it asked for still counts.
+    fn stays(&self) -> bool {
+        self.connection.is_some() || self.context.as_ref().is_some_and(Context::pending)
+    }
+}
+
+/// What contexts use of the renderer: their memory, the memory they give to
+/// render into, and what the GPU has for them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Usage {
-    clients: usize,
     memory: u64,
     imports: usize,
     import_bytes: u64,
+    gpu: ffi::Memory,
 }
 
 impl Usage {
     fn add(self, other: Usage) -> Usage {
         Usage {
-            clients: self.clients + other.clients,
             memory: self.memory + other.memory,
             imports: self.imports + other.imports,
             import_bytes: self.import_bytes + other.import_bytes,
+            gpu: self.gpu.with(other.gpu, |a, b| a + b),
         }
     }
 }
 
-/// What the clients use but client `except`, of process `process` and of
-/// all.
-fn usage(clients: &[Client], except: usize, process: u64) -> (Usage, Usage) {
-    let mut of_process = Usage::default();
-    let mut of_all = Usage::default();
-    for (_, c) in clients.iter().enumerate().filter(|(i, _)| *i != except) {
-        let used = c.context.as_ref().map_or(Usage { clients: 1, ..Usage::default() }, Context::usage);
-        of_all = of_all.add(used);
-        if c.process == process {
-            of_process = of_process.add(used);
+/// What the clients besides one use: those of its process, those that are
+/// not system services', and all.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Others {
+    process: Usage,
+    programs: Usage,
+    all: Usage,
+}
+
+impl Others {
+    fn than(clients: &[Client], one: usize) -> Others {
+        let mut others = Others::default();
+        for (_, c) in clients.iter().enumerate().filter(|(i, _)| *i != one) {
+            let Some(used) = c.context.as_ref().map(Context::usage) else { continue };
+            others.all = others.all.add(used);
+            if !c.service {
+                others.programs = others.programs.add(used);
+            }
+            if c.process == clients[one].process {
+                others.process = others.process.add(used);
+            }
         }
+        others
     }
-    (of_process, of_all)
 }
 
 /// A client's requests, carried out on the device.
 struct Serve<'a> {
     device: &'a Device,
     context: &'a mut Option<Context>,
-    /// What the client's process's other clients use, and all the other
-    /// clients.
-    process: Usage,
-    all: Usage,
+    /// What the other clients use, and the most of the GPU's memory that
+    /// leaves this one.
+    others: Others,
+    most: ffi::Memory,
     /// Where commands are copied before they are decoded.
     commands: &'a mut [u32],
     trace: bool,
@@ -401,6 +575,16 @@ struct Serve<'a> {
 impl Serve<'_> {
     fn context(&mut self) -> Result<&mut Context, GpuError> {
         self.context.as_mut().ok_or(GpuError::State)
+    }
+
+    /// The context, for what may take more of the GPU's memory: within
+    /// `most` ([`Shares::left`]).
+    fn growing(&mut self) -> Result<&mut Context, GpuError> {
+        let most = self.most;
+        let ctx = self.context()?;
+        // SAFETY: a live context.
+        unsafe { ffi::vr_context_set_memory(ctx.ctx.as_ptr(), most) };
+        Ok(ctx)
     }
 }
 
@@ -434,7 +618,13 @@ impl gpu::Server for Serve<'_> {
         }
         let shared = shared.clamp(MIN_SHARED, MAX_SHARED).next_multiple_of(4096) as usize;
         let size = HEADER + COMMANDS + shared;
-        if self.process.memory + size as u64 > PROCESS_MEMORY || self.all.memory + size as u64 > TOTAL_MEMORY {
+        // SAFETY: no arguments.
+        let least = unsafe { ffi::vr_context_least() };
+        if self.others.process.memory + size as u64 > PROCESS_MEMORY
+            || self.others.all.memory + size as u64 > TOTAL_MEMORY
+            || self.most.here < least.here
+            || self.most.host < least.host
+        {
             return Err(GpuError::NoMemory);
         }
         let no_memory = |_| GpuError::NoMemory;
@@ -445,10 +635,12 @@ impl gpu::Server for Serve<'_> {
         let fences = Event::create().map_err(no_memory)?;
         let fences_theirs =
             fences.0.duplicate(Some(Rights::TRANSFER | Rights::WAIT | Rights::SIGNAL)).map_err(no_memory)?;
+        let start = |node| Driver::start(Some(node)).ok_or(GpuError::Unavailable);
+        let own = self.device.each.as_deref().map(start).transpose()?;
+        let dev = own.as_ref().unwrap_or(&self.device.driver).dev;
         // SAFETY: the shared area is the mapping's end, which outlives the
-        // context (Context's fields drop after it).
-        let ctx =
-            unsafe { ffi::vr_context_create(self.device.dev.as_ptr(), memory.as_ptr().add(HEADER + COMMANDS), shared) };
+        // context, as the driver does (Context's fields drop after it).
+        let ctx = unsafe { ffi::vr_context_create(dev.as_ptr(), memory.as_ptr().add(HEADER + COMMANDS), shared) };
         let ctx = NonNull::new(ctx).ok_or(GpuError::Unavailable)?;
         *self.context = Some(Context {
             ctx,
@@ -459,6 +651,7 @@ impl gpu::Server for Serve<'_> {
             waiting: None,
             imports: BTreeMap::new(),
             retired: Vec::new(),
+            _own: own,
         });
         Ok(Session {
             caps: Bytes(self.device.caps.clone()),
@@ -475,7 +668,7 @@ impl gpu::Server for Serve<'_> {
     }
 
     fn create(&mut self, spec: ResourceSpec, backing_offset: u64, backing_len: u64) -> Result<u32, GpuError> {
-        let ctx = self.context()?;
+        let ctx = self.growing()?;
         let mut id = 0;
         // SAFETY: a live context; the decoder checks the range.
         let e =
@@ -504,7 +697,7 @@ impl gpu::Server for Serve<'_> {
         let words = words as usize;
         let trace = self.trace;
         let commands: *mut u32 = self.commands.as_mut_ptr();
-        let ctx = self.context()?;
+        let ctx = self.growing()?;
         if words * 4 > COMMANDS {
             return Err(GpuError::Invalid);
         }
@@ -532,6 +725,7 @@ impl gpu::Server for Serve<'_> {
         // SAFETY: a live context.
         let e = unsafe { ffi::vr_fence(ctx.ctx.as_ptr(), &mut seq) };
         if e != 0 {
+            println!("renderer: a fence refused: {}", ctx.error());
             return Err(error_of(e));
         }
         ctx.queued = seq;
@@ -541,17 +735,17 @@ impl gpu::Server for Serve<'_> {
 
     fn import(&mut self, spec: ResourceSpec, stride: u32, memory: Vmo) -> Result<u32, GpuError> {
         let import = self.device.import;
-        let (process, all) = (self.process, self.all);
-        let ctx = self.context()?;
+        let others = self.others;
+        let ctx = self.growing()?;
         let len = stride as u64 * spec.height as u64;
         if len == 0 || len > 1 << 30 {
             return Err(GpuError::Invalid);
         }
         let len = len.next_multiple_of(4096);
-        let used = process.add(ctx.usage());
+        let used = others.process.add(ctx.usage());
         if used.imports >= PROCESS_IMPORTS
             || used.import_bytes + len > PROCESS_IMPORT_BYTES
-            || all.import_bytes + ctx.usage().import_bytes + len > TOTAL_IMPORT_BYTES
+            || others.all.import_bytes + ctx.usage().import_bytes + len > TOTAL_IMPORT_BYTES
         {
             return Err(GpuError::NoMemory);
         }
@@ -603,23 +797,17 @@ impl gpu::Server for Serve<'_> {
 /// The first render node, once Linux's GPU driver has made it; none after
 /// a while (a display Linux drives without a GPU, such as QEMU's VGA, has
 /// none).
-fn render_node() -> Option<std::fs::File> {
+fn render_node() -> Option<PathBuf> {
     for _ in 0..50 {
-        let mut nodes: Vec<_> = std::fs::read_dir("/dev/dri")
+        let node = std::fs::read_dir("/dev/dri")
             .into_iter()
             .flatten()
             .flatten()
             .map(|e| e.path())
             .filter(|p| p.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b"renderD")))
-            .collect();
-        nodes.sort();
-        if let Some(path) = nodes.first() {
-            return std::fs::File::options()
-                .read(true)
-                .write(true)
-                .open(path)
-                .map_err(|e| println!("renderer: {}: {e}", path.display()))
-                .ok();
+            .min();
+        if node.is_some() {
+            return node;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -629,46 +817,43 @@ fn render_node() -> Option<std::fs::File> {
 
 /// The device to render on: softpipe, or the GPU of the first render node.
 fn open_device(softpipe: bool) -> Option<Device> {
-    let dev = if softpipe {
-        // SAFETY: no arguments.
-        unsafe { ffi::vr_device_create_softpipe() }
-    } else {
-        // The device keeps the descriptor.
-        let fd = render_node()?.into_raw_fd();
-        // SAFETY: a render node's descriptor, which the device takes.
-        unsafe { ffi::vr_device_create_drm(fd) }
-    };
-    let Some(dev) = NonNull::new(dev) else {
-        println!("renderer: no Gallium driver of Mesa's for this GPU, or it did not start");
-        return None;
-    };
+    let node = if softpipe { None } else { Some(render_node()?) };
+    let driver = Driver::start(node.as_deref())?;
+    let dev = driver.dev;
     // SAFETY: a live device, and a buffer of the length given.
-    let (name, caps, import, imports) = unsafe {
+    let (name, caps, import, imports, for_one) = unsafe {
         let name = CStr::from_ptr(ffi::vr_device_name(dev.as_ptr())).to_string_lossy().into_owned();
         let mut caps = vec![0u8; 4096];
         let len = ffi::vr_device_caps(dev.as_ptr(), caps.as_mut_ptr().cast(), caps.len());
         caps.truncate(len);
-        (name, caps, ffi::vr_device_import(dev.as_ptr()), ffi::vr_device_imports(dev.as_ptr()))
+        let (import, imports) = (ffi::vr_device_import(dev.as_ptr()), ffi::vr_device_imports(dev.as_ptr()));
+        (name, caps, import, imports, ffi::vr_device_for_one(dev.as_ptr()))
     };
-    Some(Device { dev, name, caps, import, imports })
+    let memory = ffi::Memory { here: available_memory(), host: HOST_MEMORY };
+    println!("renderer: {} MiB of the guest's memory are free, to share among clients", memory.here >> 20);
+    let each = node.filter(|_| for_one);
+    Some(Device { driver, each, name, caps, import, imports, shares: Shares::of(memory) })
 }
 
-/// Carries out what client `i` has sent; false if it is to be dropped.
+/// Carries out what client `i` has sent, as many requests as it has in one
+/// turn ([`TURN`]); false if it is to be dropped.
 fn read_client(device: &Device, clients: &mut [Client], i: usize, commands: &mut [u32], trace: bool) -> bool {
-    loop {
-        let msg = match clients[i].channel.read() {
-            Ok(msg) => msg,
-            Err(abi::Error::ShouldWait) => return true,
-            Err(_) => return false,
+    let since = Instant::now();
+    for _ in 0..ipc::CLIENT_BUDGET {
+        let msg = match clients[i].connection.as_ref().map(|c| c.channel.read()) {
+            Some(Ok(msg)) => msg,
+            Some(Err(abi::Error::ShouldWait)) => return true,
+            _ => return false,
         };
-        let (process, all) = usage(clients, i, clients[i].process);
-        let mut serve = Serve { device, context: &mut clients[i].context, process, all, commands, trace };
+        let others = Others::than(clients, i);
+        let most = device.shares.left(&others, clients[i].service);
+        let mut serve = Serve { device, context: &mut clients[i].context, others, most, commands, trace };
         let done = gpu::dispatch(&mut serve, msg);
         // What softpipe let go of meanwhile goes before anything maps more.
         device.reap(clients);
         match done {
             Ok(reply) => {
-                if reply.send(&clients[i].channel).is_err() {
+                if clients[i].connection.as_ref().is_none_or(|c| reply.send(&c.channel).is_err()) {
                     return false;
                 }
             }
@@ -677,20 +862,30 @@ fn read_client(device: &Device, clients: &mut [Client], i: usize, commands: &mut
                 return false;
             }
         }
+        if since.elapsed() >= TURN {
+            break;
+        }
     }
+    true
 }
 
 /// Takes the connections that came, within the most connections, of all
 /// and of the process.
 fn accept(listener: &Channel, clients: &mut Vec<Client>) {
-    while let Some((channel, who)) = proto::accept_with_identity(listener) {
-        let its = clients.iter().filter(|c| c.process == who.koid).count();
-        if clients.len() >= MAX_CLIENTS || its >= PROCESS_CLIENTS {
+    for (channel, who) in proto::accept_waiting(listener) {
+        let connected = clients.iter().filter(|c| c.connection.is_some());
+        let its = connected.clone().filter(|c| c.process == who.koid).count();
+        if connected.count() >= MAX_CLIENTS || its >= PROCESS_CLIENTS {
             println!("renderer: {} (process {}) has the most connections; refused one", who.name, who.koid);
             continue;
         }
         match Watched::new(channel.raw(), signals::READABLE | signals::PEER_CLOSED) {
-            Ok(requests) => clients.push(Client { requests, channel, context: None, process: who.koid }),
+            Ok(requests) => clients.push(Client {
+                connection: Some(Connection { requests, channel }),
+                context: None,
+                process: who.koid,
+                service: who.service,
+            }),
             Err(e) => println!("renderer: cannot wait for {}'s requests ({e}); refused a connection", who.name),
         }
     }
@@ -715,7 +910,7 @@ fn wait(connections: &mut Watched, clients: &mut [Client]) -> rustix::io::Result
     let now = runtime::time::now_ns();
     let mut until = connections.renew(now);
     for c in clients.iter_mut() {
-        let next = c.requests.renew(now);
+        let next = c.connection.as_mut().and_then(|c| c.requests.renew(now));
         let look = c.context.as_ref().is_some_and(Context::unwaited).then(|| now.saturating_add(POLL_NS));
         until = until.into_iter().chain(next).chain(look).min();
     }
@@ -726,7 +921,7 @@ fn wait(connections: &mut Watched, clients: &mut [Client]) -> rustix::io::Result
         whose.push(Ready::Connections);
     }
     for (i, c) in clients.iter().enumerate() {
-        if let Some(file) = c.requests.file() {
+        if let Some(file) = c.connection.as_ref().and_then(|c| c.requests.file()) {
             fds.push(PollFd::from_borrowed_fd(file, PollFlags::IN));
             whose.push(Ready::Requests(i));
         }
@@ -749,7 +944,7 @@ fn wait(connections: &mut Watched, clients: &mut [Client]) -> rustix::io::Result
 
 /// Serves `gpu` on `device` for ever.
 fn serve(device: &Device, trace: bool) -> ! {
-    let since = std::time::Instant::now();
+    let since = Instant::now();
     let listener = loop {
         match proto::register(gpu::NAME) {
             Ok(l) => break l,
@@ -793,27 +988,29 @@ fn serve(device: &Device, trace: bool) -> ! {
                 ctx.publish();
             }
         }
-        // Clients, last to first (dropping one moves the last into its
-        // place), then new connections. What a closing client sent before
-        // it closed is carried out.
-        let mut asked: Vec<usize> =
-            ready.iter().filter_map(|r| if let Ready::Requests(i) = *r { Some(i) } else { None }).collect();
-        asked.sort_by_key(|&i| std::cmp::Reverse(i));
-        for i in asked {
-            let observed = match clients[i].requests.take() {
+        for i in ready.iter().filter_map(|r| if let Ready::Requests(i) = *r { Some(i) } else { None }) {
+            let Some(connection) = &mut clients[i].connection else { continue };
+            let observed = match connection.requests.take() {
                 Ok(observed) => observed.unwrap_or(0),
                 Err(e) => {
                     failed(&format!("a watch of a client's failed ({e})"));
                     continue;
                 }
             };
-            let keep = observed & signals::READABLE == 0 || read_client(device, &mut clients, i, &mut commands, trace);
-            if !keep || observed & signals::PEER_CLOSED != 0 {
-                clients.swap_remove(i);
-                // What softpipe let go of as the context went went with it.
-                device.reap(&mut clients);
+            // What a closing client sent before it closed is carried out, in
+            // as many turns as that takes.
+            let keep = if observed & signals::READABLE != 0 {
+                read_client(device, &mut clients, i, &mut commands, trace)
+            } else {
+                observed & signals::PEER_CLOSED == 0
+            };
+            if !keep {
+                clients[i].leave();
             }
         }
+        // What softpipe let go of as contexts went went with them.
+        clients.retain(Client::stays);
+        device.reap(&mut clients);
         if ready.contains(&Ready::Connections) {
             match connections.take() {
                 Ok(_) => accept(&listener, &mut clients),

@@ -3,13 +3,15 @@
 
 //! Programs, state objects and draws.
 
+use alloc::borrow::Cow;
 use alloc::collections::BTreeMap;
+use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use glsl::tgsi;
 use glsl::types::{Basic, Scalar};
+use glsl::{Stage, tgsi};
 
 use super::protocol::*;
 use super::{VirglBackend, formats};
@@ -201,38 +203,50 @@ fn stream_output(l: &glsl::link::Linked, vs: &tgsi::Shader, only: Option<usize>)
     if l.feedback.is_empty() {
         return vec![0];
     }
+    /// Consecutive components of an output register, captured one after the
+    /// other.
+    struct Captured {
+        register: u32,
+        first: u8,
+        components: u32,
+        buffer: usize,
+        offset: u32,
+    }
     let mut strides = [0u32; 4];
-    let mut outputs: Vec<(u32, u32, usize, u32)> = Vec::new();
+    let mut outputs: Vec<Captured> = Vec::new();
     for (i, f) in l.feedback.iter().enumerate() {
         if only.is_some_and(|o| o != i) {
             continue;
         }
-        let buf = if l.feedback_separate && only.is_none() { i.min(3) } else { 0 };
-        let mut add = |reg: u32, comps: u32| {
-            outputs.push((reg, comps, buf, strides[buf]));
-            strides[buf] += comps;
+        let buffer = if l.feedback_separate && only.is_none() { i.min(3) } else { 0 };
+        let mut add = |(register, component): (u32, u8)| {
+            let offset = strides[buffer];
+            strides[buffer] += 1;
+            match outputs.last_mut() {
+                Some(c)
+                    if c.register == register
+                        && c.buffer == buffer
+                        && u32::from(c.first) + c.components == u32::from(component)
+                        && c.offset + c.components == offset =>
+                {
+                    c.components += 1;
+                }
+                _ => outputs.push(Captured { register, first: component, components: 1, buffer, offset }),
+            }
         };
         if f.position {
-            add(vs.position.unwrap_or(0), 4);
+            (0..4).for_each(|c| add((vs.position.unwrap_or(0), c)));
         } else if f.point_size {
-            add(vs.point_size.unwrap_or(0), 1);
+            add((vs.point_size.unwrap_or(0), 0));
         } else {
-            let (cols, rows) = match f.ty {
-                Basic::Matrix(c, r) => (u32::from(c), u32::from(r)),
-                b => (1, b.components()),
-            };
-            for e in 0..f.size {
-                for c in 0..cols {
-                    let slot = (f.slot + e * cols + c) as usize;
-                    add(vs.varyings.get(slot).copied().unwrap_or(0), rows);
-                }
-            }
+            f.places().for_each(|from| add(vs.varyings.get(&from).copied().unwrap_or((0, 0))));
         }
     }
     let mut w = vec![outputs.len() as u32];
     w.extend_from_slice(&strides);
-    for (reg, comps, buf, offset) in outputs {
-        w.push(reg | (comps << 10) | ((buf as u32) << 13) | (offset << 16));
+    for c in outputs {
+        let buffer = c.buffer as u32;
+        w.push(c.register | (u32::from(c.first) << 8) | (c.components << 10) | (buffer << 13) | (c.offset << 16));
         w.push(0);
     }
     w
@@ -390,9 +404,15 @@ fn sampler_words(s: &SamplerState) -> [u32; 8] {
 impl VirglBackend {
     // ---- Programs -------------------------------------------------------------
 
-    pub(super) fn program(&mut self, p: Arc<glsl::program::Program>) -> ProgramId {
-        let vs = tgsi::translate(&p.vertex, &p.linked, &self.tgsi);
-        let fs = tgsi::translate(&p.fragment, &p.linked, &self.tgsi);
+    /// Makes a linked program's shaders; or says why the renderer would not
+    /// take them. It would only be known as they are drawn with otherwise, and
+    /// then ends the whole context.
+    pub(super) fn program(&mut self, p: Arc<glsl::program::Program>) -> Result<ProgramId, String> {
+        let translate = |stage, what| {
+            tgsi::translate(&p, stage, &self.tgsi).map_err(|why| alloc::format!("the {what} shader has {why}"))
+        };
+        let vs = translate(Stage::Vertex, "vertex")?;
+        let fs = translate(Stage::Fragment, "fragment")?;
         // virglrenderer captures several buffers only with
         // `gl_NextBuffer`, which OpenGL ES lacks: there, a separate buffer
         // per varying takes a vertex shader variant (and a pass) each.
@@ -449,7 +469,7 @@ impl VirglBackend {
                 source: p,
             },
         );
-        id
+        Ok(id)
     }
 
     /// Creates a shader object, in several commands if its text is longer
@@ -585,11 +605,22 @@ impl VirglBackend {
         }
     }
 
-    pub(super) fn bind_framebuffer(&mut self, fb: &Framebuffer) {
-        let n = fb.draw_buffers.iter().rposition(Option::is_some).map_or(0, |i| i + 1);
-        let colors: Vec<Option<Surface>> =
-            (0..n).map(|l| fb.draw_buffers[l].and_then(|a| fb.colors[a as usize])).collect();
-        self.bind_surfaces(&colors, fb.depth.or(fb.stencil));
+    /// Binds what a draw writes: whether that includes colors, or `None` if
+    /// there is no image to draw into.
+    fn bind_framebuffer(&mut self, fb: &Framebuffer) -> Option<bool> {
+        let mut colors = fb.draw_buffers.map(|b| b.and_then(|a| fb.colors[a as usize]));
+        let zs = fb.depth.or(fb.stencil);
+        let writes = colors.iter().any(Option::is_some);
+        if !writes && zs.is_none() {
+            // The fragments count all the same (occlusion queries), but a
+            // host loses the context at a draw into a framebuffer without
+            // images: bind one that no output goes to, for the draw to
+            // leave alone.
+            colors[0] = Some(fb.colors.into_iter().flatten().next()?);
+        }
+        let n = colors.iter().rposition(Option::is_some).map_or(0, |i| i + 1);
+        self.bind_surfaces(&colors[..n], zs);
+        Some(writes)
     }
 
     pub(super) fn set_viewport(&mut self, v: &Viewport) {
@@ -678,11 +709,11 @@ impl VirglBackend {
         }
         // Whether the host records transform feedback, found out before
         // this draw's state is bound (finding out draws too).
-        if s.feedback.is_some() {
-            self.feedback_works();
-        }
-        // Into 2D copies of the 3D slices the host cannot bind, if any.
-        let flat = self.unqueried(|b| b.flatten(s.framebuffer));
+        let captures_here = s.feedback.is_some() && !self.feedback_works();
+        // Into 2D copies of the 3D slices the host cannot bind, if any. (Only
+        // then does the application's query stop: it is one of the host's
+        // for all the draws it counts, and there are only so many.)
+        let flat = if self.has_flat_3d(s.framebuffer) { self.unqueried(|b| b.flatten(s.framebuffer)) } else { None };
         let state = match &flat {
             Some((fb, _)) => DrawState { framebuffer: fb, ..*s },
             None => *s,
@@ -690,7 +721,7 @@ impl VirglBackend {
         self.run_query();
         // The program, out of the table while the draw uses it.
         if let Some(p) = self.programs.remove(&s.program) {
-            self.draw_with(&p, &state, info);
+            self.draw_with(&p, &state, info, captures_here);
             self.programs.insert(s.program, p);
         }
         if let Some((_, proxies)) = flat {
@@ -698,19 +729,20 @@ impl VirglBackend {
         }
     }
 
-    fn draw_with(&mut self, p: &Program, s: &DrawState<'_>, info: &DrawInfo) {
+    /// Draws with program `p`; what it captures is shaded in guest memory
+    /// if `captures_here`.
+    fn draw_with(&mut self, p: &Program, s: &DrawState<'_>, info: &DrawInfo, captures_here: bool) {
         let (vs, fs, slots, point_size) = (p.vs, p.fs, p.slots, p.writes_point_size);
         let (attribs, stage_samplers, stage_blocks) = (&p.attribs, &p.samplers, &p.blocks);
         let (sampler_types, passes) = (&p.sampler_types, &p.passes);
-        if !self.in_bounds(s, info, attribs, stage_blocks, &p.block_sizes) {
-            // What reading past a buffer draws is undefined; the host
-            // would refuse it and lose the context, so draw nothing.
-            return;
-        }
+        // What reading past a buffer draws is undefined; the host would
+        // refuse it and lose the context, so draw nothing.
+        let Some(reads) = self.in_bounds(s, info, attribs, stage_blocks, &p.block_sizes) else { return };
+        let Some(arrays) = self.fetchable(attribs, s.attribs, reads) else { return };
         let fb = s.framebuffer;
         let multisample = fb.samples > 0;
 
-        self.bind_framebuffer(fb);
+        let Some(colors) = self.bind_framebuffer(fb) else { return };
         self.set_viewport(&s.viewport);
         if let Some(r) = s.scissor {
             self.set_scissor(r);
@@ -724,7 +756,8 @@ impl VirglBackend {
         ds.depth_test &= fb.depth.is_some();
         ds.stencil_test &= fb.stencil.is_some();
         self.bind_dsa(dsa_words(&ds));
-        self.bind_blend(blend_words(&s.blend, s.raster.alpha_to_coverage && multisample));
+        let blend = Blend { write_mask: if colors { s.blend.write_mask } else { [false; 4] }, ..s.blend };
+        self.bind_blend(blend_words(&blend, s.raster.alpha_to_coverage && multisample));
         if ds.stencil_test {
             self.set_stencil_ref(ds.front.reference, ds.back.reference);
         }
@@ -766,11 +799,11 @@ impl VirglBackend {
                 }
             }
             let mut ubos = Vec::new();
-            for &b in &stage_blocks[stage] {
+            for (buffer, &b) in (1..).zip(&stage_blocks[stage]) {
                 let r = s.blocks.get(b as usize).copied().flatten();
                 let w = match r {
-                    Some(r) => [shader, b + 1, r.offset as u32, r.size as u32, r.buffer],
-                    None => [shader, b + 1, 0, 0, 0],
+                    Some(r) => [shader, buffer, r.offset as u32, r.size as u32, r.buffer],
+                    None => [shader, buffer, 0, 0, 0],
                 };
                 ubos.extend_from_slice(&w);
             }
@@ -814,7 +847,7 @@ impl VirglBackend {
         }
 
         // Vertex inputs: one element and buffer per attribute location.
-        self.vertex_inputs(attribs, s.attribs);
+        self.vertex_inputs(attribs, &arrays);
         let mut first = info.first;
         if let Some((buffer, ty)) = s.index {
             // The indices' offset goes with the buffer; virglrenderer's
@@ -849,7 +882,7 @@ impl VirglBackend {
             self.emit(CMD_DRAW_VBO, 0, &w);
             return;
         };
-        if self.feedback_on_host == Some(false) {
+        if captures_here {
             // The host draws what is seen; the captured vertices are
             // shaded in guest memory.
             if !s.raster.discard {
@@ -896,6 +929,74 @@ impl VirglBackend {
         }
     }
 
+    /// `attribs`, with those a program reads (`used`) as the host fetches
+    /// them. What it does not is read from a buffer of this renderer's:
+    /// arrays of fixed-point numbers (`GL_FIXED`) as floats, unless the host
+    /// takes them as they are (virglrenderer refuses them), and arrays whose
+    /// elements are further apart than GPUs reach ([`MAX_STRIDE`]), one
+    /// after the other. `None` if there is no memory for that.
+    fn fetchable<'a>(
+        &mut self,
+        used: &[(u32, AttribKind)],
+        attribs: &'a [Attrib],
+        reads: Reads,
+    ) -> Option<Cow<'a, [Attrib]>> {
+        let host = &self.host;
+        // Their locations, and whether they become floats.
+        let others: Vec<(usize, bool)> = used
+            .iter()
+            .filter_map(|&(loc, _)| {
+                let a = attribs.get(loc as usize).filter(|a| a.buffer.is_some())?;
+                let floats = a.ty == AttribType::Fixed && !host.can_fetch_fixed(formats::vertex_format(a));
+                (floats || a.stride > MAX_STRIDE).then_some((loc as usize, floats))
+            })
+            .collect();
+        if others.is_empty() {
+            return Some(Cow::Borrowed(attribs));
+        }
+        let mut attribs = attribs.to_vec();
+        // Each array whole, up to the last element the draw reads, as a
+        // vertex is read by its number; but written only from the first on.
+        let mut size = 0usize;
+        let mut written = Vec::new();
+        for &(loc, floats) in &others {
+            let a = &mut attribs[loc];
+            let buffer = a.buffer?;
+            self.current_shadow(buffer);
+            let shadow = self.resources.get(&buffer)?.shadow.as_ref().filter(|s| s.valid)?;
+            let (first, last) = reads.elements(a);
+            let (first, last) = (usize::try_from(first).ok()?, usize::try_from(last).ok()?);
+            let stride = a.bytes().next_multiple_of(4);
+            let end = last.checked_add(1)?.checked_mul(stride)?;
+            let mut data = Vec::new();
+            data.try_reserve_exact(end - first * stride).ok()?;
+            for i in first..=last {
+                let element = shadow.data.get(a.offset + i * a.stride as usize..)?.get(..a.bytes())?;
+                if floats {
+                    for x in element.as_chunks::<4>().0 {
+                        let x = i32::from_le_bytes(*x) as f32 / 65536.0;
+                        data.extend_from_slice(&x.to_le_bytes());
+                    }
+                } else {
+                    data.extend_from_slice(element);
+                    data.resize(data.len().next_multiple_of(4), 0);
+                }
+            }
+            written.push((size + first * stride, data));
+            let ty = if floats { AttribType::Float } else { a.ty };
+            *a = Attrib { ty, offset: size, stride: stride as u32, ..*a };
+            size = size.checked_add(end)?;
+        }
+        let buffer = self.own_vertices(size).ok()?;
+        for (at, data) in written {
+            self.write_buffer(buffer, at, &data);
+        }
+        for (loc, _) in others {
+            attribs[loc].buffer = Some(buffer);
+        }
+        Some(Cow::Owned(attribs))
+    }
+
     /// Vertex elements and buffers for the attribute locations a program
     /// reads (`used`, in the order of its vertex shader's inputs): an
     /// element for each, in that order, and its buffer. Attributes without
@@ -907,7 +1008,7 @@ impl VirglBackend {
             self.bind_elements(Vec::new());
             return;
         };
-        let current = self.current_buffer();
+        let current = self.internal.current;
         // Upload changed current values.
         let mut values = vec![[0u32; 4]; n];
         for &(loc, _) in used {
@@ -950,24 +1051,46 @@ impl VirglBackend {
     }
 }
 
-/// How many ranges of an index buffer the highest index of is kept: more
-/// than the meshes drawn from one buffer, while draws of every length (a
-/// particle system's) would otherwise keep one each.
+/// How many ranges of an index buffer are remembered as looked at: more than
+/// the meshes drawn from one buffer, while draws of every length (a particle
+/// system's) would otherwise keep one each.
 const RANGES_KEPT: usize = 256;
 
-/// The highest index of a range of indices, as far as a draw goes.
+/// The furthest apart that every GPU reads vertices: the least that OpenGL
+/// ES 3.1 allows `GL_MAX_VERTEX_ATTRIB_STRIDE` to be (3.0 has no limit).
+const MAX_STRIDE: u32 = 2048;
+
+/// The indices of a draw, as far as it goes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Highest {
-    Index(u32),
-    /// Every index is the restart index: the draw reads no vertex.
+pub(super) enum Indices {
+    /// The lowest and the highest.
+    Between(u32, u32),
+    /// Every one is the restart index: the draw reads no vertex.
     AllRestart,
 }
 
+/// What a draw reads attributes of: the vertices from the first to the last,
+/// and the instances up to the last.
+#[derive(Clone, Copy)]
+struct Reads {
+    first: u64,
+    last: u64,
+    instance: u64,
+}
+
+impl Reads {
+    /// The first and the last element it reads of an attribute's array.
+    fn elements(self, a: &Attrib) -> (u64, u64) {
+        if a.divisor == 0 { (self.first, self.last) } else { (0, self.instance / u64::from(a.divisor)) }
+    }
+}
+
 impl VirglBackend {
-    /// Whether a draw reads only inside its buffers: every vertex and
+    /// How far a draw reads, if only inside its buffers: every vertex and
     /// instance it fetches, its indices, its uniform blocks and the ranges
-    /// it captures into; and whether every offset it sends the host fits
-    /// the host's 32 bits. Anything it cannot tell counts as outside.
+    /// it captures into; and if every offset it sends the host fits the
+    /// host's 32 bits. `None` otherwise, or if it cannot tell, or the draw
+    /// has no vertex: there is nothing to draw.
     fn in_bounds(
         &mut self,
         s: &DrawState<'_>,
@@ -975,41 +1098,38 @@ impl VirglBackend {
         used: &[(u32, AttribKind)],
         blocks: &[Vec<u32>; 2],
         block_sizes: &[u32],
-    ) -> bool {
+    ) -> Option<Reads> {
         let size = |b: &Self, id: u32| b.resources.get(&id).map_or(0, |r| u64::from(r.desc.width));
         // Whether `bytes` from `offset` (sent to the host) lie in buffer `id`.
         let inside = |b: &Self, id: u32, offset: usize, bytes: u64| {
             u32::try_from(offset).is_ok() && bytes.checked_add(offset as u64).is_some_and(|end| end <= size(b, id))
         };
-        // The highest vertex index (`None`: no vertex is read).
-        let last_vertex = match s.index {
+        let (first, last) = match s.index {
             Some((ib, ty)) => {
+                // GPUs read indices only at multiples of their size (as
+                // OpenGL ES asks of what a buffer holds).
                 let bytes = u64::from(info.count) * ty.bytes() as u64;
-                if !inside(self, ib, info.first, bytes) {
-                    return false;
+                if !info.first.is_multiple_of(ty.bytes()) || !inside(self, ib, info.first, bytes) {
+                    return None;
                 }
-                match self.max_index(ib, info.first, info.count, ty, s.primitive_restart) {
-                    Some(Highest::Index(i)) => Some(u64::from(i)),
-                    Some(Highest::AllRestart) => None,
-                    None => return false,
+                match self.indices(ib, info.first, info.count, ty, s.primitive_restart)? {
+                    Indices::Between(lowest, highest) => (u64::from(lowest), u64::from(highest)),
+                    Indices::AllRestart => return None,
                 }
             }
-            None if u32::try_from(info.first).is_err() => return false,
-            None => Some(info.first as u64 + u64::from(info.count.max(1)) - 1),
+            None => {
+                let first = u64::from(u32::try_from(info.first).ok()?);
+                (first, first + u64::from(info.count.max(1)) - 1)
+            }
         };
-        let last_instance = u64::from(info.instances.max(1) - 1);
+        let reads = Reads { first, last, instance: u64::from(info.instances.max(1) - 1) };
         for &(loc, _) in used {
             let Some(a) = s.attribs.get(loc as usize) else { continue };
             let Some(b) = a.buffer else { continue };
-            let element = if a.ty.packed() { 4 } else { u64::from(a.size) * u64::from(a.ty.bytes()) };
-            let last = match (a.divisor, last_vertex) {
-                (0, Some(v)) => v,
-                (0, None) => continue,
-                (d, _) => last_instance / u64::from(d),
-            };
-            let bytes = last.checked_mul(u64::from(a.stride)).and_then(|n| n.checked_add(element));
+            let (_, last) = reads.elements(a);
+            let bytes = last.checked_mul(u64::from(a.stride)).and_then(|n| n.checked_add(a.bytes() as u64));
             if !bytes.is_some_and(|bytes| inside(self, b, a.offset, bytes)) {
-                return false;
+                return None;
             }
         }
         for stage in blocks {
@@ -1020,18 +1140,21 @@ impl VirglBackend {
                         if r.size >= need
                             && u32::try_from(r.size).is_ok()
                             && inside(self, r.buffer, r.offset, r.size as u64) => {}
-                    _ => return false,
+                    _ => return None,
                 }
             }
         }
         let captures = s.feedback.unwrap_or(&[]);
-        captures.iter().all(|r| u32::try_from(r.size).is_ok() && inside(self, r.buffer, r.offset, r.size as u64))
+        let captured =
+            |r: &BufferRange| u32::try_from(r.size).is_ok() && inside(self, r.buffer, r.offset, r.size as u64);
+        captures.iter().all(captured).then_some(reads)
     }
 
-    /// The highest index a draw reads, from the buffer's contents (read
-    /// back if the GPU wrote them); `None` if it cannot be told (the range
-    /// is outside the buffer, or there is no memory to look).
-    fn max_index(&mut self, ib: u32, offset: usize, count: u32, ty: IndexType, restart: bool) -> Option<Highest> {
+    /// The lowest and the highest index a draw reads, from the buffer's
+    /// contents (read back if the GPU wrote them); `None` if they cannot be
+    /// told (the range is outside the buffer, or there is no memory to
+    /// look).
+    fn indices(&mut self, ib: u32, offset: usize, count: u32, ty: IndexType, restart: bool) -> Option<Indices> {
         let bytes = ty.bytes();
         let key = (offset, count, bytes as u8, restart);
         let valid = self.resources.get(&ib).and_then(|r| r.shadow.as_ref()).map(|s| s.valid)?;
@@ -1050,7 +1173,7 @@ impl VirglBackend {
         }
         let r = ty.restart();
         let data = s.data.get(offset..)?.get(..count as usize * bytes)?;
-        let max = data
+        let (lowest, highest) = data
             .chunks_exact(bytes)
             .map(|c| match bytes {
                 1 => u32::from(c[0]),
@@ -1058,13 +1181,13 @@ impl VirglBackend {
                 _ => u32::from_le_bytes([c[0], c[1], c[2], c[3]]),
             })
             .filter(|&i| !(restart && i == r))
-            .max();
-        let highest = max.map_or(Highest::AllRestart, Highest::Index);
+            .fold((u32::MAX, 0), |(lowest, highest), i| (lowest.min(i), highest.max(i)));
+        let indices = if lowest <= highest { Indices::Between(lowest, highest) } else { Indices::AllRestart };
         if s.ranges.len() >= RANGES_KEPT {
             s.ranges.pop_first();
         }
-        s.ranges.insert(key, highest);
-        Some(highest)
+        s.ranges.insert(key, indices);
+        Some(indices)
     }
 }
 
@@ -1072,29 +1195,119 @@ impl VirglBackend {
 mod tests {
     use super::*;
     use crate::format::Format;
-    use crate::virgl::fake::Fake;
+    use crate::virgl::fake::{Fake, STALE};
 
-    #[test]
-    fn index_ranges_looked_at_are_kept_to_a_bounded_number() {
-        let (t, _host) = Fake::new();
-        let mut b = VirglBackend::new(alloc::boxed::Box::new(t)).unwrap();
+    /// A buffer of `bytes`.
+    fn buffer(b: &mut VirglBackend, bytes: &[u8]) -> u32 {
         let desc = ResourceDesc {
             target: Target::Buffer,
             format: Format::R8Uint,
-            width: 4096,
+            width: bytes.len() as u32,
             height: 1,
             depth: 1,
             levels: 1,
             samples: 0,
         };
-        let ib = b.create_resource(&desc).unwrap();
+        let id = b.create_resource(&desc).unwrap();
+        b.write(id, 0, Region::bytes(0, bytes.len()), bytes, bytes.len(), bytes.len());
+        id
+    }
+
+    /// The bytes of the first `elements` of an array.
+    fn array(b: &mut VirglBackend, a: &Attrib, elements: usize) -> Vec<u8> {
+        let mut bytes = vec![0; elements * a.stride as usize];
+        b.read_buffer(a.buffer.unwrap(), a.offset, &mut bytes);
+        bytes
+    }
+
+    const FLOAT: AttribKind = AttribKind::Float;
+
+    #[test]
+    fn fixed_point_arrays_become_floats_where_the_host_fetches_none() {
+        let (t, _host) = Fake::new();
+        let mut b = VirglBackend::new(alloc::boxed::Box::new(t)).unwrap();
+        // The numbers 0 to 9, halved.
+        let numbers: Vec<u8> = (0..10i32).flat_map(|n| (n << 15).to_le_bytes()).collect();
+        // Pairs of them, from every third on after the first.
+        let pairs = Attrib {
+            buffer: Some(buffer(&mut b, &numbers)),
+            offset: 4,
+            stride: 12,
+            size: 2,
+            ty: AttribType::Fixed,
+            normalized: false,
+            integer: false,
+            divisor: 0,
+            current: [0; 4],
+        };
+        let others = Attrib { ty: AttribType::Int, ..pairs };
+        // One for two instances; the last of them there is.
+        let slow = Attrib { offset: 32, stride: 4, size: 1, divisor: 2, ..pairs };
+        let attribs = [pairs, others, slow];
+        let used = [(0, FLOAT), (1, FLOAT), (2, FLOAT)];
+        let mut check = |first: u64, want: [&[f32]; 2]| {
+            let got = b.fetchable(&used, &attribs, Reads { first, last: 2, instance: 3 }).unwrap().into_owned();
+            assert_eq!(got[1], others);
+            for (a, want) in [&got[0], &got[2]].into_iter().zip(want) {
+                assert_eq!((a.ty, a.stride), (AttribType::Float, 4 * u32::from(a.size)));
+                let bytes = array(&mut b, a, want.len() / usize::from(a.size));
+                let floats: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|x| f32::from_le_bytes(*x)).collect();
+                assert_eq!(floats, want);
+            }
+        };
+        // For a draw from the third on, nothing is written to the places of
+        // those before.
+        let stale = f32::from_le_bytes([STALE; 4]);
+        check(2, [&[stale, stale, stale, stale, 3.5, 4.0], &[4.0, 4.5]]);
+        check(0, [&[0.5, 1.0, 2.0, 2.5, 3.5, 4.0], &[4.0, 4.5]]);
+        // Those of a draw that has none are left as they are.
+        let reads = Reads { first: 0, last: 2, instance: 3 };
+        assert!(matches!(b.fetchable(&used[1..2], &attribs, reads), Some(Cow::Borrowed(_))));
+    }
+
+    #[test]
+    fn arrays_follow_one_another_where_no_gpu_reaches_from_one_element_to_the_next() {
+        let (t, _host) = Fake::new();
+        let mut b = VirglBackend::new(alloc::boxed::Box::new(t)).unwrap();
+        // Three elements of three bytes, as far apart as given.
+        let mut of = |stride: u32| {
+            let mut bytes = vec![0xEE; 2 * stride as usize + 5];
+            for i in 0..3 {
+                bytes[2 + i * stride as usize..][..3].fill(i as u8 + 1);
+            }
+            Attrib {
+                buffer: Some(buffer(&mut b, &bytes)),
+                offset: 2,
+                stride,
+                size: 3,
+                ty: AttribType::UnsignedByte,
+                normalized: true,
+                integer: false,
+                divisor: 0,
+                current: [0; 4],
+            }
+        };
+        let (far, near) = (of(MAX_STRIDE + 1), of(MAX_STRIDE));
+        let reads = Reads { first: 0, last: 2, instance: 0 };
+        let got = b.fetchable(&[(0, FLOAT), (1, FLOAT)], &[far, near], reads).unwrap().into_owned();
+        assert_eq!(got[1], near);
+        assert_eq!(got[0], Attrib { buffer: got[0].buffer, offset: 0, stride: 4, ..far });
+        assert_eq!(array(&mut b, &got[0], 3), [1, 1, 1, 0, 2, 2, 2, 0, 3, 3, 3, 0]);
+    }
+
+    #[test]
+    fn index_ranges_looked_at_are_kept_to_a_bounded_number() {
+        let (t, _host) = Fake::new();
+        let mut b = VirglBackend::new(alloc::boxed::Box::new(t)).unwrap();
         let indices: Vec<u8> = (0..2048u16).flat_map(u16::to_le_bytes).collect();
-        b.write(ib, 0, Region::bytes(0, 4096), &indices, 4096, 4096);
+        let ib = buffer(&mut b, &indices);
         // Draws of every length, as a particle system's are.
         for count in 1..=2048 {
-            assert_eq!(b.max_index(ib, 0, count, IndexType::U16, false), Some(Highest::Index(count - 1)));
+            assert_eq!(b.indices(ib, 0, count, IndexType::U16, false), Some(Indices::Between(0, count - 1)));
         }
         let kept = b.resources[&ib].shadow.as_ref().unwrap().ranges.len();
         assert!(kept <= RANGES_KEPT, "{kept} ranges kept");
+        assert_eq!(b.indices(ib, 20, 5, IndexType::U16, false), Some(Indices::Between(10, 14)));
+        assert_eq!(b.indices(ib, 20, 5, IndexType::U16, true), Some(Indices::Between(10, 14)));
     }
 }

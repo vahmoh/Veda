@@ -11,7 +11,9 @@ mod external;
 mod fbo;
 mod gpu_path;
 mod pipeline;
+mod refusals;
 mod render;
+mod shading;
 mod sharing;
 mod texture;
 mod virgl;
@@ -67,6 +69,19 @@ pub fn virgl_requested() -> bool {
 pub fn on_softpipe() -> bool {
     std::env::var("GL_TEST_BACKEND").is_ok_and(|v| v == "gallium")
         && std::env::var("GL_GALLIUM_DEVICE").ok().is_none_or(|d| d.is_empty() || d == "softpipe")
+}
+
+/// Whether virglrenderer renders, itself (`GL_TEST_BACKEND=virgl`) or as
+/// the host of Veda's renderer (`GL_GALLIUM_DEVICE=virgl`).
+pub fn on_virgl() -> bool {
+    let is = |name: &str, value: &str| std::env::var(name).is_ok_and(|v| v == value);
+    is("GL_TEST_BACKEND", "virgl") || (is("GL_TEST_BACKEND", "gallium") && is("GL_GALLIUM_DEVICE", "virgl"))
+}
+
+/// Whether virglrenderer renders by itself (`GL_TEST_BACKEND=virgl`), without
+/// Veda's renderer, which makes up for some of what it gets wrong.
+pub fn on_virglrenderer_alone() -> bool {
+    std::env::var("GL_TEST_BACKEND").is_ok_and(|v| v == "virgl")
 }
 
 /// Whether the renderer has multisampling: every one has but softpipe, on

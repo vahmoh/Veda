@@ -267,19 +267,51 @@ What the patches change:
   with each file's source, SHA-256 and licence, and the sources' licences
   (`licence` lines, each text pinned by its SHA-256 as the files are).
 * **zlib**, **elfutils**: none; built static for the build machine.
-* **mesa**: Veda's renderer (`implementation/guests/linux/renderer`) is a
-  target of Mesa's build (`src/gallium/targets/veda`): the guest's program
-  around its Rust half (`veda-renderer-lib`), and `vgallium.so` for the
-  OpenGL ES tests on the build machine (softpipe, virgl over
+* **mesa**: Veda's renderer (`implementation/guests/linux/renderer`) is
+  a target of Mesa's build (`src/gallium/targets/veda`): the guest's
+  program around its Rust half (`veda-renderer-lib`), and `vgallium.so`
+  for the OpenGL ES tests on the build machine (softpipe, virgl over
   virglrenderer's test server, iris). Gallium is built without an OpenGL
   API (`with_gfx_compute`), with the renderer's small libdrm; the static
   program does without Mesa's build id and links Gallium's stand-ins for
-  video. iris is built without what needs Mesa's OpenCL compiler (LLVM):
+  video, and its threads have stacks of 8 MiB, as on other Linux
+  systems: Mesa's compilers ask for no size of their own and go into a
+  shader by calling themselves, for which musl's 128 KiB is too little.
+  iris is built without what needs Mesa's OpenCL compiler (LLVM):
   indirect draws generated on the GPU, and blorp's indirect copies (its
-  bounds check is in NIR instead). `linux/build.sh` configures Mesa
-  (Meson) with the guest's toolchain, built from the same binutils, GCC
-  and musl releases without Veda's patches; `cargo automation` builds
-  the renderer (Ninja) with the system.
+  bounds check is in NIR instead). TGSI's gradients and texel offsets
+  become NIR sources of the size of their lookup: the release takes the
+  size from memory it has not set, and by what that held a lookup
+  ignores them or iris's compiler crashes
+  (`gpus_look_up_what_the_interpreter_does` in `gl` finds it, as
+  `cargo automation test` fills the memory first). The rest is what the
+  release gets wrong (`gpus_compute_what_the_interpreter_does` finds
+  most of it). On Intel's GPUs: in a loop, `~(a & b)` and the like, and
+  a byte made a float, read variables that the loop has changed since; a
+  branch on a negative float made unsigned, or on the sign of `~a`, goes
+  the wrong way; a bound on a product forgets that products wrap around;
+  the remainder of signed integers is that of unsigned ones; and a loop
+  with a condition such as `k > 0x7FFFFFFF`, whose rounds it counts past
+  the largest integer, is never compiled; beside many uniforms, which
+  fill registers before a thread starts, a vertex shader with 15
+  attributes does not compile, and a draw with a shader that did not
+  ends the process; `gl_PointCoord` beside 16 varyings has no register,
+  and is not set up for points drawn after triangles; and a vertex's
+  number is read past its one component. In softpipe: a new program's
+  vertices come from a deleted program whose memory it got; the smallest
+  integer over -1 ends the process; and a loop that a pixel leaves only
+  by `discard` never ends. While iris compiles a shader, no other
+  program draws, and much of that took time with the square of the
+  shader's length (15 seconds with an array of 256 vectors that a
+  variable indexes, two now): the passes that merge, allocate and spill
+  registers look only at the instructions and registers concerned, loops
+  are unrolled and peeled without all other passes between them, and
+  what looks through a whole shader for each value stops at a bound. A
+  shader that comes to more than 49,152 registers does not compile, and
+  draws nothing. `linux/build.sh` configures Mesa (Meson) with the
+  guest's toolchain, built from the same binutils, GCC and musl releases
+  without Veda's patches; `cargo automation` builds the renderer (Ninja)
+  with the system.
 
 ## The web engine
 

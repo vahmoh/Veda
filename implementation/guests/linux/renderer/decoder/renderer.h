@@ -17,6 +17,7 @@
 #ifndef VEDA_RENDERER_H
 #define VEDA_RENDERER_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -66,6 +67,11 @@ VR_API struct vr_device *vr_device_create_drm(int fd);
  * VM's renderer has it under QEMU, for the host's tests. */
 VR_API struct vr_device *vr_device_create_vtest(void);
 VR_API void vr_device_destroy(struct vr_device *dev);
+/* Whether each context is to have a device of its own, through a file of its
+ * own of the DRM device (vr_device_create_drm), to be apart from the others:
+ * once OpenGL on virgl's host has refused a command, the host carries out no
+ * more for the file that sent it, whichever of its contexts it was. */
+VR_API bool vr_device_for_one(struct vr_device *dev);
 /* The renderer's name, for the client ("softpipe", "Intel ..."). */
 VR_API const char *vr_device_name(struct vr_device *dev);
 /* Fills `out` with the device's capability set 2 (struct virgl_caps_v2);
@@ -75,11 +81,39 @@ VR_API size_t vr_device_caps(struct vr_device *dev, void *out, size_t len);
 /* A context. Its resources may be backed by ranges of `shared` (`len`
  * bytes the client also has mapped). */
 VR_API struct vr_context *vr_context_create(struct vr_device *dev, uint8_t *shared, size_t len);
+/* Lets go of all the context has: its client is gone. Returns the number of
+ * a last fence, after which the GPU is done with all of its work and it
+ * takes no memory any more. Until then its fences and its memory may be
+ * asked for, and nothing else. */
+VR_API uint64_t vr_context_close(struct vr_context *ctx);
+/* Destroys a context, closed or not. */
 VR_API void vr_context_destroy(struct vr_context *ctx);
 /* Why the context's last call failed, for the log. */
 VR_API const char *vr_context_error(const struct vr_context *ctx);
 
-/* Creates a resource; `backing_len` bytes of the shared memory from
+/* Memory, in bytes: this machine's, where GPUs that share the processor's
+ * have theirs, and that of the machine that renders for it (virgl's host),
+ * which keeps the images there. */
+struct vr_memory {
+   uint64_t here, host;
+};
+
+/* What a context takes, about: its resources while anything holds them, its
+ * shaders and other objects, and what the GPU may still be at work with:
+ * resources it let go of, and what its driver wrote for the GPU to read.
+ * Memory from outside does not count. */
+VR_API struct vr_memory vr_context_memory(struct vr_context *ctx);
+/* What each takes from its beginning: some is set aside for its objects and
+ * copies, so that these have room when others have taken the rest. */
+VR_API struct vr_memory vr_context_least(void);
+/* The most it may take from now on (any, unless set). A resource that would
+ * take it beyond that is refused, and may have room once a later fence has
+ * signaled; for an object or a copy it waits for the GPU to be done with its
+ * own work. */
+VR_API void vr_context_set_memory(struct vr_context *ctx, struct vr_memory most);
+
+/* Creates a resource, if the context may have the memory
+ * (vr_context_set_memory); `backing_len` bytes of the shared memory from
  * `backing_offset` back it (0: none). Its handle goes to `*id`. Every byte
  * of a resource the driver makes reads as zero, whatever its memory held
  * before (another context's, freed). */
@@ -135,7 +169,8 @@ VR_API size_t vr_device_released(struct vr_device *dev, void **out, size_t max);
 VR_API int vr_submit(struct vr_context *ctx, const uint32_t *words, size_t count);
 
 /* Queues a fence after everything submitted so far; its number goes to
- * `*seq` (fences signal in order). */
+ * `*seq` (fences signal in order). With very many pending, the one before it
+ * signals no sooner than it does. */
 VR_API int vr_fence(struct vr_context *ctx, uint64_t *seq);
 /* The number of the last fence that has signaled. Writes the results of
  * the queries that were due by then into the shared memory first. */

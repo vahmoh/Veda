@@ -268,6 +268,83 @@ fn multisampling_resolves_edges() {
 }
 
 #[test]
+fn coverage_leaves_samples_out() {
+    let mut c = context(4, 4);
+    if !multisampling(&mut c) {
+        return;
+    }
+    let p = full(
+        &mut c,
+        "#version 300 es
+        precision mediump float; uniform vec4 shade; out vec4 color; void main() { color = shade; }",
+    );
+    let shade = c.get_uniform_location(p, "shade");
+    let rb = c.gen_renderbuffer();
+    c.bind_renderbuffer(gl::RENDERBUFFER, rb);
+    c.renderbuffer_storage_multisample(gl::RENDERBUFFER, 4, gl::RGBA8, 4, 4);
+    let f = c.gen_framebuffer();
+    c.bind_framebuffer(gl::FRAMEBUFFER, f);
+    c.framebuffer_renderbuffer(gl::FRAMEBUFFER, gl::COLOR_ATTACHMENT0, gl::RENDERBUFFER, rb);
+    // The red of every pixel, its samples averaged.
+    let red = |c: &mut Context| {
+        c.bind_framebuffer(gl::DRAW_FRAMEBUFFER, 0);
+        c.blit_framebuffer(0, 0, 4, 4, 0, 0, 4, 4, gl::COLOR_BUFFER_BIT, gl::NEAREST);
+        c.bind_framebuffer(gl::READ_FRAMEBUFFER, 0);
+        let img = read_rgba(c, 4, 4);
+        c.bind_framebuffer(gl::FRAMEBUFFER, f);
+        no_error(c);
+        img.as_chunks::<4>().0.iter().map(|p| p[0]).collect::<Vec<u8>>()
+    };
+    let draw = |c: &mut Context, alpha: f32| {
+        c.uniform4f(shade, 1.0, 0.0, 0.0, alpha);
+        c.draw_arrays(gl::TRIANGLES, 0, 6);
+    };
+    // Clears are of every sample whatever the coverage, those of some of the
+    // colors too, which may be drawn.
+    c.enable(gl::SAMPLE_COVERAGE);
+    c.sample_coverage(0.0, false);
+    c.enable(gl::SAMPLE_ALPHA_TO_COVERAGE);
+    c.clear_color(1.0, 0.0, 0.0, 0.0);
+    c.clear(gl::COLOR_BUFFER_BIT);
+    c.color_mask(true, true, false, true);
+    c.clear_color(0.4, 0.0, 0.0, 0.0);
+    c.clear(gl::COLOR_BUFFER_BIT);
+    c.color_mask(true, true, true, true);
+    assert_close(&red(&mut c), &[102; 16]);
+    draw(&mut c, 1.0);
+    assert_close(&red(&mut c), &[102; 16]);
+    c.disable(gl::SAMPLE_ALPHA_TO_COVERAGE);
+    c.clear_color(0.0, 0.0, 0.0, 0.0);
+    // Half of the samples, and then the others.
+    c.clear(gl::COLOR_BUFFER_BIT);
+    c.sample_coverage(0.5, false);
+    draw(&mut c, 1.0);
+    assert_close(&red(&mut c), &[128; 16]);
+    draw(&mut c, 1.0);
+    assert_close(&red(&mut c), &[128; 16]);
+    c.sample_coverage(0.5, true);
+    draw(&mut c, 1.0);
+    assert_close(&red(&mut c), &[255; 16]);
+    c.disable(gl::SAMPLE_COVERAGE);
+    // As many as alpha says: about half of them, all or none.
+    c.enable(gl::SAMPLE_ALPHA_TO_COVERAGE);
+    for (alpha, least, most) in [(0.0, 0, 0), (0.5, 63, 192), (1.0, 255, 255)] {
+        c.clear(gl::COLOR_BUFFER_BIT);
+        draw(&mut c, alpha);
+        let red = red(&mut c);
+        assert!(red.iter().all(|r| (least..=most).contains(r)), "alpha {alpha}: {red:?}");
+    }
+    // Where pixels have one sample, neither leaves out anything.
+    c.enable(gl::SAMPLE_COVERAGE);
+    c.sample_coverage(0.0, false);
+    c.bind_framebuffer(gl::FRAMEBUFFER, 0);
+    c.clear(gl::COLOR_BUFFER_BIT);
+    draw(&mut c, 0.0);
+    assert_eq!(px(&read_rgba(&mut c, 4, 4), 4, 1, 2), [255, 0, 0, 0]);
+    no_error(&mut c);
+}
+
+#[test]
 fn multisampled_framebuffers_are_resolved_only_in_place() {
     let mut c = context(8, 8);
     if !multisampling(&mut c) {
@@ -425,6 +502,53 @@ fn blits_scale_and_mirror() {
     // Linear filtering is refused for depth.
     c.blit_framebuffer(0, 0, 1, 1, 0, 0, 1, 1, gl::DEPTH_BUFFER_BIT, gl::LINEAR);
     assert_eq!(c.get_error(), gl::INVALID_OPERATION);
+}
+
+/// Blits that reach outside the framebuffers write the pixels that both
+/// have, and leave the others as they were (no error, says OpenGL ES).
+#[test]
+fn blits_reaching_outside_write_what_is_inside() {
+    let mut c = context(4, 4);
+    let old = [9u8, 9, 9, 255];
+    // A source of 4x4 pixels, each naming its place, in a texture.
+    let (source, t) = fbo_texture(&mut c, gl::RGBA8, 4, 4);
+    let texels: Vec<u8> = (0..16u8).flat_map(|i| [10 * (i % 4) + 10, 10 * (i / 4) + 10, 0, 255]).collect();
+    c.bind_texture(gl::TEXTURE_2D, t);
+    c.tex_sub_image_2d(gl::TEXTURE_2D, 0, 0, 0, 4, 4, gl::RGBA, gl::UNSIGNED_BYTE, &texels[..]);
+    c.bind_framebuffer(gl::FRAMEBUFFER, 0);
+    c.clear_color(9.0 / 255.0, 9.0 / 255.0, 9.0 / 255.0, 1.0);
+    let mut check = |src: [i32; 4], dst: [i32; 4], shown: &dyn Fn(i32, i32) -> Option<(i32, i32)>| {
+        let ([a, b, w, h], [x, y, u, v]) = (src, dst);
+        for filter in [gl::NEAREST, gl::LINEAR] {
+            c.bind_framebuffer(gl::FRAMEBUFFER, 0);
+            c.clear(gl::COLOR_BUFFER_BIT);
+            c.bind_framebuffer(gl::READ_FRAMEBUFFER, source);
+            c.blit_framebuffer(a, b, w, h, x, y, u, v, gl::COLOR_BUFFER_BIT, filter);
+            no_error(&mut c);
+            c.bind_framebuffer(gl::READ_FRAMEBUFFER, 0);
+            let img = read_rgba(&mut c, 4, 4);
+            for (x, y) in (0..16).map(|i| (i % 4, i / 4)) {
+                let want = shown(x, y).map_or(old, |(i, j)| [10 * i as u8 + 10, 10 * j as u8 + 10, 0, 255]);
+                assert_eq!(px(&img, 4, x as u32, y as u32), want, "{src:?} to {dst:?} ({filter:#x}): {x}, {y}");
+            }
+        }
+    };
+    let inside = |x: i32, y: i32| ((0..4).contains(&x) && (0..4).contains(&y)).then_some((x, y));
+    // One pixel too many, on each side of the source or of the destination.
+    check([0, 0, 5, 4], [0, 0, 5, 4], &|x, y| inside(x, y));
+    check([-1, 0, 4, 4], [-1, 0, 4, 4], &|x, y| inside(x, y));
+    check([-1, -1, 3, 3], [0, 0, 4, 4], &|x, y| inside(x - 1, y - 1));
+    check([1, 1, 5, 5], [0, 0, 4, 4], &|x, y| inside(x + 1, y + 1));
+    check([0, 0, 4, 4], [2, -3, 6, 1], &|x, y| inside(x - 2, y + 3));
+    // Mirrored: the pixel at `x` shows the one at `5 - x`, and at `2 - x`.
+    check([0, 0, 4, 4], [6, 0, 2, 4], &|x, y| inside(5 - x, y));
+    check([-1, 0, 4, 4], [4, 0, -1, 4], &|x, y| inside(2 - x, y));
+    // Nothing of the one lies in its framebuffer, or nothing of both at
+    // once, or there is nothing.
+    check([4, 0, 8, 4], [0, 0, 4, 4], &|_, _| None);
+    check([0, 0, 4, 4], [0, -4, 4, 0], &|_, _| None);
+    check([-4, 0, 4, 4], [0, 0, 8, 4], &|_, _| None);
+    check([-1, 0, -1, 4], [0, 0, 4, 4], &|_, _| None);
 }
 
 #[test]
@@ -595,6 +719,52 @@ fn copies_and_blits_slices_of_3d_textures() {
         [blue, white, blue, white]
     );
     assert_eq!([px(&img, 4, 3, 0), px(&img, 4, 0, 1)], [old; 2]);
+}
+
+#[test]
+fn blending_leaves_integer_buffers_alone() {
+    let mut c = context(2, 2);
+    full(
+        &mut c,
+        "#version 300 es
+        precision highp float; precision highp int;
+        layout(location = 0) out vec4 color; layout(location = 1) out uvec4 number; layout(location = 2) out ivec4 less;
+        void main() { color = vec4(0.25); number = uvec4(1, 20, 60, 100); less = ivec4(-1, -20, -60, -100); }",
+    );
+    let f = c.gen_framebuffer();
+    c.bind_framebuffer(gl::FRAMEBUFFER, f);
+    let mut buffers = Vec::new();
+    for (i, format) in [gl::RGBA8, gl::RGBA8UI, gl::RGBA32I].into_iter().enumerate() {
+        let r = c.gen_renderbuffer();
+        c.bind_renderbuffer(gl::RENDERBUFFER, r);
+        c.renderbuffer_storage(gl::RENDERBUFFER, format, 2, 2);
+        buffers.push(gl::COLOR_ATTACHMENT0 + i as u32);
+        c.framebuffer_renderbuffer(gl::FRAMEBUFFER, buffers[i], gl::RENDERBUFFER, r);
+    }
+    c.draw_buffers(&buffers);
+    assert_eq!(c.check_framebuffer_status(gl::FRAMEBUFFER), gl::FRAMEBUFFER_COMPLETE);
+    c.clear_bufferfv(gl::COLOR, 0, &[0.0; 4]);
+    c.clear_bufferuiv(gl::COLOR, 1, &[5; 4]);
+    c.clear_bufferiv(gl::COLOR, 2, &[7; 4]);
+    c.enable(gl::BLEND);
+    c.blend_func(gl::ONE, gl::ONE);
+    for _ in 0..3 {
+        c.draw_arrays(gl::TRIANGLES, 0, 6);
+    }
+    no_error(&mut c);
+    // Three times a quarter (64 of 255) in the one with fractions; the
+    // others as the last draw wrote them.
+    c.read_buffer(buffers[0]);
+    assert_close(&read_rgba(&mut c, 2, 2)[..4], &[192; 4]);
+    c.read_buffer(buffers[1]);
+    let mut out = [0u8; 64];
+    let ints = |out: &[u8]| out.chunks(4).map(|b| i32::from_le_bytes(b.try_into().unwrap())).collect::<Vec<_>>();
+    c.read_pixels(0, 0, 2, 2, gl::RGBA_INTEGER, gl::UNSIGNED_INT, &mut out[..]);
+    assert_eq!(ints(&out), [[1, 20, 60, 100]; 4].concat());
+    c.read_buffer(buffers[2]);
+    c.read_pixels(0, 0, 2, 2, gl::RGBA_INTEGER, gl::INT, &mut out[..]);
+    assert_eq!(ints(&out), [[-1, -20, -60, -100]; 4].concat());
+    no_error(&mut c);
 }
 
 #[test]

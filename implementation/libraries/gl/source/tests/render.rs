@@ -4,6 +4,7 @@
 //! Rendering tests: exact results where the specification makes them
 //! exact, tight bounds where it allows a choice.
 
+use super::fbo::full;
 use super::*;
 
 const VS_POS: &str = "#version 300 es
@@ -254,6 +255,96 @@ fn blends_exactly() {
     let sub = |d: u8| ((d as f32 / 255.0 - 0.1) * 255.0 + 0.5) as u8;
     assert_close(&px(&img, 4, 2, 2), &[sub(51), sub(102), sub(153), 255]);
     no_error(&mut c);
+}
+
+#[test]
+fn minimum_and_maximum_take_no_factors() {
+    let mut c = context(2, 2);
+    full(
+        &mut c,
+        "#version 300 es
+        precision mediump float; out vec4 color;
+        void main() { color = vec4(0.2, 0.8, 0.4, 0.4); }",
+    );
+    c.clear_color(0.6, 0.4, 0.2, 0.6);
+    c.enable(gl::BLEND);
+    // Factors that would leave nothing, or half of what was there.
+    for factors in [(gl::ZERO, gl::ZERO), (gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA)] {
+        c.blend_func(factors.0, factors.1);
+        for (equation, expected) in [(gl::MIN, [51, 102, 51, 102]), (gl::MAX, [153, 204, 102, 153])] {
+            c.blend_equation(equation);
+            c.clear(gl::COLOR_BUFFER_BIT);
+            c.draw_arrays(gl::TRIANGLES, 0, 6);
+            assert_close(&read_rgba(&mut c, 2, 2)[..4], &expected);
+        }
+        // Of the colors alone: alpha is added as ever.
+        c.blend_equation_separate(gl::MIN, gl::FUNC_ADD);
+        c.blend_func_separate(gl::ZERO, gl::ZERO, gl::ONE, gl::ONE);
+        c.clear(gl::COLOR_BUFFER_BIT);
+        c.draw_arrays(gl::TRIANGLES, 0, 6);
+        assert_close(&read_rgba(&mut c, 2, 2)[..4], &[51, 102, 51, 255]);
+    }
+    no_error(&mut c);
+}
+
+/// A color buffer without alpha is opaque to blending, whatever was drawn or
+/// cleared into it, and one beside it that has alpha is not.
+#[test]
+fn buffers_without_alpha_blend_as_opaque() {
+    if on_virglrenderer_alone() {
+        // It gives every buffer what the first one is, and not for every
+        // factor.
+        std::println!("skipped: Veda's renderer sees to it, and is not there");
+        return;
+    }
+    let mut c = context(1, 1);
+    full(
+        &mut c,
+        "#version 300 es
+        precision mediump float; layout(location = 0) out vec4 a; layout(location = 1) out vec4 b;
+        void main() { a = b = vec4(0.4, 0.4, 0.4, 0.2); }",
+    );
+    c.clear_color(0.0, 0.0, 0.0, 0.2);
+    let buffers = [gl::COLOR_ATTACHMENT0, gl::COLOR_ATTACHMENT0 + 1];
+    // What each is to become: its alpha is 1, or 0.2.
+    const OPAQUE: [u8; 3] = [102, 0, 0];
+    const OWN: [u8; 3] = [20, 82, 82];
+    for formats in [[gl::RGB8, gl::RGBA8], [gl::RGBA8, gl::RGB565], [gl::RGB8, gl::RGB565]] {
+        let f = c.gen_framebuffer();
+        c.bind_framebuffer(gl::FRAMEBUFFER, f);
+        for (format, at) in formats.into_iter().zip(buffers) {
+            let r = c.gen_renderbuffer();
+            c.bind_renderbuffer(gl::RENDERBUFFER, r);
+            c.renderbuffer_storage(gl::RENDERBUFFER, format, 2, 2);
+            c.framebuffer_renderbuffer(gl::FRAMEBUFFER, at, gl::RENDERBUFFER, r);
+        }
+        c.draw_buffers(&buffers);
+        assert_eq!(c.check_framebuffer_status(gl::FRAMEBUFFER), gl::FRAMEBUFFER_COMPLETE, "{formats:x?}");
+        // The least of its own alpha and what is left of the buffer's, for
+        // the last: 0.2 of 0.8 where the buffer has alpha.
+        for (i, factor) in [gl::DST_ALPHA, gl::ONE_MINUS_DST_ALPHA, gl::SRC_ALPHA_SATURATE].into_iter().enumerate() {
+            // The alpha of what is drawn stays out of a buffer without too.
+            c.disable(gl::BLEND);
+            c.draw_arrays(gl::TRIANGLES, 0, 6);
+            c.clear(gl::COLOR_BUFFER_BIT);
+            c.enable(gl::BLEND);
+            c.blend_func(factor, gl::ZERO);
+            c.draw_arrays(gl::TRIANGLES, 0, 6);
+            for (format, at) in formats.into_iter().zip(buffers) {
+                c.read_buffer(at);
+                let is_opaque = format != gl::RGBA8;
+                let expected = match (is_opaque, factor) {
+                    (true, _) => OPAQUE[i],
+                    (false, gl::SRC_ALPHA_SATURATE) => OWN[0],
+                    (false, _) => OWN[i],
+                };
+                let got = read_rgba(&mut c, 2, 2)[..4].to_vec();
+                assert!(got[0].abs_diff(expected) <= 5, "{format:#x} of {formats:x?}, by {factor:#x}: {got:?}");
+                assert_eq!(got[3] == 255, is_opaque, "{format:#x} of {formats:x?}, by {factor:#x}: {got:?}");
+            }
+        }
+        no_error(&mut c);
+    }
 }
 
 #[test]

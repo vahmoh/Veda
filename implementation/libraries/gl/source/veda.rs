@@ -38,7 +38,8 @@ pub enum NoGpu {
     /// has the most it takes, of all processes or of this one, or it went
     /// away), or it did not answer.
     NoAnswer(IpcError),
-    /// The renderer refused a context (out of memory: at its limits).
+    /// The renderer refused a context, or the image of its window (out of
+    /// memory: at its limits).
     Refused(GpuError),
     /// The renderer gave a session against the protocol's rules (why): it
     /// is not used.
@@ -122,6 +123,10 @@ fn backend_context(t: GpuTransport, config: Config) -> Result<Context, NoGpu> {
     match VirglBackend::new(Box::new(t)) {
         Ok(b) => {
             let mut c = Context::new(Box::new(b), config);
+            // Without its image a window stays black, whatever is drawn.
+            if !config.surfaceless && c.default_color_buffer().is_none() {
+                return Err(NoGpu::Refused(GpuError::NoMemory));
+            }
             // A framebuffer without the buffers asked for draws, but wrongly
             // (with no depth buffer every depth test passes): say so. (A
             // surfaceless context has none to make.)

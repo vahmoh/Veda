@@ -345,6 +345,21 @@ pub enum Callee {
 pub struct Expr {
     pub kind: ExprKind,
     pub loc: Loc,
+    height: u16,
+}
+
+impl Expr {
+    /// An expression of parts made before it.
+    pub fn new(kind: ExprKind, loc: Loc) -> Expr {
+        let height = kind.height();
+        Expr { kind, loc, height }
+    }
+
+    /// How deep other expressions nest in this one: 0 for a name or a
+    /// number, 1 for `a + b`, 2 for `a + b + c`.
+    pub fn height(&self) -> usize {
+        usize::from(self.height)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -366,4 +381,32 @@ pub enum ExprKind {
     Call(Callee, Vec<Expr>),
     /// `a.length()`.
     Length(Box<Expr>),
+}
+
+impl ExprKind {
+    /// The levels below: one more than those of its tallest part.
+    fn height(&self) -> u16 {
+        fn over(e: &Expr) -> u16 {
+            e.height.saturating_add(1)
+        }
+        match self {
+            ExprKind::Ident(_) | ExprKind::Int(_) | ExprKind::Uint(_) | ExprKind::Float(_) | ExprKind::Bool(_) => 0,
+            ExprKind::Unary(_, a) | ExprKind::Field(a, _) | ExprKind::Length(a) => over(a),
+            ExprKind::Binary(_, a, b) | ExprKind::Assign(_, a, b) | ExprKind::Comma(a, b) | ExprKind::Index(a, b) => {
+                over(a).max(over(b))
+            }
+            ExprKind::Ternary(a, b, c) => over(a).max(over(b)).max(over(c)),
+            ExprKind::Call(callee, args) => {
+                let size = match callee {
+                    Callee::Name(_) => None,
+                    Callee::NamedArray(_, size) => size.as_deref(),
+                    Callee::Type(ty) => match &ty.array {
+                        Some(ArraySize::Sized(size)) => Some(&**size),
+                        Some(ArraySize::Unsized) | None => None,
+                    },
+                };
+                args.iter().chain(size).map(over).max().unwrap_or(0)
+            }
+        }
+    }
 }

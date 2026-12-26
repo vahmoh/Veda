@@ -25,10 +25,13 @@ use crate::pixels::try_zeroed;
 /// What the internal operations keep between calls.
 #[derive(Default)]
 pub(super) struct Internal {
-    /// The buffer current attribute values are read from.
-    current: Option<u32>,
+    /// The buffer current attribute values are read from (16 attributes).
+    pub(super) current: u32,
     /// The vertex buffer of [`COVER`].
-    cover: Option<u32>,
+    cover: u32,
+    /// The buffer draws read what the host would not fetch from
+    /// (`VirglBackend::fetchable`).
+    vertices: Option<u32>,
     /// The clear program (vertex and fragment shader).
     clear: Option<(u32, u32)>,
     /// The programs that copy a 3D texture's texels into a 2D image, by
@@ -150,7 +153,7 @@ impl VirglBackend {
             tokens: text.len() as u32 + 16,
             position: None,
             point_size: None,
-            varyings: Vec::new(),
+            varyings: BTreeMap::new(),
             attributes: Vec::new(),
             samplers: Vec::new(),
             blocks: Vec::new(),
@@ -159,40 +162,47 @@ impl VirglBackend {
         h
     }
 
-    fn internal_buffer(&mut self, data: &[u8]) -> u32 {
-        let desc = ResourceDesc {
+    /// Makes the buffers every context draws with, as it starts: a draw
+    /// that was refused one could not tell anyone.
+    pub(super) fn make_internal_buffers(&mut self) -> Result<(), OutOfMemory> {
+        self.internal.current = self.internal_buffer(&[0; 16 * 16])?;
+        let cover: Vec<u8> = COVER.iter().flat_map(|v| v.to_le_bytes()).collect();
+        self.internal.cover = self.internal_buffer(&cover)?;
+        Ok(())
+    }
+
+    /// The buffer for vertices as the host fetches them, of `bytes` at
+    /// least: the last such draw's, if it is large enough.
+    pub(super) fn own_vertices(&mut self, bytes: usize) -> Result<u32, OutOfMemory> {
+        if let Some(b) = self.internal.vertices {
+            if self.resources.get(&b).is_some_and(|r| r.desc.width as usize >= bytes) {
+                return Ok(b);
+            }
+            self.internal.vertices = None;
+            self.destroy(b);
+        }
+        // Draws that go through a large array each need a little more.
+        let b = self.empty_buffer(bytes.next_power_of_two())?;
+        self.internal.vertices = Some(b);
+        Ok(b)
+    }
+
+    fn empty_buffer(&mut self, bytes: usize) -> Result<u32, OutOfMemory> {
+        self.create(&ResourceDesc {
             target: Target::Buffer,
             format: Format::R8Unorm,
-            width: data.len() as u32,
+            width: u32::try_from(bytes).map_err(|_| OutOfMemory)?,
             height: 1,
             depth: 1,
             levels: 1,
             samples: 0,
-        };
-        let Ok(b) = self.create(&desc) else { return 0 };
+        })
+    }
+
+    fn internal_buffer(&mut self, data: &[u8]) -> Result<u32, OutOfMemory> {
+        let b = self.empty_buffer(data.len())?;
         self.write_buffer(b, 0, data);
-        b
-    }
-
-    /// The buffer of current attribute values (16 attributes).
-    pub(super) fn current_buffer(&mut self) -> u32 {
-        if let Some(b) = self.internal.current {
-            return b;
-        }
-        let b = self.internal_buffer(&[0u8; 16 * 16]);
-        self.internal.current = Some(b);
-        b
-    }
-
-    /// The vertex buffer of [`COVER`].
-    fn cover_buffer(&mut self) -> u32 {
-        if let Some(b) = self.internal.cover {
-            return b;
-        }
-        let bytes: Vec<u8> = COVER.iter().flat_map(|v| v.to_le_bytes()).collect();
-        let b = self.internal_buffer(&bytes);
-        self.internal.cover = Some(b);
-        b
+        Ok(b)
     }
 
     /// A view and sampler state for a sampler whose texture is missing
@@ -358,7 +368,7 @@ impl VirglBackend {
                 (vs, fs)
             }
         };
-        let vb = self.cover_buffer();
+        let vb = self.internal.cover;
         let mut surfaces = [None; 8];
         for (i, s) in surfaces.iter_mut().enumerate() {
             if c.colors[i].is_some() {
@@ -367,6 +377,10 @@ impl VirglBackend {
         }
         let n = surfaces.iter().rposition(Option::is_some).map_or(0, |k| k + 1);
         let zs = if c.depth.is_some() || c.stencil.is_some() { fb.depth.or(fb.stencil) } else { None };
+        // A slice left out for want of memory (`flatten`) may have been all.
+        if n == 0 && zs.is_none() {
+            return;
+        }
         self.bind_surfaces(&surfaces[..n], zs);
         let full = Viewport { x: 0.0, y: 0.0, w: fb.width as f32, h: fb.height as f32, near: 0.0, far: 1.0 };
         self.set_viewport(&full);
@@ -484,6 +498,10 @@ impl VirglBackend {
 
     pub(super) fn blit_framebuffers(&mut self, b: &Blit) {
         let mut b = *b;
+        // The host takes no box that reaches outside its image.
+        let inside = clip_blit(b.src_rect, b.dst_rect, (b.src.width, b.src.height), (b.dst.width, b.dst.height));
+        let Some(rects) = inside else { return };
+        (b.src_rect, b.dst_rect) = rects;
         // From a copy of a 3D slice the host cannot bind, and into
         // stand-ins for such slices.
         let mut copy = None;
@@ -606,7 +624,9 @@ impl VirglBackend {
         let image = row * region.h as usize;
         let Some(mut texels) = try_zeroed(image) else { return };
         for z in 0..region.d {
-            self.read_texture(src, src_level, one(z), &mut texels, row, image);
+            if self.read_texture(src, src_level, one(z), &mut texels, row, image).is_err() {
+                return;
+            }
             let to = Region::new(at[0], at[1], at[2] + z, region.w, region.h, 1);
             self.write_texture(dst, dst_level, to, &texels, row, image);
         }
@@ -650,7 +670,10 @@ impl VirglBackend {
         };
         let mut s = size(base);
         let Some(mut above) = try_zeroed(s.image * s.depth as usize) else { return };
-        self.read_texture(id, base, Region::new(0, 0, 0, s.width, s.height, s.depth), &mut above, s.row, s.image);
+        let whole = Region::new(0, 0, 0, s.width, s.height, s.depth);
+        if self.read_texture(id, base, whole, &mut above, s.row, s.image).is_err() {
+            return;
+        }
         for level in base + 1..=last {
             let g = size(level);
             let Some(mut texels) = try_zeroed(g.image * g.depth as usize) else { return };
@@ -686,7 +709,7 @@ impl VirglBackend {
         let p = glsl::program::link(&vs, &fs, &bindings, &options.limits).program?;
         let at = p.linked.uniforms.iter().find(|u| u.name == "at")?.slot;
         let slots = p.linked.slots;
-        let program = self.program(Arc::new(p));
+        let program = self.program(Arc::new(p)).ok()?;
         let f = Fetch { program, slots, at };
         self.internal.fetch[kind] = Some(f);
         Some(f)
@@ -696,7 +719,7 @@ impl VirglBackend {
     /// corner of a 2D image, as the texture's sampler returns them.
     #[allow(clippy::too_many_arguments)]
     fn fetch(&mut self, f: Fetch, src: Surface, x: u32, y: u32, w: u32, h: u32, dst: u32) {
-        let cover = self.cover_buffer();
+        let cover = self.internal.cover;
         let mut fb = Framebuffer { width: w, height: h, ..Framebuffer::default() };
         fb.colors[0] = Some(Surface { resource: dst, level: 0, layer: 0 });
         fb.draw_buffers[0] = Some(0);
@@ -753,15 +776,15 @@ impl VirglBackend {
         out: &mut [u8],
         row_pitch: usize,
         image_pitch: usize,
-    ) {
-        let Some(r) = self.resources.get(&id) else { return };
+    ) -> Result<(), OutOfMemory> {
+        let Some(r) = self.resources.get(&id) else { return Ok(()) };
         let format = r.desc.format;
         let (kind, wide) = match format.class() {
             Class::Sint => (1, Format::Rgba32Sint),
             Class::Uint => (2, Format::Rgba32Uint),
             _ => (0, Format::Rgba32Float),
         };
-        let Some(f) = self.fetch_program(kind) else { return };
+        let f = self.fetch_program(kind).ok_or(OutOfMemory)?;
         let (w, h) = (region.w, region.h);
         let desc = ResourceDesc {
             target: Target::Renderbuffer,
@@ -772,27 +795,31 @@ impl VirglBackend {
             levels: 1,
             samples: 0,
         };
-        let Ok(tmp) = self.create(&desc) else { return };
         let row = w as usize * 16;
-        if let Some(mut texels) = try_zeroed(row * h as usize) {
-            let tb = format.bytes();
-            for z in 0..region.d {
-                let slice = Surface { resource: id, level, layer: region.z + z };
-                self.fetch(f, slice, region.x, region.y, w, h, tmp);
-                self.read_texture(tmp, 0, Region::new(0, 0, 0, w, h, 1), &mut texels, row, row * h as usize);
-                for y in 0..h as usize {
-                    let d = &mut out[z as usize * image_pitch + y * row_pitch..][..w as usize * tb];
-                    for (s, t) in texels[y * row..][..row].as_chunks::<16>().0.iter().zip(d.chunks_exact_mut(tb)) {
-                        format.encode(&wide.decode(s), t);
-                    }
+        let mut texels = try_zeroed(row * h as usize).ok_or(OutOfMemory)?;
+        let tmp = self.create(&desc)?;
+        let mut read = Ok(());
+        let tb = format.bytes();
+        for z in 0..region.d {
+            let slice = Surface { resource: id, level, layer: region.z + z };
+            self.fetch(f, slice, region.x, region.y, w, h, tmp);
+            read = self.read_texture(tmp, 0, Region::new(0, 0, 0, w, h, 1), &mut texels, row, row * h as usize);
+            if read.is_err() {
+                break;
+            }
+            for y in 0..h as usize {
+                let d = &mut out[z as usize * image_pitch + y * row_pitch..][..w as usize * tb];
+                for (s, t) in texels[y * row..][..row].as_chunks::<16>().0.iter().zip(d.chunks_exact_mut(tb)) {
+                    format.encode(&wide.decode(s), t);
                 }
             }
         }
         self.destroy(tmp);
+        read
     }
 
     /// A 2D texture holding a copy of a 3D texture's slice (with the same
-    /// format and size).
+    /// format and size), if there is memory for it.
     pub(super) fn slice_copy(&mut self, s: Surface) -> Option<u32> {
         let d = self.resources.get(&s.resource)?.desc;
         let (w, h, _) = d.level_size(s.level);
@@ -807,17 +834,23 @@ impl VirglBackend {
             levels: 1,
             samples: 0,
         };
+        let slice = Region::new(0, 0, s.layer, w, h, 1);
+        self.read_3d(s.resource, s.level, slice, &mut texels, g.row, g.image).ok()?;
         let copy = self.create(&desc).ok()?;
-        self.read_3d(s.resource, s.level, Region::new(0, 0, s.layer, w, h, 1), &mut texels, g.row, g.image);
         self.write_texture(copy, 0, Region::new(0, 0, 0, w, h, 1), &texels, g.row, g.image);
         Some(copy)
+    }
+
+    /// Whether a framebuffer has 3D slices the host cannot bind.
+    pub(super) fn has_flat_3d(&self, fb: &Framebuffer) -> bool {
+        self.flat_3d && fb.colors.iter().flatten().any(|s| self.is_flat_3d(s.resource))
     }
 
     /// A framebuffer whose 3D slices the host cannot bind are replaced by
     /// 2D copies, if it has such slices; [`Self::unflatten`] then writes
     /// the copies back. A slice there is no memory for is left out.
     pub(super) fn flatten(&mut self, fb: &Framebuffer) -> Option<(Framebuffer, Proxies)> {
-        if !self.flat_3d || !fb.colors.iter().flatten().any(|s| self.is_flat_3d(s.resource)) {
+        if !self.has_flat_3d(fb) {
             return None;
         }
         let mut flat = *fb;
@@ -838,8 +871,10 @@ impl VirglBackend {
         for (s, p) in proxies {
             let Some(d) = self.resources.get(&p).map(|r| r.desc) else { continue };
             let g = Geometry::packed(d.width, d.height, 1, d.format.bytes());
-            if let Some(mut texels) = try_zeroed(g.image) {
-                self.read_texture(p, 0, Region::new(0, 0, 0, d.width, d.height, 1), &mut texels, g.row, g.image);
+            let whole = Region::new(0, 0, 0, d.width, d.height, 1);
+            if let Some(mut texels) = try_zeroed(g.image)
+                && self.read_texture(p, 0, whole, &mut texels, g.row, g.image).is_ok()
+            {
                 let to = Region::new(0, 0, s.layer, d.width, d.height, 1);
                 self.write_texture(s.resource, s.level, to, &texels, g.row, g.image);
             }
@@ -958,7 +993,7 @@ impl VirglBackend {
             array_size: 1,
             ..Default::default()
         };
-        let handle = self.t.create_resource(&args, Some(self.dummy_backing()))?;
+        let handle = self.host_resource(&args)?;
         let host = super::formats::HostFormat { virgl, layout: None, swizzle: [0, 1, 2, 3], renderable: true };
         let record =
             Res { desc: *desc, capacity: 0, host: Some(host), views: Vec::new(), surfaces: Vec::new(), shadow: None };

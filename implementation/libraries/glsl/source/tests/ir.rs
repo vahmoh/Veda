@@ -13,12 +13,17 @@ use crate::program::{Program, link};
 use crate::{Options, Stage, compile};
 
 pub(crate) fn program(vs: &str, fs: &str) -> Program {
+    program_with(vs, fs, &Bindings::default())
+}
+
+/// Links a program with attribute bindings and transform feedback varyings.
+pub(crate) fn program_with(vs: &str, fs: &str, bindings: &Bindings) -> Program {
     let o = Options::default();
     let v = compile(Stage::Vertex, &[vs], &o);
     assert!(v.log.is_empty(), "vertex shader:\n{vs}\n{}", v.log);
     let f = compile(Stage::Fragment, &[fs], &o);
     assert!(f.log.is_empty(), "fragment shader:\n{fs}\n{}", f.log);
-    let r = link(&v.shader.unwrap(), &f.shader.unwrap(), &Bindings::default(), &o.limits);
+    let r = link(&v.shader.unwrap(), &f.shader.unwrap(), bindings, &o.limits);
     assert!(r.log.is_empty(), "link:\n{}", r.log);
     r.program.expect("linked")
 }
@@ -314,8 +319,8 @@ fn bounded_link(vs: String, fs: String, secs: f64) -> (String, bool) {
                 linked = true;
                 crate::interp::compile(&p.vertex);
                 crate::interp::compile(&p.fragment);
-                crate::tgsi::translate(&p.vertex, &p.linked, &crate::tgsi::Options::default());
-                crate::tgsi::translate(&p.fragment, &p.linked, &crate::tgsi::Options::default());
+                crate::tgsi::translate(&p, crate::Stage::Vertex, &crate::tgsi::Options::default()).unwrap();
+                crate::tgsi::translate(&p, crate::Stage::Fragment, &crate::tgsi::Options::default()).unwrap();
             }
         }
         let elapsed = t.elapsed().as_secs_f64();

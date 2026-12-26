@@ -307,7 +307,9 @@ fn compile_and_link(vs: String) -> String {
             log.push_str(&r.log);
             if let Some(p) = r.program {
                 crate::interp::compile(&p.vertex);
-                crate::tgsi::translate(&p.vertex, &p.linked, &crate::tgsi::Options::default());
+                // The GPU's renderer may refuse it (loops nested deeper than
+                // it follows), but nothing exhausts the stack.
+                let _ = crate::tgsi::translate(&p, crate::Stage::Vertex, &crate::tgsi::Options::default());
             }
         }
         log
@@ -334,34 +336,86 @@ fn chains_count_as_nesting() {
             "#define A a+a+a+a+a+a+a+a+a+a\n#define B A+A+A+A+A+A+A+A+A+A\n#define C B+B+B+B+B+B+B+B+B+B\n\
              #define D C+C+C+C+C+C+C+C+C+C\n#define E D+D+D+D+D+D+D+D+D+D\nfloat f(float a) { return E; }",
         ),
+        // Chains of allowed lengths, each over the one before it: the tree
+        // is as deep as all of them together.
+        format!("float f(float a) {{ return {}a{}; }}", "(".repeat(8), format!("{})", " + a".repeat(100)).repeat(8)),
+        format!("float f(vec4 v) {{ return {}v{}.x; }}", "(".repeat(8), format!("{})", ".xxxx".repeat(100)).repeat(8)),
+        format!("float f(float a) {{ return {}a{}; }}", "(".repeat(8), format!("{})", ", a".repeat(100)).repeat(8)),
+        format!("float f(float a) {{ return {}a{}; }}", "- ".repeat(60), " * a".repeat(100)),
     ] {
         let log = compile_and_link(format!("{body}\nvoid main() {{}}"));
         assert!(log.contains("nests expressions or statements too deeply"), "{log}");
     }
 }
 
+/// The most repetitions of a construct in `main` with which a shader still
+/// compiles, links and translates, all on a small stack. With more, the
+/// parser says that it nests too deeply.
+fn deepest(body: impl Fn(usize) -> String) -> usize {
+    let (mut good, mut bad) = (1, 256);
+    while bad - good > 1 {
+        let n = (good + bad) / 2;
+        let log = compile_and_link(format!("void main() {{ {} }}", body(n)));
+        if log.is_empty() {
+            good = n;
+        } else {
+            assert!(log.contains("nests expressions or statements too deeply"), "{n} of {}\n{log}", body(1));
+            bad = n;
+        }
+    }
+    good
+}
+
 #[test]
 fn deep_programs_within_the_limits_build_on_a_small_stack() {
     // As deep as the parser accepts, every construct compiles, links and
     // translates on a thread with the stack Veda gives threads.
-    let d = 100;
-    for body in [
-        format!("float a = 1.0; {} a += 1.0; gl_Position = vec4(a);", "if (a > 0.0) ".repeat(d)),
-        format!("float a = 1.0; {} a += 1.0; gl_Position = vec4(a);", "while (a < 2.0) ".repeat(d)),
-        format!("float a = 1.0; {} a += 1.0; gl_Position = vec4(a);", "for (int i = 0; i < 2; i++) ".repeat(d / 2)),
-        format!("float a = 1.0; {} a += 1.0; {} gl_Position = vec4(a);", "{".repeat(d / 2), "}".repeat(d / 2)),
-        format!("float a = 1.0; gl_Position = vec4({}a);", "- ".repeat(d)),
-        format!("float a = 1.0; gl_Position = vec4({}a);", "a + ".repeat(d)),
-        format!("float a = 1.0; gl_Position = vec4({}a{});", "sin(".repeat(d), ")".repeat(d)),
-        format!("float a = 1.0; gl_Position = vec4({}a);", "a > 0.5 ? a : ".repeat(d)),
-        format!("float a = 1.0; float b; {} a; gl_Position = vec4(b);", "b = ".repeat(d)),
-        format!("float a = 1.0; gl_Position = vec4({}a{});", "(a + ".repeat(d / 3), ")".repeat(d / 3)),
-        format!(
-            "float a = 1.0; bool b = {}true; gl_Position = vec4(b ? a : 0.0);",
-            "a > 0.5 && (a += 1.0) > 0.0 && ".repeat(d / 3)
-        ),
-    ] {
-        let log = compile_and_link(format!("void main() {{ {body} }}"));
-        assert!(log.is_empty(), "{}...\n{log}", &body[..80]);
+    type Body = fn(usize) -> String;
+    let constructs: [(usize, Body); 14] = [
+        (120, |n| format!("float a = 1.0; {} a += 1.0; gl_Position = vec4(a);", "if (a > 0.0) ".repeat(n))),
+        (120, |n| format!("float a = 1.0; {} a += 1.0; gl_Position = vec4(a);", "while (a < 2.0) ".repeat(n))),
+        (60, |n| {
+            format!("float a = 1.0; {} a += 1.0; gl_Position = vec4(a);", "for (int i = 0; i < 2; i++) ".repeat(n))
+        }),
+        (60, |n| format!("float a = 1.0; {} a += 1.0; {} gl_Position = vec4(a);", "{".repeat(n), "}".repeat(n))),
+        (120, |n| format!("float a = 1.0; gl_Position = vec4({}a);", "- ".repeat(n))),
+        (120, |n| format!("float a = 1.0; gl_Position = vec4({}a);", "a + ".repeat(n))),
+        (120, |n| format!("float a = 1.0; gl_Position = vec4({}a{});", "sin(".repeat(n), ")".repeat(n))),
+        (120, |n| format!("float a = 1.0; gl_Position = vec4({}a);", "a > 0.5 ? a : ".repeat(n))),
+        (120, |n| format!("float a = 1.0; float b; {} a; gl_Position = vec4(b);", "b = ".repeat(n))),
+        // Sums in parentheses, from the right and from the left, as those
+        // write them who take no chances with precedence (ANGLE does so with
+        // all that a web page writes).
+        (60, |n| format!("float a = 1.0; gl_Position = vec4({}a{});", "(a + ".repeat(n), ")".repeat(n))),
+        (120, |n| format!("float a = 1.0; gl_Position = vec4({}a{});", "(".repeat(n), " + a)".repeat(n))),
+        (120, |n| format!("float a = 1.0; gl_Position = vec4({}a{});", "(".repeat(n), ")".repeat(n))),
+        // An operator of every precedence at every level.
+        (14, |n| {
+            let (every, close) = ("b || b ^^ b && b == a < a + a * float(".repeat(n), ")".repeat(n));
+            format!("float a = 1.0; bool b = true; b = {every}b{close}; gl_Position = vec4(b);")
+        }),
+        (60, |n| {
+            format!(
+                "float a = 1.0; bool b = {}true; gl_Position = vec4(b ? a : 0.0);",
+                "a > 0.5 && (a += 1.0) > 0.0 && ".repeat(n)
+            )
+        }),
+    ];
+    for (least, body) in constructs {
+        let n = deepest(body);
+        assert!(n >= least, "only {n} of {}", body(1));
     }
+}
+
+#[test]
+fn every_term_of_a_large_kernel_in_parentheses_compiles() {
+    // A blur over 9 x 9 texels in one expression.
+    let sum = (1..81).fold(String::from("t(0)"), |sum, n| format!("({sum} + t({n}))"));
+    let fs = format!(
+        "precision mediump float; uniform sampler2D s; varying vec2 uv;\n\
+         vec4 t(int n) {{ return texture2D(s, uv + vec2(float(n), 0.0)); }}\n\
+         void main() {{ gl_FragColor = ({sum} / 81.0); }}"
+    );
+    let r = super::on_small_stack(move || crate::compile(crate::Stage::Fragment, &[&fs], &crate::Options::default()));
+    assert!(r.shader.is_some(), "{}", r.log);
 }

@@ -429,6 +429,13 @@ pub struct Attrib {
     pub current: [u32; 4],
 }
 
+impl Attrib {
+    /// The bytes of one element.
+    pub fn bytes(&self) -> usize {
+        if self.ty.packed() { 4 } else { self.ty.bytes() as usize * usize::from(self.size) }
+    }
+}
+
 /// A range of a buffer (uniform blocks, transform feedback).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct BufferRange {
@@ -541,6 +548,62 @@ pub struct Blit {
     pub stencil: bool,
     pub filter: Filter,
     pub scissor: Option<Rect>,
+}
+
+/// A blit's rectangles (as [`Blit`] has them) as far as both lie in their
+/// framebuffers, of sizes `src` and `dst`, for renderers that take no
+/// others: as they are if they do. Otherwise the destination's is that of
+/// the pixels the blit writes: those with their centres in it, in their
+/// framebuffer, and where the source lies in its own. The source's corners
+/// follow at the blit's scale, to the nearest pixel's if they come to lie
+/// inside one. `None` if nothing is written.
+pub fn clip_blit(
+    src_rect: [i32; 4],
+    dst_rect: [i32; 4],
+    src: (u32, u32),
+    dst: (u32, u32),
+) -> Option<([i32; 4], [i32; 4])> {
+    let ends = |r: [i32; 4], axis: usize| [r[axis], r[axis + 2]];
+    let (sx, dx) = clip_blit_axis(ends(src_rect, 0), ends(dst_rect, 0), src.0, dst.0)?;
+    let (sy, dy) = clip_blit_axis(ends(src_rect, 1), ends(dst_rect, 1), src.1, dst.1)?;
+    Some(([sx[0], sy[0], sx[1], sy[1]], [dx[0], dy[0], dx[1], dy[1]]))
+}
+
+/// [`clip_blit`] on one axis: where the source and the destination begin
+/// and end, and the sizes of their framebuffers.
+fn clip_blit_axis(s: [i32; 2], d: [i32; 2], src: u32, dst: u32) -> Option<([i32; 2], [i32; 2])> {
+    if s[0] == s[1] || d[0] == d[1] {
+        return None;
+    }
+    let inside = |ends: [i32; 2], size: u32| ends.iter().all(|&v| v >= 0 && v as u32 <= size);
+    if inside(s, src) && inside(d, dst) {
+        return Some((s, d));
+    }
+    let (src, dst) = (f64::from(src), f64::from(dst));
+    let ([s0, s1], [d0, d1]) = (s.map(f64::from), d.map(f64::from));
+    // Which place of the source a place of the destination shows, and which
+    // of the destination shows one of the source.
+    let shown = |at: f64| s0 + (at - d0) * (s1 - s0) / (d1 - d0);
+    let shows = |at: f64| d0 + (at - s0) * (d1 - d0) / (s1 - s0);
+    let (low, high) = (shows(0.0).min(shows(src)), shows(0.0).max(shows(src)));
+    let (low, high) = (low.max(d0.min(d1)).max(0.0), high.min(d0.max(d1)).min(dst));
+    // The first pixel with its centre at or after a place: or after it, if
+    // the blit mirrors, as a place where the source ends is outside it and
+    // one where it begins is not.
+    let mirrors = (s1 > s0) != (d1 > d0);
+    let pixel = |at: f64| if mirrors { libm::floor(at - 0.5) + 1.0 } else { libm::ceil(at - 0.5) };
+    let (low, high) = (pixel(low), pixel(high));
+    if low >= high {
+        return None;
+    }
+    let corner = |at: f64| libm::round(shown(at).clamp(0.0, src));
+    let (mut a, mut b) = (corner(low), corner(high));
+    if a == b {
+        // Less than a pixel of the source, magnified: the one in the middle.
+        let one = libm::floor(shown((low + high) / 2.0)).clamp(0.0, src - 1.0);
+        (a, b) = if (s1 > s0) == (d1 > d0) { (one, one + 1.0) } else { (one + 1.0, one) };
+    }
+    Some(([a as i32, b as i32], [low as i32, high as i32]))
 }
 
 /// A query's kind.
@@ -714,7 +777,9 @@ pub trait Backend: Send {
     /// small for the region, does nothing.
     fn write(&mut self, id: ResourceId, level: u32, region: Region, data: &[u8], row_pitch: usize, image_pitch: usize);
     /// Reads a region of a level, laid out as for [`Backend::write`] (and
-    /// as it says, `out` is long enough or nothing is read).
+    /// as it says, `out` is long enough or nothing is read). An image that
+    /// only a copy of can be read may find no memory for the copy: `out`
+    /// then is not what the image holds.
     fn read(
         &mut self,
         id: ResourceId,
@@ -723,7 +788,7 @@ pub trait Backend: Send {
         out: &mut [u8],
         row_pitch: usize,
         image_pitch: usize,
-    );
+    ) -> Result<(), OutOfMemory>;
     /// Copies bytes between buffers (or within one).
     fn copy_buffer(&mut self, src: ResourceId, src_offset: usize, dst: ResourceId, dst_offset: usize, size: usize);
     /// Copies a box of texels (`region` of level `src_level`) to level
@@ -746,8 +811,9 @@ pub trait Backend: Send {
     /// Fills levels `base + 1..=last` from `base` (box filtered).
     fn generate_mipmap(&mut self, id: ResourceId, base: u32, last: u32);
 
-    /// Compiles a linked program for this renderer.
-    fn create_program(&mut self, program: Arc<glsl::program::Program>) -> ProgramId;
+    /// Compiles a linked program for this renderer; or says why it cannot
+    /// run it (which fails the link).
+    fn create_program(&mut self, program: Arc<glsl::program::Program>) -> Result<ProgramId, String>;
     fn destroy_program(&mut self, id: ProgramId);
 
     fn draw(&mut self, state: &DrawState<'_>, info: &DrawInfo);
@@ -845,7 +911,8 @@ pub fn to_argb(c: [f32; 4], opaque: bool) -> u32 {
 }
 
 /// Presents by reading the color buffer back row by row and converting
-/// and scaling on the CPU (the default [`Backend::present`]).
+/// and scaling on the CPU (the default [`Backend::present`]). Without the
+/// memory for it, the window keeps the pixels it has.
 pub fn present_by_reading<B: Backend + ?Sized>(
     b: &mut B,
     color: ResourceId,
@@ -864,7 +931,9 @@ pub fn present_by_reading<B: Backend + ?Sized>(
     for y in 0..height as usize {
         // Row 0 of a GL image is the bottom one.
         let src = height as usize - 1 - y;
-        b.read(color, 0, Region::new(0, src as u32, 0, width, 1, 1), &mut texels, row, row);
+        if b.read(color, 0, Region::new(0, src as u32, 0, width, 1, 1), &mut texels, row, row).is_err() {
+            return;
+        }
         let line = &mut image[y * width as usize..(y + 1) * width as usize];
         for (d, t) in line.iter_mut().zip(texels.chunks_exact(tb)) {
             *d = to_argb(crate::pixels::decode_raw(format, t).as_float(), dst.opaque);
@@ -893,6 +962,69 @@ mod tests {
         next = u32::MAX;
         assert_eq!(unused_id(&ids, &mut next), u32::MAX);
         assert_eq!(unused_id(&ids, &mut next), 4);
+    }
+
+    #[test]
+    fn blits_are_clipped_to_their_framebuffers() {
+        let clip = |s: [i32; 2], d: [i32; 2], src, dst| clip_blit_axis(s, d, src, dst);
+        // Inside: as they are, whichever end comes first.
+        assert_eq!(clip([0, 8], [16, 0], 8, 16), Some(([0, 8], [16, 0])));
+        // Unscaled, to the pixel.
+        assert_eq!(clip([-2, 6], [0, 8], 8, 8), Some(([0, 6], [2, 8])));
+        assert_eq!(clip([0, 9], [0, 9], 8, 8), Some(([0, 8], [0, 8])));
+        assert_eq!(clip([0, 8], [12, 4], 8, 10), Some(([8, 2], [4, 10])));
+        assert_eq!(clip([i32::MIN, i32::MAX], [i32::MIN, i32::MAX], 8, 4), Some(([0, 4], [0, 4])));
+        // Twice as large.
+        assert_eq!(clip([0, 8], [-4, 12], 8, 8), Some(([2, 6], [0, 8])));
+        // Nothing of one lies in its framebuffer, or nothing of both at once.
+        assert_eq!(clip([8, 12], [0, 4], 8, 8), None);
+        assert_eq!(clip([0, 8], [-8, 0], 8, 8), None);
+        assert_eq!(clip([-8, 8], [0, 16], 8, 8), None);
+        assert_eq!(clip([4, 4], [-3, 5], 8, 8), None);
+        // One pixel over everything there is.
+        assert_eq!(clip([0, 4], [i32::MIN, i32::MAX], 4, 4), Some(([2, 3], [0, 4])));
+        assert_eq!(clip([8, 2], [i32::MAX, i32::MIN], 8, 33), Some(([5, 6], [0, 33])));
+        assert_eq!(clip([0, 51], [0, 14], 50, 14), Some(([0, 50], [0, 14])));
+    }
+
+    #[test]
+    fn clipped_blits_write_what_whole_ones_would() {
+        let mut state = 7u64;
+        let mut random = |n: u32| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as u32 % n
+        };
+        // The place of the source that the pixel of the destination shows.
+        let shown = |pixel: u32, s: [i32; 2], d: [i32; 2]| {
+            let [s0, s1, d0, d1] = [s[0], s[1], d[0], d[1]].map(f64::from);
+            let at = f64::from(pixel) + 0.5;
+            (at > d0.min(d1) && at < d0.max(d1) && s0 != s1).then(|| s0 + (at - d0) * (s1 - s0) / (d1 - d0))
+        };
+        for _ in 0..200_000 {
+            let (src, dst) = (1 + random(12), 1 + random(12));
+            let mut end = |size: u32| random(3 * size + 8) as i32 - size as i32 - 4;
+            let (s, d) = ([end(src), end(src)], [end(dst), end(dst)]);
+            let what = std::format!("{s:?} of {src} to {d:?} of {dst}");
+            let clipped = clip_blit_axis(s, d, src, dst);
+            for (ends, size) in clipped.iter().flat_map(|&(s, d)| [(s, src), (d, dst)]) {
+                assert!(ends.iter().all(|&v| (0..=size as i32).contains(&v)), "{what}: {clipped:?}");
+            }
+            // To half a pixel, of the source or of the destination, whichever
+            // is larger (or to one, where less than one of the source is
+            // magnified); exactly, where nothing is scaled.
+            let scale = f64::from(s[1].abs_diff(s[0])) / f64::from(d[1].abs_diff(d[0]).max(1));
+            let near = if scale == 1.0 { 0.0 } else { (scale / 2.0).max(1.0) };
+            for x in 0..dst {
+                let whole = shown(x, s, d).filter(|&at| at >= 0.0 && at < f64::from(src));
+                let part = clipped.and_then(|(s, d)| shown(x, s, d));
+                let same = match (whole, part) {
+                    (Some(a), Some(b)) => (a - b).abs() <= near,
+                    (None, None) => true,
+                    _ => false,
+                };
+                assert!(same, "{what}, clipped to {clipped:?}: pixel {x} shows {part:?}, not {whole:?}");
+            }
+        }
     }
 
     #[test]

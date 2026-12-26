@@ -14,13 +14,16 @@
 //! statement or declaration and goes on, so that one compilation finds
 //! several errors.
 //!
-//! Nesting is bounded by [`MAX_NESTING`], and so is the depth of the tree:
-//! besides statements, parentheses and operands, every link of a chain the
-//! parser builds in a loop (`a + b + c`, `v.xy.x`, `a[0][1]`, `f(), g()`)
-//! counts a level, since it nests the tree a level deeper. Neither the
-//! parser nor the passes that walk the tree recursively (or drop it) can
-//! exhaust the stack, and the statement and expression functions keep their
-//! rarely needed work out of line, so that each level takes little of it.
+//! Nesting is bounded by [`MAX_NESTING`], in the text and in the tree. In
+//! the text, statements, parentheses and operands count as the parser goes
+//! into them. The tree can nest deeper than its text: every link of a chain
+//! (`a + b + c`, `v.xy.x`, `a[0][1]`, `f(), g()`) puts what came before it a
+//! level down. So each expression knows how deep it is ([`Expr::height`]),
+//! and what is below it counts together with what is around it
+//! ([`Parser::node`]). Neither the parser nor the passes that walk the tree
+//! recursively (or drop it) can exhaust the stack, and the statement and
+//! expression functions keep their rarely needed work out of line, so that
+//! each level takes little of it.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -186,6 +189,18 @@ impl Parser<'_> {
         }
         self.depth += 1;
         Ok(())
+    }
+
+    /// An expression of parts parsed before it, if the tree does not nest
+    /// too deeply with it: every pass that walks the tree recursively relies
+    /// on that.
+    #[inline(never)]
+    fn node(&mut self, kind: ExprKind, loc: Loc) -> PResult<Expr> {
+        let e = Expr::new(kind, loc);
+        if self.depth + e.height() > MAX_NESTING {
+            return Err(self.too_deep());
+        }
+        Ok(e)
     }
 
     #[cold]
@@ -922,26 +937,22 @@ impl Parser<'_> {
     /// `a, b, ...`
     fn expression(&mut self) -> PResult<Expr> {
         let first = self.assignment()?;
-        let depth = self.depth;
-        let r = self.expression_rest(first);
-        self.depth = depth;
-        r
+        self.expression_rest(first)
     }
 
-    /// The operands after the first of a sequence. The syntax tree nests
-    /// one level deeper with each (`a, b, c` is `(a, b), c`), so each counts
-    /// as a level of nesting, however flat the text: every pass that walks
-    /// the tree recursively relies on its depth being bounded.
+    /// The operands after the first of a sequence.
     fn expression_rest(&mut self, mut e: Expr) -> PResult<Expr> {
         while self.is_punct(Punct::Comma) {
-            self.enter()?;
             let loc = self.bump().loc;
             let rhs = self.assignment()?;
-            e = Expr { kind: ExprKind::Comma(Box::new(e), Box::new(rhs)), loc };
+            e = self.node(ExprKind::Comma(Box::new(e), Box::new(rhs)), loc)?;
         }
         Ok(e)
     }
 
+    /// An assignment, or what stands where one may: a level of nesting, as
+    /// everything that nests expressions in the text comes through here (the
+    /// operands of operators apart).
     fn assignment(&mut self) -> PResult<Expr> {
         self.enter()?;
         let r = self.assignment_inner();
@@ -974,7 +985,7 @@ impl Parser<'_> {
         };
         let loc = self.bump().loc;
         let rhs = self.assignment()?;
-        Ok(Expr { kind: ExprKind::Assign(op, Box::new(lhs), Box::new(rhs)), loc })
+        self.node(ExprKind::Assign(op, Box::new(lhs), Box::new(rhs)), loc)
     }
 
     #[inline(never)]
@@ -993,22 +1004,17 @@ impl Parser<'_> {
         let a = self.expression()?;
         self.expect_punct(Punct::Colon)?;
         let b = self.assignment()?;
-        Ok(Expr { kind: ExprKind::Ternary(Box::new(cond), Box::new(a), Box::new(b)), loc })
+        self.node(ExprKind::Ternary(Box::new(cond), Box::new(a), Box::new(b)), loc)
     }
 
     /// Binary operators of precedence `min` and higher.
     #[inline(never)]
     fn binary(&mut self, min: u8) -> PResult<Expr> {
         let lhs = self.unary()?;
-        let depth = self.depth;
-        let r = self.binary_rest(lhs, min);
-        self.depth = depth;
-        r
+        self.binary_rest(lhs, min)
     }
 
-    /// The operators and right operands after a left operand. Each
-    /// operator nests the expression so far one level deeper (`a + b + c`
-    /// is `(a + b) + c`), and counts as a level of nesting.
+    /// The operators and right operands after a left operand.
     #[inline(never)]
     fn binary_rest(&mut self, mut lhs: Expr, min: u8) -> PResult<Expr> {
         loop {
@@ -1016,10 +1022,11 @@ impl Parser<'_> {
             if prec < min {
                 return Ok(lhs);
             }
-            self.enter()?;
             let loc = self.bump().loc;
-            let rhs = self.binary(prec + 1)?;
-            lhs = Expr { kind: ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)), loc };
+            self.enter()?;
+            let rhs = self.binary(prec + 1);
+            self.leave();
+            lhs = self.node(ExprKind::Binary(op, Box::new(lhs), Box::new(rhs?)), loc)?;
         }
     }
 
@@ -1038,29 +1045,22 @@ impl Parser<'_> {
         self.enter()?;
         let operand = self.unary();
         self.leave();
-        Ok(Expr { kind: ExprKind::Unary(op, Box::new(operand?)), loc })
+        self.node(ExprKind::Unary(op, Box::new(operand?)), loc)
     }
 
     #[inline(never)]
     fn postfix(&mut self) -> PResult<Expr> {
         let e = self.primary()?;
-        let depth = self.depth;
-        let r = self.postfix_rest(e);
-        self.depth = depth;
-        r
+        self.postfix_rest(e)
     }
 
     /// The indices, members, `length()`s, `++` and `--` after a primary
-    /// expression: each nests the expression one level deeper, and counts as
-    /// a level of nesting.
+    /// expression.
     #[inline(never)]
     fn postfix_rest(&mut self, mut e: Expr) -> PResult<Expr> {
         loop {
             let loc = self.loc();
-            if matches!(self.peek(), Tk::Punct(Punct::LBracket | Punct::Dot | Punct::Inc | Punct::Dec)) {
-                self.enter()?;
-            }
-            match self.peek() {
+            let kind = match self.peek() {
                 Tk::Punct(Punct::LBracket) => {
                     self.bump();
                     let index = self.expression()?;
@@ -1070,13 +1070,11 @@ impl Parser<'_> {
                         && let ExprKind::Ident(name) = e.kind
                     {
                         let args = self.arguments()?;
-                        e = Expr {
-                            kind: ExprKind::Call(Callee::NamedArray(name, Some(Box::new(index))), args),
-                            loc: e.loc,
-                        };
+                        let callee = Callee::NamedArray(name, Some(Box::new(index)));
+                        e = self.node(ExprKind::Call(callee, args), e.loc)?;
                         continue;
                     }
-                    e = Expr { kind: ExprKind::Index(Box::new(e), Box::new(index)), loc };
+                    ExprKind::Index(Box::new(e), Box::new(index))
                 }
                 Tk::Punct(Punct::Dot) => {
                     self.bump();
@@ -1084,23 +1082,24 @@ impl Parser<'_> {
                     if Some(name) == self.length && self.is_punct(Punct::LParen) {
                         self.bump();
                         self.expect_punct(Punct::RParen)?;
-                        e = Expr { kind: ExprKind::Length(Box::new(e)), loc };
+                        ExprKind::Length(Box::new(e))
                     } else if self.is_punct(Punct::LParen) {
                         return Err(self.not_a_method(name, loc));
                     } else {
-                        e = Expr { kind: ExprKind::Field(Box::new(e), name), loc };
+                        ExprKind::Field(Box::new(e), name)
                     }
                 }
                 Tk::Punct(Punct::Inc) => {
                     self.bump();
-                    e = Expr { kind: ExprKind::Unary(UnaryOp::PostInc, Box::new(e)), loc };
+                    ExprKind::Unary(UnaryOp::PostInc, Box::new(e))
                 }
                 Tk::Punct(Punct::Dec) => {
                     self.bump();
-                    e = Expr { kind: ExprKind::Unary(UnaryOp::PostDec, Box::new(e)), loc };
+                    ExprKind::Unary(UnaryOp::PostDec, Box::new(e))
                 }
                 _ => return Ok(e),
-            }
+            };
+            e = self.node(kind, loc)?;
         }
     }
 
@@ -1145,7 +1144,7 @@ impl Parser<'_> {
             Tk::Kw(Kw::Struct) => return Err(self.struct_in_expression(loc)),
             _ => return self.unexpected("an expression"),
         };
-        Ok(Expr { kind, loc })
+        self.node(kind, loc)
     }
 
     /// A type's constructor: `vec4(...)`, `float[2](...)`.
@@ -1162,10 +1161,7 @@ impl Parser<'_> {
     #[inline(never)]
     fn parenthesized(&mut self) -> PResult<Expr> {
         self.bump();
-        self.enter()?;
-        let e = self.expression();
-        self.leave();
-        let e = e?;
+        let e = self.expression()?;
         self.expect_punct(Punct::RParen)?;
         Ok(e)
     }

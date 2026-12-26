@@ -80,9 +80,324 @@
 +  value : '',
 +  description : 'Veda: the static library of the renderer program\'s Rust half (its build for the driver VM).'
 +)
+--- a/src/compiler/nir/nir_loop_analyze.c
++++ b/src/compiler/nir/nir_loop_analyze.c
+@@ -1015,8 +1015,11 @@
+ 
+    /* If iter_int is negative the loop is ill-formed or is the conditional is
+     * unsigned with a huge iteration count so don't bother going any further.
++    *
++    * Veda: nor with the largest, which the loop over bias below adds one to:
++    * that never ended.
+     */
+-   if (iter_int < 0)
++   if (iter_int < 0 || iter_int == INT32_MAX)
+       return -1;
+ 
+    nir_op actual_alu_op = invert_comparison_if_needed(alu_op, invert_cond);
+--- a/src/compiler/nir/nir_opt_gcm.c
++++ b/src/compiler/nir/nir_opt_gcm.c
+@@ -814,6 +814,13 @@
+ opt_gcm_impl(nir_shader *shader, nir_function_impl *impl, bool value_number,
+              bool hoist_tex_from_loops)
+ {
++   /* Veda: from each value this pass calls itself for those that use it, or
++    * that it uses, so that one chain of 100,000 took more than 8 MiB of stack.
++    * A shader of that size stays as it is.
++    */
++   if (impl->ssa_alloc > 32768)
++      return nir_no_progress(impl);
++
+    nir_metadata_require(impl, nir_metadata_block_index |
+                               nir_metadata_dominance |
+                               nir_metadata_dominance_lca);
+--- a/src/compiler/nir/nir_opt_loop.c
++++ b/src/compiler/nir/nir_opt_loop.c
+@@ -765,15 +765,17 @@
+       nir_builder b = nir_builder_create(impl);
+ 
+       /* First we run the simple pass to get rid of pesky continues */
+-      if (opt_loop_cf_list(&b, &impl->body, NULL)) {
++      /* Veda: one after the other, also those of one block. Every pass of the
++       * compiler ran between any two of them.
++       */
++      while (opt_loop_cf_list(&b, &impl->body, NULL)) {
+          nir_progress(true, impl, nir_metadata_none);
+ 
+          /* If that made progress, we're no longer really in SSA form. */
+          nir_lower_reg_intrinsics_to_ssa_impl(impl);
+          progress = true;
+-      } else {
+-         nir_no_progress(impl);
+       }
++      nir_no_progress(impl);
+    }
+ 
+    return progress;
+--- a/src/compiler/nir/nir_opt_loop_unroll.c
++++ b/src/compiler/nir/nir_opt_loop_unroll.c
+@@ -924,6 +924,10 @@
+    unsigned cost_limit = max_iter * LOOP_UNROLL_LIMIT;
+    unsigned cost = li->instr_cost * trip_count;
+ 
++   /* Veda: nor may the shader come to have more than 65,536 values. */
++   if (nir_cf_node_get_function(&loop->cf_node)->ssa_alloc + cost > 65536)
++      return false;
++
+    if (cost <= cost_limit && trip_count <= max_iter)
+       return true;
+ 
+@@ -1200,8 +1204,19 @@
+    bool force_unroll_sampler_indirect = shader->options->force_indirect_unrolling_sampler;
+    nir_variable_mode indirect_mask = shader->options->force_indirect_unrolling;
+    nir_foreach_function_impl(impl, shader) {
+-      progress |= nir_opt_loop_unroll_impl(impl, indirect_mask,
+-                                           force_unroll_sampler_indirect);
++      /* Veda: a shader of more than 16,384 values stays as it is, and a smaller
++       * one becomes four times as large at most. Each loop was looked at by
++       * itself, and a shader has room for thousands of them.
++       */
++      if (impl->ssa_alloc > 16384)
++         continue;
++
++      /* Veda: one loop after the other, also those of one block. Every pass of
++       * the compiler ran between any two of them: half a minute for 800 loops.
++       */
++      while (nir_opt_loop_unroll_impl(impl, indirect_mask,
++                                      force_unroll_sampler_indirect))
++         progress = true;
+    }
+    return progress;
+ }
+--- a/src/compiler/nir/nir_range_analysis.c
++++ b/src/compiler/nir/nir_range_analysis.c
+@@ -39,9 +39,17 @@
+    uint32_t result_index;
+ };
+ 
++/* Veda: the most values that one question may lead to; those beyond count as
++ * unknown. nir_opt_algebraic forgets all answers with each change it makes, so
++ * that questions that went through the whole shader took time with its length
++ * squared: ten seconds for 5,000 branches, one after the other.
++ */
++#define MAX_ANALYSED 256
++
+ struct analysis_state {
+    nir_shader *shader;
+    void *range_ht;
++   unsigned analysed;
+ 
+    struct util_dynarray query_stack;
+    struct util_dynarray result_stack;
+@@ -70,6 +78,8 @@
+ static uint32_t
+ perform_analysis(struct analysis_state *state)
+ {
++   state->analysed = 0;
++
+    while (state->query_stack.size) {
+       struct analysis_query *cur =
+          (struct analysis_query *)((char *)util_dynarray_end(&state->query_stack) - state->query_size);
+@@ -775,7 +785,7 @@
+    } else if (nir_def_is_tex(def)) {
+       *result = tex_fp_class(nir_def_as_tex(def));
+       return;
+-   } else if (!nir_def_is_alu(def)) {
++   } else if (!nir_def_is_alu(def) || (!aq->pushed_queries && ++state->analysed > MAX_ANALYSED)) {
+       *result = FP_CLASS_UNKNOWN;
+       return;
+    }
+@@ -1935,13 +1945,18 @@
+          *result = src[0] * src[1];
+       *result = MIN2(*result, max);
+ 
++      /* Veda: a product that wraps around is no longer a multiple of the
++       * constant, but still one of the power of two in it.
++       */
+       nir_scalar src0_scalar = nir_scalar_chase_alu_src(q.scalar, 0);
+       nir_scalar src1_scalar = nir_scalar_chase_alu_src(q.scalar, 1);
+       if (nir_scalar_is_const(src0_scalar)) {
+          uint32_t const_val = nir_scalar_as_uint(src0_scalar);
++         const_val &= -const_val;
+          *result = const_val ? MIN2(*result, max / const_val * const_val) : 0;
+       } else if (nir_scalar_is_const(src1_scalar)) {
+          uint32_t const_val = nir_scalar_as_uint(src1_scalar);
++         const_val &= -const_val;
+          *result = const_val ? MIN2(*result, max / const_val * const_val) : 0;
+       }
+       break;
+@@ -2621,6 +2636,8 @@
+    if (nir_scalar_is_const(q.scalar)) {
+       uint64_t val = nir_scalar_as_uint(q.scalar);
+       *result = val ? ffsll(val) - 1 : q.scalar.def->bit_size;
++   } else if (!aq->pushed_queries && ++state->analysed > MAX_ANALYSED) {
++      return;
+    } else if (nir_scalar_is_alu(q.scalar)) {
+       get_alu_num_lsb(state, q, result, src);
+    } else if (nir_scalar_is_intrinsic(q.scalar)) {
+--- a/src/gallium/auxiliary/draw/draw_vs_exec.c
++++ b/src/gallium/auxiliary/draw/draw_vs_exec.c
+@@ -210,6 +210,13 @@
+ static void
+ vs_exec_delete(UNUSED struct draw_context *draw, struct draw_vertex_shader *dvs)
+ {
++   /* Veda: as draw_delete_geometry_shader does. The next shader's tokens may
++    * be where these were, and vs_exec_prepare would take it for this one.
++    */
++   struct tgsi_exec_machine *machine = exec_vertex_shader(dvs)->machine;
++   if (machine->Tokens == dvs->state.tokens)
++      machine->Tokens = NULL;
++
+    FREE((void*) dvs->state.tokens);
+    FREE(dvs);
+ }
+--- a/src/gallium/auxiliary/nir/tgsi_to_nir.c
++++ b/src/gallium/auxiliary/nir/tgsi_to_nir.c
+@@ -630,7 +630,10 @@
+          UNREACHABLE("bad system value");
+       }
+ 
+-      if (load->num_components == 2)
++      /* Veda: one component too, or a swizzle reads what is not there. */
++      if (load->num_components == 1)
++         load = nir_swizzle(b, load, SWIZ(X, X, X, X), 4);
++      else if (load->num_components == 2)
+          load = nir_swizzle(b, load, SWIZ(X, Y, Y, Y), 4);
+       else if (load->num_components == 3)
+          load = nir_swizzle(b, load, SWIZ(X, Y, Z, Z), 4);
+@@ -1343,14 +1346,17 @@
+       src_number++;
+    }
+ 
++   /* A source's type is what nir_tex_instr_src_size goes by: it is set
++    * first. (nir_tex_instr_create leaves it as the memory was.)
++    */
+    if (tgsi_inst->Instruction.Opcode == TGSI_OPCODE_TXD) {
+-      instr->src[src_number] =
+-         nir_tex_src_for_ssa(nir_tex_src_ddx,
+-               nir_trim_vector(b, src[1], nir_tex_instr_src_size(instr, src_number)));
++      instr->src[src_number].src_type = nir_tex_src_ddx;
++      instr->src[src_number].src = nir_src_for_ssa(
++         nir_trim_vector(b, src[1], nir_tex_instr_src_size(instr, src_number)));
+       src_number++;
+-      instr->src[src_number] =
+-         nir_tex_src_for_ssa(nir_tex_src_ddy,
+-               nir_trim_vector(b, src[2], nir_tex_instr_src_size(instr, src_number)));
++      instr->src[src_number].src_type = nir_tex_src_ddy;
++      instr->src[src_number].src = nir_src_for_ssa(
++         nir_trim_vector(b, src[2], nir_tex_instr_src_size(instr, src_number)));
+       src_number++;
+    }
+ 
+@@ -1393,8 +1399,9 @@
+       src.swizzle[2] = tex_offset->SwizzleZ;
+       src.swizzle[3] = TGSI_SWIZZLE_W;
+ 
+-      instr->src[src_number] = nir_tex_src_for_ssa(nir_tex_src_offset,
+-                                                   nir_mov_alu(b, src, nir_tex_instr_src_size(instr, src_number)));
++      instr->src[src_number].src_type = nir_tex_src_offset;
++      instr->src[src_number].src = nir_src_for_ssa(
++         nir_mov_alu(b, src, nir_tex_instr_src_size(instr, src_number)));
+       src_number++;
+    }
+ 
+@@ -1703,7 +1710,7 @@
+    [TGSI_OPCODE_SHL] = nir_op_ishl,
+    [TGSI_OPCODE_AND] = nir_op_iand,
+    [TGSI_OPCODE_OR] = nir_op_ior,
+-   [TGSI_OPCODE_MOD] = nir_op_umod,
++   [TGSI_OPCODE_MOD] = nir_op_irem, /* Veda: signed, as in drivers that take TGSI */
+    [TGSI_OPCODE_XOR] = nir_op_ixor,
+    [TGSI_OPCODE_TXF] = 0,
+    [TGSI_OPCODE_TXQ] = 0,
+--- a/src/gallium/auxiliary/tgsi/tgsi_exec.c
++++ b/src/gallium/auxiliary/tgsi/tgsi_exec.c
+@@ -4327,15 +4327,28 @@
+    dst->u[3] = src0->u[3] ^ src1->u[3];
+ }
+ 
++/* Veda: INT_MIN / -1 does not fit, and ends the process on x86. */
++static int
++divide(int a, int b)
++{
++   return b == -1 ? (int)(0u - (unsigned)a) : b ? a / b : 0;
++}
++
++static int
++remainder_of(int a, int b)
++{
++   return b == -1 ? 0 : b ? a % b : ~0;
++}
++
+ static void
+ micro_mod(union tgsi_exec_channel *dst,
+           const union tgsi_exec_channel *src0,
+           const union tgsi_exec_channel *src1)
+ {
+-   dst->i[0] = src1->i[0] ? src0->i[0] % src1->i[0] : ~0;
+-   dst->i[1] = src1->i[1] ? src0->i[1] % src1->i[1] : ~0;
+-   dst->i[2] = src1->i[2] ? src0->i[2] % src1->i[2] : ~0;
+-   dst->i[3] = src1->i[3] ? src0->i[3] % src1->i[3] : ~0;
++   dst->i[0] = remainder_of(src0->i[0], src1->i[0]);
++   dst->i[1] = remainder_of(src0->i[1], src1->i[1]);
++   dst->i[2] = remainder_of(src0->i[2], src1->i[2]);
++   dst->i[3] = remainder_of(src0->i[3], src1->i[3]);
+ }
+ 
+ static void
+@@ -4397,10 +4410,10 @@
+            const union tgsi_exec_channel *src0,
+            const union tgsi_exec_channel *src1)
+ {
+-   dst->i[0] = src1->i[0] ? src0->i[0] / src1->i[0] : 0;
+-   dst->i[1] = src1->i[1] ? src0->i[1] / src1->i[1] : 0;
+-   dst->i[2] = src1->i[2] ? src0->i[2] / src1->i[2] : 0;
+-   dst->i[3] = src1->i[3] ? src0->i[3] / src1->i[3] : 0;
++   dst->i[0] = divide(src0->i[0], src1->i[0]);
++   dst->i[1] = divide(src0->i[1], src1->i[1]);
++   dst->i[2] = divide(src0->i[2], src1->i[2]);
++   dst->i[3] = divide(src0->i[3], src1->i[3]);
+ }
+ 
+ static void
+@@ -5382,7 +5395,10 @@
+       assert(mach->ContStackTop > 0);
+       mach->ContMask = mach->ContStack[mach->ContStackTop - 1];
+       UPDATE_EXEC_MASK(mach);
+-      if (mach->ExecMask) {
++      /* Veda: a discarded pixel goes on for its neighbours' sake only: it may
++       * have no other way out of the loop.
++       */
++      if (mach->ExecMask & ~mach->KillMask) {
+          /* repeat loop: jump to instruction just past BGNLOOP */
+          assert(mach->LoopLabelStackTop > 0);
+          *pc = mach->LoopLabelStack[mach->LoopLabelStackTop - 1] + 1;
+--- a/src/gallium/drivers/iris/iris_context.h
++++ b/src/gallium/drivers/iris/iris_context.h
+@@ -1258,7 +1258,7 @@
+ void iris_init_screen_program_functions(struct pipe_screen *pscreen);
+ void iris_init_resource_functions(struct pipe_context *ctx);
+ void iris_init_perfquery_functions(struct pipe_context *ctx);
+-void iris_update_compiled_shaders(struct iris_context *ice);
++bool iris_update_compiled_shaders(struct iris_context *ice);
+ void iris_update_compiled_compute_shader(struct iris_context *ice);
+ void iris_fill_cs_push_const_buffer(struct iris_screen *screen,
+                                     struct iris_compiled_shader *shader,
 --- a/src/gallium/drivers/iris/iris_draw.c
 +++ b/src/gallium/drivers/iris/iris_draw.c
-@@ -179,8 +179,12 @@
+@@ -48,6 +48,11 @@
+    const struct intel_device_info *devinfo = screen->devinfo;
+ 
+    if (ice->state.prim_mode != info->mode) {
++      /* Veda: only points have a gl_PointCoord. */
++      if (ice->state.prim_mode == MESA_PRIM_POINTS ||
++          info->mode == MESA_PRIM_POINTS)
++         ice->state.dirty |= IRIS_DIRTY_SBE;
++
+       ice->state.prim_mode = info->mode;
+       ice->state.dirty |= IRIS_DIRTY_VF_TOPOLOGY;
+ 
+@@ -179,8 +184,12 @@
  iris_use_draw_indirect_generation(const struct iris_screen *screen,
                                    const struct pipe_draw_indirect_info *dindirect)
  {
@@ -95,6 +410,16 @@
  }
  
  static void
+@@ -285,7 +294,8 @@
+    if (devinfo->ver == 9)
+       gfx9_toggle_preemption(ice, batch, info);
+ 
+-   iris_update_compiled_shaders(ice);
++   if (!iris_update_compiled_shaders(ice))
++      return;
+ 
+    if (ice->state.dirty & IRIS_DIRTY_RENDER_RESOLVES_AND_FLUSHES) {
+       bool draw_aux_buffer_disabled[IRIS_MAX_DRAW_BUFFERS] = { };
 --- a/src/gallium/drivers/iris/iris_indirect_gen_none.c
 +++ b/src/gallium/drivers/iris/iris_indirect_gen_none.c
 @@ -0,0 +1,32 @@
@@ -130,6 +455,135 @@
 +{
 +   UNREACHABLE("indirect draws are not generated without mesa_clc");
 +}
+--- a/src/gallium/drivers/iris/iris_nir_analyze_ubo_ranges.c
++++ b/src/gallium/drivers/iris/iris_nir_analyze_ubo_ranges.c
+@@ -158,6 +158,28 @@
+            info->offsets, entry->benefit, entry->range.length, score(entry));
+ }
+ 
++/* Veda: the most registers that constants may fill before a thread starts.
++ * It has 128, and its inputs come in registers too: a vertex shader's header
++ * in two, and each pair of its attributes (gl_VertexID and gl_InstanceID are
++ * one) in eight; a fragment shader's payload in 14 at most, and each of its
++ * varyings in two. With all the constants that the hardware can push, 64
++ * registers, 15 attributes left a vertex shader none, and it did not compile.
++ * A quarter stays free for what the shader computes.
++ */
++static unsigned
++max_push_registers(const nir_shader *nir, unsigned reg_unit)
++{
++   const unsigned inputs = util_bitcount64(nir->info.inputs_read) + 1;
++   unsigned taken = 32;
++
++   if (nir->info.stage == MESA_SHADER_VERTEX)
++      taken += 2 + 4 * align(inputs, 2);
++   else if (nir->info.stage == MESA_SHADER_FRAGMENT)
++      taken += 14 + 2 * inputs;
++
++   return MIN2(64 / reg_unit, 128 - MIN2(taken, 128));
++}
++
+ void
+ iris_nir_analyze_ubo_ranges(const intel_device_info *devinfo,
+                             nir_shader *nir,
+@@ -263,7 +285,7 @@
+    nr_entries = MIN2(nr_entries, max_ubos);
+ 
+    const unsigned reg_unit = devinfo->grf_size / 32;
+-   const unsigned max_push_regs = 64 / reg_unit;
++   const unsigned max_push_regs = max_push_registers(nir, reg_unit);
+    unsigned total_push_regs = 0;
+ 
+    for (unsigned i = 0; i < nr_entries; i++) {
+@@ -307,13 +329,15 @@
+    const unsigned num_components =
+       nir_def_last_component_read(&intrin->def) + 1;
+    const int bytes = num_components * (intrin->def.bit_size / 8);
++   /* Veda: an offset below zero would end inside a range that starts at it. */
++   const uint64_t byte_end = (uint64_t) byte_offset + bytes;
+ 
+    unsigned range_offset = 0;
+    const struct iris_ubo_range *range = data;
+    for (uint32_t i = 0; i < 4; i++) {
+       if (range[i].block != block ||
+           byte_offset < range[i].start * 32 ||
+-          (byte_offset + bytes) > (range[i].start + range[i].length) * 32) {
++          byte_end > (range[i].start + range[i].length) * 32) {
+          range_offset += range[i].length * 32;
+          continue;
+       }
+--- a/src/gallium/drivers/iris/iris_program.c
++++ b/src/gallium/drivers/iris/iris_program.c
+@@ -3027,8 +3027,11 @@
+  * This should be called on every draw call to ensure that the correct
+  * shaders are bound.  It will also flag any dirty state triggered by
+  * swapping out those shaders.
++ *
++ * Veda: false if one of them does not compile, which nothing can be drawn
++ * with. (Its draws went on, and ended the process.)
+  */
+-void
++bool
+ iris_update_compiled_shaders(struct iris_context *ice)
+ {
+    const uint64_t stage_dirty = ice->state.stage_dirty;
+@@ -3089,6 +3092,8 @@
+    mesa_shader_stage last_stage = last_vue_stage(ice);
+    struct iris_compiled_shader *shader = ice->shaders.prog[last_stage];
+    struct iris_uncompiled_shader *ish = ice->shaders.uncompiled[last_stage];
++   if (!shader)
++      return false;
+    update_last_vue_map(ice, shader);
+    if (ice->state.streamout != shader->streamout) {
+       ice->state.streamout = shader->streamout;
+@@ -3108,9 +3113,16 @@
+       iris_update_compiled_fs(ice);
+ 
+    for (int i = MESA_SHADER_VERTEX; i <= MESA_SHADER_FRAGMENT; i++) {
++      if (ice->shaders.uncompiled[i] && !ice->shaders.prog[i])
++         return false;
++   }
++
++   for (int i = MESA_SHADER_VERTEX; i <= MESA_SHADER_FRAGMENT; i++) {
+       if (ice->state.stage_dirty & (IRIS_STAGE_DIRTY_CONSTANTS_VS << i))
+          iris_update_pull_constant_descriptors(ice, i);
+    }
++
++   return true;
+ }
+ 
+ static void
+@@ -4141,6 +4153,10 @@
+       screen->brw = brw_compiler_create(screen, screen->devinfo);
+       screen->brw->shader_debug_log = iris_shader_debug_log;
+       screen->brw->shader_perf_log = iris_shader_perf_log;
++      /* Veda: as Mesa's Vulkan driver has it. One register at a time took
++       * half a minute for an array of 128 vectors.
++       */
++      screen->brw->spilling_rate = 11;
+    } else {
+ #ifdef INTEL_USE_ELK
+       STATIC_ASSERT(IRIS_MAX_DRAW_BUFFERS == ELK_MAX_DRAW_BUFFERS);
+--- a/src/gallium/drivers/iris/iris_state.c
++++ b/src/gallium/drivers/iris/iris_state.c
+@@ -4878,6 +4878,17 @@
+          sbe.PrimitiveIDOverrideComponentY = true;
+          sbe.PrimitiveIDOverrideComponentZ = true;
+          sbe.PrimitiveIDOverrideComponentW = true;
++      } else if (fs_data->urb_setup[VARYING_SLOT_PNTC] >= 16 &&
++                 !iris_is_drawing_points(ice)) {
++         /* Veda: gl_PointCoord is undefined but for points; its place beyond
++          * what the vertices have would show what others left there.
++          */
++         sbe.PrimitiveIDOverrideAttributeSelect =
++            fs_data->urb_setup[VARYING_SLOT_PNTC];
++         sbe.PrimitiveIDOverrideComponentX = true;
++         sbe.PrimitiveIDOverrideComponentY = true;
++         sbe.PrimitiveIDOverrideComponentZ = true;
++         sbe.PrimitiveIDOverrideComponentW = true;
+       }
+    }
+ 
 --- a/src/gallium/drivers/iris/meson.build
 +++ b/src/gallium/drivers/iris/meson.build
 @@ -55,6 +55,9 @@
@@ -178,7 +632,7 @@
 +endif
 --- a/src/gallium/targets/veda/meson.build
 +++ b/src/gallium/targets/veda/meson.build
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,84 @@
 +# Copyright © 2026 Vahid Mohammadi
 +# SPDX-License-Identifier: MIT
 +#
@@ -191,6 +645,8 @@
 +  veda_dir / 'decoder' / 'device.c',
 +  veda_dir / 'decoder' / 'context.c',
 +  veda_dir / 'decoder' / 'commands.c',
++  veda_dir / 'decoder' / 'memory.c',
++  veda_dir / 'decoder' / 'shaders.c',
 +  veda_dir / 'decoder' / 'conventions.c',
 +  veda_dir / 'decoder' / 'formats.c',
 +)
@@ -254,7 +710,10 @@
 +    link_with : [libgallium, libws_null, libgalliumvl_stub],
 +    dependencies : veda_deps,
 +    # The Rust half needs an unwinder (GCC's, as the toolchain names it).
-+    link_args : ['-static-pie', rust, '-lunwind'],
++    # Threads that ask for no stack size, as Mesa's compilers do not, have
++    # 8 MiB of stack, as elsewhere on Linux, rather than musl's 128 KiB: a
++    # compiler goes into a shader's blocks by calling itself.
++    link_args : ['-static-pie', rust, '-lunwind', '-Wl,-z,stack-size=8388608'],
 +    link_depends : rust,
 +  )
 +endif
@@ -335,6 +794,655 @@
 +}
 +
 +#endif
+--- a/src/intel/compiler/brw/brw_compile_fs.cpp
++++ b/src/intel/compiler/brw/brw_compile_fs.cpp
+@@ -578,6 +578,24 @@
+          }
+       }
+       urb_next = last_slot - first_slot + 1;
++
++      /* Veda: the stage before does not write every input: gl_PointCoord is
++       * the SBE stage's. Each of those gets a place no other has (it had
++       * none, which was read as a register before the first).
++       */
++      uint64_t taken = 0;
++      u_foreach_bit64(varying, inputs_read) {
++         if (prog_data->urb_setup[varying] >= 0)
++            taken |= BITFIELD64_BIT(prog_data->urb_setup[varying]);
++      }
++      u_foreach_bit64(varying, inputs_read) {
++         if (prog_data->urb_setup[varying] < 0) {
++            const int place = ffsll(~taken) - 1;
++            prog_data->urb_setup[varying] = place;
++            taken |= BITFIELD64_BIT(place);
++            urb_next = MAX2(urb_next, place + 1);
++         }
++      }
+    }
+ 
+    prog_data->num_varying_inputs = urb_next;
+@@ -1890,6 +1908,18 @@
+       }
+    }
+ 
++   /* Veda: an input that the stage before does not write is read from its
++    * place beyond the first 16, which are read from anywhere: what is read
++    * reaches that far, as for PrimitiveID.
++    */
++   if (last_slot != -1) {
++      u_foreach_bit64(varying, inputs_read) {
++         const int place = fs_prog_data->urb_setup[varying];
++         if (place >= 16 && prev_stage_vue_map->varying_to_slot[varying] < 0)
++            last_slot = MAX2(last_slot, ROUND_DOWN_TO(first_slot, 2) + place);
++      }
++   }
++
+    /* Compute the read parameters for SBE (those have to be 32B aligned) */
+    if (last_slot == -1) {
+       *out_read_offset = 0;
+--- a/src/intel/compiler/brw/brw_from_nir.cpp
++++ b/src/intel/compiler/brw/brw_from_nir.cpp
+@@ -288,6 +288,26 @@
+    }
+ }
+ 
++/* Veda: the ALU instruction that computes a source, if it can be computed here
++ * instead. nir_trivialize_registers keeps a register as it is only up to the
++ * instruction that reads it, so one that reads registers must stay in its
++ * place.
++ */
++static nir_alu_instr *
++get_alu_to_fold(const nir_src &src)
++{
++   nir_alu_instr *alu = nir_src_as_alu(src);
++   if (alu == NULL)
++      return NULL;
++
++   for (unsigned i = 0; i < nir_op_infos[alu->op].num_inputs; i++) {
++      if (nir_load_reg_for_def(alu->src[i].src.ssa) != NULL)
++         return NULL;
++   }
++
++   return alu;
++}
++
+ static void
+ brw_from_nir_emit_if(nir_to_brw_state &ntb, nir_if *if_stmt)
+ {
+@@ -299,7 +319,7 @@
+    /* If the condition has the form !other_condition, use other_condition as
+     * the source, but invert the predicate on the if instruction.
+     */
+-   nir_alu_instr *cond = nir_src_as_alu(if_stmt->condition);
++   nir_alu_instr *cond = get_alu_to_fold(if_stmt->condition);
+    if (cond != NULL && cond->op == nir_op_inot) {
+       invert = true;
+       cond_reg = get_nir_src(ntb, cond->src[0].src, cond->src[0].swizzle[0]);
+@@ -395,7 +415,7 @@
+    /* No fast path for f16 (yet) or f64. */
+    assert(instr->op == nir_op_i2f32 || instr->op == nir_op_u2f32);
+ 
+-   nir_alu_instr *src0 = nir_src_as_alu(instr->src[0].src);
++   nir_alu_instr *src0 = get_alu_to_fold(instr->src[0].src);
+    if (!src0)
+       return false;
+ 
+@@ -732,7 +752,7 @@
+                      brw_reg *op)
+ {
+    for (unsigned i = 0; i < 2; i++) {
+-      nir_alu_instr *inot_instr = nir_src_as_alu(instr->src[i].src);
++      nir_alu_instr *inot_instr = get_alu_to_fold(instr->src[i].src);
+ 
+       if (inot_instr != NULL && inot_instr->op == nir_op_inot) {
+          /* The source of the inot is now the source of instr. */
+@@ -751,7 +771,7 @@
+                       brw_reg result,
+                       nir_alu_instr *instr)
+ {
+-   nir_alu_instr *inot_instr = nir_src_as_alu(instr->src[0].src);
++   nir_alu_instr *inot_instr = get_alu_to_fold(instr->src[0].src);
+ 
+    if (inot_instr == NULL || inot_instr->op != nir_op_inot)
+       return false;
+@@ -993,7 +1013,7 @@
+        * that won't be propagated.  By handling both instructions here, a
+        * single MOV is emitted.
+        */
+-      nir_alu_instr *extract_instr = nir_src_as_alu(instr->src[0].src);
++      nir_alu_instr *extract_instr = get_alu_to_fold(instr->src[0].src);
+       if (extract_instr != NULL) {
+          if (extract_instr->op == nir_op_extract_u8 ||
+              extract_instr->op == nir_op_extract_i8) {
+@@ -1311,7 +1331,7 @@
+    }
+ 
+    case nir_op_inot: {
+-      nir_alu_instr *inot_src_instr = nir_src_as_alu(instr->src[0].src);
++      nir_alu_instr *inot_src_instr = get_alu_to_fold(instr->src[0].src);
+ 
+       if (inot_src_instr != NULL &&
+           (inot_src_instr->op == nir_op_ior ||
+@@ -3743,7 +3763,7 @@
+       brw_inst *cmp = NULL;
+       if (instr->intrinsic == nir_intrinsic_demote_if ||
+           instr->intrinsic == nir_intrinsic_terminate_if) {
+-         nir_alu_instr *alu = nir_src_as_alu(instr->src[0]);
++         nir_alu_instr *alu = get_alu_to_fold(instr->src[0]);
+ 
+          if (alu != NULL &&
+              alu->op != nir_op_bcsel) {
+--- a/src/intel/compiler/brw/brw_inst.cpp
++++ b/src/intel/compiler/brw/brw_inst.cpp
+@@ -391,7 +391,6 @@
+    case BRW_OPCODE_ADD:
+    case BRW_OPCODE_ADD3:
+    case BRW_OPCODE_ADDC:
+-   case BRW_OPCODE_AND:
+    case BRW_OPCODE_ASR:
+    case BRW_OPCODE_AVG:
+    case BRW_OPCODE_CMP:
+@@ -408,8 +407,6 @@
+    case BRW_OPCODE_MAD:
+    case BRW_OPCODE_MOV:
+    case BRW_OPCODE_MUL:
+-   case BRW_OPCODE_NOT:
+-   case BRW_OPCODE_OR:
+    case BRW_OPCODE_PLN:
+    case BRW_OPCODE_RNDD:
+    case BRW_OPCODE_RNDE:
+@@ -418,7 +415,19 @@
+    case BRW_OPCODE_SHL:
+    case BRW_OPCODE_SHR:
+    case BRW_OPCODE_SUBB:
++      break;
++
++   /* Veda: logic operations give no sign, only whether the result is zero
++    * (not.g of -1 is true).
++    */
++   case BRW_OPCODE_AND:
++   case BRW_OPCODE_NOT:
++   case BRW_OPCODE_OR:
+    case BRW_OPCODE_XOR:
++      if (cmod != BRW_CONDITIONAL_Z &&
++          cmod != BRW_CONDITIONAL_NZ)
++         return false;
++
+       break;
+ 
+    case BRW_OPCODE_BFN:
+--- a/src/intel/compiler/brw/brw_opt_algebraic.cpp
++++ b/src/intel/compiler/brw/brw_opt_algebraic.cpp
+@@ -398,9 +398,13 @@
+       }
+ 
+       case BRW_OPCODE_MOV:
++         /* Veda: except where a negative number becomes zero. */
+          if ((inst->conditional_mod == BRW_CONDITIONAL_Z ||
+               inst->conditional_mod == BRW_CONDITIONAL_NZ) &&
+              inst->dst.is_null() &&
++             !inst->saturate &&
++             !(brw_type_is_float(inst->src[0].type) &&
++               brw_type_is_uint(inst->dst.type)) &&
+              (inst->src[0].abs || inst->src[0].negate)) {
+             inst->src[0].abs = false;
+             inst->src[0].negate = false;
+--- a/src/intel/compiler/brw/brw_opt_register_coalesce.cpp
++++ b/src/intel/compiler/brw/brw_opt_register_coalesce.cpp
+@@ -78,11 +78,15 @@
+    return true;
+ }
+ 
++/* Veda: `insts` is the program's instructions by their places, for the two
++ * walks of this pass to begin where they have something to do. (Both walked the
++ * block from its beginning for every move: 16,000 texture lookups, one after
++ * the other, took ten seconds.)
++ */
+ static bool
+ can_coalesce_vars(const intel_device_info *devinfo,
+                   const brw_live_variables &live,
+-                  const brw_ip_ranges &ips,
+-                  const cfg_t *cfg,
++                  brw_inst *const *insts,
+                   const brw_inst *inst,
+                   int dst_var, int src_var)
+ {
+@@ -103,20 +107,13 @@
+    brw_range intersection = intersect(dst_range, src_range);
+    assert(!intersection.is_empty());
+ 
+-   foreach_block(scan_block, cfg) {
+-      if (ips.range(scan_block).last() < intersection.start)
+-         continue;
+-
+-      int scan_ip = ips.range(scan_block).start - 1;
++   for (int scan_ip = intersection.start; scan_ip <= intersection.last();) {
++      const bblock_t *scan_block = insts[scan_ip]->block;
+ 
+       bool seen_src_write = false;
+       bool seen_copy = false;
+-      foreach_inst_in_block(brw_inst, scan_inst, scan_block) {
+-         scan_ip++;
+-
+-         /* Ignore anything before the intersection of the live ranges */
+-         if (scan_ip < intersection.start)
+-            continue;
++      for (; scan_ip <= intersection.last() && insts[scan_ip]->block == scan_block; scan_ip++) {
++         const brw_inst *scan_inst = insts[scan_ip];
+ 
+          /* Ignore the copying instruction itself */
+          if (scan_inst == inst) {
+@@ -124,9 +121,6 @@
+             continue;
+          }
+ 
+-         if (scan_ip > intersection.last())
+-            return true; /* registers do not interfere */
+-
+          if (seen_src_write && !seen_copy) {
+             /* In order to satisfy the guarantee of register coalescing, we
+              * must ensure that the two registers always have the same value
+@@ -242,7 +236,6 @@
+ 
+    bool progress = false;
+    brw_live_variables &live = s.live_analysis.require();
+-   brw_ip_ranges &ips = s.ip_ranges_analysis.require();
+    int src_size = 0;
+    int channels_remaining = 0;
+    unsigned src_reg = ~0u, dst_reg = ~0u;
+@@ -250,6 +243,10 @@
+    brw_inst **mov = new brw_inst *[live.max_vgrf_size];
+    int *dst_var = new int[live.max_vgrf_size];
+    int *src_var = new int[live.max_vgrf_size];
++   brw_inst **insts = new brw_inst *[s.cfg->total_instructions];
++   unsigned num_insts = 0;
++   foreach_block_and_inst(block, brw_inst, inst, s.cfg)
++      insts[num_insts++] = inst;
+    const brw_def_analysis &defs = s.def_analysis.require();
+ 
+    foreach_block_and_inst_safe(block, brw_inst, inst, s.cfg) {
+@@ -319,8 +316,14 @@
+       if (channels_remaining)
+          continue;
+ 
++      /* Veda: moves that overlap may leave a register that none of them fills.
++       * (Mesa checks it too, since a0052e8ebc3b.)
++       */
++      bool filled = true;
+       for (int i = 0; i < src_size; i++)
+-         assert(mov[i]);
++         filled &= mov[i] != NULL;
++      if (!filled)
++         continue;
+ 
+       bool can_coalesce = true;
+       for (int i = 0; i < src_size; i++) {
+@@ -334,7 +337,7 @@
+          dst_var[i] = live.var_from_vgrf[dst_reg] + dst_reg_offset[i];
+          src_var[i] = live.var_from_vgrf[src_reg] + i;
+ 
+-         if (!can_coalesce_vars(devinfo, live, ips, s.cfg, mov[i], dst_var[i], src_var[i]) ||
++         if (!can_coalesce_vars(devinfo, live, insts, mov[i], dst_var[i], src_var[i]) ||
+              would_violate_eot_restriction(s, s.cfg, dst_reg, src_reg)) {
+             can_coalesce = false;
+             src_reg = ~0u;
+@@ -378,35 +381,22 @@
+          rewrite_range = merge(rewrite_range, live.vars_range[src_var[i]]);
+       assert(!rewrite_range.is_empty());
+ 
+-      foreach_block(block, s.cfg) {
+-         if (ips.range(block).last() < rewrite_range.start)
+-            continue;
+-         if (ips.range(block).start > rewrite_range.last())
+-            break;
+-
+-         int scan_ip = ips.range(block).start - 1;
+-         foreach_inst_in_block(brw_inst, scan_inst, block) {
+-            scan_ip++;
++      for (int scan_ip = rewrite_range.start; scan_ip <= rewrite_range.last(); scan_ip++) {
++         brw_inst *scan_inst = insts[scan_ip];
+ 
+-            if (scan_ip < rewrite_range.start)
+-               continue;
+-            if (scan_ip > rewrite_range.last())
+-               break;
+-
+-            if (scan_inst->dst.file == VGRF &&
+-                scan_inst->dst.nr == src_reg) {
+-               scan_inst->dst.nr = dst_reg;
+-               scan_inst->dst.offset = scan_inst->dst.offset % REG_SIZE +
+-                  dst_reg_offset[scan_inst->dst.offset / REG_SIZE] * REG_SIZE;
+-            }
+-
+-            for (int j = 0; j < scan_inst->sources; j++) {
+-               if (scan_inst->src[j].file == VGRF &&
+-                   scan_inst->src[j].nr == src_reg) {
+-                  scan_inst->src[j].nr = dst_reg;
+-                  scan_inst->src[j].offset = scan_inst->src[j].offset % REG_SIZE +
+-                     dst_reg_offset[scan_inst->src[j].offset / REG_SIZE] * REG_SIZE;
+-               }
++         if (scan_inst->dst.file == VGRF &&
++             scan_inst->dst.nr == src_reg) {
++            scan_inst->dst.nr = dst_reg;
++            scan_inst->dst.offset = scan_inst->dst.offset % REG_SIZE +
++               dst_reg_offset[scan_inst->dst.offset / REG_SIZE] * REG_SIZE;
++         }
++
++         for (int j = 0; j < scan_inst->sources; j++) {
++            if (scan_inst->src[j].file == VGRF &&
++                scan_inst->src[j].nr == src_reg) {
++               scan_inst->src[j].nr = dst_reg;
++               scan_inst->src[j].offset = scan_inst->src[j].offset % REG_SIZE +
++                  dst_reg_offset[scan_inst->src[j].offset / REG_SIZE] * REG_SIZE;
+             }
+          }
+       }
+@@ -428,6 +418,7 @@
+       s.invalidate_analysis(BRW_DEPENDENCY_INSTRUCTIONS);
+    }
+ 
++   delete[] insts;
+    delete[] src_var;
+    delete[] dst_var;
+    delete[] mov;
+--- a/src/intel/compiler/brw/brw_reg.h
++++ b/src/intel/compiler/brw/brw_reg.h
+@@ -35,6 +35,11 @@
+ #define XE2_MAX_GRF 256
+ #define XE3_MAX_GRF 512
+ 
++/* Veda: the most virtual registers that a shader may have, with those that
++ * spilling them adds. The allocator has a bit for every two: 144 MiB for these.
++ */
++#define BRW_MAX_VGRFS 49152
++
+ /**
+  * BRW hardware swizzles.
+  * Only defines XYZW to ensure it can be contained in 2 bits
+--- a/src/intel/compiler/brw/brw_reg_allocate.cpp
++++ b/src/intel/compiler/brw/brw_reg_allocate.cpp
+@@ -278,6 +278,7 @@
+    bool assign_regs(bool allow_spilling, bool spill_all);
+ 
+ private:
++   void setup_payload_interference(unsigned node, brw_range ip_range);
+    void setup_live_interference(unsigned node, brw_range ip_range);
+    void setup_inst_interference(const brw_inst *inst);
+ 
+@@ -309,6 +310,7 @@
+                    int ip);
+ 
+    void set_spill_costs();
++   void prepare_spilling();
+    int choose_spill_reg();
+    brw_reg alloc_spill_reg(unsigned size, int ip);
+    void record_spill_slot(unsigned spill_reg, unsigned offset, unsigned size);
+@@ -324,6 +326,13 @@
+ 
+    set *spill_insts;
+ 
++   /* Veda: for each virtual register, the instructions that use it, with their
++    * places in the program; and for each place, how many registers it needs
++    * beside the spilled ones.
++    */
++   std::vector<std::vector<std::pair<brw_inst *, int>>> uses;
++   std::vector<unsigned> pressure;
++
+    int eot_reg;
+ 
+    ra_graph *g;
+@@ -387,7 +396,7 @@
+ }
+ 
+ void
+-brw_reg_alloc::setup_live_interference(unsigned node, brw_range ip_range)
++brw_reg_alloc::setup_payload_interference(unsigned node, brw_range ip_range)
+ {
+    /* Mark any virtual grf that is live between the start of the program and
+     * the last use of a payload node interfering with that payload node.
+@@ -403,6 +412,12 @@
+       if (ip_range.start <= payload_last_use_ip[i])
+          ra_add_node_interference(g, node, first_payload_node + i);
+    }
++}
++
++void
++brw_reg_alloc::setup_live_interference(unsigned node, brw_range ip_range)
++{
++   setup_payload_interference(node, ip_range);
+ 
+    const brw_range clipped_ip_range = clip_end(ip_range, 1);
+ 
+@@ -776,7 +791,24 @@
+ 
+    /* Add interference based on the live range of the register */
+    for (unsigned i = 0; i < fs->alloc.count; i++)
+-      setup_live_interference(first_vgrf_node + i, live.vgrf_range[i]);
++      setup_payload_interference(first_vgrf_node + i, live.vgrf_range[i]);
++
++   /* Veda: with those that start before its own end, by where they start. (Each
++    * was compared with all others, half a second for 40,000, up to five times.)
++    */
++   std::vector<unsigned> by_start(fs->alloc.count);
++   for (unsigned i = 0; i < fs->alloc.count; i++)
++      by_start[i] = i;
++   std::sort(by_start.begin(), by_start.end(), [&](unsigned a, unsigned b) {
++      return live.vgrf_range[a].start < live.vgrf_range[b].start;
++   });
++   for (auto i = by_start.begin(); i != by_start.end(); i++) {
++      const brw_range range = clip_end(live.vgrf_range[*i], 1);
++      for (auto j = i + 1; j != by_start.end() && live.vgrf_range[*j].start < range.end; j++) {
++         if (overlaps(range, clip_end(live.vgrf_range[*j], 1)))
++            ra_add_node_interference(g, first_vgrf_node + *i, first_vgrf_node + *j);
++      }
++   }
+ 
+    /* Add interference based on the instructions in which a register is used.
+     */
+@@ -1123,7 +1155,17 @@
+       return -1;
+ 
+    assert(node >= first_vgrf_node);
+-   return node - first_vgrf_node;
++   const int reg = node - first_vgrf_node;
++
++   /* We're about to replace all uses of this register.  It no longer
++    * conflicts with anything so we can get rid of its interference.
++    */
++   ra_set_node_spill_cost(g, node, 0);
++   ra_remove_node(g, node);
++   for (int ip = live.vgrf_range[reg].start; ip < live.vgrf_range[reg].end; ip++)
++      pressure[ip] -= fs->alloc.sizes[reg];
++
++   return reg;
+ }
+ 
+ brw_reg
+@@ -1232,6 +1274,34 @@
+    return { offset, logical_offset };
+ }
+ 
++/* Veda: finds the instructions that use each register, before any is spilled.
++ * What is added for a spilled one uses new registers, and those stay. (For each
++ * register, all of the program was looked through.)
++ */
++void
++brw_reg_alloc::prepare_spilling()
++{
++   uses.resize(live.num_vgrfs);
++
++   int ip = 0;
++   foreach_block_and_inst (block, brw_inst, inst, fs->cfg) {
++      const auto add = [&](const brw_reg &reg) {
++         if (reg.file == VGRF &&
++             (uses[reg.nr].empty() || uses[reg.nr].back().first != inst))
++            uses[reg.nr].emplace_back(inst, ip);
++      };
++      for (unsigned i = 0; i < inst->sources; i++)
++         add(inst->src[i]);
++      add(inst->dst);
++      ip++;
++   }
++
++   assert(ip == live_instr_count);
++
++   const unsigned *needed = fs->regpressure_analysis.require().regs_live_at_ip;
++   pressure.assign(needed, needed + live_instr_count);
++}
++
+ void
+ brw_reg_alloc::spill_reg(unsigned spill_reg)
+ {
+@@ -1241,19 +1311,14 @@
+ 
+    fs->spilled_any_registers = true;
+ 
+-   /* We're about to replace all uses of this register.  It no longer
+-    * conflicts with anything so we can get rid of its interference.
+-    */
+-   ra_set_node_spill_cost(g, first_vgrf_node + spill_reg, 0);
+-   ra_reset_node_interference(g, first_vgrf_node + spill_reg);
+-
+    /* Generate spill/unspill instructions for the objects being
+     * spilled.  Right now, we spill or unspill the whole thing to a
+     * virtual grf of the same size.  For most instructions, though, we
+     * could just spill/unspill the GRF being accessed.
+     */
+-   int ip = 0;
+-   foreach_block_and_inst (block, brw_inst, inst, fs->cfg) {
++   for (const auto &use : uses[spill_reg]) {
++      brw_inst *inst = use.first;
++      const int ip = use.second;
+       const brw_builder ibld = brw_builder(inst);
+       brw_exec_node *before = inst->prev;
+       brw_exec_node *after = inst->next;
+@@ -1362,18 +1427,7 @@
+       for (brw_inst *inst = (brw_inst *)before->next;
+            inst != after; inst = (brw_inst *)inst->next)
+          setup_inst_interference(inst);
+-
+-      /* We don't advance the ip for scratch read/write instructions
+-       * because we consider them to have the same ip as instruction we're
+-       * spilling around for the purposes of interference.  Also, we're
+-       * inserting spill instructions without re-running liveness analysis
+-       * and we don't want to mess up our IPs.
+-       */
+-      if (!_mesa_set_search(spill_insts, inst))
+-         ip++;
+    }
+-
+-   assert(ip == live_instr_count);
+ }
+ 
+ bool
+@@ -1382,6 +1436,9 @@
+    if (!build_interference_graph(allow_spilling))
+       return false;
+ 
++   if (allow_spilling)
++      prepare_spilling();
++
+    unsigned spilled = 0;
+    while (1) {
+       /* Debug of register spilling: Go spill everything. */
+@@ -1407,6 +1464,14 @@
+       if (compiler->spilling_rate)
+          nr_spills = MAX2(1, spilled / compiler->spilling_rate);
+ 
++      /* Veda: a quarter of those that the fullest place has no room for, and
++       * all of them chosen before the code is rewritten, whose new registers
++       * then meet fewer.
++       */
++      const unsigned most = *std::max_element(pressure.begin(), pressure.end());
++      if (most > BRW_MAX_GRF)
++         nr_spills = MAX2(nr_spills, (most - BRW_MAX_GRF) / 4);
++      std::vector<int> chosen;
+       for (unsigned j = 0; j < nr_spills; j++) {
+          int reg = choose_spill_reg();
+          if (reg == -1) {
+@@ -1414,9 +1479,14 @@
+                return false; /* Nothing to spill */
+             break;
+          }
++         chosen.push_back(reg);
++      }
+ 
++      for (int reg : chosen) {
+          spill_reg(reg);
+          spilled++;
++         if (fs->alloc.count > BRW_MAX_VGRFS)
++            return false;
+       }
+    }
+ 
+@@ -1466,7 +1536,9 @@
+    bool success = alloc.assign_regs(allow_spilling, spill_all);
+    if (!success && allow_spilling) {
+       s.fail("no register to spill:\n");
+-      brw_print_instructions(s);
++      /* Veda: not for every shader, which may be long. */
++      if (s.debug_enabled)
++         brw_print_instructions(s);
+    }
+    return success;
+ }
+--- a/src/intel/compiler/brw/brw_schedule_instructions.cpp
++++ b/src/intel/compiler/brw/brw_schedule_instructions.cpp
+@@ -1625,10 +1625,17 @@
+    return false;
+ }
+ 
++/* Veda: the most instructions that are compared for each place. All that could
++ * come next were, which took time with their number squared: five seconds for
++ * 1,000 lookups in a shadow map that do not depend on each other.
++ */
++#define MAX_COMPARED 512
++
+ schedule_node *
+ brw_instruction_scheduler::choose_instruction_to_schedule()
+ {
+    schedule_node *chosen = NULL;
++   unsigned compared = 0;
+ 
+    if (mode == BRW_SCHEDULE_PRE || mode == BRW_SCHEDULE_PRE_LATENCY || mode == BRW_SCHEDULE_POST) {
+       int chosen_time = 0;
+@@ -1638,6 +1645,9 @@
+        * otherwise the oldest one.
+        */
+       brw_foreach_in_list(schedule_node, n, &current.available) {
++         if (chosen && ++compared == MAX_COMPARED)
++            break;
++
+          if (!post_reg_alloc && address_register_interfere(n))
+             continue;
+ 
+@@ -1659,6 +1669,9 @@
+        * latency.
+        */
+       brw_foreach_in_list(schedule_node, n, &current.available) {
++         if (chosen && ++compared == MAX_COMPARED)
++            break;
++
+          if (!post_reg_alloc && address_register_interfere(n))
+             continue;
+ 
+--- a/src/intel/compiler/brw/brw_shader.cpp
++++ b/src/intel/compiler/brw/brw_shader.cpp
+@@ -680,6 +680,14 @@
+ 
+    brw_opt_compact_virtual_grfs(s);
+ 
++   /* Veda: a wider variant of a shader that there is already may be faster, but
++    * a long one is not worth its time.
++    */
++   if (s.alloc.count > (allow_spilling ? BRW_MAX_VGRFS : BRW_MAX_VGRFS / 4)) {
++      s.fail("Too many virtual registers.");
++      return;
++   }
++
+    if (s.needs_register_pressure)
+       s.shader_stats.max_register_pressure = brw_compute_max_register_pressure(s);
+ 
 --- a/src/intel/meson.build
 +++ b/src/intel/meson.build
 @@ -15,6 +15,12 @@
@@ -362,3 +1470,130 @@
  endif
  if with_intel_hasvk or with_intel_vk or with_gallium_crocus or with_gallium_iris or with_intel_tools
    subdir('perf')
+--- a/src/util/register_allocate.c
++++ b/src/util/register_allocate.c
+@@ -634,8 +634,9 @@
+ ra_resize_interference_graph(struct ra_graph *g, unsigned int count)
+ {
+    g->count = count;
++   /* Veda: by a quarter. (It was doubled, and had four times the bits.) */
+    if (count > g->alloc)
+-      ra_realloc_interference_graph(g, g->alloc * 2);
++      ra_realloc_interference_graph(g, MAX2(count, g->alloc + g->alloc / 4));
+ }
+ 
+ void ra_set_select_reg_callback(struct ra_graph *g,
+@@ -676,6 +677,9 @@
+                          unsigned int n1, unsigned int n2)
+ {
+    assert(n1 < g->count && n2 < g->count);
++   if (g->nodes[n1].removed || g->nodes[n2].removed)
++      return;
++
+    if (n1 != n2 && !ra_test_adjacency_bit(g, n1, n2)) {
+       ra_set_adjacency_bit(g, n1, n2);
+       ra_add_node_adjacency(g, n1, n2);
+@@ -694,6 +698,44 @@
+    adj->size = 0;
+ }
+ 
++/* Veda: takes a node out of the graph, for good: as
++ * ra_reset_node_interference(), but it stays in the lists of the others until
++ * the next ra_allocate(). (It was looked for in each of them, which took most of
++ * the time that spilling the registers of an array of 256 vectors took.)
++ */
++void
++ra_remove_node(struct ra_graph *g, unsigned int n)
++{
++   struct ra_node *node = &g->nodes[n];
++
++   for (unsigned i = 0; i < node->adjacency.size; i++) {
++      const unsigned n2 = node->adjacency.elems[i];
++      if (g->nodes[n2].removed)
++         continue;
++      ra_clear_adjacency_bit(g, n, n2);
++      g->nodes[n2].q_total -=
++         g->regs->classes[g->nodes[n2].class]->q[node->class];
++   }
++
++   node->adjacency.size = 0;
++   node->q_total = 0;
++   node->removed = true;
++}
++
++static void
++ra_forget_removed_nodes(struct ra_graph *g)
++{
++   for (unsigned n = 0; n < g->count; n++) {
++      struct ra_list *adj = &g->nodes[n].adjacency;
++      unsigned kept = 0;
++      for (unsigned i = 0; i < adj->size; i++) {
++         if (!g->nodes[adj->elems[i]].removed)
++            adj->elems[kept++] = adj->elems[i];
++      }
++      adj->size = kept;
++   }
++}
++
+ static void
+ update_pq_info(struct ra_graph *g, unsigned int n)
+ {
+@@ -1022,6 +1064,7 @@
+ bool
+ ra_allocate(struct ra_graph *g)
+ {
++   ra_forget_removed_nodes(g);
+    ra_simplify(g);
+    return ra_select(g);
+ }
+@@ -1057,23 +1100,16 @@
+ static float
+ ra_get_spill_benefit(struct ra_graph *g, unsigned int n)
+ {
+-   float benefit = 0;
+-   int n_class = g->nodes[n].class;
+-
+    /* Define the benefit of eliminating an interference between n, n2
+     * through spilling as q(C, B) / p(C).  This is similar to the
+     * "count number of edges" approach of traditional graph coloring,
+     * but takes classes into account.
++    *
++    * Veda: q_total is the sum of all q(C, B). (It was added up again from the
++    * list, for every node and each choice.)
+     */
+-   struct ra_list *adj = &g->nodes[n].adjacency;
+-   for (unsigned i = 0; i < adj->size; i++) {
+-      unsigned int n2 = adj->elems[i];
+-      unsigned int n2_class = g->nodes[n2].class;
+-      benefit += ((float)g->regs->classes[n_class]->q[n2_class] /
+-                  g->regs->classes[n_class]->p);
+-   }
+-
+-   return benefit;
++   return (float)g->nodes[n].q_total /
++          g->regs->classes[g->nodes[n].class]->p;
+ }
+ 
+ float
+--- a/src/util/register_allocate.h
++++ b/src/util/register_allocate.h
+@@ -117,6 +117,7 @@
+ void ra_add_node_interference(struct ra_graph *g,
+                               unsigned int n1, unsigned int n2);
+ void ra_reset_node_interference(struct ra_graph *g, unsigned int n);
++void ra_remove_node(struct ra_graph *g, unsigned int n);
+ /** @} */
+ 
+ /** @{ Graph-coloring register allocation */
+--- a/src/util/register_allocate_internal.h
++++ b/src/util/register_allocate_internal.h
+@@ -102,6 +102,9 @@
+    struct ra_list adjacency;
+    /** @} */
+ 
++   /* Veda: whether ra_remove_node() took it out of the graph. */
++   bool removed;
++
+    unsigned int class;
+ 
+    /* Register, if assigned, or NO_REG. */

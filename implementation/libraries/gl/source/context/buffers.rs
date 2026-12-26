@@ -333,8 +333,11 @@ impl Context {
         };
         // The current contents, unless the application discards them.
         let invalidate = access & (gl::MAP_INVALIDATE_RANGE_BIT | gl::MAP_INVALIDATE_BUFFER_BIT) != 0;
-        if let (Some(r), false) = (b.resource, invalidate) {
-            self.backend.read(r, 0, Region::bytes(offset, length), &mut data, length, length);
+        if let (Some(r), false) = (b.resource, invalidate)
+            && self.backend.read(r, 0, Region::bytes(offset, length), &mut data, length, length).is_err()
+        {
+            self.err(gl::OUT_OF_MEMORY);
+            return None;
         }
         let b = self.buffers.get_mut(key);
         b.map = Some(Mapping { offset, access, data });
@@ -459,11 +462,12 @@ impl Context {
         (b.resource, b.size)
     }
 
-    /// Reads a range of a buffer (bounds checked by the caller).
+    /// Reads a range of a buffer (bounds checked by the caller); `None` if
+    /// there is no memory for it.
     pub(crate) fn read_buffer_range(&mut self, key: Key, offset: usize, len: usize) -> Option<Vec<u8>> {
         let mut out = try_zeroed(len)?;
         if let (Some(r), true) = (self.buffers.get(key).resource, len > 0) {
-            self.backend.read(r, 0, Region::bytes(offset, len), &mut out, len, len);
+            self.backend.read(r, 0, Region::bytes(offset, len), &mut out, len, len).ok()?;
         }
         Some(out)
     }

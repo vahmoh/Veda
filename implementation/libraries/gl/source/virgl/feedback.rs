@@ -41,19 +41,21 @@ struct ReadBack {
 
 impl VirglBackend {
     /// Whether the host records transform feedback, found out at the first
-    /// draw that captures.
+    /// draw that captures: or at a later one, if there is no memory to find
+    /// out with (what this one captures is shaded in guest memory, which is
+    /// right on any host).
     pub(super) fn feedback_works(&mut self) -> bool {
         if let Some(ok) = self.feedback_on_host {
             return ok;
         }
         // The check itself captures on the host.
         self.feedback_on_host = Some(true);
-        let ok = self.unqueried(|b| b.check_feedback()).unwrap_or(false);
-        self.feedback_on_host = Some(ok);
-        ok
+        self.feedback_on_host = self.unqueried(|b| b.check_feedback());
+        self.feedback_on_host.unwrap_or(false)
     }
 
-    /// Captures one point's (1, 2, 3, 4) on the host and reads it back.
+    /// Captures one point's (1, 2, 3, 4) on the host and reads it back:
+    /// whether they came (`None`: there was no memory for it).
     fn check_feedback(&mut self) -> Option<bool> {
         let options = glsl::Options::default();
         let vs = glsl::compile(glsl::Stage::Vertex, &[CHECK_VS], &options).shader?;
@@ -61,7 +63,7 @@ impl VirglBackend {
         let bindings =
             glsl::link::Bindings { attributes: Vec::new(), feedback: vec!["v".into()], feedback_separate: false };
         let p = glsl::program::link(&vs, &fs, &bindings, &options.limits).program?;
-        let program = self.program(Arc::new(p));
+        let program = self.program(Arc::new(p)).ok()?;
         let one =
             |target, format, width| ResourceDesc { target, format, width, height: 1, depth: 1, levels: 1, samples: 0 };
         let buffer = self.create(&one(Target::Buffer, Format::R8Unorm, 16)).ok();
@@ -158,7 +160,7 @@ impl VirglBackend {
             let (w, h, depth) = d.level_size(l);
             let (row, image) = (w as usize * tb, w as usize * h as usize * tb);
             let mut data = try_zeroed(image * depth as usize)?;
-            self.read_texture(v.resource, l, Region::new(0, 0, 0, w, h, depth), &mut data, row, image);
+            self.read_texture(v.resource, l, Region::new(0, 0, 0, w, h, depth), &mut data, row, image).ok()?;
             levels.push(TexLevel { ptr: data.as_ptr(), width: w, height: h, depth, row, image });
             texels.push(data);
         }

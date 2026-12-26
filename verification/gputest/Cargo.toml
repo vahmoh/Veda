@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+[package]
+name = "gputest"
+description = "In-system GPU check: contexts that are apart from each other"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "../../implementation/libraries/build/source/program.rs"
+
+[[bin]]
+name = "gputest"
+path = "source/main.rs"
+test = false
+bench = false
+
+[dependencies]
+runtime = { workspace = true }
+gl = { workspace = true, features = ["veda"] }
+
+[build-dependencies]
+build = { workspace = true }
+
+[lints]
+workspace = true

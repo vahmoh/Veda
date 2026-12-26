@@ -41,7 +41,7 @@ fn read_all(b: &mut dyn Backend, id: u32, d: &ResourceDesc) -> Vec<u8> {
         let (w, h, layers) = d.level_size(l);
         let (row, image) = (w as usize * tb, w as usize * tb * h as usize);
         let mut out = vec![0x5Au8; image * layers as usize];
-        b.read(id, l, Region::new(0, 0, 0, w, h, layers), &mut out, row, image);
+        b.read(id, l, Region::new(0, 0, 0, w, h, layers), &mut out, row, image).unwrap();
         all.extend(out);
     }
     all
@@ -126,6 +126,52 @@ fn what_resources_held_does_not_show_in_new_ones() {
     }
 }
 
+/// Images too large to be copied at once arrive whole, and nothing beside
+/// them, whatever a renderer takes them apart into.
+#[test]
+fn large_images_arrive_whole() {
+    let desc = |target, format, width, height, depth| ResourceDesc {
+        target,
+        format,
+        width,
+        height,
+        depth,
+        levels: 1,
+        samples: 0,
+    };
+    let kinds = [
+        desc(Target::Buffer, Format::R8Uint, 5_000_001, 1, 1),
+        desc(Target::Texture2D, Format::Rgba8Unorm, 1501, 903, 1),
+        desc(Target::TextureCube, Format::Rgba8Unorm, 607, 607, 6),
+        desc(Target::Texture2DArray, Format::R8Unorm, 907, 503, 11),
+        desc(Target::Texture3D, Format::Rgba16Float, 131, 113, 41),
+        desc(Target::Texture2D, Format::D24UnormS8Uint, 1201, 907, 1),
+    ];
+    for (name, mut b, _) in backends() {
+        for d in &kinds {
+            let tb = if d.target == Target::Buffer { 1 } else { d.format.bytes() };
+            let (w, h, layers) = d.level_size(0);
+            let (row, image) = (w as usize * tb, w as usize * tb * h as usize);
+            // All but its edge is written, out of the whole.
+            let within = |size: u32| if size > 1 { 1..size - 1 } else { 0..1 };
+            let (x, y, z) = (within(w), within(h), within(layers));
+            let mut whole = vec![0u8; image * layers as usize];
+            for (i, byte) in whole.iter_mut().enumerate() {
+                let at = |of: usize, size: u32| (i / of % size as usize) as u32;
+                if x.contains(&at(tb, w)) && y.contains(&at(row, h)) && z.contains(&at(image, layers)) {
+                    *byte = ((i as u32).wrapping_mul(0x9E37_79B1) >> 24) as u8;
+                }
+            }
+            let id = b.create_resource(d).unwrap();
+            let from = z.start as usize * image + y.start as usize * row + x.start as usize * tb;
+            let region = Region::new(x.start, y.start, z.start, x.len() as u32, y.len() as u32, z.len() as u32);
+            b.write(id, 0, region, &whole[from..], row, image);
+            assert!(read_all(&mut *b, id, d) == whole, "{name}: {d:?} is not what was written");
+            b.destroy_resource(id);
+        }
+    }
+}
+
 /// A buffer specified anew in the storage it has (`respecify_buffer`)
 /// reads as a new one would, zeros, never what it held, which a copy
 /// queued before it still reads; and holds what is written next, where the
@@ -199,7 +245,9 @@ fn draws_outside_their_buffers_draw_nothing() {
         b.write(vertices, 0, Region::bytes(0, 48), &positions, 48, 48);
         let indices = b.create_resource(&one(Target::Buffer, Format::R8Uint, 6, 1)).unwrap();
         b.write(indices, 0, Region::bytes(0, 6), &[0, 0, 1, 0, 2, 0], 6, 6);
-        let p = b.create_program(program.clone());
+        let zeros = b.create_resource(&one(Target::Buffer, Format::R8Uint, 8, 1)).unwrap();
+        b.write(zeros, 0, Region::bytes(0, 8), &[0; 8], 8, 8);
+        let p = b.create_program(program.clone()).expect("the renderer takes it");
         let mut fb = Framebuffer { width: 4, height: 4, ..Framebuffer::default() };
         fb.colors[0] = Some(Surface { resource: target, level: 0, layer: 0 });
         fb.draw_buffers[0] = Some(0);
@@ -244,7 +292,7 @@ fn draws_outside_their_buffers_draw_nothing() {
             write_mask: [true; 4],
             dither: false,
         };
-        let mut draw = |offset: usize, index: bool, first: usize| {
+        let mut draw = |offset: usize, index: Option<ResourceId>, first: usize| {
             let attribs = [attrib(offset)];
             let state = DrawState {
                 framebuffer: &fb,
@@ -265,28 +313,33 @@ fn draws_outside_their_buffers_draw_nothing() {
                 blocks: &[],
                 textures: &[],
                 attribs: &attribs,
-                index: index.then_some((indices, IndexType::U16)),
+                index: index.map(|buffer| (buffer, IndexType::U16)),
                 primitive_restart: false,
                 feedback: None,
             };
             // Whether it drew: the host was asked to, or the pixels show it.
             let draws = host.as_ref().map(|h| h.borrow().draws);
-            b.draw(&state, &DrawInfo { mode: Mode::Triangles, first, count: 3, indexed: index, instances: 1 });
+            b.draw(
+                &state,
+                &DrawInfo { mode: Mode::Triangles, first, count: 3, indexed: index.is_some(), instances: 1 },
+            );
             let mut px = [0u8; 4];
-            b.read(target, 0, Region::new(1, 1, 0, 1, 1, 1), &mut px, 4, 4);
+            b.read(target, 0, Region::new(1, 1, 0, 1, 1, 1), &mut px, 4, 4).unwrap();
             match (draws, &host) {
                 (Some(n), Some(h)) => h.borrow().draws > n,
                 _ => px == [255; 4],
             }
         };
-        // Indices beyond their buffer, attribute offsets that wrap or are
-        // past the buffer: nothing is drawn.
-        assert!(!draw(0, true, 1 << 40), "{name}: indices past the buffer");
-        assert!(!draw(usize::MAX - 7, true, 0), "{name}: an offset that wraps");
-        assert!(!draw(usize::MAX - 7, false, 0), "{name}: an offset that wraps");
-        assert!(!draw(48, false, 0), "{name}: an offset at the end");
-        // In range, the triangle is drawn.
-        assert!(draw(0, true, 0), "{name}: in range");
+        // Indices beyond their buffer or at no multiple of their size (which
+        // GPUs do not take), attribute offsets that wrap or are past the
+        // buffer: nothing is drawn.
+        assert!(!draw(0, Some(indices), 1 << 40), "{name}: indices past the buffer");
+        assert!(!draw(0, Some(zeros), 1), "{name}: indices from an odd offset");
+        assert!(!draw(usize::MAX - 7, Some(indices), 0), "{name}: an offset that wraps");
+        assert!(!draw(usize::MAX - 7, None, 0), "{name}: an offset that wraps");
+        assert!(!draw(48, None, 0), "{name}: an offset at the end");
+        // In range, the triangle is drawn: the context lives.
+        assert!(draw(0, Some(indices), 0), "{name}: in range");
     }
 }
 
@@ -314,15 +367,15 @@ fn transfers_too_short_for_their_region_do_nothing() {
         b.write(texture, 0, Region::new(0, 0, 0, 4, 4, 1), &[7; 63], 16, 64);
         b.write(texture, 0, Region::new(0, 0, 0, 4, 4, 1), &[7; 64], 8, 64);
         let mut out = [9u8; 64];
-        b.read(buffer, 0, Region::bytes(0, 16), &mut out[..16], 16, 16);
+        b.read(buffer, 0, Region::bytes(0, 16), &mut out[..16], 16, 16).unwrap();
         assert_eq!(out[..16], [0; 16], "{name}: the buffer was written");
-        b.read(texture, 0, Region::new(0, 0, 0, 4, 4, 1), &mut out, 16, 64);
+        b.read(texture, 0, Region::new(0, 0, 0, 4, 4, 1), &mut out, 16, 64).unwrap();
         assert_eq!(out, [0; 64], "{name}: the texture was written");
         // Reads into too little memory read nothing.
         let mut short = [9u8; 63];
-        b.read(texture, 0, Region::new(0, 0, 0, 4, 4, 1), &mut short, 16, 64);
+        b.read(texture, 0, Region::new(0, 0, 0, 4, 4, 1), &mut short, 16, 64).unwrap();
         assert_eq!(short, [9; 63], "{name}: a short read");
-        b.read(buffer, 0, Region::bytes(0, 16), &mut short[..8], 16, 16);
+        b.read(buffer, 0, Region::bytes(0, 16), &mut short[..8], 16, 16).unwrap();
         assert_eq!(short, [9; 63], "{name}: a short read");
     }
 }

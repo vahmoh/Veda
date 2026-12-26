@@ -448,26 +448,41 @@ driver that cannot import). Flip timestamps, on Linux's monotonic clock,
 are Veda's too: both follow the TSC.
 
 **GPU** (`implementation/guests/linux/renderer`). The renderer serves
-`gpu`, in which `gl` sends virgl's commands, on Mesa's Gallium driver
-over the GPU's Linux driver: iris on i915, virgl on QEMU's virtio-gpu
-(which renders on the host's GPU), or softpipe for tests. Each connection
-gets a context and shared memory, bounded per process and in total: 16
-connections and 512 MiB of contexts' memory a process (a program with
-its own processes counts as one: the browser's pages' processes take a
-connection each to composite, and one more where a page draws with
-WebGL), 64 and 1 GiB in all; past them it refuses a context
-(`gl::veda::NoGpu` says why). The
+`gpu`, in which `gl` sends virgl's commands, on Mesa's Gallium driver over
+the GPU's Linux driver: iris on i915, virgl on QEMU's virtio-gpu (which
+renders on the host's GPU), or softpipe for tests. On virgl each
+connection opens the GPU's device for itself, which gives it a context of
+its own on the host: the host draws nothing more in a context whose
+command its OpenGL refused, whoever sent it. Each connection gets a
+context and shared memory, bounded per process and in total: 16
+connections and 512 MiB of contexts' memory a process (a program with its
+own processes counts as one: the browser's pages' processes take a
+connection each to composite, and one more where a page draws with WebGL),
+64 and 1 GiB in all; past them it refuses a context (`gl::veda::NoGpu`
+says why). So is the memory their images, buffers and shaders take in the
+guest (or, with virgl, on the host), and what the GPU is still at work
+with for them: of what is free as the renderer starts, half for a
+program's process, five eighths for all programs and seven for everyone
+(`decoder/memory.c`; [Architecture](ARCHITECTURE.md) has the rules). The
 decoder (`decoder/`, C) checks every command before Gallium carries it
-out, and adapts shaders to each driver's conventions
-(`decoder/conventions.c`). The renderer polls a watch per connection (65
-of the monitor's waits at most) with the GPU driver's sync_file of each
-context's oldest pending fence, so it wakes when a client asks or a fence
-signals. The compositor's pictures reach the GPU as dma-bufs, so it
-composes the screen in place (with virgl, the compositor composes on the
-processor), and so do the pages WebKit draws into the memory files the
-compositor samples them from (read-only, as the compositor has them). A
-renderer that ends is started again, and the compositor sets the GPU up
-again, three times at most.
+out, and every instruction of a shader before Mesa reads it
+(`decoder/shaders.c`), and adapts shaders to each driver's conventions
+(`decoder/conventions.c`). Mesa's drivers trust their callers, so it
+refuses states that OpenGL ES 3.0 does not have and formats the driver
+does not take, and sees to what Mesa's own OpenGL does before a driver is
+called (a colour buffer of integers, for one, is never blended into). What
+a client's own process can do is left to it: `gl` makes floats of
+fixed-point vertices (`GL_FIXED`) for virgl, whose hosts fetch none. The
+renderer polls a watch per connection (65 of the monitor's waits at most)
+with the GPU driver's sync_file of each context's oldest pending fence, so
+it wakes when a client asks or a fence signals. When the GPU hangs, Linux
+resets it: the context whose work that ended is lost, which its client is
+told with its next request, and the others go on. The compositor's
+pictures reach the GPU as dma-bufs, so it composes the screen in place
+(with virgl, the compositor composes on the processor), and so do the
+pages WebKit draws into the memory files the compositor samples them from
+(read-only, as the compositor has them). A renderer that ends is started
+again, and the compositor sets the GPU up again, three times at most.
 
 What the renderer tells clients the GPU can do, as virglrenderer does
 (capability set 2), is what the driver says of each format as the
@@ -581,7 +596,7 @@ The scripts are in `verification/ui`.
 | Network and Wi-Fi: Linux's cards → `netdev`, nl80211 → `wlanphy` (managed radios) | Done (`drivervm-net.vts`, `e1000e.vts`, `network-cable.vts`); Wi-Fi tested on PCs |
 | Bluetooth: Linux's controllers → `bluetoothdev`, through `mgmt` and L2CAP sockets | Done under QEMU, which has no adapter (`settings-bluetooth.vts`); adapters not yet tried (`verification/real/bluetooth-headphones.vts`, on this computer's with `--usb-host`) |
 | Display: KMS → `displaydev`, the compositor's pictures shown as they are | Done (`drivervm-display.vts`, `drivervm-display-restart.vts`, `drivervm-display-crash.vts`) |
-| GPU: the renderer on Mesa's Gallium drivers (virgl under QEMU, iris, softpipe) | Done (`architectures/amd64/drivervm-gpu.vts`, `drivervm-renderer.vts`, `drivervm-compose.vts`); Intel's integrated GPUs below |
+| GPU: the renderer on Mesa's Gallium drivers (virgl under QEMU, iris, softpipe) | Done (`architectures/amd64/drivervm-gpu.vts`, `drivervm-gpu-contexts.vts`, `drivervm-renderer.vts`, `drivervm-compose.vts`); Intel's integrated GPUs below |
 | Input and USB: event devices → `input`; USB controllers whole (keyboards, mice, network and Bluetooth adapters) | Done (`usb-input.vts`, `drivervm-usb.vts`, `live-usb.vts`); touchpads too (`architectures/amd64/drivervm-described.vts`) |
 | Every device Veda does not keep goes to the driver VM, which starts with Veda | Done (every script, `architectures/amd64/iommu.vts`) |
 | Restart and device reset | Done (`drivervm-restart.vts`); hangs and suspend later |

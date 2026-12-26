@@ -6,7 +6,9 @@
 //! (transfers, copies, clears), counts the rest, and keeps track of the
 //! objects and calls it was asked for. New resources hold what freed
 //! memory would (`STALE`), as a GPU driver's recycled buffers do, unless a
-//! command writes them.
+//! command writes them. It may be given a limit to its memory (`most`), and
+//! panics at some of the commands for which Veda's renderer would end the
+//! context.
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -21,6 +23,20 @@ use crate::backend::{External, ImportError, OutOfMemory};
 
 /// What a new resource's memory holds.
 pub const STALE: u8 = 0xA5;
+
+/// The uniform blocks each stage may have, as the host reports them.
+const UNIFORM_BLOCKS: u32 = 14;
+
+/// When the fake host's fences signal.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Signals {
+    /// As soon as they are queued.
+    AtOnce,
+    /// As soon as they are waited for: the GPU has work until then.
+    WhenWaitedFor,
+    /// When a test says so (`Host::signaled`).
+    WhenTold,
+}
 
 /// One level of a fake resource: `layers` images of `height` rows.
 #[derive(Clone, Copy)]
@@ -92,6 +108,13 @@ pub struct Host {
     pub creates: usize,
     pub destroys: usize,
     pub submits: usize,
+    /// The most bytes its resources may take (those destroyed count until
+    /// the next fence signals, as Veda's renderer counts them), and how
+    /// many it refused for it.
+    pub most: usize,
+    pub refused: usize,
+    /// The bytes of resources destroyed, and the fence after each.
+    leaving: Vec<(u64, usize)>,
     /// Draws asked for (not carried out).
     pub draws: usize,
     /// Commands carried out or counted, by command (`CMD_*`).
@@ -103,8 +126,9 @@ pub struct Host {
     /// Fences queued, and how far they have signaled.
     pub fences: u64,
     pub signaled: u64,
-    /// Whether fences signal as soon as they are queued.
-    pub auto_signal: bool,
+    pub signals: Signals,
+    /// How often fences were waited for.
+    pub waits: usize,
     /// What memory from outside it takes (`IMPORT_*`), and what it was
     /// asked to take: each resource and its rows' stride.
     pub imports: u32,
@@ -116,6 +140,13 @@ impl Host {
         // SAFETY: the host's memory, which only the thread running the test
         // touches, and never while the renderer holds a slice of it.
         unsafe { core::slice::from_raw_parts_mut(self.shared.ptr(), self.shared.len()) }
+    }
+
+    /// The bytes its resources take: those there are, and those destroyed
+    /// that the GPU may not be done with.
+    pub fn used(&self) -> usize {
+        let leaving = self.leaving.iter().filter(|l| l.0 > self.signaled).map(|l| l.1);
+        self.resources.values().map(|r| r.data.len()).chain(leaving).sum()
     }
 
     /// How many commands `cmd` (`CMD_*`) the host was sent.
@@ -152,9 +183,36 @@ impl Host {
                 CMD_DRAW_VBO => self.draws += 1,
                 CMD_COPY_TRANSFER3D => self.transfer(w),
                 CMD_RESOURCE_COPY_REGION => self.copy(w),
+                CMD_BLIT => self.blit(w),
+                CMD_SET_VERTEX_BUFFERS => w.as_chunks::<3>().0.iter().for_each(|b| self.names(b[2])),
+                CMD_SET_INDEX_BUFFER => {
+                    self.names(w[0]);
+                    assert!(w[2].is_multiple_of(w[1]), "indices of {} bytes from byte {}", w[1], w[2]);
+                }
+                CMD_SET_UNIFORM_BUFFER => {
+                    self.names(w[4]);
+                    assert!(w[1] <= UNIFORM_BLOCKS, "constant buffer {}", w[1]);
+                }
                 _ => {}
             }
             i += 1 + len;
+        }
+    }
+
+    /// Checks that a command names a resource there is, or none (0).
+    fn names(&self, handle: u32) {
+        assert!(handle == 0 || self.resources.contains_key(&handle), "no resource {handle}");
+    }
+
+    /// Checks that a blit's boxes (from either end) lie in their images.
+    fn blit(&self, w: &[u32]) {
+        for side in [&w[3..12], &w[12..21]] {
+            let [resource, level, _, x, y, z, width, height, depth] = side[..] else { return };
+            let lv = self.resources[&resource].levels[level as usize];
+            for (at, size, most) in [(x, width, lv.width), (y, height, lv.height), (z, depth, lv.layers)] {
+                let (from, to) = (i64::from(at as i32), i64::from(at as i32) + i64::from(size as i32));
+                assert!(from.min(to) >= 0 && from.max(to) <= i64::from(most), "a blit outside its images: {side:?}");
+            }
         }
     }
 
@@ -271,6 +329,9 @@ impl Fake {
             creates: 0,
             destroys: 0,
             submits: 0,
+            most: usize::MAX,
+            refused: 0,
+            leaving: Vec::new(),
             draws: 0,
             commands: BTreeMap::new(),
             objects: BTreeMap::new(),
@@ -278,7 +339,8 @@ impl Fake {
             framebuffer: Vec::new(),
             fences: 0,
             signaled: 0,
-            auto_signal: true,
+            signals: Signals::AtOnce,
+            waits: 0,
             imports: 0,
             imported: Vec::new(),
         })));
@@ -301,7 +363,7 @@ fn caps() -> Vec<u8> {
     put(268, 2048);
     put(280, 8);
     put(284, 4);
-    put(296, 14);
+    put(296, UNIFORM_BLOCKS);
     put(356, 16);
     put(384, 64);
     put(312, 64f32.to_bits());
@@ -327,17 +389,24 @@ impl Transport for Fake {
 
     fn create_resource(&mut self, args: &ResourceArgs, backing: Option<Range<usize>>) -> Result<u32, OutOfMemory> {
         let mut h = self.host.borrow_mut();
+        let made = Res::new(*args, backing);
+        if made.data.len() > h.most.saturating_sub(h.used()) {
+            h.refused += 1;
+            return Err(OutOfMemory);
+        }
         let id = h.next;
         h.next += 1;
         h.creates += 1;
-        h.resources.insert(id, Res::new(*args, backing));
+        h.resources.insert(id, made);
         Ok(id)
     }
 
     fn destroy_resource(&mut self, handle: u32) {
         let mut h = self.host.borrow_mut();
         h.destroys += 1;
-        assert!(h.resources.remove(&handle).is_some(), "resource {handle} destroyed twice");
+        let Some(r) = h.resources.remove(&handle) else { panic!("resource {handle} destroyed twice") };
+        let after = h.fences + 1;
+        h.leaving.push((after, r.data.len()));
     }
 
     fn imports(&self) -> u32 {
@@ -369,7 +438,7 @@ impl Transport for Fake {
     fn fence(&mut self) -> Result<u64, Lost> {
         let mut h = self.host.borrow_mut();
         h.fences += 1;
-        if h.auto_signal {
+        if h.signals == Signals::AtOnce {
             h.signaled = h.fences;
         }
         Ok(h.fences)
@@ -380,8 +449,12 @@ impl Transport for Fake {
     }
 
     fn wait(&mut self, fence: u64, _timeout_ns: u64) -> Result<bool, Lost> {
-        // The fake host's fences signal when a test says.
-        Ok(self.host.borrow().signaled >= fence)
+        let mut h = self.host.borrow_mut();
+        h.waits += 1;
+        if h.signals == Signals::WhenWaitedFor {
+            h.signaled = h.signaled.max(fence);
+        }
+        Ok(h.signaled >= fence)
     }
 }
 

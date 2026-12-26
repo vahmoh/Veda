@@ -516,9 +516,16 @@ impl Context {
                 glsl::program::LinkResult { program: None, log: String::from(missing) }
             }
         };
-        let exe = result.program.map(|prog| {
+        let mut log = result.log;
+        let exe = result.program.and_then(|prog| {
             let prog = Arc::new(prog);
-            let backend = self.backend.create_program(prog.clone());
+            let backend = match self.backend.create_program(prog.clone()) {
+                Ok(id) => id,
+                Err(why) => {
+                    log.push_str(&alloc::format!("ERROR: {why}\n"));
+                    return None;
+                }
+            };
             let slots = prog.linked.slots as usize;
             let blocks = prog.linked.blocks.len();
             let key = self.programs.new_exe_key();
@@ -532,12 +539,12 @@ impl Context {
                     refs: 1,
                 },
             );
-            key
+            Some(key)
         });
         let Some(Object::Program(p)) = self.programs.objects.get_mut(&program) else { return };
         p.link_status = exe.is_some();
         p.validate_status = false;
-        p.log = result.log;
+        p.log = log;
         let old = core::mem::replace(&mut p.exe, exe);
         // A successful relink of the current program installs its new
         // executable; a failed one leaves the current executable in use.

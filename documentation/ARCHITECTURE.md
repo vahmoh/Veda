@@ -1300,6 +1300,7 @@ one left running for days moves as smoothly as in its first minute.
 - **Cost.** A frame of 1280x800 takes 2 to 10 ms on a processor of today
   (1920x1200: 5 to 14 ms), its loops over pixels scalar, as `gfx`'s are.
 
+## Graphics and the toolkit
 
 | Library | Role |
 |---------|------|
@@ -1387,6 +1388,9 @@ cannot (`NoGpu`: no service, its limits reached, no answer).
 | Host behaviour | What `gl::virgl` does |
 |----------------|------------------------|
 | ANGLE gives up the context on a draw that reads past a buffer | drops such draws, checking indices against a copy of the index buffer in guest memory |
+| virglrenderer gives it up on fixed-point vertices (`GL_FIXED`) | makes floats of them, from the copy of their buffer in guest memory |
+| virglrenderer gives it up on a draw into no image, though its samples count | binds an image, which the draw leaves alone |
+| virglrenderer has no more levels of a 3D texture than its width and height ask for, and one more, however deep it is | gets no such texture of the renderer, and reports `GL_OUT_OF_MEMORY` |
 | The host's compiler flushes integer constants as denormal floats | builds integer constants at run time |
 | Capturing into several transform feedback buffers needs `gl_NextBuffer`, which OpenGL ES lacks | gives each buffer a vertex shader variant and a pass of its own |
 | On OpenGL ES, binding a 3D texture's slice to a framebuffer aborts virglrenderer | only samples and writes 3D textures there, handling their slices through 2D images |
@@ -1418,10 +1422,30 @@ by `cargo automation linux`.
   millisecond.
 - **Checking.** Commands are copied out of the shared memory and checked
   word by word before Gallium's calls carry them out: a client can fail its
-  own context, never the renderer. Gallium's state cache (`cso_context`)
+  own context, never the renderer. A shader is checked instruction by
+  instruction (`decoder/shaders.c`), as Mesa takes the text of one at its
+  word: what `gl` writes passes, and nothing else. Gallium's state cache
+  (`cso_context`)
   sees that an object a client deletes leaves nothing behind that the
   driver still uses, and every resource reads as zero before a client has
   it, since the drivers recycle memory between clients.
+- **Memory** that images, buffers and shaders take is counted
+  (`decoder/memory.c`), as the drivers refuse none and end the renderer,
+  for every client, when the guest runs out of it. So is what the GPU may
+  still be at work with: images their client destroyed, and what the
+  drivers copy through for the GPU to read, until a fence says it is done,
+  also of a client that is gone. Of what is free as the renderer starts, a
+  program's process may take half, all programs together five eighths, and
+  they and the system's services seven; an image beyond that is refused as
+  OpenGL has it (`GL_OUT_OF_MEMORY`). A context without memory for its
+  next object or copy has lost everything, so each has a little set aside
+  for both (5 MiB with the driver's own), whatever others take. It waits
+  only for work of its own, a second at most: the renderer serves every
+  client with one thread. For an image it waits for nothing, but refuses
+  it. So `gl` gives up the buffers it keeps for new ones, waits for the
+  GPU to be done with all it let go of, and asks once more, before a
+  program hears of it: a window's image, made anew as its size changes,
+  finds the room of the one before.
 - **Formats** are virgl's (depth in the upper bits of
   `S8_UINT_Z24_UNORM`); on iris, which keeps depth in the lower bits, the
   renderer turns texels round as they are copied (`VR_DEPTH_LOW=1` does so

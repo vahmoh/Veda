@@ -12,6 +12,10 @@ pub struct HostCaps {
     /// word `f / 32` for virgl format `f`).
     pub sampler: [u32; 16],
     pub render: [u32; 16],
+    /// Formats vertices are fetched in. Veda's renderer lists them all;
+    /// virglrenderer only one that not every host has
+    /// (`R11G11B10_FLOAT`), of the others it takes no fixed-point ones.
+    pub vertex: [u32; 16],
     pub readback: [u32; 16],
     /// Formats whose images can have up to `max_samples` samples (none
     /// where the capability set ends before it says, as older hosts' do).
@@ -42,6 +46,7 @@ mod off {
     pub const MAX_VERSION: usize = 0;
     pub const SAMPLER: usize = 4;
     pub const RENDER: usize = 68;
+    pub const VERTEX: usize = 196;
     pub const MAX_TEXTURE_ARRAY_LAYERS: usize = 268;
     pub const MAX_RENDER_TARGETS: usize = 280;
     pub const MAX_SAMPLES: usize = 284;
@@ -86,6 +91,7 @@ impl HostCaps {
             max_version,
             sampler: mask(off::SAMPLER),
             render: mask(off::RENDER),
+            vertex: mask(off::VERTEX),
             readback: mask(off::READBACK),
             multisample: if b.len() >= off::MULTISAMPLE + 64 { mask(off::MULTISAMPLE) } else { [0; 16] },
             max_texture_array_layers: u(off::MAX_TEXTURE_ARRAY_LAYERS),
@@ -112,6 +118,11 @@ impl HostCaps {
 
     pub fn can_render(&self, format: u32) -> bool {
         bit(&self.render, format)
+    }
+
+    /// Whether vertices in a fixed-point format are fetched.
+    pub fn can_fetch_fixed(&self, format: u32) -> bool {
+        bit(&self.vertex, format)
     }
 
     pub fn can_read_back(&self, format: u32) -> bool {

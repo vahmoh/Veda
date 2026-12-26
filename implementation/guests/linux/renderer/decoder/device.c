@@ -77,8 +77,10 @@ static struct vr_device *
 device_create_virgl(struct pipe_screen *screen)
 {
    struct vr_device *dev = device_create(screen);
-   if (dev)
+   if (dev) {
       dev->buffer_bind = PIPE_BIND_VERTEX_BUFFER;
+      dev->hosted = true;
+   }
    return dev;
 }
 #endif
@@ -332,6 +334,12 @@ vr_device_released(struct vr_device *dev, void **out, size_t max)
    return n;
 }
 
+VR_API bool
+vr_device_for_one(struct vr_device *dev)
+{
+   return dev->hosted;
+}
+
 VR_API const char *
 vr_device_name(struct vr_device *dev)
 {
@@ -364,7 +372,6 @@ max_samples(const struct vr_device *dev)
 static void
 fill_formats(const struct vr_device *dev, union virgl_caps *caps, unsigned samples)
 {
-   struct pipe_screen *s = dev->screen;
    struct virgl_caps_v1 *v1 = &caps->v1;
    struct virgl_caps_v2 *v2 = &caps->v2;
    for (uint32_t f = 1; f < 32 * ARRAY_SIZE(v1->sampler.bitmask); f++) {
@@ -372,22 +379,22 @@ fill_formats(const struct vr_device *dev, union virgl_caps *caps, unsigned sampl
       if (pf == PIPE_FORMAT_NONE)
          continue;
       bool zs = util_format_is_depth_or_stencil(pf);
-      bool sample = s->is_format_supported(s, pf, PIPE_TEXTURE_2D, 0, 0, PIPE_BIND_SAMPLER_VIEW);
-      bool render = !zs && s->is_format_supported(s, pf, PIPE_TEXTURE_2D, 0, 0, PIPE_BIND_RENDER_TARGET);
-      bool depth = zs && s->is_format_supported(s, pf, PIPE_TEXTURE_2D, 0, 0, PIPE_BIND_DEPTH_STENCIL);
+      bool sample = vr_image_supported(dev, pf, PIPE_TEXTURE_2D, 0, PIPE_BIND_SAMPLER_VIEW);
+      bool render = !zs && vr_image_supported(dev, pf, PIPE_TEXTURE_2D, 0, PIPE_BIND_RENDER_TARGET);
+      bool depth = zs && vr_image_supported(dev, pf, PIPE_TEXTURE_2D, 0, PIPE_BIND_DEPTH_STENCIL);
       if (sample)
          set_bit(&v1->sampler, f);
       if (render)
          set_bit(&v1->render, f);
       if (depth)
          set_bit(&v1->depthstencil, f);
-      if (s->is_format_supported(s, pf, PIPE_BUFFER, 0, 0, PIPE_BIND_VERTEX_BUFFER))
+      if (vr_vertex_supported(dev, pf))
          set_bit(&v1->vertexbuffer, f);
       /* Whatever can be in an image can be read back (texture_map). */
       if (sample || render || depth)
          set_bit(&v2->supported_readback_formats, f);
       unsigned bind = zs ? PIPE_BIND_DEPTH_STENCIL : PIPE_BIND_RENDER_TARGET;
-      if (samples && s->is_format_supported(s, pf, PIPE_TEXTURE_2D, samples, samples, bind))
+      if (samples && vr_image_supported(dev, pf, PIPE_TEXTURE_2D, samples, bind))
          set_bit(&v2->supported_multisample_formats, f);
    }
 }

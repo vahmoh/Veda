@@ -412,15 +412,16 @@ impl Backend for SoftBackend {
         out: &mut [u8],
         row_pitch: usize,
         image_pitch: usize,
-    ) {
-        let Some(texel) = self.res(id).map(Resource::transfer_texel) else { return };
+    ) -> Result<(), OutOfMemory> {
+        let Some(texel) = self.res(id).map(Resource::transfer_texel) else { return Ok(()) };
         if transfer_bytes(&region, texel, row_pitch, image_pitch).is_none_or(|n| out.len() < n) {
-            return;
+            return Ok(());
         }
         self.flush_if_uses(id);
         if let Some(r) = self.res(id) {
             r.read(level, region, out, row_pitch, image_pitch);
         }
+        Ok(())
     }
 
     fn copy_buffer(&mut self, src: ResourceId, src_offset: usize, dst: ResourceId, dst_offset: usize, size: usize) {
@@ -466,10 +467,10 @@ impl Backend for SoftBackend {
         ops::generate_mipmap(self, id, base, last);
     }
 
-    fn create_program(&mut self, program: Arc<glsl::program::Program>) -> ProgramId {
+    fn create_program(&mut self, program: Arc<glsl::program::Program>) -> Result<ProgramId, String> {
         let id = unused_id(&self.programs, &mut self.next_program);
         self.programs.insert(id, Arc::new(SoftProgram::new(program)));
-        id
+        Ok(id)
     }
 
     fn destroy_program(&mut self, id: ProgramId) {

@@ -195,6 +195,12 @@ pub fn blit(b: &mut SoftBackend, blit: &Blit) {
             for y in y0..y1 {
                 for x in x0..x1 {
                     let (fx, fy) = (sx(x), sy(y));
+                    let (i, j) = (libm::floorf(fx) as i32, libm::floorf(fy) as i32);
+                    if i < 0 || j < 0 || i >= sw || j >= sh {
+                        // Outside the source: the destination keeps its
+                        // value.
+                        continue;
+                    }
                     let t = if blit.filter == Filter::Linear && !integer {
                         // Bilinear, clamped to the source's edges.
                         let (u, v) = (fx - 0.5, fy - 0.5);
@@ -207,12 +213,6 @@ pub fn blit(b: &mut SoftBackend, blit: &Blit) {
                         let l = |p: [f32; 4], q: [f32; 4], t: f32| [0, 1, 2, 3].map(|k| p[k] + (q[k] - p[k]) * t);
                         Texel::Float(l(l(at(i0, j0), at(i0 + 1, j0), a), l(at(i0, j0 + 1), at(i0 + 1, j0 + 1), a), c))
                     } else {
-                        let (i, j) = (libm::floorf(fx) as i32, libm::floorf(fy) as i32);
-                        if i < 0 || j < 0 || i >= sw || j >= sh {
-                            // Outside the source: the destination keeps
-                            // its value.
-                            continue;
-                        }
                         texel(sr, ss.level, i as u32, j as u32, ss.layer)
                     };
                     let o = (((y - y0) * (x1 - x0) + (x - x0)) as usize) * df.bytes();
@@ -413,7 +413,7 @@ mod tests {
             };
             super::blit(&mut b, &blit);
             let mut got = vec![0u8; zero.len()];
-            b.read(d, 0, Region::new(0, 0, 0, dw as u32, dh as u32, 1), &mut got, dw as usize * 4, zero.len());
+            b.read(d, 0, Region::new(0, 0, 0, dw as u32, dh as u32, 1), &mut got, dw as usize * 4, zero.len()).unwrap();
             let mut want = zero.clone();
             reference(&texels, (sw, sh), &mut want, dw, src_rect, dst_rect);
             assert_eq!(got, want, "{src_rect:?} to {dst_rect:?}");

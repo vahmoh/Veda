@@ -23,8 +23,31 @@ impl Context {
             self.local.default_samples = 0;
             return;
         }
-        let color = format::sized(self.local.config.color).or_else(|| format::sized(gl::RGBA8)).copied();
-        let depth = match (self.local.config.depth_bits, self.local.config.stencil_bits) {
+        self.local.default_samples =
+            if self.local.config.samples > 0 && self.backend.caps().max_samples >= 4 { 4 } else { 0 };
+        let fb = &mut self.local.default_fb;
+        fb.width = width;
+        fb.height = height;
+        fb.color_internal = None;
+        fb.depth_internal = None;
+        if fb.draw_buffer == 0 {
+            fb.draw_buffer = gl::BACK;
+            fb.read_buffer = gl::BACK;
+        }
+        self.complete_default_framebuffer();
+    }
+
+    /// Makes the buffers the default framebuffer is to have and does not:
+    /// all of them at first, and later those there was no memory for. What
+    /// the renderer cannot make the framebuffer goes without, and the GL's
+    /// queries (DEPTH_BITS, ...) say so.
+    fn complete_default_framebuffer(&mut self) {
+        let config = &self.local.config;
+        if config.surfaceless {
+            return;
+        }
+        let color = format::sized(config.color).or_else(|| format::sized(gl::RGBA8)).copied();
+        let depth = match (config.depth_bits, config.stencil_bits) {
             (0, 0) => None,
             (0, _) => format::sized(gl::STENCIL_INDEX8),
             (16, 0) => format::sized(gl::DEPTH_COMPONENT16),
@@ -32,46 +55,30 @@ impl Context {
             _ => format::sized(gl::DEPTH24_STENCIL8),
         }
         .copied();
-        let samples = if self.local.config.samples > 0 && self.backend.caps().max_samples >= 4 { 4 } else { 0 };
-        let (w, h) = (width.max(1), height.max(1));
-        let make = |c: &mut Context, f: Format| {
+        let (samples, fb) = (self.local.default_samples, &mut self.local.default_fb);
+        for (format, buffer, internal) in
+            [(color, &mut fb.color, &mut fb.color_internal), (depth, &mut fb.depth_stencil, &mut fb.depth_internal)]
+        {
+            let Some(format) = format.filter(|_| buffer.is_none()) else { continue };
             let desc = ResourceDesc {
                 target: Target::Renderbuffer,
-                format: f,
-                width: w,
-                height: h,
+                format: format.format,
+                width: fb.width.max(1),
+                height: fb.height.max(1),
                 depth: 1,
                 levels: 1,
                 samples,
             };
-            c.backend.create_resource(&desc).ok()
-        };
-        let fb = &mut self.local.default_fb;
-        fb.width = width;
-        fb.height = height;
-        fb.color_internal = color;
-        fb.depth_internal = depth;
-        if fb.draw_buffer == 0 {
-            fb.draw_buffer = gl::BACK;
-            fb.read_buffer = gl::BACK;
+            *buffer = self.backend.create_resource(&desc).ok();
+            *internal = buffer.map(|_| format);
         }
-        self.local.default_fb.color = color.and_then(|c| make(self, c.format));
-        self.local.default_fb.depth_stencil = depth.and_then(|d| make(self, d.format));
-        // What the renderer could not make the framebuffer has not, and the
-        // GL's queries (DEPTH_BITS, ...) say so.
-        if self.local.default_fb.color.is_none() {
-            self.local.default_fb.color_internal = None;
-        }
-        if self.local.default_fb.depth_stencil.is_none() {
-            self.local.default_fb.depth_internal = None;
-        }
-        self.local.default_samples = samples;
     }
 
     /// What the context in use draws into as its default framebuffer: a
     /// surface `width` x `height` (EGL's pbuffers), or none (a surfaceless
     /// context's). Buffers of another size, or none before, are made anew
-    /// (their contents undefined).
+    /// (their contents undefined), and those there was no memory for asked
+    /// for again.
     pub fn set_surface(&mut self, size: Option<(u32, u32)>) {
         let fb = &self.local.default_fb;
         match size {
@@ -83,15 +90,18 @@ impl Context {
                 self.local.config.surfaceless = false;
                 self.create_default_framebuffer(w, h);
             }
-            _ => {}
+            _ => self.complete_default_framebuffer(),
         }
     }
 
     /// Resizes the default framebuffer (the window changed size). Its
-    /// contents become undefined.
+    /// contents become undefined. At the size it has, it is asked again for
+    /// the buffers there was no memory for.
     pub fn resize(&mut self, width: u32, height: u32) {
         if (width, height) != (self.local.default_fb.width, self.local.default_fb.height) {
             self.create_default_framebuffer(width, height);
+        } else {
+            self.complete_default_framebuffer();
         }
     }
 
@@ -121,8 +131,10 @@ impl Context {
     }
 
     /// Finishes rendering and shows the default framebuffer in a window's
-    /// pixels, scaled to their size.
+    /// pixels, scaled to their size. Buffers there was no memory for are
+    /// asked for again: the next frame may have them.
     pub fn present_to(&mut self, dst: &mut Present<'_>) {
+        self.complete_default_framebuffer();
         let Some((color, _, w, h)) = self.default_color_buffer() else { return };
         self.backend.present(color, w, h, dst);
     }

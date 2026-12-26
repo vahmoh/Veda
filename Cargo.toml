@@ -94,6 +94,7 @@ members = [
     "verification/nettest",
     "verification/testmic",
     "verification/audiotest",
+    "verification/gputest",
     "verification/fakedec",
     "verification/modelstand",
     "verification/testvoice",

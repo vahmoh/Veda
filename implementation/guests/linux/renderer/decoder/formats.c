@@ -11,6 +11,8 @@
 
 #include "internal.h"
 
+#include "util/format/u_format.h"
+
 #define CONV_FORMAT(f) [VIRGL_FORMAT_##f] = PIPE_FORMAT_##f,
 
 static const uint16_t from_virgl[VIRGL_FORMAT_MAX_EXTENDED] = {
@@ -472,4 +474,91 @@ vr_rotate_depth(uint8_t *mem, unsigned layers, uint64_t rows, uint64_t row, uint
          }
       }
    }
+}
+
+/* Whether images may have a format: OpenGL ES's are kept in it (`gl`,
+ * virgl/formats.rs), or displays show it. Drivers support many more, which
+ * nothing asks them for, and some lead them astray: iris takes
+ * R10G10B10X2_USCALED for a format to draw into that is not there, and
+ * divides by the bytes of a texel, of which R1_UNORM's has none. */
+static bool
+is_image_format(enum pipe_format format)
+{
+   switch (format) {
+   case PIPE_FORMAT_R8_UNORM:
+   case PIPE_FORMAT_R8_SNORM:
+   case PIPE_FORMAT_R8_UINT:
+   case PIPE_FORMAT_R8_SINT:
+   case PIPE_FORMAT_R8G8_UNORM:
+   case PIPE_FORMAT_R8G8_SNORM:
+   case PIPE_FORMAT_R8G8_UINT:
+   case PIPE_FORMAT_R8G8_SINT:
+   case PIPE_FORMAT_R8G8B8X8_UNORM:
+   case PIPE_FORMAT_R8G8B8X8_SNORM:
+   case PIPE_FORMAT_R8G8B8X8_SRGB:
+   case PIPE_FORMAT_R8G8B8X8_UINT:
+   case PIPE_FORMAT_R8G8B8X8_SINT:
+   case PIPE_FORMAT_R8G8B8A8_UNORM:
+   case PIPE_FORMAT_R8G8B8A8_SNORM:
+   case PIPE_FORMAT_R8G8B8A8_SRGB:
+   case PIPE_FORMAT_R8G8B8A8_UINT:
+   case PIPE_FORMAT_R8G8B8A8_SINT:
+   case PIPE_FORMAT_R16_FLOAT:
+   case PIPE_FORMAT_R16_UINT:
+   case PIPE_FORMAT_R16_SINT:
+   case PIPE_FORMAT_R16G16_FLOAT:
+   case PIPE_FORMAT_R16G16_UINT:
+   case PIPE_FORMAT_R16G16_SINT:
+   case PIPE_FORMAT_R16G16B16X16_FLOAT:
+   case PIPE_FORMAT_R16G16B16X16_UINT:
+   case PIPE_FORMAT_R16G16B16X16_SINT:
+   case PIPE_FORMAT_R16G16B16A16_FLOAT:
+   case PIPE_FORMAT_R16G16B16A16_UINT:
+   case PIPE_FORMAT_R16G16B16A16_SINT:
+   case PIPE_FORMAT_R32_FLOAT:
+   case PIPE_FORMAT_R32_UINT:
+   case PIPE_FORMAT_R32_SINT:
+   case PIPE_FORMAT_R32G32_FLOAT:
+   case PIPE_FORMAT_R32G32_UINT:
+   case PIPE_FORMAT_R32G32_SINT:
+   case PIPE_FORMAT_R32G32B32A32_FLOAT:
+   case PIPE_FORMAT_R32G32B32A32_UINT:
+   case PIPE_FORMAT_R32G32B32A32_SINT:
+   case PIPE_FORMAT_B5G6R5_UNORM:
+   case PIPE_FORMAT_A4B4G4R4_UNORM:
+   case PIPE_FORMAT_A1B5G5R5_UNORM:
+   case PIPE_FORMAT_R10G10B10A2_UNORM:
+   case PIPE_FORMAT_R10G10B10A2_UINT:
+   case PIPE_FORMAT_R11G11B10_FLOAT:
+   case PIPE_FORMAT_R9G9B9E5_FLOAT:
+   case PIPE_FORMAT_B8G8R8X8_UNORM:
+   case PIPE_FORMAT_B8G8R8A8_UNORM:
+   case PIPE_FORMAT_Z16_UNORM:
+   case PIPE_FORMAT_Z24X8_UNORM:
+   case PIPE_FORMAT_X8Z24_UNORM:
+   case PIPE_FORMAT_Z24_UNORM_S8_UINT:
+   case PIPE_FORMAT_S8_UINT_Z24_UNORM:
+   case PIPE_FORMAT_Z32_FLOAT:
+   case PIPE_FORMAT_Z32_FLOAT_S8X24_UINT:
+      return true;
+   default:
+      return false;
+   }
+}
+
+bool
+vr_image_supported(const struct vr_device *dev, enum pipe_format format, enum pipe_texture_target target,
+                   unsigned samples, unsigned bind)
+{
+   if (!is_image_format(format))
+      return false;
+   struct pipe_screen *s = dev->screen;
+   return s->is_format_supported(s, format, target, samples, samples, bind);
+}
+
+bool
+vr_vertex_supported(const struct vr_device *dev, enum pipe_format format)
+{
+   struct pipe_screen *s = dev->screen;
+   return s->is_format_supported(s, format, PIPE_BUFFER, 0, 0, PIPE_BIND_VERTEX_BUFFER);
 }

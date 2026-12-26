@@ -108,6 +108,7 @@ pub const PROGRAMS: &[Program] = &[
     Program::native("nettest"),
     Program::native("testmic"),
     Program::native("audiotest"),
+    Program::native("gputest"),
     Program::native("fakedec"),
     Program::std("modelstand"),
     Program::std("stdcrates"),

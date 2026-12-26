@@ -42,8 +42,9 @@ impl HostFormat {
 }
 
 /// The candidates for a format, best first: (virgl format, layout if it
-/// differs, swizzle).
-fn candidates(f: Format) -> &'static [(u32, Option<Format>, [u8; 4])] {
+/// differs, swizzle). Veda's renderer takes images in these alone
+/// (`is_image_format` in its decoder), and in what displays show.
+pub(crate) fn candidates(f: Format) -> &'static [(u32, Option<Format>, [u8; 4])] {
     use Format::*;
     const RGB1: [u8; 4] = [0, 1, 2, O];
     match f {
