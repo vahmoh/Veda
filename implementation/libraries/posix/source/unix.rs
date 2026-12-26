@@ -52,18 +52,24 @@
 //!   or bound, the other end, or sent a message, as that process says (the
 //!   registry vouches only for the program that started it; every POSIX
 //!   program is one user);
-//! * a socket's options, and its being shut down, go with it as they are
-//!   when it goes: changed afterwards, they change in one process only. A
-//!   message looked at (`MSG_PEEK`) stays with the process that looked, and
-//!   a connected socket's copy does not keep the name it is bound to (what
-//!   accepts connections or receives datagrams there).
+//! * a socket's options go with it as they are when it goes: changed
+//!   afterwards, they change in one process only. A message looked at
+//!   (`MSG_PEEK`) stays with the process that looked, and a connected
+//!   socket's copy does not keep the name it is bound to (what accepts
+//!   connections or receives datagrams there);
+//! * a socket that is shut (`shutdown`) is shut in every process that has
+//!   it, whoever waits for it there: a stream's kernel socket ends in that
+//!   direction, and other sockets' channels say so
+//!   ([`SHUT_READ`](crate::socket::SHUT_READ)). Messages sent to one that
+//!   reads no more wait for it, where Linux refuses them, and a listening
+//!   socket's connections that nobody accepted go when it is shut.
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use abi::signals::{PEER_CLOSED, PEER_WRITE_DISABLED, READABLE, WRITABLE};
-use abi::{Error as KError, ObjectType};
+use abi::{Error as KError, ObjectType, nr};
 use ipc::{Bytes, Decode, IpcError};
 use proto::fs::{
     FsError, MAX_DATAGRAM, MAX_SOCKET_NAME, SocketAddress, SocketConnection, SocketDatagram, SocketPeer, socket_event,
@@ -71,8 +77,9 @@ use proto::fs::{
 };
 use runtime::object::{Channel, Handle, Socket};
 use runtime::sync::{Mutex, MutexGuard};
+use runtime::sys::call;
 
-use crate::carry::Rights;
+use crate::carry::{Rights, can_wait_for};
 use crate::error::{self, SysResult};
 use crate::fd::Description;
 use crate::inet::Recv;
@@ -81,6 +88,7 @@ use crate::linux::errno::*;
 use crate::linux::sock::{AF_UNIX, AF_UNSPEC, DGRAM, SEQPACKET, STREAM};
 use crate::linux::{SockaddrUn, Ucred, at};
 use crate::path::Follow;
+use crate::socket::{SHUT_READ, SHUT_WRITE, say_shut};
 use crate::stream::Stream;
 use crate::{process, signal, time, user, vfs};
 
@@ -314,15 +322,9 @@ impl StreamConn {
     /// unless `nonblock`; for all of it with `waitall`) until `deadline`,
     /// and the descriptors that came with those bytes: a read ends with
     /// them. With `peek`, what it returns stays to be read again, and its
-    /// descriptors with it. 0 at the end of the stream, or once this end
-    /// reads no more (`shut_read`) and nothing is left.
-    fn recv(
-        &self,
-        buf: &mut [u8],
-        how: Recv,
-        deadline: u64,
-        shut_read: bool,
-    ) -> Result<(usize, Option<Rights>), isize> {
+    /// descriptors with it. 0 at the end of the stream, which is that of
+    /// what came before once this end reads no more (`shutdown`).
+    fn recv(&self, buf: &mut [u8], how: Recv, deadline: u64) -> Result<(usize, Option<Rights>), isize> {
         if buf.is_empty() {
             return Ok((0, None));
         }
@@ -347,7 +349,7 @@ impl StreamConn {
                 Err(_) if got > 0 => return Ok((got, None)),
                 Err(e) => return Err(error::kernel(e)),
             }
-            if got == buf.len() || (got > 0 && (!how.waitall || how.peek)) || ended || shut_read {
+            if got == buf.len() || (got > 0 && (!how.waitall || how.peek)) || ended {
                 return Ok((got, None));
             }
             if how.nonblock {
@@ -366,7 +368,10 @@ impl StreamConn {
     /// first byte. Descriptors go with bytes: without, they do not go (as
     /// on Linux).
     fn send(&self, data: &[u8], fds: &[Arc<Description>], nonblock: bool, deadline: u64) -> SysResult {
-        if fds.is_empty() || data.is_empty() {
+        if data.is_empty() {
+            return self.stream.send_nothing();
+        }
+        if fds.is_empty() {
             return self.stream.send_until(data, nonblock, false, deadline);
         }
         let socket = &self.stream.socket;
@@ -468,8 +473,11 @@ impl Mailbox {
     /// Receives one message into `bufs` in turn, cut to fit, waiting for
     /// one (unless `nonblock`) until `deadline`; with `peek` it stays to be
     /// read again (its descriptors with it). Once the other end sends no
-    /// more, or this end reads no more (`shut_read`), 0 bytes from nobody.
-    fn recv(&self, bufs: &mut [&mut [u8]], how: Recv, deadline: u64, shut_read: bool) -> Result<Received, isize> {
+    /// more, or this end reads no more (`shut_read`), 0 bytes from nobody;
+    /// but a call that does not wait is told only of a connection's end, as
+    /// on Linux: one that takes datagrams until there is none would never
+    /// end.
+    fn recv(&self, bufs: &mut [&mut [u8]], how: Recv, deadline: u64, mut shut_read: bool) -> Result<Received, isize> {
         loop {
             {
                 let mut held = self.held.lock();
@@ -491,38 +499,44 @@ impl Mailbox {
                     return Ok(Received { len: reported, from: Some(from), truncated: n < len, rights, pid });
                 }
             }
-            if self.ended() || shut_read {
+            if self.ended() || shut_read && (self.connection || !how.nonblock) {
                 return Ok(Received::nothing());
             }
             if how.nonblock {
                 return Err(EAGAIN);
             }
             let gone = if self.connection { PEER_CLOSED } else { 0 };
-            wait(&self.channel.0, READABLE | gone, deadline)?;
+            shut_read = wait(&self.channel.0, READABLE | SHUT_READ | gone, deadline)? & SHUT_READ != 0;
         }
     }
 
     /// Sends a message, and the descriptors `fds` with it, on a pair's or
     /// a connection's channel, waiting for room until `deadline` unless
-    /// `nonblock` (`EAGAIN`); `EPIPE` once the other end is gone.
+    /// `nonblock` (`EAGAIN`); `EPIPE` once this end writes no more, or the
+    /// other end of a connection is gone, and `ECONNREFUSED` once a pair's
+    /// is, as nobody takes what it sends.
     fn send(&self, from: SocketPeer, data: &[u8], fds: &[Arc<Description>], nonblock: bool, end: u64) -> SysResult {
+        let gone = if self.connection { EPIPE } else { ECONNREFUSED };
         let errno = |e: IpcError| match e {
             IpcError::Kernel(k) => rights_errno(k),
-            IpcError::PeerClosed => EPIPE,
+            IpcError::PeerClosed => gone,
             IpcError::TooLarge => EMSGSIZE,
             _ => EIO,
         };
         loop {
             // What carries descriptors goes only where there is room.
-            let s = self.channel.wait(WRITABLE | PEER_CLOSED, 0).unwrap_or(0);
-            if s & PEER_CLOSED != 0 {
+            let s = self.channel.wait(WRITABLE | PEER_CLOSED | SHUT_WRITE, 0).unwrap_or(0);
+            if s & SHUT_WRITE != 0 {
                 return Err(EPIPE);
+            }
+            if s & PEER_CLOSED != 0 {
+                return Err(gone);
             }
             if s & WRITABLE == 0 {
                 if nonblock {
                     return Err(EAGAIN);
                 }
-                wait(&self.channel.0, WRITABLE | PEER_CLOSED, end)?;
+                wait(&self.channel.0, WRITABLE | PEER_CLOSED | SHUT_WRITE, end)?;
                 continue;
             }
             let rights = Rights::of(fds)?;
@@ -664,15 +678,53 @@ struct State {
     /// Where a datagram socket connected to a path sends.
     dest: Option<Dest>,
     options: Options,
-    /// The program stopped reading or writing (`shutdown`).
+    /// The program stopped reading or writing (`shutdown`), as far as this
+    /// process knows ([`SHUT_READ`]).
     shut_read: bool,
     shut_write: bool,
+}
+
+impl State {
+    /// The channel that brings the socket's messages, or its connections.
+    fn channel(&self) -> Option<Arc<Channel>> {
+        match (&self.conn, &self.bound) {
+            (Conn::Paired(m, _), _) => Some(m.channel.clone()),
+            (Conn::Idle | Conn::Listening, Some(b)) => Some(b.inbox.channel.clone()),
+            _ => None,
+        }
+    }
+
+    /// What its channel has now (0 without one). Whether any process that
+    /// has the socket shut it is taken in.
+    fn now(&mut self) -> u32 {
+        let Some(channel) = self.channel() else { return 0 };
+        let now = channel.wait(READABLE | WRITABLE | PEER_CLOSED | SHUT_READ | SHUT_WRITE, 0).unwrap_or(0);
+        if !matches!(self.conn, Conn::Listening) {
+            self.shut_read |= now & SHUT_READ != 0;
+            self.shut_write |= now & SHUT_WRITE != 0;
+        } else if now & SHUT_READ != 0 {
+            self.stop_listening();
+        }
+        now
+    }
+
+    /// A listening socket takes no more connections (`shutdown`), in this
+    /// process or another that has it: its name leads nowhere, once none
+    /// has its inbox.
+    fn stop_listening(&mut self) {
+        self.conn = Conn::Idle;
+        self.bound = None;
+    }
 }
 
 /// A Unix domain socket (`Object::Unix`).
 pub struct Unix {
     pub kind: Kind,
     state: Mutex<State>,
+    /// A futex that changes as a datagram socket is bound, or shut without
+    /// having been: what those wait for who receive on one not bound yet,
+    /// where nothing comes.
+    changes: AtomicU32,
 }
 
 /// What a receive got.
@@ -723,7 +775,7 @@ impl Unix {
             shut_read: false,
             shut_write: false,
         };
-        Unix { kind, state: Mutex::new(state) }
+        Unix { kind, state: Mutex::new(state), changes: AtomicU32::new(0) }
     }
 
     /// A connected pair (`socketpair`), each end's peer this process.
@@ -797,21 +849,20 @@ impl Unix {
     /// says.
     pub fn arrived(t: Travelling, handle: Option<Handle>) -> Option<Unix> {
         let kind = Kind::of(t.kind)?;
-        let is = |h: &Handle, ty: ObjectType| h.basic_info().is_ok_and(|i| i.object_type == ty as u32);
         let peer = Peer { name: t.peer.0.0, pid: t.peer.1 };
         let mut bound = None;
         let conn = match (t.shape, handle) {
-            (shape::STREAM, Some(h)) if kind == Kind::Stream && is(&h, ObjectType::Socket) => {
+            (shape::STREAM, Some(h)) if kind == Kind::Stream && can_wait_for(&h, ObjectType::Socket) => {
                 Conn::Stream(Arc::new(StreamConn::new(Socket::from_handle(h), peer)))
             }
-            (shape::PAIRED, Some(h)) if kind != Kind::Stream && is(&h, ObjectType::Channel) => {
+            (shape::PAIRED, Some(h)) if kind != Kind::Stream && can_wait_for(&h, ObjectType::Channel) => {
                 let mailbox = Mailbox::new(Channel::from_handle(h), kind == Kind::SeqPacket);
                 mailbox.ended.store(t.ended, Ordering::Relaxed);
                 Conn::Paired(Arc::new(mailbox), peer)
             }
             (shape::IDLE | shape::LISTENING, inbox) => {
                 match (t.bound, inbox) {
-                    (Some((id, name)), Some(h)) if is(&h, ObjectType::Channel) => {
+                    (Some((id, name)), Some(h)) if can_wait_for(&h, ObjectType::Channel) => {
                         let inbox = Arc::new(Mailbox::new(Channel::from_handle(h), false));
                         bound = Some(Bound { name: name.0, id, inbox });
                     }
@@ -840,6 +891,25 @@ impl Unix {
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock()
+    }
+
+    /// Tells those who wait for it that the socket changed ([`Unix::changes`]).
+    fn changed(&self) {
+        self.changes.fetch_add(1, Ordering::Release);
+        let _ = call(nr::FUTEX_WAKE, [self.changes.as_ptr() as usize, i32::MAX as usize, 0, 0, 0, 0]);
+    }
+
+    /// Waits until the socket is not as it was when it had changed `seen`
+    /// times: `EAGAIN` once `deadline` passes, and as [`wait`] when a signal
+    /// is to be acted on.
+    fn wait_for_change(&self, seen: u32, deadline: u64) -> Result<(), isize> {
+        match crate::interrupt::futex_wait(self.changes.as_ptr() as usize, seen, deadline) {
+            // `ShouldWait`: it has changed by now.
+            Ok(()) | Err(KError::ShouldWait) => Ok(()),
+            Err(KError::TimedOut) => Err(EAGAIN),
+            Err(KError::Interrupted) => Err(crate::stream::interrupted(deadline)),
+            Err(e) => Err(error::kernel(e)),
+        }
     }
 
     pub fn options(&self) -> Options {
@@ -920,6 +990,8 @@ impl Unix {
         }
         st.local.clone_from(&name);
         st.bound = Some(Bound { name, id, inbox: Arc::new(Mailbox::new(ours, false)) });
+        drop(st);
+        self.changed();
         Ok(0)
     }
 
@@ -987,10 +1059,8 @@ impl Unix {
         loop {
             if let Some(c) = inbox.connection()? {
                 let peer = Peer::of(&c.from);
-                let end = c.ends.into_iter().next().filter(|h| {
-                    let wanted = if self.kind == Kind::Stream { ObjectType::Socket } else { ObjectType::Channel };
-                    h.basic_info().is_ok_and(|i| i.object_type == wanted as u32)
-                });
+                let wanted = if self.kind == Kind::Stream { ObjectType::Socket } else { ObjectType::Channel };
+                let end = c.ends.into_iter().next().filter(|h| can_wait_for(h, wanted));
                 let conn = match end {
                     Some(end) if self.kind == Kind::Stream => {
                         Conn::Stream(Arc::new(StreamConn::new(Socket::from_handle(end), peer)))
@@ -1004,10 +1074,19 @@ impl Unix {
                 u.state().local = name;
                 return Ok(u);
             }
-            if nonblock {
-                return Err(EAGAIN);
+            let seen = match nonblock {
+                true => inbox.channel.wait(READABLE | SHUT_READ, 0).map_err(|_| EAGAIN)?,
+                false => wait(&inbox.channel.0, READABLE | SHUT_READ, end)?,
+            };
+            if seen & SHUT_READ != 0 {
+                let mut st = self.state();
+                // Another call may have seen it before, and the socket be in
+                // use again.
+                if st.bound.as_ref().is_some_and(|b| Arc::ptr_eq(&b.inbox, &inbox)) {
+                    st.stop_listening();
+                }
+                return Err(EINVAL);
             }
-            wait(&inbox.channel.0, READABLE, end)?;
         }
     }
 
@@ -1089,32 +1168,46 @@ impl Unix {
     }
 
     /// `shutdown`: this end stops reading, writing, or both. A stream's peer
-    /// reads to the end of what was sent; a seqpacket connection's, after
-    /// the messages sent.
+    /// reads to the end of what was sent, and writes no more to an end that
+    /// reads no more; a seqpacket connection's reads to the end of the
+    /// messages sent. A listening socket shut for reading takes no more
+    /// connections.
     pub fn shutdown(&self, read: bool, write: bool) -> SysResult {
         let mut st = self.state();
-        let conn = match &st.conn {
-            Conn::Stream(c) => Ok(c.clone()),
-            Conn::Paired(m, _) => Err(m.clone()),
-            _ if st.dest.is_some() => {
-                st.shut_read |= read;
-                st.shut_write |= write;
-                return Ok(0);
+        match (&st.conn, &st.bound) {
+            (Conn::Stream(c), _) => {
+                if read {
+                    c.stream.socket.shutdown_read().map_err(error::kernel)?;
+                }
+                if write {
+                    c.stream.socket.shutdown().map_err(error::kernel)?;
+                }
             }
-            _ => return Err(ENOTCONN),
-        };
-        st.shut_read |= read;
-        if write && !st.shut_write {
-            st.shut_write = true;
-            match conn {
-                Ok(c) => c.stream.socket.shutdown().map_err(error::kernel)?,
-                Err(m) if self.kind == Kind::SeqPacket => {
+            (Conn::Paired(m, _), _) => {
+                say_shut(&m.channel, read, write);
+                if write && !st.shut_write && self.kind == Kind::SeqPacket {
                     // The peer reads to the end of what came before it.
                     let _ = ipc::send_event(&m.channel, socket_event::END, ());
                 }
-                Err(_) => {}
             }
+            (Conn::Listening, Some(b)) => {
+                say_shut(&b.inbox.channel, read, false);
+                if read {
+                    st.stop_listening();
+                }
+                return Ok(0);
+            }
+            (Conn::Idle, bound) if self.kind == Kind::Datagram => {
+                if let Some(b) = bound {
+                    say_shut(&b.inbox.channel, read, write);
+                }
+            }
+            _ => return Err(ENOTCONN),
         }
+        st.shut_read |= read;
+        st.shut_write |= write;
+        drop(st);
+        self.changed();
         Ok(0)
     }
 
@@ -1135,40 +1228,40 @@ impl Unix {
     /// message, cut to fit; and the descriptors that came with it. Leaves
     /// it to be read again with `peek`.
     pub fn recv(&self, bufs: &mut [&mut [u8]], how: Recv) -> Result<Received, isize> {
-        let (end, shut_read, source) = {
-            let st = self.state();
-            let (end, shut_read) = (deadline(st.options.recv_timeout), st.shut_read);
-            let source = match (&st.conn, &st.bound) {
-                (Conn::Stream(c), _) => Ok(c.clone()),
-                (Conn::Paired(m, _), _) => Err(m.clone()),
+        let end = deadline(self.state().options.recv_timeout);
+        let (shut_read, source) = loop {
+            let mut st = self.state();
+            st.now();
+            match (&st.conn, &st.bound) {
+                (Conn::Stream(c), _) => break (st.shut_read, Ok(c.clone())),
+                (Conn::Paired(m, _), _) => break (st.shut_read, Err(m.clone())),
                 // A datagram socket receives on its inbox once bound...
-                (Conn::Idle, Some(b)) if self.kind == Kind::Datagram => Err(b.inbox.clone()),
+                (Conn::Idle, Some(b)) if self.kind == Kind::Datagram => break (st.shut_read, Err(b.inbox.clone())),
                 // ... and nothing before.
-                (Conn::Idle, None) if self.kind == Kind::Datagram => {
-                    if shut_read {
-                        return Ok(Received::nothing());
-                    }
-                    if how.nonblock {
-                        return Err(EAGAIN);
-                    }
-                    drop(st);
-                    return Err(if signal::sleep_until(end) { crate::stream::interrupted(end) } else { EAGAIN });
-                }
+                (Conn::Idle, None) if self.kind == Kind::Datagram => {}
                 // Linux's answers to reading a socket that is not connected.
                 _ if self.kind == Kind::Stream => return Err(EINVAL),
                 _ => return Err(ENOTCONN),
-            };
-            (end, shut_read, source)
+            }
+            if how.nonblock {
+                return Err(EAGAIN);
+            }
+            if st.shut_read {
+                return Ok(Received::nothing());
+            }
+            let seen = self.changes.load(Ordering::Acquire);
+            drop(st);
+            self.wait_for_change(seen, end)?;
         };
         match source {
             Ok(c) => {
                 let room: usize = bufs.iter().map(|b| b.len()).sum();
                 let (len, rights) = if bufs.len() == 1 {
-                    c.recv(bufs[0], how, end, shut_read)?
+                    c.recv(bufs[0], how, end)?
                 } else {
                     // Read whole, then laid out in the buffers.
                     let mut all = alloc::vec![0u8; room.min(256 * 1024)];
-                    let (n, rights) = c.recv(&mut all, how, end, shut_read)?;
+                    let (n, rights) = c.recv(&mut all, how, end)?;
                     let mut at = 0;
                     for buf in bufs.iter_mut() {
                         let k = buf.len().min(n - at);
@@ -1208,7 +1301,8 @@ impl Unix {
             self.autobind_to_send()?;
         }
         let (end, shut_write, target, me, from) = {
-            let st = self.state();
+            let mut st = self.state();
+            st.now();
             // Its name: the one it is bound to, or its listener's.
             let me = Peer::me(&st.local);
             let target = match (&st.conn, &dest) {
@@ -1235,12 +1329,7 @@ impl Unix {
         }
         match target {
             Target::Stream(c) => c.send(data, fds, nonblock, end),
-            Target::Channel(m) => match m.send(me, data, fds, nonblock, end) {
-                // A datagram socket pair's peer is gone: nobody takes what
-                // it sends.
-                Err(EPIPE) if self.kind == Kind::Datagram => Err(ECONNREFUSED),
-                other => other,
-            },
+            Target::Channel(m) => m.send(me, data, fds, nonblock, end),
             Target::Address(to) => {
                 let mut backoff = 1_000_000;
                 loop {
@@ -1256,6 +1345,11 @@ impl Unix {
                             if busy_wait(&mut backoff, end)? {
                                 return Err(EAGAIN);
                             }
+                            let mut st = self.state();
+                            st.now();
+                            if st.shut_write {
+                                return Err(EPIPE);
+                            }
                         }
                         Ok(Err(e)) => return Err(error::fs(e)),
                         Err(IpcError::TooLarge) => return Err(EMSGSIZE),
@@ -1269,13 +1363,17 @@ impl Unix {
     /// What `poll` makes of the socket, for reading (`want_in`) and writing
     /// (`want_out`).
     pub fn readiness(&self, want_in: bool, want_out: bool) -> Readiness {
-        let st = self.state();
+        let mut st = self.state();
+        let now = st.now();
+        let shut = st.shut_read && st.shut_write;
+        // What of its being shut is not said yet.
+        let unsaid = if st.shut_read { 0 } else { SHUT_READ } | if st.shut_write { 0 } else { SHUT_WRITE };
         let none = |input, output, hangup| Readiness { input, output, hangup, read_hangup: false, wait: None };
         match (&st.conn, &st.bound) {
             (Conn::Stream(c), _) => {
                 let s = c.signals();
                 let closed = s & PEER_CLOSED != 0;
-                let read_hangup = closed || s & PEER_WRITE_DISABLED != 0 || st.shut_read;
+                let read_hangup = closed || s & PEER_WRITE_DISABLED != 0;
                 let input = s & READABLE != 0 || read_hangup;
                 // A write to a peer that is gone does not wait: it fails.
                 let output = s & WRITABLE != 0 || closed;
@@ -1298,12 +1396,11 @@ impl Unix {
                 Readiness { input, output, hangup: closed || (read_hangup && st.shut_write), read_hangup, wait }
             }
             (Conn::Paired(m, _), _) => {
-                let s = m.channel.wait(READABLE | WRITABLE | PEER_CLOSED, 0).unwrap_or(0);
-                let closed = s & PEER_CLOSED != 0;
+                let closed = now & PEER_CLOSED != 0;
                 let input = m.readable() || st.shut_read;
-                let output = s & WRITABLE != 0 || closed;
-                let read_hangup = m.connection && (m.ended() || closed || st.shut_read);
-                let mut signals = if closed { 0 } else { PEER_CLOSED };
+                let output = now & WRITABLE != 0 || closed || st.shut_write;
+                let read_hangup = (m.connection && (m.ended() || closed)) || st.shut_read;
+                let mut signals = unsaid | if closed { 0 } else { PEER_CLOSED };
                 if want_in && !input {
                     signals |= READABLE;
                 }
@@ -1311,21 +1408,23 @@ impl Unix {
                     signals |= WRITABLE;
                 }
                 let wait = (signals != 0).then(|| (Waitable::Channel(m.channel.clone()), signals));
-                Readiness { input, output, hangup: m.connection && closed, read_hangup, wait }
+                Readiness { input, output, hangup: (m.connection && closed) || shut, read_hangup, wait }
             }
             (Conn::Listening, Some(b)) => {
-                let input = b.inbox.channel.wait(READABLE, 0).is_ok();
-                let wait = (want_in && !input).then(|| (Waitable::Channel(b.inbox.channel.clone()), READABLE));
+                let input = now & READABLE != 0;
+                let signals = SHUT_READ | if want_in && !input { READABLE } else { 0 };
+                let wait = Some((Waitable::Channel(b.inbox.channel.clone()), signals));
                 Readiness { input, output: false, hangup: false, read_hangup: false, wait }
             }
             (Conn::Idle, bound) if self.kind == Kind::Datagram => {
                 // Sends to a path wait for room in the VFS's calls.
                 let input = bound.as_ref().is_some_and(|b| b.inbox.readable()) || st.shut_read;
+                let signals = unsaid | if want_in && !input { READABLE } else { 0 };
                 let wait = match bound {
-                    Some(b) if want_in && !input => Some((Waitable::Channel(b.inbox.channel.clone()), READABLE)),
+                    Some(b) if signals != 0 => Some((Waitable::Channel(b.inbox.channel.clone()), signals)),
                     _ => None,
                 };
-                Readiness { input, output: true, hangup: false, read_hangup: st.shut_read, wait }
+                Readiness { input, output: true, hangup: shut, read_hangup: st.shut_read, wait }
             }
             // A stream or seqpacket socket that is not connected is hung
             // up, as on Linux; only its own calls change that.

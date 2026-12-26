@@ -265,12 +265,20 @@ fn carry(desc: &Description) -> Result<Carried, isize> {
     })
 }
 
+/// Whether `handle`, which came from another process, is one to an object of
+/// type `to` that can be waited on. A descriptor is made of no other: `poll`
+/// waits for all of its descriptors in one call, which the kernel refuses
+/// for the sake of one that cannot be, so that whoever sent it would have a
+/// server answer none of its clients any more.
+pub fn can_wait_for(handle: &Handle, to: ObjectType) -> bool {
+    handle.is_to(to, abi::Rights::WAIT)
+}
+
 /// The description `c` carries, if its handle is what it says.
 fn adopt(c: Carried) -> Option<Arc<Description>> {
     let mut handles = c.handles.into_iter();
     // The next handle, if it is an object of `kind`.
-    let mut next =
-        |kind: ObjectType| handles.next().filter(|h| h.basic_info().is_ok_and(|i| i.object_type == kind as u32));
+    let mut next = |kind: ObjectType| handles.next().filter(|h| can_wait_for(h, kind));
     let object = match c.kind {
         kind::FILE => Object::File(VfsFile::new(Channel::from_handle(next(ObjectType::Channel)?))),
         kind::DIR => Object::Dir(Directory::new(String::from_utf8(c.state.0).ok()?)),

@@ -34,7 +34,9 @@
 //! interruption came, which then ended nothing. Such a wait ends when the
 //! thread has a signal to act on (`Interrupted`), and the call returns
 //! what it did, or `ERESTARTSYS` (or `EINTR`, for the calls Linux never
-//! starts again), which the gate acts on.
+//! starts again), which the gate acts on. A signal the call lets in itself,
+//! by the mask it waits with (`ppoll`), comes with no interruption: such a
+//! call looks for one before it waits ([`to_act_on`]).
 //!
 //! Before the C library has set up thread-local storage there is no word:
 //! no signal is acted on then (the kernel interrupts no thread before the
@@ -86,6 +88,13 @@ pub fn leave() -> bool {
 /// ready, or an interruption put off.
 pub fn anything_to_do() -> bool {
     arch::word() & (DEFERRED | READY) != 0
+}
+
+/// Whether the calling thread has a signal to act on now, as an interrupted
+/// wait would find: what a call that waits with a mask of its own
+/// ([`signal::with_mask`]) asks before each wait.
+pub fn to_act_on() -> bool {
+    signal::threads_are_ready() && anything_to_do() && signal::interrupted()
 }
 
 /// Whether the signal entry put the calling thread's interruption off

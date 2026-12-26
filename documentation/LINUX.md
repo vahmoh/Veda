@@ -134,7 +134,7 @@ programs make is Linux compatibility's own (`crate::syscall`):
 | `clone`, `clone3` | A thread: a kernel thread that runs the program from the call, with the caller's vector registers (its floating-point environment, rounding mode and all, which POSIX has a new thread inherit), its stack and thread pointer as asked, its ids written where asked, its `CLEARTID` word cleared and woken as it ends (the kernel's exit futex) |
 | `vfork`, `clone` with `CLONE_VM` | A child in the program's memory, on a thread of its own, with copies of the descriptors, working directory and signal handlers (but those shared) and an id of its own (that of a process made for it), while its parent waits: its `execve` starts the program in that process, its `_exit` ends it as a process whose status the parent waits for |
 | `fork`, `clone` and `clone3` without `CLONE_VM` | A copy of the process (below), which sends `SIGCHLD` as it ends: the ids written as asked (`CLONE_PARENT_SETTID` in the parent, `CLONE_CHILD_SETTID` in the child, `CLONE_CHILD_CLEARTID` cleared as its thread ends), and a pidfd (`CLONE_PIDFD`). Sharing what two processes cannot (`CLONE_FILES`, `CLONE_FS`, `CLONE_SIGHAND`, `CLONE_SETTLS`), another signal at its end, and `CLONE_VFORK` are refused (`EINVAL`) |
-| `execve`, `execveat` | A Linux program in place: the other threads end, the memory and the handlers go, the descriptors marked close-on-exec close. A program of Veda's runs in a process of its own, which this one waits for and ends as |
+| `execve`, `execveat` | A Linux program in place: the other threads end, the memory and the handlers go, the descriptors marked close-on-exec close. A program of Veda's runs in a process of its own, for which this one stands in (`process_stand_in`): it keeps no descriptor open, the signals others send it go to that one, that one's parent is this one's, and it ends as that one does |
 | `rt_sigreturn`, `sigaltstack` | The registers, vector registers, mask and alternate stack a handler's frame holds, checked first as Linux checks them |
 | `mmap`, `munmap`, `mprotect`, `mremap`, `madvise`, `brk` | The program's areas, which it alone changes: `MAP_FIXED` never replaces Linux compatibility's own memory, nor `madvise` gives it up or keeps it from a child |
 | `arch_prctl` (x86-64), `set_robust_list` | The thread's own: its thread pointer, its robust futexes (released, `FUTEX_OWNER_DIED`, as it ends) |
@@ -344,31 +344,34 @@ the vDSO, at the cost of a few dozen instructions: no system call.
   `copy_file_range` among them), links, permission bits, owners and times,
   `/proc` (`/proc/self/fd/N` among it) and `/sys`, pipes, threads,
   thread-local storage and the rounding mode a thread starts with (its
-  maker's), signals (handlers and their context, masks, the
-  alternate stack, `SIGSEGV` and `SIGILL`, the vector registers kept
-  across a handler, a timer ending a blocking call, a call `SA_RESTART`
-  starts again, a fault whose handler has no stack; on ARM64 the frame's
-  context and records, its frame record, `SIGTRAP` of `BRK` whose handler
-  goes on past it, `SIGBUS` of a misaligned exclusive access, a handler
-  with no restorer of its own and a frame `rt_sigreturn` refuses), robust
-  mutexes whose
-  owner ended, time, the vDSO (where the auxiliary vector and
-  `/proc/self/maps` say, its functions found through either hash table
-  by version, its clocks the system call's to the nanosecond, those it
-  does not read too, a monotonic clock that no thread reads going back,
-  its data page read-only, a child's, and the new program's after
-  `execve` in place), sockets, `epoll`,
-  futexes, starting programs (`posix_spawn` with a file action, `vfork`,
+  maker's), signals (handlers and their context, masks, the alternate
+  stack, `SIGSEGV` and `SIGILL`, the vector registers kept across a
+  handler, a timer ending a blocking call, a call `SA_RESTART` starts
+  again, a fault whose handler has no stack; on ARM64 the frame's context
+  and records, its frame record, `SIGTRAP` of `BRK` whose handler goes on
+  past it, `SIGBUS` of a misaligned exclusive access, a handler with no
+  restorer of its own and a frame `rt_sigreturn` refuses), robust mutexes
+  whose owner ended, time, the vDSO (where the auxiliary vector and
+  `/proc/self/maps` say, its functions found through either hash table by
+  version, its clocks the system call's to the nanosecond, those it does
+  not read too, a monotonic clock that no thread reads going back, its
+  data page read-only, a child's, and the new program's after `execve` in
+  place), sockets, `epoll`, waits with a mask of their own, sockets shut
+  while others wait on them, files' mappings showing what is written into
+  them, mappings that take others' place, `posix_fallocate`, futexes,
+  starting programs (`posix_spawn` with a file action, `vfork`,
   `SIGCHLD`), `fork` (the child's memory its own but for shared memory,
   which its `mremap` leaves shared, `waitpid`, pipes and a file's offset
   shared, the handlers, memory wiped for the child (`MADV_WIPEONFORK`) and
   memory kept from it (`MADV_DONTFORK`), which its `/proc/self/maps` does
   not list, `fork` and `exec`, children made while another thread
-  allocates, `clone` with `SIGCHLD`) and, run again with `exec`, `execve` in
-  place, and with `root`, a root whose directories and programs are
-  reached by links, as distributions have them (`/lib` leading to
-  `usr/lib`); the Rust program checks the standard library (threads, files,
-  links, time, its monotonic clock across threads, a panic unwound, memory,
-  TCP on the loopback interface, `Command`).
+  allocates, `clone` with `SIGCHLD`), `execve` of a Linux program and of
+  one of Veda's (its pipes, the signals sent to it and its interval
+  timer's, its end) and, run again with `exec`, `execve` in place, and
+  with `root`, a root whose directories and programs are reached by links,
+  as distributions have them (`/lib` leading to `usr/lib`); the Rust
+  program checks the standard library (threads, files, links, time, its
+  monotonic clock across threads, a panic unwound, memory, TCP on the
+  loopback interface, `Command`).
   Each passes on Linux too, as it does on Veda.
 - **`verification/ui/linux-programs.vts`** runs them in the Terminal.

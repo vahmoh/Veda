@@ -40,6 +40,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use abi::ThreadState as Registers;
+use runtime::object::Process;
 use runtime::sync::Mutex;
 
 use crate::architecture::signal as arch;
@@ -1037,7 +1038,9 @@ pub unsafe fn rt_sigsuspend(mask: usize) -> SysResult {
 /// Runs `call` (a wait: `ppoll`, `pselect6`, `epoll_pwait`) with the
 /// calling thread's mask `mask`, if given: as `sigsuspend`, the handler of
 /// a signal that ends it runs with that mask, and the thread's own comes
-/// back afterwards; otherwise it is back as the call ends.
+/// back afterwards; otherwise it is back as the call ends. A signal that
+/// was pending, which the mask lets in, ends it too: `call` looks for one
+/// before it waits ([`interrupt::to_act_on`]), as none interrupts it.
 pub fn with_mask(mask: Option<u64>, call: impl FnOnce() -> SysResult) -> SysResult {
     let Some(m) = mask else { return call() };
     let tp = current();
@@ -1253,6 +1256,33 @@ pub fn reset_handlers() {
         let a = st.action_mut(me, s);
         if a.handler != sig::IGN && a.handler != sig::DFL {
             *a = Sigaction { handler: sig::DFL, flags: 0, restorer: 0, mask: 0 };
+        }
+    }
+}
+
+/// Passes on to `program`, for which this process stands in, the signals
+/// pending for this process and those that come still (from its interval
+/// timers: other processes' are the program's own by now), but what tells
+/// of this process's children, until the program ends. For the process's
+/// one thread, which runs no handler again.
+pub fn pass_on(program: &Process) {
+    let tp = current();
+    take_incoming();
+    loop {
+        {
+            let mut st = STATE.lock();
+            st.update(tp, |t| (t.mask, t.waiting) = (u64::MAX, u64::MAX));
+            st.claim(tp, u64::MAX);
+            while let Some((s, info)) = st.take(tp, u64::MAX) {
+                if info.status.is_none() {
+                    let _ = program.signal(s as usize, 0);
+                }
+            }
+        }
+        // Interrupted, it has another to pass on.
+        match interrupt::wait_one(&program.0, abi::signals::TERMINATED, abi::DEADLINE_INFINITE) {
+            Err(abi::Error::Interrupted) => {}
+            _ => return,
         }
     }
 }

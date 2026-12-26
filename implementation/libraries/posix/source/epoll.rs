@@ -11,8 +11,10 @@
 //! way no signal says ([`Description::changed`]: a program met it not
 //! ready, or emptied or filled it with a read or write that moved less than
 //! asked, as tokio counts on; an eventfd was written to), and, while it is
-//! ready, at every wait if it is level-triggered. A wait costs what changed, however many
-//! descriptors are registered.
+//! ready, at every wait if it is level-triggered. A wait costs what changed,
+//! however many descriptors are registered. Of several threads that wait,
+//! one takes a packet; what it leaves to be looked at, for want of room or
+//! as it stays ready, wakes the next ([`Epoll::collect`]), as on Linux.
 //!
 //! A registration that is not ready waits with the port for the signals
 //! that make it so. An edge-triggered one that is ready waits for what
@@ -103,6 +105,9 @@ struct State {
     /// each is there.
     queue: VecDeque<u64>,
     queued: BTreeSet<u64>,
+    /// The waits that found nothing to report, and have not looked again
+    /// ([`Idle`]).
+    idle: usize,
 }
 
 impl State {
@@ -149,6 +154,16 @@ impl Watcher {
     pub fn kick(&self, key: u64) {
         self.state.lock().queue(key);
         let _ = self.kick.signal();
+    }
+}
+
+/// A wait that found nothing to report, until it looks again: another's
+/// that leaves something wakes it.
+struct Idle<'a>(&'a Watcher);
+
+impl Drop for Idle<'_> {
+    fn drop(&mut self) {
+        self.0.state.lock().idle -= 1;
     }
 }
 
@@ -272,7 +287,8 @@ impl Epoll {
     }
 
     /// Waits until some registrations are ready, or `deadline` (monotonic
-    /// ns; `None`: for ever) passes: at most `max` of them.
+    /// ns; `None`: for ever) passes: at most `max` of them. `EINTR` if a
+    /// signal is to be acted on first.
     fn wait(&self, max: usize, deadline: Option<u64>) -> Result<Vec<EpollEvent>, isize> {
         let mut packets = [PortPacket::default(); PACKETS];
         loop {
@@ -282,9 +298,15 @@ impl Epoll {
             if let Ok(n) = self.watcher.port.wait_packets(&mut packets, 0) {
                 self.take(&packets[..n]);
             }
-            let ready = self.collect(max);
-            if !ready.is_empty() || deadline.is_some_and(|d| time::monotonic_ns() >= d) {
-                return Ok(ready);
+            let _idle = match self.collect(max) {
+                Ok(ready) => return Ok(ready),
+                Err(idle) => idle,
+            };
+            if deadline.is_some_and(|d| time::monotonic_ns() >= d) {
+                return Ok(Vec::new());
+            }
+            if crate::interrupt::to_act_on() {
+                return Err(EINTR);
             }
             match crate::interrupt::port_wait(
                 &self.watcher.port,
@@ -319,8 +341,9 @@ impl Epoll {
     }
 
     /// Looks at the registrations queued, in turn, until `max` are to be
-    /// reported.
-    fn collect(&self, max: usize) -> Vec<EpollEvent> {
+    /// reported: those, or, if none is, a wait that is idle until it looks
+    /// again. What stays in the queue wakes one that is.
+    fn collect(&self, max: usize) -> Result<Vec<EpollEvent>, Idle<'_>> {
         let w = &self.watcher;
         let mut st = w.state.lock();
         let mut ready = Vec::new();
@@ -339,7 +362,14 @@ impl Epoll {
         for key in again {
             st.queue(key);
         }
-        ready
+        if !st.queue.is_empty() && st.idle > 0 {
+            let _ = w.kick.signal();
+        }
+        if ready.is_empty() {
+            st.idle += 1;
+            return Err(Idle(w));
+        }
+        Ok(ready)
     }
 }
 

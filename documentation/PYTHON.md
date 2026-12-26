@@ -218,15 +218,15 @@ Python's terms:
   `st_atime` is when it was last written. Its locks (`fcntl.flock`,
   `fcntl.lockf`, `fcntl.fcntl`'s) are Linux's, between processes, but only
   files take them (`ENOLCK` on a directory, a pipe or a socket).
-- **Files map as copies.** `mmap` maps a file to read (`ACCESS_READ`) or
-  as a private copy (`ACCESS_COPY`); a mapping that writes the file
-  (`ACCESS_WRITE`, and `ACCESS_DEFAULT`, which is that) fails (`ENODEV`).
-  Memory files (`os.memfd_create`) and the files of `/dev/shm`
-  (`multiprocessing.shared_memory`'s) are shared memory. SQLite, which
-  locks a database between processes as on Linux, therefore keeps no
-  write-ahead log, whose index is a mapping that writes a file beside the
-  database: `PRAGMA journal_mode = WAL` leaves the journal as it is
-  (`dbm.sqlite3` asks for it, and does without).
+- **Files map to read.** `mmap` maps a file to read (`ACCESS_READ`),
+  showing what is written into it, or as a private copy (`ACCESS_COPY`); a
+  mapping that writes the file (`ACCESS_WRITE`, and `ACCESS_DEFAULT`,
+  which is that) fails (`ENODEV`). Memory files (`os.memfd_create`) and
+  the files of `/dev/shm` (`multiprocessing.shared_memory`'s) are shared
+  memory. SQLite, which locks a database between processes as on Linux,
+  therefore keeps no write-ahead log, whose index is a mapping that writes
+  a file beside the database: `PRAGMA journal_mode = WAL` leaves the
+  journal as it is (`dbm.sqlite3` asks for it, and does without).
 - **The network** has no out-of-band data (`MSG_OOB`, which
   `ftplib.FTP.abort` sends), no ancillary data on Internet sockets
   (`IPV6_RECVHOPLIMIT` and the like) and no list of interfaces

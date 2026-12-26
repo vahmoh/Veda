@@ -104,11 +104,18 @@ impl VfsFile {
         write_chunks(data, |_, chunk| error::ipc(c.write(Bytes(chunk.to_vec()))))
     }
 
-    /// The file's pages from `offset`, `len` bytes, if they are the system
-    /// image's (`file::pages`): what a mapping that never writes them can
-    /// be, shared with everyone who maps them.
-    pub fn pages(&self, offset: u64, len: usize) -> Option<Vmo> {
-        self.client.lock().pages(offset, len as u64).ok()?.ok()
+    /// The file's pages from `offset`, `len` bytes (`file::pages`): what a
+    /// mapping that never writes them can be, shared with everyone who maps
+    /// them, and showing what is written into the file. `None` if a copy
+    /// does as well.
+    pub fn pages(&self, offset: u64, len: usize) -> Result<Option<Vmo>, isize> {
+        match self.client.lock().pages(offset, len as u64) {
+            Ok(Ok(vmo)) => Ok(Some(vmo)),
+            Ok(Err(FsError::Invalid)) => Ok(None),
+            Ok(Err(FsError::NoSpace)) => Err(ENOMEM),
+            Ok(Err(e)) => Err(error::fs(e)),
+            Err(_) => Err(EIO),
+        }
     }
 
     /// The memory of a shared memory object (`/dev/shm`), made to hold
@@ -133,6 +140,27 @@ impl VfsFile {
         read_chunks(buf, |done, want| error::ipc(c.read_at(offset + done as u64, want)).map(|Bytes(data)| data))
     }
 
+    /// Reads into the first `len` bytes of `vmo` those from `offset` on, up
+    /// to the file's end, leaving the offset alone. Any that cannot be read
+    /// fail it.
+    pub fn read_into(&self, vmo: &Vmo, len: usize, offset: u64) -> Result<(), isize> {
+        let client = self.client.lock();
+        let mut done = 0;
+        while done < len {
+            let want = (len - done).min(MAX_IO as usize);
+            let Bytes(data) = error::ipc(client.read_at(offset + done as u64, want as u32))?;
+            if data.len() > want {
+                return Err(EIO);
+            }
+            vmo.write(done, &data).map_err(error::kernel)?;
+            if data.len() < want {
+                break;
+            }
+            done += want;
+        }
+        Ok(())
+    }
+
     /// Writes `data` at `offset`, leaving the offset alone.
     pub fn pwrite(&self, data: &[u8], offset: u64) -> Result<usize, isize> {
         let c = self.client.lock();
@@ -155,6 +183,11 @@ impl VfsFile {
 
     pub fn truncate(&self, len: u64) -> Result<(), isize> {
         error::ipc(self.client.lock().truncate(len))
+    }
+
+    /// Makes the file at least `len` bytes long, and never shorter.
+    pub fn grow(&self, len: u64) -> Result<(), isize> {
+        error::ipc(self.client.lock().grow(len))
     }
 
     pub fn set_append(&self, on: bool) -> Result<(), isize> {

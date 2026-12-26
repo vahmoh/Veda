@@ -50,7 +50,8 @@ unsafe fn pselect_mask(at: usize) -> Result<Option<u64>, isize> {
 }
 
 /// `fallocate` with mode 0: makes sure the file is at least
-/// `offset + len` bytes long.
+/// `offset + len` bytes long. One that others make longer meanwhile keeps
+/// what they wrote.
 fn fallocate(fd: i32, mode: u32, offset: i64, len: i64) -> SysResult {
     if mode != 0 {
         return Err(EOPNOTSUPP);
@@ -58,12 +59,11 @@ fn fallocate(fd: i32, mode: u32, offset: i64, len: i64) -> SysResult {
     let end = offset.checked_add(len).filter(|&e| offset >= 0 && len > 0 && e >= 0).ok_or(EINVAL)? as u64;
     let desc = fd::get(fd)?;
     match &desc.object {
-        Object::File(f) if f.stat()?.size < end => f.truncate(end)?,
-        Object::Memfd(m) if m.size() < end => m.truncate(end)?,
-        Object::File(_) | Object::Memfd(_) => {}
-        _ => return Err(ENODEV),
+        Object::File(_) | Object::Memfd(_) if !desc.writable() => Err(EBADF),
+        Object::File(f) => f.grow(end).map(|()| 0),
+        Object::Memfd(m) => m.grow(end).map(|()| 0),
+        _ => Err(ENODEV),
     }
-    Ok(0)
 }
 
 /// Accepts the ids of the one user there is.

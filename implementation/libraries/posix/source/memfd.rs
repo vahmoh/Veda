@@ -33,11 +33,11 @@ use alloc::vec;
 use abi::Rights;
 use runtime::object::Vmo;
 use runtime::sync::Mutex;
-use runtime::vm;
 
 use crate::error::{self, SysResult};
 use crate::linux::errno::*;
 use crate::linux::{self, mman::*};
+use crate::mem::{Memory, map_error};
 
 /// `memfd_create`'s flags.
 mod mfd {
@@ -180,7 +180,17 @@ impl Memfd {
     /// `ftruncate`: the file becomes `len` bytes long, as its seals allow;
     /// what it loses reads as zeros if it grows again.
     pub fn truncate(&self, len: u64) -> Result<(), isize> {
+        self.resize(&mut self.shared.lock(), len)
+    }
+
+    /// Makes the file at least `len` bytes long, as its seals allow, and
+    /// never shorter.
+    pub fn grow(&self, len: u64) -> Result<(), isize> {
         let mut shared = self.shared.lock();
+        if shared.size < len { self.resize(&mut shared, len) } else { Ok(()) }
+    }
+
+    fn resize(&self, shared: &mut Shared, len: u64) -> Result<(), isize> {
         if (len < shared.size && shared.seals & seal::SHRINK != 0)
             || (len > shared.size && shared.seals & seal::GROW != 0)
         {
@@ -279,23 +289,19 @@ impl Memfd {
         self.shared.lock().seals
     }
 
-    /// Maps `len` bytes from `offset` (`mmap`) with `prot`: the memory
-    /// itself if `shared` (the file grows to cover it, as its seals allow,
-    /// past its size if need be), a copy of it otherwise. `place` holds the
-    /// kernel's placement flags; `writable` whether the description may
-    /// write.
-    pub fn map(
+    /// The memory of a mapping (`mmap`) of `len` bytes from `offset` with
+    /// `prot`: the file's itself if `shared` (which grows to cover it, as its
+    /// seals allow, past its size if need be), a copy of it otherwise.
+    /// `writable` says whether the description may write.
+    pub(crate) fn mapping(
         &self,
         offset: u64,
         len: usize,
-        hint: usize,
-        place: usize,
         prot: u32,
         shared: bool,
         writable: bool,
-    ) -> SysResult {
+    ) -> Result<Memory, isize> {
         let end = offset.checked_add(len as u64).ok_or(ENOMEM)?;
-        let flags = map_prot(prot) | place;
         if shared {
             if prot & PROT_WRITE != 0 && !writable {
                 return Err(EACCES);
@@ -304,10 +310,10 @@ impl Memfd {
                 return Err(EPERM);
             }
             self.reserve(end.next_multiple_of(PAGE))?;
+            let vmo = Vmo::from_handle(self.vmo.0.duplicate(None).map_err(error::kernel)?);
             // A process `fork` makes shares it too, even once the file is
             // closed.
-            let flags = flags | abi::map_flags::SHARED;
-            return vm::map(None, &self.vmo, offset as usize, len, hint, flags).map_err(map_error);
+            return Ok(Memory { vmo, offset: offset as usize, shared: true });
         }
         // A private copy of what the file holds there; past its end, zeros.
         let copy = Vmo::create(len).map_err(map_error)?;
@@ -320,7 +326,7 @@ impl Memfd {
             copy.write(done as usize, &chunk[..n]).map_err(error::kernel)?;
             done += n as u64;
         }
-        vm::map(None, &copy, 0, len, hint, flags).map_err(map_error)
+        Ok(Memory::own(copy))
     }
 
     /// What `fstat` says of it.
@@ -356,20 +362,6 @@ pub unsafe fn memfd_create(name: usize, flags: u32) -> SysResult {
 fn without(vmo: &Vmo, rights: Rights) -> Result<Vmo, isize> {
     let have = vmo.0.basic_info().map_err(error::kernel)?.rights;
     vmo.0.duplicate(Some(Rights(have & !rights.0))).map(Vmo::from_handle).map_err(error::kernel)
-}
-
-/// The kernel's mapping flags for POSIX protections, as for every mapping.
-fn map_prot(prot: u32) -> usize {
-    crate::mem::map_prot(prot)
-}
-
-fn map_error(e: abi::Error) -> isize {
-    match e {
-        abi::Error::AccessDenied => EACCES,
-        abi::Error::NoMemory | abi::Error::OutOfRange => ENOMEM,
-        abi::Error::AlreadyExists => EEXIST,
-        e => error::kernel(e),
-    }
 }
 
 #[cfg(test)]

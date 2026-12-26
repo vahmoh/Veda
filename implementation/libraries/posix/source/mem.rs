@@ -13,21 +13,26 @@
 //! included, or dropped with `MADV_DONTNEED`. Other mappings get a VMO of
 //! their own, which the mapping keeps alive (the handle is closed at once).
 //! Either way `munmap` and `mprotect` are plain kernel calls on address
-//! ranges. A process `fork` makes has a copy of a private mapping (the
-//! kernel's, copy-on-write) and the memory of a shared one itself, which
-//! the kernel is told of each (`map_flags::SHARED`), but for what `madvise`
-//! keeps from it or wipes for it, which the kernel keeps account of too
-//! (`vm_inherit`). A file mapping is a private copy of the file's bytes:
-//! changes are never written back, so shared writable file mappings are
-//! refused, and a shared one is mapped through a handle without the right
-//! to write, so that `mprotect` cannot make it writable either (`EACCES`).
-//! A mapping that does not write a file of the system image is the image's
-//! own pages instead (shared by everyone who maps them, as programs run
-//! from them), which `mprotect` cannot make writable either, private or
-//! not.
+//! ranges. A mapping takes the place of others (`MAP_FIXED`) in one step of
+//! the kernel's (`map_flags::REPLACE`): no other thread's memory can come
+//! in between, and none finds nothing there. A process `fork` makes has a
+//! copy of a private mapping (the kernel's, copy-on-write) and the memory
+//! of a shared one itself, which the kernel is told of each
+//! (`map_flags::SHARED`), but for what `madvise` keeps from it or wipes for
+//! it, which the kernel keeps account of too (`vm_inherit`).
+//!
+//! A mapping that does not write a file is the file's pages as the VFS
+//! gives them out (`file::pages`), shared by everyone who maps them: the
+//! system image's own, as programs run from them, or memory that shows what
+//! is written into the file, as a shared mapping's must. `mprotect` cannot
+//! make them writable, private or not (`EACCES`). A private mapping that
+//! writes, or reaches past the file's last page, is a copy of the file's
+//! bytes: changes are never written back, so shared writable file mappings
+//! are refused.
 
 use abi::{Error, Rights, map_flags};
 use runtime::object::Vmo;
+use runtime::sync::{Mutex, MutexGuard};
 use runtime::vm;
 
 use crate::error::{self, SysResult};
@@ -54,91 +59,92 @@ pub(crate) fn map_prot(prot: u32) -> usize {
     f
 }
 
-pub unsafe fn mmap(addr: usize, len: usize, prot: u32, flags: u32, fd: i32, offset: i64) -> SysResult {
-    if len == 0
-        || offset < 0
-        || !(offset as usize).is_multiple_of(PAGE)
-        || prot & !(PROT_READ | PROT_WRITE | PROT_EXEC) != 0
-    {
-        return Err(EINVAL);
-    }
-    let len = len.checked_next_multiple_of(PAGE).ok_or(ENOMEM)?;
-    let kind = flags & MAP_TYPE;
-    if !matches!(kind, MAP_SHARED | MAP_PRIVATE | MAP_SHARED_VALIDATE) {
-        return Err(EINVAL);
-    }
-    let fixed = flags & (MAP_FIXED | MAP_FIXED_NOREPLACE) != 0;
-    if fixed && !addr.is_multiple_of(PAGE) {
-        return Err(EINVAL);
-    }
-    // The memory of a shared memory object that a shared mapping maps.
-    let mut memory = None;
-    let desc = if flags & MAP_ANONYMOUS != 0 {
-        None
-    } else {
-        let desc = fd::get(fd)?;
-        if !desc.readable() {
-            return Err(EACCES);
-        }
-        if !matches!(desc.object, Object::File(_) | Object::Memfd(_)) {
-            return Err(ENODEV);
-        }
-        if let Object::File(f) = &desc.object
-            && kind != MAP_PRIVATE
+/// What `mmap` is asked to map, ready: whatever can be refused is by now,
+/// and the bytes of a file are read, if the mapping is a copy of them. So
+/// what it takes the place of (`MAP_FIXED`) is there until the mapping is,
+/// whole.
+pub struct Mapping {
+    /// `None` for new private memory.
+    memory: Option<Memory>,
+    addr: usize,
+    len: usize,
+    /// The kernel's flags for its protection and its place.
+    flags: usize,
+}
+
+/// Held while the memory of a mapping has a handle as well, and while `fork`
+/// copies the process: a copy made meanwhile would share the memory of a
+/// private mapping, which the handle could have given to anyone.
+static MAPPED: Mutex<()> = Mutex::new(());
+
+/// Holds off the mappings that are being made ([`MAPPED`]).
+pub(crate) fn hold() -> MutexGuard<'static, ()> {
+    MAPPED.lock()
+}
+
+impl Mapping {
+    /// What the arguments of `mmap` say.
+    pub fn new(addr: usize, len: usize, prot: u32, flags: u32, fd: i32, offset: i64) -> Result<Mapping, isize> {
+        if len == 0
+            || offset < 0
+            || !(offset as usize).is_multiple_of(PAGE)
+            || prot & !(PROT_READ | PROT_WRITE | PROT_EXEC) != 0
         {
-            let end = (offset as u64).checked_add(len as u64).ok_or(ENOMEM)?;
-            memory = f.memory(end)?;
-            if memory.is_some() && prot & PROT_WRITE != 0 && !desc.writable() {
-                return Err(EACCES);
-            }
+            return Err(EINVAL);
         }
-        // Other files' changes are never written back: a shared mapping of
-        // one can only be read. (A memory file's is its memory.)
-        if matches!(desc.object, Object::File(_)) && memory.is_none() && kind != MAP_PRIVATE && prot & PROT_WRITE != 0 {
-            return Err(ENODEV);
+        let len = len.checked_next_multiple_of(PAGE).ok_or(ENOMEM)?;
+        let private = match flags & MAP_TYPE {
+            MAP_PRIVATE => true,
+            MAP_SHARED | MAP_SHARED_VALIDATE => false,
+            _ => return Err(EINVAL),
+        };
+        // Where it goes. (`MAP_FIXED_NOREPLACE` counts if both are given.)
+        let place = match flags & (MAP_FIXED | MAP_FIXED_NOREPLACE) {
+            0 => 0,
+            MAP_FIXED => map_flags::REPLACE,
+            _ => map_flags::FIXED,
+        };
+        if place != 0 && !addr.is_multiple_of(PAGE) {
+            return Err(EINVAL);
         }
-        Some(desc)
-    };
-    // Where the mapping goes, and whether its pages are provided now.
-    let mut place = 0;
-    if flags & MAP_POPULATE != 0 {
-        place |= map_flags::COMMIT;
+        let commit = if flags & MAP_POPULATE != 0 { map_flags::COMMIT } else { 0 };
+        let memory = match (flags & MAP_ANONYMOUS != 0, private) {
+            (true, true) => None,
+            (true, false) => Some(Memory { shared: true, ..Memory::own(Vmo::create(len).map_err(map_error)?) }),
+            (false, _) => Some(Memory::of_descriptor(fd, offset as u64, len, prot, private)?),
+        };
+        Ok(Mapping { memory, addr: addr & !(PAGE - 1), len, flags: map_prot(prot) | place | commit })
     }
-    if fixed {
-        if flags & MAP_FIXED != 0 && flags & MAP_FIXED_NOREPLACE == 0 {
-            // MAP_FIXED replaces whatever was there.
-            match vm::unmap(None, addr, len) {
-                Ok(()) | Err(Error::NotFound) => {}
-                Err(e) => return Err(error::kernel(e)),
-            }
-        }
-        place |= map_flags::FIXED;
-    }
-    let hint = addr & !(PAGE - 1);
-    if let Some(vmo) = memory {
-        let shared = map_prot(prot) | place | map_flags::SHARED;
-        return vm::map(None, &vmo, offset as usize, len, hint, shared).map_err(map_error);
-    }
-    if let Some(d) = desc.as_deref()
-        && let Object::Memfd(m) = &d.object
-    {
-        return m.map(offset as u64, len, hint, place, prot, kind != MAP_PRIVATE, d.writable());
-    }
-    let file = desc.as_deref().and_then(|d| match &d.object {
-        Object::File(f) => Some(f),
-        _ => None,
-    });
-    match (file, kind == MAP_PRIVATE) {
-        (Some(f), private) => map_file(f, offset as u64, len, hint, place, prot, private),
-        (None, true) => vm::allocate(None, len, hint, map_prot(prot) | place).map_err(map_error),
-        (None, false) => Vmo::create(len)
-            .and_then(|vmo| vm::map(None, &vmo, 0, len, hint, map_prot(prot) | place | map_flags::SHARED))
-            .map_err(map_error),
+
+    /// Maps it: where that is.
+    ///
+    /// # Safety
+    /// With `MAP_FIXED`, what is mapped there goes: nothing may use it.
+    pub unsafe fn map(self) -> SysResult {
+        let Some(Memory { vmo, offset, shared }) = self.memory else {
+            return vm::allocate(None, self.len, self.addr, self.flags).map_err(map_error);
+        };
+        let kind = if shared { map_flags::SHARED } else { 0 };
+        let held = MAPPED.lock();
+        let mapped = vm::map(None, &vmo, offset, self.len, self.addr, self.flags | kind);
+        drop(vmo);
+        drop(held);
+        mapped.map_err(map_error)
     }
 }
 
+/// `mmap`.
+///
+/// # Safety
+/// As [`Mapping::map`].
+pub unsafe fn mmap(addr: usize, len: usize, prot: u32, flags: u32, fd: i32, offset: i64) -> SysResult {
+    let mapping = Mapping::new(addr, len, prot, flags, fd, offset)?;
+    // SAFETY: per the caller.
+    unsafe { mapping.map() }
+}
+
 /// The `errno` for a mapping that cannot be made.
-fn map_error(e: Error) -> isize {
+pub(crate) fn map_error(e: Error) -> isize {
     match e {
         Error::AlreadyExists => EEXIST,
         Error::NoMemory | Error::OutOfRange => ENOMEM,
@@ -146,52 +152,82 @@ fn map_error(e: Error) -> isize {
     }
 }
 
-/// Maps `len` bytes of `file` from `offset`: the system image's pages, if
-/// they are its and the mapping does not write them; otherwise a copy of
-/// them, in a VMO of the mapping's own. A private mapping is filled in place
-/// and then given the protections asked for. A shared one is filled through
-/// a mapping of its own, then mapped through a handle that cannot write:
-/// the kernel then refuses to make it writable later (`mprotect`), as its
-/// changes would never reach the file.
-fn map_file(file: &VfsFile, offset: u64, len: usize, hint: usize, place: usize, prot: u32, private: bool) -> SysResult {
-    if prot & PROT_WRITE == 0
-        && let Some(pages) = file.pages(offset, len)
-    {
-        return vm::map(None, &pages, 0, len, hint, map_prot(prot) | place).map_err(map_error);
+/// The memory of a mapping that is not the kernel's private memory: a VMO's,
+/// from an offset on.
+pub(crate) struct Memory {
+    pub vmo: Vmo,
+    pub offset: usize,
+    /// A process that `fork` makes has the memory itself, even where nothing
+    /// else reaches it, as `MAP_SHARED` has it.
+    pub shared: bool,
+}
+
+impl Memory {
+    /// All of a VMO, which is the mapping's own.
+    pub fn own(vmo: Vmo) -> Memory {
+        Memory { vmo, offset: 0, shared: false }
     }
-    let vmo = Vmo::create(len).map_err(map_error)?;
-    let writable = map_flags::READ | map_flags::WRITE;
-    // Where the file's bytes go in, writable.
-    let fill = if private {
-        vm::map(None, &vmo, 0, len, hint, writable | place)
-    } else {
-        vm::map(None, &vmo, 0, len, 0, writable)
-    }
-    .map_err(map_error)?;
-    // SAFETY: the mapping was just made, `len` bytes, writable, and is
-    // nobody else's.
-    let buf = unsafe { core::slice::from_raw_parts_mut(fill as *mut u8, len) };
-    let filled = file.pread(buf, offset);
-    if private {
-        let protected = filled.and_then(|_| {
-            if map_prot(prot) == writable {
-                return Ok(());
-            }
-            vm::protect(None, fill, len, map_prot(prot)).map_err(error::kernel)
-        });
-        return match protected {
-            Ok(()) => Ok(fill),
-            Err(e) => {
-                let _ = vm::unmap(None, fill, len);
-                Err(e)
-            }
+
+    /// `len` bytes of what a descriptor is of, from `offset` on.
+    fn of_descriptor(fd: i32, offset: u64, len: usize, prot: u32, private: bool) -> Result<Memory, isize> {
+        let desc = fd::get(fd)?;
+        if !desc.readable() {
+            return Err(EACCES);
+        }
+        let file = match &desc.object {
+            Object::File(file) => file,
+            Object::Memfd(file) => return file.mapping(offset, len, prot, !private, desc.writable()),
+            _ => return Err(ENODEV),
         };
+        let writes = prot & PROT_WRITE != 0;
+        if !private {
+            let end = offset.checked_add(len as u64).ok_or(ENOMEM)?;
+            if let Some(vmo) = file.memory(end)? {
+                if writes && !desc.writable() {
+                    return Err(EACCES);
+                }
+                return Ok(Memory { vmo, offset: offset as usize, shared: true });
+            }
+            // Other files' changes are never written back: a shared mapping
+            // of one can only be read.
+            if writes {
+                return Err(ENODEV);
+            }
+        }
+        Memory::of_file(file, offset, len, writes, private)
     }
-    let _ = vm::unmap(None, fill, len);
-    filled?;
-    let rights = vmo.0.basic_info().map_err(error::kernel)?.rights & !Rights::WRITE.0;
-    let read_only = Vmo::from_handle(vmo.0.duplicate(Some(Rights(rights))).map_err(error::kernel)?);
-    vm::map(None, &read_only, 0, len, hint, map_prot(prot) | place | map_flags::SHARED).map_err(map_error)
+
+    /// `len` bytes of `file` from `offset` on: its pages, if the mapping
+    /// does not write them and, where it is private, the file has them all
+    /// (what lies past them may be memory the program means to write, once
+    /// `mprotect` lets it); otherwise a copy of them. A shared mapping is a
+    /// copy only of what never changes: a file whose pages cannot be had is
+    /// not mapped shared, which would then show what the file no longer has.
+    /// It is mapped through a handle that cannot write: the kernel then
+    /// refuses to make it writable later (`mprotect`), as its changes would
+    /// never reach the file.
+    fn of_file(file: &VfsFile, offset: u64, len: usize, writes: bool, private: bool) -> Result<Memory, isize> {
+        let has_all = || {
+            let end = file.stat().ok()?.size.checked_next_multiple_of(PAGE as u64)?;
+            Some(offset.checked_add(len as u64)? <= end)
+        };
+        if !writes && (!private || has_all() == Some(true)) {
+            match file.pages(offset, len) {
+                Ok(Some(pages)) => return Ok(Memory::own(pages)),
+                Ok(None) => {}
+                Err(_) if private => {}
+                Err(e) => return Err(e),
+            }
+        }
+        let vmo = Vmo::create(len).map_err(map_error)?;
+        file.read_into(&vmo, len, offset)?;
+        if private {
+            return Ok(Memory::own(vmo));
+        }
+        let rights = vmo.0.basic_info().map_err(error::kernel)?.rights & !Rights::WRITE.0;
+        let read_only = Vmo::from_handle(vmo.0.duplicate(Some(Rights(rights))).map_err(error::kernel)?);
+        Ok(Memory { shared: true, ..Memory::own(read_only) })
+    }
 }
 
 pub fn munmap(addr: usize, len: usize) -> SysResult {

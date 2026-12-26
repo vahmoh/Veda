@@ -73,10 +73,15 @@ pub fn pid() -> i32 {
     }
 }
 
-/// The id of the process that started this one.
+/// The id of the process that started this one: the parent it was given
+/// (the parent of the process it took the place of, `execve`'s), or, once
+/// that one has ended or if there is none, whose child it is.
 pub fn ppid() -> i32 {
     if let Some(own) = crate::own::current() {
         return own.ppid;
+    }
+    if let Some(parent) = PARENT.lock().as_ref().filter(|p| p.0.wait(signals::TERMINATED, 0).is_err()) {
+        return pid_of(parent.0.koid());
     }
     runtime::object::process_self_info().map_or(0, |i| if i.parent_koid == 0 { 0 } else { pid_of(i.parent_koid) })
 }
@@ -206,22 +211,33 @@ fn watch_children(port: abi::RawHandle) {
 /// (a POSIX program's parent does), to signal it with.
 static PARENT: Mutex<Option<Process>> = Mutex::new(None);
 
+/// What a program may do with its parent: signal it, wait for it, and give
+/// the handle to the program that takes its own place.
+pub const PARENT_RIGHTS: abi::Rights = abi::Rights(
+    abi::Rights::SIGNAL.0
+        | abi::Rights::WAIT.0
+        | abi::Rights::GET_INFO.0
+        | abi::Rights::DUPLICATE.0
+        | abi::Rights::TRANSFER.0,
+);
+
 /// Keeps the handle to the process that started this one (`role::PARENT`).
 pub fn adopt_parent(parent: Process) {
     *PARENT.lock() = Some(parent);
 }
 
-/// The process `fork` made of this one, `child`, is one of its children
-/// from now on, which it may wait for and signal, and whose end sends it
-/// `SIGCHLD`: its process id. `EAGAIN` (and the copy ended) for one whose
-/// id another child not waited for has, which ids repeating after 2^30
-/// kernel objects could give it.
+/// The process `child`, which this one started or `fork` made of it, is one
+/// of its children from now on, which it may wait for and signal, and whose
+/// end sends it `SIGCHLD`: its process id. `EAGAIN` (and the child ended)
+/// for one whose id another child not waited for has, which ids repeating
+/// after 2^30 kernel objects could give it.
 pub fn adopt_child(child: Process) -> Result<i32, isize> {
     let pid = pid_of(child.0.koid());
     if CHILDREN.lock().contains_key(&pid) || ENDED.lock().contains_key(&pid) {
         let _ = child.kill();
         return Err(EAGAIN);
     }
+    // A child first, then heard of: its end finds it among the children.
     let raw = child.raw();
     CHILDREN.lock().insert(pid, child);
     watch(pid, raw);
@@ -569,7 +585,7 @@ unsafe fn spawn(res: usize, name: usize, ops: usize, attr: usize, argv: usize, e
     let given = unsafe { user::cstr(name)? };
     // SAFETY: the program passed NULL-terminated arrays.
     let (args, env) = unsafe { (user::cstr_array(argv), user::cstr_array(envp)) };
-    let pid = start(child, (ignored, mask), given, args, env, None)?;
+    let pid = adopt_child(start(child, (ignored, mask), given, args, env, Parent::This, None)?)?;
     if res != 0 {
         // SAFETY: the program passed where to store the id.
         unsafe { user::write(res, pid)? };
@@ -577,19 +593,32 @@ unsafe fn spawn(res: usize, name: usize, ops: usize, attr: usize, argv: usize, e
     Ok(())
 }
 
+/// Whose child a program is as it sees it (`getppid`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Parent {
+    /// This process's.
+    This,
+    /// This process's parent's: it takes this one's place, which stands in
+    /// for it ([`Spawn::in_place`]).
+    Own,
+}
+
 /// Starts the program `given` names (from the working directory of `child`)
-/// with arguments `args` and environment `env`, what `child` says, and the
-/// signals ignored and the mask `signals`: its process id. A script runs
-/// with its interpreter ([`program`]); its process is named after the
-/// script, and knows the interpreter's file as its own (`AT_EXECFN`).
+/// with arguments `args` and environment `env`, what `child` says, the
+/// signals ignored and the mask `signals`, and the parent `parent`: its
+/// process. A script runs with its interpreter ([`program`]); its process
+/// is named after the script, and knows the interpreter's file as its own
+/// (`AT_EXECFN`). `into` is the process it starts in, if one was made for
+/// it.
 fn start(
     child: ChildState,
     signals: (u64, u64),
     given: &[u8],
     mut args: Vec<&[u8]>,
     env: Vec<&[u8]>,
+    parent: Parent,
     into: Option<Process>,
-) -> Result<i32, isize> {
+) -> Result<Process, isize> {
     let program = program(child.context.base(), given)?;
 
     let mut inherited = Inherited {
@@ -600,7 +629,7 @@ fn start(
         ..Inherited::default()
     };
     let mut handles = child.handles(&mut inherited)?;
-    // A registry connection of its own; the terminal's state; this process,
+    // A registry connection of its own; the terminal's state; its parent,
     // to signal it (`kill(getppid(), ...)`), and no more.
     let registry = proto::with_registry(|r| r.clone_registry()).map_err(|_| EIO)?;
     match registry {
@@ -610,15 +639,11 @@ fn start(
     if let Some(vmo) = tty::vmo_for_child() {
         handles.push((role::TERMINAL, vmo.into_handle()));
     }
-    if let Ok(me) = runtime::object::Process::current() {
-        // Sent through the channel, it is to be transferable.
-        let rights = abi::Rights(
-            abi::Rights::SIGNAL.0 | abi::Rights::WAIT.0 | abi::Rights::GET_INFO.0 | abi::Rights::TRANSFER.0,
-        );
-        if let Ok(h) = me.0.duplicate(Some(rights)) {
-            handles.push((role::PARENT, h));
-        }
-    }
+    let parent_handle = match parent {
+        Parent::This => Process::current().and_then(|me| me.0.duplicate(Some(PARENT_RIGHTS))).ok(),
+        Parent::Own => PARENT.lock().as_ref().and_then(|p| p.0.duplicate(None).ok()),
+    };
+    handles.extend(parent_handle.map(|h| (role::PARENT, h)));
     if handles.len() > abi::CHANNEL_MAX_HANDLES {
         return Err(EMFILE);
     }
@@ -646,6 +671,7 @@ fn start(
     let unused = |koid: u64| !CHILDREN.lock().contains_key(&pid_of(koid));
     spawn.accept = Some(&unused);
     spawn.process = into;
+    spawn.in_place = matches!(parent, Parent::Own);
     // A program linked dynamically starts with the system's dynamic
     // linker, which the system image's pages are.
     let linker = |path: &str| {
@@ -656,22 +682,37 @@ fn start(
     // A Linux program runs on Veda's Linux compatibility, a program of the
     // system image too.
     spawn.linux_compatibility = Some(&linker);
-    let process = spawn.start_file(&program.vmo, program.size).map_err(spawn_errno)?;
-    let pid = pid_of(process.0.koid());
-    // A child first, then heard of: its end finds it among the children.
-    let raw = process.raw();
-    CHILDREN.lock().insert(pid, process);
-    watch(pid, raw);
-    Ok(pid)
+    spawn.start_file(&program.vmo, program.size).map_err(spawn_errno)
 }
 
 /// Starts the program `given` names with arguments `args` and environment
 /// `env`, as `execve` would replace this one with it: with every
 /// descriptor not marked close-on-exec, the working directory, the
-/// `umask`, the signals ignored and the mask. Its process id: it is a child
-/// of this process.
-pub fn start_as_exec(given: &[u8], args: Vec<&[u8]>, env: Vec<&[u8]>, into: Option<Process>) -> Result<i32, isize> {
-    start(ChildState::new(), (signal::ignored(), signal::current_mask()), given, args, env, into)
+/// `umask`, the signals ignored and the mask. It starts in the process
+/// `into`, made for a child `vfork` made ([`reserve_child`]), whose id it
+/// has: it is a child of this process.
+pub fn start_as_exec(given: &[u8], args: Vec<&[u8]>, env: Vec<&[u8]>, into: Process) -> Result<i32, isize> {
+    let signals = (signal::ignored(), signal::current_mask());
+    adopt_child(start(ChildState::new(), signals, given, args, env, Parent::This, Some(into))?)
+}
+
+/// Replaces this program with the one `given` names, in a process of its
+/// own, for which this one stands in ([`crate::host::exec_apart`]).
+pub fn exec_apart(
+    given: &[u8],
+    args: Vec<&[u8]>,
+    env: Vec<&[u8]>,
+    gone: impl FnOnce(),
+) -> Result<core::convert::Infallible, isize> {
+    let signals = (signal::ignored(), signal::current_mask());
+    let program = start(ChildState::new(), signals, given, args, env, Parent::Own, None)?;
+    gone();
+    fd::flush_logs();
+    fd::replaced();
+    fd::give_up();
+    crate::timer::replaced();
+    signal::pass_on(&program);
+    runtime::sys::process_exit(program.info().map_or(abi::EXIT_CODE_KILLED, |i| i.exit_code))
 }
 
 /// The program file `name` names, from the working directory, as

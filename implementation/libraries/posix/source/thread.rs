@@ -34,8 +34,8 @@
 //! (`EINTR` for a timed wait, else as `SA_RESTART` says), which is how the
 //! C library's cancellation and `__synccall` reach a thread that waits.
 
-use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -116,21 +116,13 @@ pub unsafe extern "C" fn __veda_clone(
         unsafe { core::ptr::write_volatile(ctid as *mut i32, tid) };
     }
     let entry = crate::architecture::thread_entry_address();
-    // Kept from before it runs: it may end at once, and forget it. It runs
-    // at its process's priority.
+    // Kept from before it runs: it may end at once, and forget it.
     let thread = Arc::new(thread);
-    {
-        let mut handles = HANDLES.lock();
-        let priority = PRIORITY.load(Ordering::Relaxed);
-        if priority != 0 {
-            let _ = call(nr::THREAD_SET_PRIORITY, [thread.raw() as usize, priority, 0, 0, 0, 0]);
-        }
-        handles.insert(tid, thread.clone());
-    }
+    keep(tid, thread.clone());
     match call(nr::THREAD_START, [thread.raw() as usize, entry, block, block, 0, 0]) {
         Ok(_) => tid,
         Err(e) => {
-            HANDLES.lock().remove(&tid);
+            forget(tid);
             crate::signal::thread_not_started(tls);
             -(error::kernel(e) as i32)
         }
@@ -164,7 +156,7 @@ pub unsafe fn forked(pid: i32, main_stack: (usize, usize)) {
     // SAFETY: per the caller.
     unsafe {
         MAIN_STACK.reset_after_fork(main_stack);
-        HANDLES.reset_after_fork(BTreeMap::new());
+        HANDLES.reset_after_fork(Vec::new());
     }
     keep_self(pid);
 }
@@ -174,7 +166,7 @@ fn keep_self(tid: i32) {
     if let Ok(h) = call(nr::THREAD_SELF, [0; 6]) {
         // SAFETY: a fresh handle from the kernel.
         let thread = Thread(unsafe { Handle::from_raw(h as u32) });
-        HANDLES.lock().insert(tid, Arc::new(thread));
+        keep(tid, Arc::new(thread));
     }
 }
 
@@ -199,8 +191,20 @@ pub unsafe extern "C" fn __veda_main_stack(top: *mut usize, size: *mut usize) ->
     0
 }
 
-/// The kernel handles of this process's threads, by thread id.
-static HANDLES: Mutex<BTreeMap<i32, Arc<Thread>>> = Mutex::new(BTreeMap::new());
+/// The kernel handles of this process's threads, with their ids, in the
+/// ids' order.
+///
+/// Whoever has them locked waits for no other lock, the allocator's among
+/// them (nothing is allocated or freed meanwhile), and no thread is stopped
+/// while it has them locked ([`veda_thread_suspend`]). So a thread that has
+/// stopped others, which may hold any other lock of the layer's, always
+/// comes to them: it reads the others' registers and lets them go on.
+static HANDLES: Mutex<Vec<(i32, Arc<Thread>)>> = Mutex::new(Vec::new());
+
+/// Where the handle of thread `tid` is among `handles`, or would be.
+fn place(handles: &[(i32, Arc<Thread>)], tid: i32) -> Result<usize, usize> {
+    handles.binary_search_by_key(&tid, |(tid, _)| *tid)
+}
 
 /// The kernel priority this process's threads run at (`crate::sched`; 0:
 /// where the kernel starts them), which each new one is given as it is
@@ -216,7 +220,7 @@ pub fn set_priority(priority: usize) -> Result<(), isize> {
         return Err(EACCES);
     }
     let handles = HANDLES.lock();
-    for t in handles.values() {
+    for (_, t) in handles.iter() {
         // One that is ending, as it is changed, runs no more.
         let _ = call(nr::THREAD_SET_PRIORITY, [t.raw() as usize, priority, 0, 0, 0, 0]);
     }
@@ -226,7 +230,7 @@ pub fn set_priority(priority: usize) -> Result<(), isize> {
 
 /// Whether `tid` is a thread of this process's.
 pub fn exists(tid: i32) -> bool {
-    HANDLES.lock().contains_key(&tid)
+    place(&HANDLES.lock(), tid).is_ok()
 }
 
 /// Keeps the main thread's handle, as [`__veda_clone`] keeps the others':
@@ -235,29 +239,52 @@ pub fn main_thread_ready() {
     keep_self(crate::signal::current_tid());
 }
 
-/// Keeps the handle of the calling thread, `tid`, which a host started
-/// itself (`crate::host`), as [`__veda_clone`] keeps those it starts: at
-/// its process's priority.
-pub fn keep(tid: i32, thread: Thread) {
-    let thread = Arc::new(thread);
-    let mut handles = HANDLES.lock();
-    let priority = PRIORITY.load(Ordering::Relaxed);
-    if priority != 0 {
-        let _ = call(nr::THREAD_SET_PRIORITY, [thread.raw() as usize, priority, 0, 0, 0, 0]);
+/// Keeps `thread` as the handle of thread `tid`, a new one's, and has it run
+/// at its process's priority.
+pub fn keep(tid: i32, thread: Arc<Thread>) {
+    // Where there is room for one more, once there is none among the
+    // handles: allocated with them unlocked, as what it replaces is freed.
+    let mut room = Vec::new();
+    loop {
+        let mut handles = HANDLES.lock();
+        if handles.len() == handles.capacity() {
+            if room.capacity() <= handles.len() {
+                let more = 2 * handles.len().max(4);
+                drop(handles);
+                room = Vec::with_capacity(more);
+                continue;
+            }
+            room.append(&mut handles);
+            core::mem::swap(&mut room, &mut handles);
+        }
+        let priority = PRIORITY.load(Ordering::Relaxed);
+        if priority != 0 {
+            let _ = call(nr::THREAD_SET_PRIORITY, [thread.raw() as usize, priority, 0, 0, 0, 0]);
+        }
+        // No thread that has not ended has its id.
+        let (Ok(at) | Err(at)) = place(&handles, tid);
+        handles.insert(at, (tid, thread));
+        return;
     }
-    handles.insert(tid, thread);
+}
+
+/// Thread `tid` has ended, or never started: its handle goes.
+fn forget(tid: i32) {
+    let mut handles = HANDLES.lock();
+    let gone = place(&handles, tid).ok().map(|at| handles.remove(at));
+    drop(handles);
+    drop(gone);
 }
 
 /// The calling thread is ending: its handle goes.
 pub(crate) fn forget_current() {
-    let tid = crate::signal::current_tid();
-    let gone = HANDLES.lock().remove(&tid);
-    drop(gone);
+    forget(crate::signal::current_tid());
 }
 
 /// The handle of thread `tid` of this process.
 fn handle_of(tid: i32) -> Result<Arc<Thread>, i32> {
-    HANDLES.lock().get(&tid).cloned().ok_or(ESRCH as i32)
+    let handles = HANDLES.lock();
+    place(&handles, tid).map(|at| handles[at].1.clone()).map_err(|_| ESRCH as i32)
 }
 
 /// Interrupts thread `tid` of this process (`THREAD_INTERRUPT`): a signal
@@ -272,9 +299,7 @@ pub fn interrupt(tid: i32) {
 /// Interrupts every thread of this process but the calling one.
 pub fn interrupt_all_but_current() {
     let me = crate::signal::current_tid();
-    let others: alloc::vec::Vec<Arc<Thread>> =
-        HANDLES.lock().iter().filter(|(tid, _)| **tid != me).map(|(_, t)| t.clone()).collect();
-    for t in others {
+    for (_, t) in HANDLES.lock().iter().filter(|(tid, _)| *tid != me) {
         let _ = call(nr::THREAD_INTERRUPT, [t.raw() as usize, 0, 0, 0, 0, 0]);
     }
 }
@@ -301,11 +326,13 @@ fn suspension_errno(e: Error) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn veda_thread_suspend(tid: i32) -> i32 {
     let _layer = Layer::enter();
-    let thread = match handle_of(tid) {
-        Ok(t) => t,
-        Err(e) => return e,
+    // Locked until it has stopped, which it then has not done with them
+    // locked itself, nor once its handle is gone ([`HANDLES`]).
+    let handles = HANDLES.lock();
+    let Ok(at) = place(&handles, tid) else {
+        return ESRCH as i32;
     };
-    match call(nr::THREAD_SUSPEND, [thread.raw() as usize, 0, 0, 0, 0, 0]) {
+    match call(nr::THREAD_SUSPEND, [handles[at].1.raw() as usize, 0, 0, 0, 0, 0]) {
         Ok(_) => 0,
         Err(Error::BadState) => ESRCH as i32,
         Err(e) => suspension_errno(e),

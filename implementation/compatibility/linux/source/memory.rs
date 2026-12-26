@@ -13,7 +13,10 @@
 //! reach only its areas, and an area the kernel finds taken by Linux
 //! compatibility's memory is refused (`ENOMEM`), where Linux would have
 //! found nothing. So nothing the program does with its memory can take
-//! Linux compatibility's from under it. What the program's memory holds
+//! Linux compatibility's from under it. Nor can the program lose a range
+//! that it replaces a part of to another thread's mapping, or to Linux
+//! compatibility's: the kernel replaces what is there in one step
+//! ([`Map::replace`]). What the program's memory holds
 //! is read and written for it only where it has an area that allows the
 //! access ([`accessible`]): a bad pointer in a system call is `EFAULT`, a
 //! signal frame for a stack that has run out is a fault, as on Linux.
@@ -29,6 +32,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use abi::{inherit_flags, map_flags};
+use posix::host::Mapping;
 use runtime::sync::Mutex;
 use runtime::vm;
 
@@ -202,16 +206,51 @@ impl Map {
         covered >= end
     }
 
-    /// Whether areas cover `[start, end)` without a gap.
-    fn covers(&self, start: u64, end: u64) -> bool {
-        let mut at = start;
+    /// The pieces of `[start, end)` that no area has.
+    fn gaps(&self, start: u64, end: u64) -> Vec<(u64, u64)> {
+        let (mut gaps, mut at) = (Vec::new(), start);
         for (s, e) in self.pieces(start, end) {
             if s > at {
-                return false;
+                gaps.push((at, s));
             }
-            at = at.max(e);
+            at = e;
         }
-        at >= end
+        if at < end {
+            gaps.push((at, end));
+        }
+        gaps
+    }
+
+    /// Has `make` map memory in place of all that is in `[start, end)`
+    /// (`map_flags::REPLACE`), which is the program's alone: what it has no
+    /// area for is claimed first, by memory that nothing may access, so that
+    /// Linux compatibility's own is not there, nor comes there. `ENOMEM` if
+    /// some is. Nothing changes if `make` fails, but for want of memory,
+    /// which leaves nothing there.
+    fn replace(&mut self, start: u64, end: u64, make: impl FnOnce() -> Result<usize, isize>) -> Result<usize, isize> {
+        let unmap = |from: u64, to: u64| {
+            let _ = vm::unmap(None, from as usize, (to - from) as usize);
+        };
+        let gaps = self.gaps(start, end);
+        let claim = |&(s, e): &(u64, u64)| vm::allocate(None, (e - s) as usize, s as usize, map_flags::FIXED).is_ok();
+        let claimed = &gaps[..gaps.iter().take_while(|gap| claim(gap)).count()];
+        let made = if claimed.len() == gaps.len() { make() } else { Err(EEXIST) };
+        match made {
+            Ok(_) => self.cut(start, end),
+            Err(ENOMEM) => {
+                unmap(start, end);
+                self.cut(start, end);
+            }
+            Err(_) => claimed.iter().for_each(|&(from, to)| unmap(from, to)),
+        }
+        // Linux compatibility's own memory is there: for the program, there
+        // is no room.
+        made.map_err(|e| if e == EEXIST { ENOMEM } else { e })
+    }
+
+    /// Whether areas cover `[start, end)` without a gap.
+    fn covers(&self, start: u64, end: u64) -> bool {
+        self.gaps(start, end).is_empty()
     }
 }
 
@@ -318,7 +357,10 @@ pub fn brk(to: u64) -> isize {
 }
 
 /// `mmap`, for the program: the POSIX layer maps, Linux compatibility
-/// keeps the area. `MAP_FIXED` replaces only the program's own areas.
+/// keeps the area. `MAP_FIXED` replaces only the program's own areas. What
+/// takes long (a file's bytes may have to be read) comes first; then the
+/// areas are held until the mapping is one of them, as Linux holds a
+/// process's.
 ///
 /// # Safety
 /// As the POSIX layer's `mmap`: the arguments are the program's.
@@ -331,35 +373,25 @@ pub unsafe fn mmap(addr: u64, len: u64, prot: u32, flags: u32, fd: usize, offset
     if flags & MAP_HUGETLB != 0 {
         return Err(ENOMEM);
     }
-    let replace = flags & MAP_FIXED != 0 && flags & MAP_FIXED_NOREPLACE == 0;
-    let mut given = flags;
-    if replace {
-        if !addr.is_multiple_of(PAGE) {
-            return Err(EINVAL);
-        }
-        let end = addr.checked_add(len).ok_or(ENOMEM)?;
-        unmap_own(&mut MAP.lock(), addr, end);
-        given = (flags & !MAP_FIXED) | MAP_FIXED_NOREPLACE;
-    }
+    let replaces = flags & MAP_FIXED != 0 && flags & MAP_FIXED_NOREPLACE == 0;
     // Below 2 GiB where asked (`MAP_32BIT`), as Linux places it.
     let low = flags & MAP_32BIT != 0 && flags & (MAP_FIXED | MAP_FIXED_NOREPLACE) == 0;
     let hint = if low && addr == 0 { 0x4000_0000 } else { addr };
-    let args = [hint as usize, len as usize, prot as usize, (given & !MAP_32BIT) as usize, fd, offset as usize];
-    // SAFETY: per the caller.
-    let at = match unsafe { posix::host::syscall(nr::MMAP, args) } {
-        Ok(at) => at as u64,
-        // Linux compatibility's own memory is there: for the program,
-        // there is no room.
-        Err(EEXIST) if replace => return Err(ENOMEM),
-        Err(e) => return Err(e),
-    };
+    let (fd, offset) = (fd as i32, offset as i64);
+    let mapping = Mapping::new(hint as usize, len as usize, prot, flags & !MAP_32BIT, fd, offset)?;
+    let mut map = MAP.lock();
+    // SAFETY: per the caller; and a mapping that replaces others replaces
+    // the program's alone, once the range is claimed.
+    let made = || unsafe { mapping.map() };
+    let at = if replaces { map.replace(addr, addr.checked_add(len).ok_or(ENOMEM)?, made)? } else { made()? } as u64;
     if low && at.saturating_add(len) > 1 << 31 {
         let _ = vm::unmap(None, at as usize, len as usize);
         return Err(ENOMEM);
     }
     let anonymous = flags & MAP_ANONYMOUS != 0;
     let shared = matches!(flags & MAP_TYPE, MAP_SHARED | MAP_SHARED_VALIDATE);
-    record(at, len, prot & (PROT_READ | PROT_WRITE | PROT_EXEC), Kind::Mapped { anonymous, shared });
+    let prot = prot & (PROT_READ | PROT_WRITE | PROT_EXEC);
+    map.put(at, Area { end: at + len, prot, kind: Kind::Mapped { anonymous, shared }, inherit: 0 });
     Ok(at)
 }
 
@@ -506,7 +538,8 @@ pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u32, new_addr: u64) -
         return Err(ENOMEM);
     }
     // Moved: new memory, the old contents copied in.
-    let placement = if flags & MREMAP_FIXED != 0 {
+    let rw = map_flags::READ | map_flags::WRITE;
+    let at = if flags & MREMAP_FIXED != 0 {
         if !new_addr.is_multiple_of(PAGE) {
             return Err(EINVAL);
         }
@@ -515,14 +548,13 @@ pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u32, new_addr: u64) -
         if new_addr < old_end && old < new_end {
             return Err(EINVAL);
         }
-        unmap_own(&mut map, new_addr, new_end);
-        new_addr as usize
+        map.replace(new_addr, new_end, || {
+            let flags = rw | map_flags::REPLACE;
+            vm::allocate(None, new_len as usize, new_addr as usize, flags).map_err(|_| ENOMEM)
+        })?
     } else {
-        0
-    };
-    let fixed = if placement != 0 { map_flags::FIXED } else { 0 };
-    let rw = map_flags::READ | map_flags::WRITE;
-    let at = vm::allocate(None, new_len as usize, placement, rw | fixed).map_err(|_| ENOMEM)? as u64;
+        vm::allocate(None, new_len as usize, 0, rw).map_err(|_| ENOMEM)?
+    } as u64;
     inherits(at, new_len, area.inherit)?;
     // What the program cannot read is read all the same: it is its memory,
     // which goes with it.
@@ -627,6 +659,17 @@ mod tests {
         assert_eq!(left, [(0x1000, 0x4000), (0x5000, 0x6000)]);
         // Areas side by side do not hold a range together.
         assert!(map(&[(0x1000, 0x2000), (0x2000, 0x3000)]).holding(0x1000, 0x3000).is_none());
+    }
+
+    #[test]
+    fn gaps_are_what_no_area_has() {
+        let m = map(&[(0x1000, 0x3000), (0x3000, 0x4000), (0x6000, 0x8000)]);
+        assert_eq!(m.gaps(0x1000, 0x4000), []);
+        assert_eq!(m.gaps(0x2000, 0x7000), [(0x4000, 0x6000)]);
+        assert_eq!(m.gaps(0, 0x9000), [(0, 0x1000), (0x4000, 0x6000), (0x8000, 0x9000)]);
+        assert_eq!(m.gaps(0x4000, 0x5000), [(0x4000, 0x5000)]);
+        assert_eq!(m.gaps(0x5000, 0x5000), []);
+        assert!(m.covers(0x1000, 0x4000) && m.covers(0x7000, 0x8000) && !m.covers(0x3000, 0x5000));
     }
 
     #[test]

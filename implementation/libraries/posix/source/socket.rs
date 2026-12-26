@@ -11,6 +11,9 @@
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
+use abi::signals::{USER_2, USER_3};
+use runtime::object::Channel;
+
 use crate::carry::Rights;
 use crate::error::SysResult;
 use crate::fd::{self, Description, Object};
@@ -631,9 +634,26 @@ pub unsafe fn recvmmsg(fd: i32, messages: usize, count: usize, flags: u32, deadl
     Ok(got)
 }
 
-/// `shutdown`. A Unix domain stream socket's peer reads to the end of what
-/// was sent once this end writes no more (`SHUT_WR`, `SHUT_RDWR`);
-/// stopping reading (`SHUT_RD`) makes reads end once nothing is left.
+/// Raised on a socket's own end of its channel once it reads no more
+/// (`shutdown`): what waits there, in this process or another that has the
+/// socket, learns it. (A stream's kernel socket says it itself.)
+pub(crate) const SHUT_READ: u32 = USER_2;
+/// The same once it writes no more.
+pub(crate) const SHUT_WRITE: u32 = USER_3;
+
+/// Says on `channel`, a socket's own end of it, that the socket reads no
+/// more, or writes no more ([`SHUT_READ`], [`SHUT_WRITE`]).
+pub(crate) fn say_shut(channel: &Channel, read: bool, write: bool) {
+    let signals = if read { SHUT_READ } else { 0 } | if write { SHUT_WRITE } else { 0 };
+    let _ = channel.0.signal(0, signals);
+}
+
+/// `shutdown`. A stream's peer reads to the end of what was sent once this
+/// end writes no more (`SHUT_WR`, `SHUT_RDWR`); stopping reading (`SHUT_RD`)
+/// makes reads end once nothing is left, and a listening socket take no
+/// more connections. Calls that wait for the socket end as those made after
+/// it do, but for a `poll` of a datagram socket not used yet, which waits on
+/// nothing of the socket's.
 pub fn shutdown(fd: i32, how: u32) -> SysResult {
     let (read, write) = match how {
         SHUT_RD => (true, false),
@@ -642,15 +662,13 @@ pub fn shutdown(fd: i32, how: u32) -> SysResult {
         _ => return Err(EINVAL),
     };
     let desc = fd::get(fd)?;
-    match &desc.object {
+    let done = match &desc.object {
         Object::Inet(s) => s.shutdown(read, write),
-        Object::Unix(s) => {
-            let r = s.shutdown(read, write);
-            desc.changed();
-            r
-        }
-        _ => Err(ENOTSOCK),
-    }
+        Object::Unix(s) => s.shutdown(read, write),
+        _ => return Err(ENOTSOCK),
+    };
+    desc.changed();
+    done
 }
 
 /// What the network service lets a socket have in its send buffer: a

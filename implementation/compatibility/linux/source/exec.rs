@@ -13,9 +13,10 @@
 //! program is gone, a failure ends the process, as on Linux.
 //!
 //! Veda's own programs (and its POSIX programs) run in a process of their
-//! own, with what `execve` would give them, which this process waits for
-//! and ends as, standing in for it: a parent that waits for this process
-//! has what it ended with.
+//! own, with what `execve` would give them, for which this process stands
+//! in: it keeps nothing of the old program's, a signal sent to it is that
+//! one's, and each of the two ends as the other does, so that a parent that
+//! signals or waits for this process signals or waits for the program.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -90,7 +91,7 @@ fn replace(t: &mut Task, dirfd: i32, path: usize, argv: usize, envp: usize, flag
     // program stays.
     if let Some(apart) = &t.apart {
         let into = Process(apart.process.0.duplicate(None).map_err(|_| ENOMEM)?);
-        posix::host::start_as_exec(named.as_bytes(), args, env, Some(into))?;
+        posix::host::start_as_exec(named.as_bytes(), args, env, into)?;
         task::replaced(t);
     }
     match kind {
@@ -161,26 +162,12 @@ fn end_others(t: &Task) -> Result<(), isize> {
 }
 
 /// Runs a program of Veda's in this process's place: started with what
-/// `execve` gives, as this process's child, which this process waits for,
-/// then ends as it ended.
-fn stand_in(t: &mut Task, name: &[u8], args: Vec<&[u8]>, env: Vec<&[u8]>) -> Result<(), isize> {
+/// `execve` gives, as this process's child, for which this process, the
+/// old program gone, stands in until it ends.
+fn stand_in(t: &Task, name: &[u8], args: Vec<&[u8]>, env: Vec<&[u8]>) -> Result<(), isize> {
     end_others(t)?;
-    let pid = posix::host::start_as_exec(name, args, env, None)?;
-    let mut status = 0i32;
-    loop {
-        let wait4 = linux_raw_sys::general::__NR_wait4 as usize;
-        // SAFETY: a status of our own.
-        match unsafe { posix::host::syscall(wait4, [pid as usize, &raw mut status as usize, 0, 0, 0, 0]) } {
-            Ok(_) => break,
-            Err(e) if e == EINTR || e == crate::linux::errno::ERESTARTSYS => continue,
-            Err(_) => posix::host::exit(127),
-        }
-    }
-    // As it ended: with its code, or by its signal.
-    if status & 0x7f == 0 {
-        posix::host::exit((status >> 8) & 0xff)
-    }
-    posix::host::exit_by_signal((status & 0x7f) as u32)
+    let Err(e) = posix::host::exec_apart(name, args, env, memory::clear);
+    Err(e)
 }
 
 const E2BIG: isize = linux_raw_sys::errno::E2BIG as isize;

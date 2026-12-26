@@ -35,7 +35,10 @@
 //! the lock. While a connection is being made, which another thread may
 //! see come, its readiness is also kept in the channel's user signals:
 //! [`READY_IN`] while a read would not wait, [`READY_OUT`] while a write
-//! would not.
+//! would not. What `shutdown` ends is said where threads wait too, so that
+//! they wait no more, in whichever process: a connection's kernel socket
+//! ends in that direction, and a listener's or a datagram socket's channel
+//! has [`SHUT_READ`] and [`SHUT_WRITE`].
 //!
 //! Compared with Linux:
 //!
@@ -60,7 +63,11 @@
 //! * an edge-triggered `epoll` reports a listening or datagram socket when
 //!   a connection or a datagram comes to wait where none did, not each one
 //!   that comes while others wait (a program that reads until `EAGAIN`, as
-//!   `epoll` asks of it, misses none).
+//!   `epoll` asks of it, misses none);
+//! * a connection that reads no more (`shutdown`) drops what still comes,
+//!   and a listener shut, or whose network service has ended, gives up its
+//!   address with its connections: if it listens again, it does so on a
+//!   free port.
 
 use alloc::sync::Arc;
 use alloc::vec;
@@ -74,12 +81,14 @@ use proto::net::{MAX_DATAGRAM, NetError, SocketEvent, SocketRequest, TcpOptions}
 use runtime::object::{Channel, Handle, Socket};
 use runtime::sync::{Mutex, MutexGuard};
 
+use crate::carry::can_wait_for;
 use crate::error::{self, SysResult};
 use crate::io::Waitable;
 use crate::linux::errno::*;
 use crate::linux::sock::{DGRAM, IPPROTO_TCP, IPPROTO_UDP, STREAM};
 use crate::network;
 use crate::sockaddr::Family;
+use crate::socket::{SHUT_READ, SHUT_WRITE, say_shut};
 use crate::stream::Stream as Bytes;
 use crate::{signal, time};
 
@@ -287,7 +296,8 @@ struct State {
     options: Options,
     /// An error not reported yet (`SO_ERROR`).
     error: Option<isize>,
-    /// The program stopped reading or writing (`shutdown`).
+    /// The program stopped reading or writing (`shutdown`), as far as this
+    /// process knows ([`SHUT_READ`]).
     shut_read: bool,
     shut_write: bool,
     /// The user signals last set on the channel.
@@ -379,9 +389,9 @@ fn deadline(timeout: Option<u64>) -> u64 {
 /// until `deadline`; `EAGAIN` when it passes (what a socket's time-outs
 /// make a call fail with, as on Linux), `ERESTARTSYS` (`EINTR`, with a
 /// time-out) when a signal is to be acted on.
-fn wait(channel: &Channel, signals: u32, deadline: u64) -> Result<(), isize> {
+fn wait(channel: &Channel, signals: u32, deadline: u64) -> Result<u32, isize> {
     match crate::interrupt::wait_one(&channel.0, READABLE | PEER_CLOSED | signals, deadline) {
-        Ok(_) => Ok(()),
+        Ok(seen) => Ok(seen),
         Err(abi::Error::TimedOut) => Err(EAGAIN),
         Err(abi::Error::Interrupted) => Err(crate::stream::interrupted(deadline)),
         Err(e) => Err(error::kernel(e)),
@@ -392,13 +402,7 @@ fn wait(channel: &Channel, signals: u32, deadline: u64) -> Result<(), isize> {
 /// something until `deadline` unless `nonblock`; for all of it with
 /// `waitall`); with `peek`, what it returns stays to be read again. Returns
 /// the count and whether the stream ended (0 then: the end).
-fn read_bytes(
-    bytes: &Bytes,
-    buf: &mut [u8],
-    how: Recv,
-    deadline: u64,
-    shut_read: bool,
-) -> Result<(usize, bool), isize> {
+fn read_bytes(bytes: &Bytes, buf: &mut [u8], how: Recv, deadline: u64) -> Result<(usize, bool), isize> {
     if buf.is_empty() {
         return Ok((0, false));
     }
@@ -414,7 +418,7 @@ fn read_bytes(
             Err(_) if got > 0 => return Ok((got, false)),
             Err(e) => return Err(error::kernel(e)),
         }
-        if got == buf.len() || (got > 0 && (!how.waitall || how.peek)) || ended || shut_read {
+        if got == buf.len() || (got > 0 && (!how.waitall || how.peek)) || ended {
             return Ok((got, ended && got == 0));
         }
         if how.nonblock {
@@ -446,6 +450,14 @@ impl State {
         }
     }
 
+    /// The socket has `channel` to the service now: what was said of the one
+    /// it had before is not of this one.
+    fn open(&mut self, channel: Channel) {
+        self.channel = Some(Arc::new(channel));
+        self.lost = false;
+        self.signalled = 0;
+    }
+
     /// Takes the events of a connection being made, or made, off the
     /// channel (a listener's and a datagram socket's stay there until
     /// taken; the service's going is seen at once).
@@ -454,7 +466,12 @@ impl State {
         match self.conn {
             Conn::Connecting { .. } | Conn::Stream(_) => {}
             Conn::Listening { .. } => {
-                if !self.lost && channel.wait(PEER_CLOSED, 0).is_ok() {
+                let now = channel.wait(PEER_CLOSED | SHUT_READ, 0).unwrap_or(0);
+                if now & SHUT_READ != 0 {
+                    // Shut, here or by another process that has it: the
+                    // service ends it once none has the channel.
+                    self.stop_listening();
+                } else if now & PEER_CLOSED != 0 {
                     self.lose();
                 }
                 return;
@@ -480,13 +497,32 @@ impl State {
         self.signal();
     }
 
-    /// The service is gone, and the socket with it.
+    /// What a datagram socket's channel has now (0 without one). Whether any
+    /// process that has the socket shut it is taken in.
+    fn now(&mut self) -> u32 {
+        let (Conn::Datagrams(_), Some(channel)) = (&self.conn, &self.channel) else { return 0 };
+        let now = channel.wait(READABLE | WRITABLE | PEER_CLOSED | SHUT_READ | SHUT_WRITE, 0).unwrap_or(0);
+        self.shut_read |= now & SHUT_READ != 0;
+        self.shut_write |= now & SHUT_WRITE != 0;
+        now
+    }
+
+    /// The service is gone, and the socket with it: one that listened does
+    /// no more, as nothing would come to who waits for its connections.
     fn lose(&mut self) {
         if !self.lost {
             self.lost = true;
             self.events = self.events.wrapping_add(1);
             self.fail(NetError::Closed);
+            if let Conn::Listening { .. } = self.conn {
+                self.stop_listening();
+            }
         }
+    }
+
+    /// The socket listens no more: it is as one not used yet.
+    fn stop_listening(&mut self) {
+        (self.conn, self.channel) = (Conn::Idle, None);
     }
 
     fn absorb(&mut self, event: SocketEvent) {
@@ -505,22 +541,25 @@ impl State {
         }
     }
 
-    /// The socket failed: its error is pending, and a connection being made
-    /// is no more (the socket may connect again).
+    /// The connection being made is no more, `error` pending: the socket
+    /// may connect again.
+    fn give_up_connecting(&mut self, error: isize) {
+        self.conn = Conn::Idle;
+        self.error.get_or_insert(error);
+        // Waiters keep the channel while they wait; the service drops the
+        // connection once this end is closed.
+        self.signal_with(READY_IN | READY_OUT);
+        self.channel = None;
+    }
+
+    /// The socket failed: its error is pending.
     fn fail(&mut self, e: NetError) {
         match &mut self.conn {
-            Conn::Connecting { .. } => {
-                self.conn = Conn::Idle;
-                self.error.get_or_insert(match e {
-                    // The service went away while connecting.
-                    NetError::Closed => ECONNREFUSED,
-                    other => network::errno(other),
-                });
-                // Waiters keep the channel while they wait; the service
-                // drops the connection once this end is closed.
-                self.signal_with(READY_IN | READY_OUT);
-                self.channel = None;
-            }
+            Conn::Connecting { .. } => self.give_up_connecting(match e {
+                // The service went away while connecting.
+                NetError::Closed => ECONNREFUSED,
+                other => network::errno(other),
+            }),
             // A connection the service closed ends as its stream does: the
             // kernel socket says so.
             Conn::Stream(_) if e == NetError::Closed => {}
@@ -745,7 +784,7 @@ impl Inet {
         })
         .map_err(network::errno)?
         .map_err(network::errno)?;
-        st.channel = Some(Arc::new(channel));
+        st.open(channel);
         st.conn = Conn::Bound { local };
         Ok(())
     }
@@ -760,7 +799,7 @@ impl Inet {
         })
         .map_err(network::errno)?
         .map_err(network::errno)?;
-        st.channel = Some(Arc::new(channel));
+        st.open(channel);
         st.conn = Conn::Datagrams(Datagrams { local, peer: None, held: None, closed: false });
         Ok(())
     }
@@ -795,7 +834,7 @@ impl Inet {
                 })
                 .map_err(network::errno)?
                 .map_err(network::errno)?;
-                st.channel = Some(Arc::new(channel));
+                st.open(channel);
                 local
             }
             // A socket that cannot listen stays bound.
@@ -821,7 +860,9 @@ impl Inet {
             let channel = {
                 let mut st = self.state();
                 if !matches!(st.conn, Conn::Listening { .. }) {
-                    return Err(EINVAL);
+                    // One whose service is gone says that first, once.
+                    let gone = if st.lost { st.take_error() } else { None };
+                    return Err(gone.unwrap_or(EINVAL));
                 }
                 if let Some(a) = st.next_connection() {
                     let options = st.options;
@@ -836,7 +877,7 @@ impl Inet {
                 st.channel.clone().ok_or(EINVAL)?
             };
             // Another process may take what comes first: then wait again.
-            wait(&channel, 0, end)?;
+            wait(&channel, SHUT_READ, end)?;
         }
     }
 
@@ -886,9 +927,8 @@ impl Inet {
             DGRAM => Kind::Datagram,
             _ => return None,
         };
-        let is = |h: &Handle, ty: ObjectType| h.basic_info().is_ok_and(|i| i.object_type == ty as u32);
         let mut handles = handles.into_iter();
-        let mut next = |ty: ObjectType| handles.next().filter(|h| is(h, ty));
+        let mut next = |ty: ObjectType| handles.next().filter(|h| can_wait_for(h, ty));
         let mut state = State::new();
         let channel = |h: Handle| Some(Arc::new(Channel::from_handle(h)));
         state.conn = match (t.shape, kind) {
@@ -966,7 +1006,7 @@ impl Inet {
                     })
                     .map_err(network::errno)?
                     .map_err(network::errno)?;
-                    st.channel = Some(Arc::new(channel));
+                    st.open(channel);
                     Some(Conn::Connecting { bytes, from: None })
                 }
                 // From its address, on its channel.
@@ -985,7 +1025,6 @@ impl Inet {
                 Conn::Datagrams(_) => return Err(EINVAL),
             };
             if let Some(connecting) = connecting {
-                st.signalled = 0;
                 st.conn = connecting;
                 st.shut_read = false;
                 st.shut_write = false;
@@ -1010,34 +1049,50 @@ impl Inet {
             // interrupts does (`EINTR`, as POSIX has it: never started
             // again, which would find it connecting).
             match wait(&channel, signals, end) {
-                Ok(()) => {}
+                Ok(_) => {}
                 Err(EINTR | ERESTARTSYS) => return Err(EINTR),
                 Err(_) => return Err(EINPROGRESS),
             }
         }
     }
 
-    /// `shutdown`. A connection's stream ends for every process that has
-    /// it, as on Linux: its kernel socket stops writing.
+    /// `shutdown`, for every process that has the socket, as on Linux. A
+    /// datagram socket without a peer is shut, although the call fails; a
+    /// listener shut for reading, and a connection being made, are no more.
     pub fn shutdown(&self, read: bool, write: bool) -> SysResult {
         let mut st = self.state();
-        let connected = match &st.conn {
-            Conn::Stream(_) => true,
-            Conn::Datagrams(d) => d.peer.is_some(),
-            _ => false,
-        };
-        if !connected {
-            return Err(ENOTCONN);
-        }
-        st.shut_read |= read;
-        if write && !st.shut_write {
-            st.shut_write = true;
-            if let Conn::Stream(s) = &st.conn {
-                // The service reads what came before, then the end.
-                let _ = s.bytes.socket.shutdown();
+        let connected = match (&st.conn, &st.channel) {
+            (Conn::Stream(s), _) => {
+                let socket = &s.bytes.socket;
+                if read {
+                    let _ = socket.shutdown_read();
+                }
+                if write {
+                    // The service reads what came before, then the end.
+                    let _ = socket.shutdown();
+                }
+                true
             }
-        }
-        Ok(0)
+            (Conn::Datagrams(d), Some(channel)) => {
+                say_shut(channel, read, write);
+                d.peer.is_some()
+            }
+            (Conn::Listening { .. }, Some(channel)) => {
+                say_shut(channel, read, false);
+                st.drain();
+                return Ok(0);
+            }
+            (Conn::Connecting { .. }, _) => {
+                st.give_up_connecting(ECONNRESET);
+                return Ok(0);
+            }
+            // One not used yet has no channel to say it on.
+            (Conn::Idle, _) if self.kind == Kind::Datagram => false,
+            _ => return Err(ENOTCONN),
+        };
+        st.shut_read |= read;
+        st.shut_write |= write;
+        if connected { Ok(0) } else { Err(ENOTCONN) }
     }
 
     /// Bytes that can be read without waiting (`FIONREAD`): a datagram
@@ -1063,14 +1118,14 @@ impl Inet {
         }
     }
 
-    /// The connection's bytes and whether this end reads no more, once it
-    /// is made (waiting for it unless `nonblock`).
-    fn connection(&self, nonblock: bool, want: Want, end: u64) -> Result<(Arc<Bytes>, bool, bool), isize> {
+    /// The connection's bytes, once it is made (waiting for it unless
+    /// `nonblock`).
+    fn connection(&self, nonblock: bool, want: Want, end: u64) -> Result<Arc<Bytes>, isize> {
         loop {
             let (channel, signals) = {
                 let mut st = self.state();
                 match &st.conn {
-                    Conn::Stream(s) => return Ok((s.bytes.clone(), st.shut_read, st.shut_write)),
+                    Conn::Stream(s) => return Ok(s.bytes.clone()),
                     Conn::Connecting { .. } => {}
                     _ => return Err(st.take_error().unwrap_or(ENOTCONN)),
                 }
@@ -1088,14 +1143,14 @@ impl Inet {
 
     fn recv_stream(&self, bufs: &mut [&mut [u8]], how: Recv) -> Result<Received, isize> {
         let end = deadline(self.state.lock().options.recv_timeout);
-        let (bytes, shut_read, _) = self.connection(how.nonblock, Want::In, end)?;
+        let bytes = self.connection(how.nonblock, Want::In, end)?;
         let (got, ended) = match bufs {
             [] => (0, false),
-            [buf] => read_bytes(&bytes, buf, how, end, shut_read)?,
+            [buf] => read_bytes(&bytes, buf, how, end)?,
             _ => {
                 // Into one buffer, then into the program's in turn.
                 let mut all = vec![0u8; bufs.iter().map(|b| b.len()).sum()];
-                let (got, ended) = read_bytes(&bytes, &mut all, how, end, shut_read)?;
+                let (got, ended) = read_bytes(&bytes, &mut all, how, end)?;
                 let mut at = 0;
                 for buf in bufs.iter_mut() {
                     let k = buf.len().min(got - at);
@@ -1120,6 +1175,7 @@ impl Inet {
             let channel = {
                 let mut st = self.state();
                 self.autobind(&mut st)?;
+                st.now();
                 if let Some((from, data)) = st.next_datagram(how.peek) {
                     let mut n = 0;
                     for buf in bufs.iter_mut() {
@@ -1137,7 +1193,11 @@ impl Inet {
                 if let Some(e) = st.take_error() {
                     return Err(e);
                 }
-                if st.shut_read || matches!(&st.conn, Conn::Datagrams(d) if d.closed) || st.lost {
+                // Of a socket that reads no more, only a call that waits is
+                // told, as on Linux: one that takes what there is until
+                // there is none would never end.
+                let shut = st.shut_read && !how.nonblock;
+                if shut || matches!(&st.conn, Conn::Datagrams(d) if d.closed) || st.lost {
                     return Ok(Received { len: 0, from: None, truncated: false });
                 }
                 if how.nonblock {
@@ -1147,7 +1207,7 @@ impl Inet {
             };
             // Another process, or thread, may take what comes first: then
             // wait again.
-            wait(&channel, 0, end)?;
+            wait(&channel, SHUT_READ, end)?;
         }
     }
 
@@ -1170,16 +1230,14 @@ impl Inet {
 
     fn send_stream(&self, data: &[u8], nonblock: bool) -> SysResult {
         let end = deadline(self.state.lock().options.send_timeout);
-        let (bytes, _, shut_write) = match self.connection(nonblock, Want::Out, end) {
-            Ok(c) => c,
+        let bytes = match self.connection(nonblock, Want::Out, end) {
+            Ok(bytes) => bytes,
             // Not connected: nobody to write to.
             Err(ENOTCONN) => return Err(EPIPE),
             Err(e) => return Err(e),
         };
-        if shut_write {
-            return Err(EPIPE);
-        }
-        match bytes.send_until(data, nonblock, false, end) {
+        let sent = if data.is_empty() { bytes.send_nothing() } else { bytes.send_until(data, nonblock, false, end) };
+        match sent {
             // The stream ended: the error that ended it, if the service
             // said one.
             Err(EPIPE) => Err(self.state().take_error().unwrap_or(EPIPE)),
@@ -1199,6 +1257,7 @@ impl Inet {
                 if let Some(e) = st.take_error() {
                     return Err(e);
                 }
+                st.now();
                 let shut_write = st.shut_write;
                 let Some(channel) = st.channel.clone() else { return Err(ENOTCONN) };
                 let Conn::Datagrams(d) = &mut st.conn else { return Err(ENOTCONN) };
@@ -1218,7 +1277,7 @@ impl Inet {
                 channel
             };
             // Room in the channel, which other processes may take first.
-            match crate::interrupt::wait_one(&channel.0, WRITABLE | PEER_CLOSED, end) {
+            match crate::interrupt::wait_one(&channel.0, WRITABLE | PEER_CLOSED | SHUT_WRITE, end) {
                 Ok(_) => {}
                 Err(abi::Error::TimedOut) => return Err(EAGAIN),
                 Err(abi::Error::Interrupted) => return Err(crate::stream::interrupted(end)),
@@ -1230,7 +1289,8 @@ impl Inet {
     /// What `poll` makes of the socket, for reading (`want_in`) and writing
     /// (`want_out`).
     pub fn readiness(&self, want_in: bool, want_out: bool) -> Readiness {
-        let st = self.state();
+        let mut st = self.state();
+        let now = st.now();
         let error = st.error.is_some();
         let seq = st.events;
         let mut r =
@@ -1283,21 +1343,25 @@ impl Inet {
             // more of them waiting do not change a socket that has some
             // (waiting for them would not wait at all).
             Conn::Listening { .. } => {
-                r.input |= st.lost || st.channel.as_ref().is_some_and(|c| c.wait(READABLE, 0).is_ok());
+                r.input |= st.channel.as_ref().is_some_and(|c| c.wait(READABLE, 0).is_ok());
                 let signals = if r.input { 0 } else { READABLE };
-                r.wait = if st.lost { None } else { channel(signals | PEER_CLOSED) };
+                r.wait = channel(signals | PEER_CLOSED | SHUT_READ);
             }
             Conn::Datagrams(d) => {
-                let now =
-                    st.channel.as_ref().and_then(|c| c.wait(READABLE | WRITABLE | PEER_CLOSED, 0).ok()).unwrap_or(0);
                 let closed = d.closed || st.lost || (now & PEER_CLOSED != 0 && now & READABLE == 0);
                 r.input |= d.held.is_some() || now & READABLE != 0 || closed || st.shut_read;
-                r.output |= now & WRITABLE != 0 || closed;
-                r.hangup |= closed;
+                r.output |= now & WRITABLE != 0 || closed || st.shut_write;
+                r.hangup |= closed || (st.shut_read && st.shut_write);
                 r.read_hangup = st.shut_read;
                 let mut signals = if now & PEER_CLOSED != 0 { 0 } else { PEER_CLOSED };
                 if !r.input {
                     signals |= READABLE;
+                }
+                if !st.shut_read {
+                    signals |= SHUT_READ;
+                }
+                if !st.shut_write {
+                    signals |= SHUT_WRITE;
                 }
                 if want_out && !r.output {
                     signals |= WRITABLE;

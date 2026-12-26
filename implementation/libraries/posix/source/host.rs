@@ -31,6 +31,7 @@
 
 pub use crate::error::SysResult;
 pub use crate::linux::{Sigaction, Siginfo};
+pub use crate::mem::Mapping;
 pub use crate::path::{Namespace, program_path, set_namespace, vfs_path};
 pub use crate::process::Program;
 pub use crate::signal::{Info, Next, block_for_handler, force, force_default, restore_mask, take_incoming, take_next};
@@ -142,7 +143,7 @@ pub fn thread_not_started(tp: usize) {
 /// layer keeps its handle (`thread`), by which other threads interrupt it.
 pub fn thread_ready(tid: i32, thread: runtime::object::Thread) {
     crate::interrupt::enter();
-    crate::thread::keep(tid, thread);
+    crate::thread::keep(tid, alloc::sync::Arc::new(thread));
 }
 
 /// The calling thread is ending: its id is free again, its handle and
@@ -310,30 +311,46 @@ pub fn read_file(path: &str) -> Result<(runtime::object::Vmo, usize), isize> {
 }
 
 /// Starts the program `name` names with arguments `args` and environment
-/// `env`, as `execve` would replace this process with it (its descriptors
-/// but those marked close-on-exec, its working directory, its signals
-/// ignored and blocked; those of the calling thread, if it is a process
-/// of its own): its process id, a child of this process's. `into` is the
-/// process to start it in, if one was made for it ([`reserve_child`]).
+/// `env`, as `execve` would replace the calling thread's process with it, a
+/// child `vfork` made (its descriptors but those marked close-on-exec, its
+/// working directory, its signals ignored and blocked), in the process
+/// `into` made for that ([`reserve_child`]): its process id, a child of
+/// this process's.
 pub fn start_as_exec(
     name: &[u8],
     args: alloc::vec::Vec<&[u8]>,
     env: alloc::vec::Vec<&[u8]>,
-    into: Option<runtime::object::Process>,
+    into: runtime::object::Process,
 ) -> Result<i32, isize> {
     crate::process::start_as_exec(name, args, env, into)
 }
 
-/// What `execve` does to the program's descriptors and signals as it
-/// replaces the program in place: the descriptors marked close-on-exec are
-/// closed, and the signals handled go back to their default action (those
-/// ignored stay ignored, the mask and what is pending stay).
+/// Replaces the program, whose one thread is the calling one, with the one
+/// `name` names, as `execve` does it, for one that cannot run in this
+/// process (Veda's own): it starts in a process of its own, a child of
+/// this one that has this one's parent for its own, and this process
+/// stands in for it from then on. What signals come for this process are
+/// the program's; this process has no descriptors left, only its record
+/// locks; the program ends as it does, and it ends as the program does.
+/// `gone` lets go of what the host keeps of the old program, once nothing
+/// can fail any more.
+pub fn exec_apart(
+    name: &[u8],
+    args: alloc::vec::Vec<&[u8]>,
+    env: alloc::vec::Vec<&[u8]>,
+    gone: impl FnOnce(),
+) -> Result<core::convert::Infallible, isize> {
+    crate::process::exec_apart(name, args, env, gone)
+}
+
+/// What `execve` does to the program's descriptors, signals and timers as
+/// it replaces the program in place: the descriptors marked close-on-exec
+/// are closed, the signals handled go back to their default action (those
+/// ignored stay ignored, the mask and what is pending stay), and the timers
+/// it made go (`timer_create`), but not its interval timers.
 pub fn exec_in_place() {
-    for (n, _, cloexec) in crate::fd::snapshot() {
-        if cloexec {
-            let _ = crate::fd::remove(n);
-        }
-    }
+    crate::fd::replaced();
+    crate::timer::replaced();
     crate::signal::reset_handlers();
 }
 

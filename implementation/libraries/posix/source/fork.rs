@@ -41,7 +41,7 @@ use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use abi::{Error, RawHandle, Rights};
+use abi::{Error, RawHandle};
 use runtime::object::{Channel, Handle, Process, Vmo};
 
 use crate::carry::{self, ToFork};
@@ -119,6 +119,8 @@ pub fn fork<H>(hold: impl FnOnce() -> H) -> Result<Forked, isize> {
     let names = gift.names();
     let made = {
         let _held = hold();
+        // Last, as `hold`'s caller may map memory while it holds its own.
+        let _mapped = crate::mem::hold();
         runtime::process::fork(&names)
     };
     match made {
@@ -219,11 +221,10 @@ impl Gift {
         let registry = proto::with_registry(|r| r.clone_registry()).map_err(|_| EIO)?;
         let Ok(Ok(registry)) = registry else { return Err(EIO) };
         self.registry = Some(registry.into_handle().into_raw());
-        // The copy may signal this process, and wait for it, as a program
-        // this one starts may.
-        let rights = Rights(Rights::SIGNAL.0 | Rights::WAIT.0 | Rights::GET_INFO.0 | Rights::TRANSFER.0);
+        // The copy may do with this process what a program it starts may.
         let me = Process::current().map_err(error::kernel)?;
-        self.parent = Some(me.0.duplicate(Some(rights)).map_err(error::kernel)?.into_raw());
+        let parent = me.0.duplicate(Some(crate::process::PARENT_RIGHTS)).map_err(error::kernel)?;
+        self.parent = Some(parent.into_raw());
         self.tty = crate::tty::vmo_for_child().map(|v| v.into_handle().into_raw());
         Ok(())
     }

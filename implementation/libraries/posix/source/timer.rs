@@ -163,6 +163,12 @@ pub unsafe fn forked() {
     }
 }
 
+/// As `execve` replaces the program: its POSIX timers go, and its interval
+/// timers (`alarm`'s) run on, as on Linux.
+pub fn replaced() {
+    TIMERS.lock().posix.clear();
+}
+
 /// Has the timers' thread look at the timers again (one was set), starting
 /// it if it has not started.
 fn wake_timers() -> Result<(), isize> {

@@ -249,6 +249,161 @@ static void check_system_files(void)
 	close(fd);
 }
 
+/* A shared mapping of a file is the file: what is written into it, cut from
+ * it and added to it shows there, in pages that were read before and in
+ * others, and it keeps the file whatever its name leads to. */
+static void check_file_mappings(void)
+{
+	const size_t len = 256 * VEDA_PAGE_SIZE;
+	int fd = open("mapped", O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+	const char *m = MAP_FAILED;
+	if (fd >= 0 && ftruncate(fd, len) == 0)
+		m = mmap(0, len, PROT_READ, MAP_SHARED, fd, 0);
+	CHECK("a shared mapping of a file", m != MAP_FAILED, "fd %d: %s", fd, strerror(errno));
+	if (m == MAP_FAILED) {
+		close(fd);
+		return;
+	}
+	int empty = m[0] == 0;
+	int wrote = pwrite(fd, "first", 5, 0) == 5 && pwrite(fd, "last", 4, len - 4) == 4;
+	CHECK("a shared mapping shows what is written",
+	      empty && wrote && !memcmp(m, "first", 5) && !memcmp(m + len - 4, "last", 4),
+	      "it starts with %.5s and ends with %.4s", m, m + len - 4);
+	int cut = ftruncate(fd, 2) == 0 && ftruncate(fd, len) == 0;
+	CHECK("a shared mapping shows a cut",
+	      cut && !memcmp(m, "fi\0\0\0", 5) && m[len - 1] == 0, "it starts with %.5s", m);
+	errno = 0;
+	CHECK("a shared mapping of a file is never writable",
+	      mprotect((void *)m, len, PROT_READ | PROT_WRITE) == -1 && errno == EACCES, "%s", strerror(errno));
+	int other = open("other", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+	int renamed = other >= 0 && write(other, "other", 5) == 5 && rename("other", "mapped") == 0;
+	CHECK("a shared mapping keeps a file without its name",
+	      renamed && pwrite(fd, "still", 5, 5000) == 5 && !memcmp(m, "fi", 3) && !memcmp(m + 5000, "still", 5),
+	      "it starts with %.5s", m);
+	munmap((void *)m, len);
+	if (other >= 0)
+		close(other);
+	close(fd);
+	unlink("mapped");
+}
+
+/* A private mapping of a file that is read at first and reaches past the
+ * file's last page may be written once mprotect lets it: what the program
+ * writes stays its own. */
+static void check_mapping_past_the_end(void)
+{
+	const size_t len = 3 * VEDA_PAGE_SIZE;
+	int fd = open("past-the-end", O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+	char *m = MAP_FAILED, back[4] = "";
+	if (fd >= 0 && write(fd, "file", 4) == 4)
+		m = mmap(0, len, PROT_READ, MAP_PRIVATE, fd, 0);
+	CHECK("a private mapping past a file's end", m != MAP_FAILED && !memcmp(m, "file", 5), "fd %d, errno %d", fd,
+	      errno);
+	if (m != MAP_FAILED) {
+		int writable = mprotect(m, len, PROT_READ | PROT_WRITE) == 0;
+		CHECK("a private mapping past a file's end is made writable", writable, "errno %d", errno);
+		if (writable)
+			m[0] = 'm';
+		CHECK("what is written into a private mapping is not the file's",
+		      pread(fd, back, 4, 0) == 4 && !memcmp(back, "file", 4), "%.4s", back);
+		munmap(m, len);
+	}
+	close(fd);
+	unlink("past-the-end");
+}
+
+/* Memory that is replaced (MAP_FIXED) while other threads use it and map
+ * their own, as runtimes do that reserve a range and then map its parts:
+ * no thread is given memory in the range meanwhile, and none finds nothing
+ * there, or a file's bytes before they are read. */
+enum { REPLACED = 64 * VEDA_PAGE_SIZE };
+static char *replaced;
+static atomic_int replacing;
+
+static void *map_meanwhile(void *arg)
+{
+	(void)arg;
+	long inside = 0;
+	while (atomic_load(&replacing)) {
+		char *p = mmap(replaced, VEDA_PAGE_SIZE, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		if (p >= replaced && p < replaced + REPLACED)
+			inside++;
+		else if (p != MAP_FAILED)
+			munmap(p, VEDA_PAGE_SIZE);
+	}
+	return (void *)inside;
+}
+
+static void *read_meanwhile(void *arg)
+{
+	(void)arg;
+	const volatile char *at = replaced;
+	long others = 0;
+	while (atomic_load(&replacing))
+		for (size_t i = 0; i < REPLACED; i += VEDA_PAGE_SIZE)
+			others += at[i] != 'x';
+	return (void *)others;
+}
+
+/* What went wrong as the memory was replaced, as an exit status: this
+ * process's memory is not of much use then. */
+static int replace_for_a_while(int fd)
+{
+	const int prot = PROT_READ | PROT_WRITE;
+	pthread_t maps, reads;
+	void *inside, *others;
+	int failed = 0;
+	replaced = mmap(0, REPLACED, prot, MAP_PRIVATE, fd, 0);
+	if (replaced == MAP_FAILED)
+		return 1;
+	atomic_store(&replacing, 1);
+	if (pthread_create(&maps, 0, map_meanwhile, 0) || pthread_create(&reads, 0, read_meanwhile, 0))
+		return 2;
+	for (int i = 0; i < 1000; i++) {
+		size_t at = i % 56 * VEDA_PAGE_SIZE;
+		failed |= mmap(replaced + at, 8 * VEDA_PAGE_SIZE, prot, MAP_PRIVATE | MAP_FIXED, fd, at) != replaced + at;
+	}
+	atomic_store(&replacing, 0);
+	pthread_join(maps, &inside);
+	pthread_join(reads, &others);
+	return failed ? 3 : inside ? 4 : others ? 5 : 0;
+}
+
+static void check_replaced_memory(void)
+{
+	static char text[REPLACED];
+	memset(text, 'x', sizeof text);
+	int fd = open("replaced", O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600), status = -1;
+	int ready = fd >= 0 && write(fd, text, sizeof text) == sizeof text;
+	pid_t pid = ready ? fork() : -1;
+	if (pid == 0)
+		_exit(replace_for_a_while(fd));
+	if (pid > 0)
+		waitpid(pid, &status, 0);
+	CHECK("memory is replaced in one step", status == 0,
+	      "status %#x (exit 3: refused, 4: another mapping inside, 5: other bytes there; or a fault)", status);
+	/* What is refused replaces nothing. */
+	char *m = mmap(0, 4 * VEDA_PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (m != MAP_FAILED)
+		m[VEDA_PAGE_SIZE] = 7;
+	errno = 0;
+	void *refused = mmap(m, 4 * VEDA_PAGE_SIZE, PROT_READ, MAP_PRIVATE | MAP_FIXED, -1, 0);
+	CHECK("a mapping that is refused replaces nothing",
+	      m != MAP_FAILED && refused == MAP_FAILED && errno == EBADF && m[VEDA_PAGE_SIZE] == 7, "got %p", refused);
+	/* A part, and more than there was. */
+	char *part = mmap(m + VEDA_PAGE_SIZE, 2 * VEDA_PAGE_SIZE, PROT_READ | PROT_WRITE,
+			  MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+	m[0] = m[3 * VEDA_PAGE_SIZE] = 8;
+	CHECK("a part of a mapping is replaced", part == m + VEDA_PAGE_SIZE && m[VEDA_PAGE_SIZE] == 0, "got %p", part);
+	munmap(m + VEDA_PAGE_SIZE, 2 * VEDA_PAGE_SIZE);
+	char *whole = mmap(m, 4 * VEDA_PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+	CHECK("mappings and what is free between them are replaced",
+	      whole == m && m[0] == 0 && m[VEDA_PAGE_SIZE] == 0 && m[3 * VEDA_PAGE_SIZE] == 0, "got %p", whole);
+	munmap(m, 4 * VEDA_PAGE_SIZE);
+	close(fd);
+	unlink("replaced");
+}
+
 /* The C library's databases, in /system/etc: the services of the
  * Internet's protocols, by name and by port, and the one user, as whom
  * programs run, with the home the system gives it. */
@@ -363,6 +518,55 @@ static void *spin(void *arg)
 	return 0;
 }
 
+static atomic_int looker;
+static atomic_int stop_looking;
+static atomic_int looked;
+
+/* Has the layer look this thread up among the process's, and go through
+ * them all, over and over. */
+static void *look_threads_up(void *arg)
+{
+	struct timespec used;
+	int same = getpriority(PRIO_PROCESS, 0);
+	atomic_store(&looker, gettid());
+	while (!atomic_load(&stop_looking)) {
+		clock_gettime(CLOCK_THREAD_CPUTIME_ID, &used);
+		setpriority(PRIO_PROCESS, 0, same);
+		atomic_fetch_add(&looked, 1);
+	}
+	return arg;
+}
+
+/* A thread may be stopped wherever it is in the layer, and the one that
+ * stopped it still reads its registers and lets it go on: it never waits
+ * for something the stopped thread holds (this check would not end). */
+static void check_suspension_in_the_layer(void)
+{
+	pthread_t t;
+	if (pthread_create(&t, 0, look_threads_up, 0)) {
+		CHECK("a thread to stop in the layer", 0, "pthread_create failed");
+		return;
+	}
+	while (!atomic_load(&looker))
+		sched_yield();
+	pid_t tid = atomic_load(&looker);
+	mcontext_t mc;
+	int stopped = 0, read = 0, resumed = 0;
+	for (int i = 0; i < 1000; i++) {
+		/* Stopped again only once it has gone on. */
+		int before = atomic_load(&looked);
+		while (atomic_load(&looked) == before)
+			sched_yield();
+		stopped += veda_thread_suspend(tid) == 0;
+		read += veda_thread_registers(tid, &mc) == 0;
+		resumed += veda_thread_resume(tid) == 0;
+	}
+	atomic_store(&stop_looking, 1);
+	pthread_join(t, 0);
+	CHECK("a thread is stopped wherever it is", stopped == 1000 && read == 1000 && resumed == 1000,
+	      "stopped %d times, read %d times, resumed %d times", stopped, read, resumed);
+}
+
 /* Stopping another thread and reading its registers, as JavaScriptCore's
  * garbage collector does (<veda/thread.h>), and where the main thread's
  * stack is (pthread_getattr_np); the memory the process holds
@@ -402,6 +606,7 @@ static void check_thread_suspension(void)
 	atomic_store(&stop_spinning, 1);
 	pthread_join(t, 0);
 	CHECK("an ended thread is not suspended", veda_thread_suspend(tid) == ESRCH, "suspended");
+	check_suspension_in_the_layer();
 
 	/* The main thread's stack, as the loader made it. */
 	int local = 0;
@@ -1120,6 +1325,416 @@ static void check_signals_in_the_c_library(void)
 	CHECK("sigsuspend", waited && alarms == 1 && sigismember(&now, SIGUSR2), "alarms %d", (int)alarms);
 	sigprocmask(SIG_SETMASK, &old, 0);
 	signal(SIGUSR2, SIG_DFL);
+}
+
+/* Two threads that wait with one epoll instance: what one of them is told of
+ * and leaves ready, the other is told of too. */
+struct epoll_waiter {
+	int ep, found;
+	struct epoll_event event;
+};
+
+static void *wait_with_epoll(void *arg)
+{
+	struct epoll_waiter *w = arg;
+	w->found = epoll_wait(w->ep, &w->event, 1, 2000);
+	return 0;
+}
+
+static void check_epoll_waiters(void)
+{
+	int fds[2], ep = epoll_create1(EPOLL_CLOEXEC);
+	struct epoll_waiter waiters[2] = { { .ep = ep }, { .ep = ep } };
+	struct epoll_event ev = { .events = EPOLLIN, .data.u32 = 7 };
+	pthread_t threads[2];
+	if (ep < 0 || pipe2(fds, O_CLOEXEC) || epoll_ctl(ep, EPOLL_CTL_ADD, fds[0], &ev)) {
+		CHECK("an epoll to wait with", 0, "none");
+		return;
+	}
+	int started = 0;
+	for (int i = 0; i < 2; i++)
+		started += !pthread_create(&threads[i], 0, wait_with_epoll, &waiters[i]);
+	usleep(100000);
+	struct timespec written, woken;
+	clock_gettime(CLOCK_MONOTONIC, &written);
+	int wrote = write(fds[1], "x", 1) == 1;
+	for (int i = 0; i < started; i++)
+		pthread_join(threads[i], 0);
+	clock_gettime(CLOCK_MONOTONIC, &woken);
+	long ms = (woken.tv_sec - written.tv_sec) * 1000 + (woken.tv_nsec - written.tv_nsec) / 1000000;
+	int found = waiters[0].found == 1 && waiters[1].found == 1;
+	int right = waiters[0].event.data.u32 == 7 && waiters[1].event.data.u32 == 7;
+	CHECK("what is ready wakes every wait of an epoll", wrote && found && right && ms < 1000,
+	      "%d and %d events after %ld ms", waiters[0].found, waiters[1].found, ms);
+	close(ep);
+	close(fds[0]);
+	close(fds[1]);
+}
+
+/* A file made longer (posix_fallocate) while another thread adds to it keeps
+ * all that thread wrote. */
+static atomic_int growing;
+
+static void *grow(void *arg)
+{
+	int fd = *(int *)arg;
+	struct stat st;
+	while (atomic_load(&growing))
+		if (fstat(fd, &st) == 0)
+			posix_fallocate(fd, 0, st.st_size + 1);
+	return 0;
+}
+
+static void check_growing(void)
+{
+	int fds[2] = { open("grown", O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600), memfd_create("grown", MFD_CLOEXEC) };
+	/* What makes the one on the disk longer has it open by itself, as
+	 * another process would. */
+	int others[2] = { open("grown", O_RDWR | O_CLOEXEC), fds[1] };
+	for (int i = 0; i < 2; i++) {
+		pthread_t thread;
+		int lost = 0;
+		atomic_store(&growing, 1);
+		if (fds[i] < 0 || others[i] < 0 || pthread_create(&thread, 0, grow, &others[i])) {
+			CHECK("a file to grow", 0, "none");
+			break;
+		}
+		for (int j = 1; j <= 5000 && !lost; j++) {
+			char byte = 'x', back = 0;
+			off_t at = j * 10;
+			lost = pwrite(fds[i], &byte, 1, at) != 1 || pread(fds[i], &back, 1, at) != 1 || back != 'x' ? j : 0;
+		}
+		atomic_store(&growing, 0);
+		pthread_join(thread, 0);
+		CHECK("a file made longer keeps what others write", !lost, "%s: lost write %d", i ? "in memory" : "on disk",
+		      lost);
+	}
+	int fd = open("grown", O_RDONLY | O_CLOEXEC);
+	CHECK("a file opened to read is not made longer", fd >= 0 && posix_fallocate(fd, 0, 1) == EBADF, "it is");
+	close(fd);
+	close(others[0]);
+	close(fds[0]);
+	close(fds[1]);
+	unlink("grown");
+}
+
+/* A socket that is shut (shutdown) ends the calls that wait for it, in other
+ * threads and in other processes that have it: what reads finds the end, what
+ * accepts or sends fails. */
+enum waits { RECEIVES, ACCEPTS, SENDS, POLLS, WATCHES };
+
+struct waiter {
+	int fd, error;
+	enum waits how;
+	long result, ms;
+};
+
+static void *wait_for_socket(void *arg)
+{
+	static const char much[65536];
+	struct waiter *w = arg;
+	struct pollfd pfd = { .fd = w->fd, .events = POLLIN };
+	struct epoll_event event = { .events = EPOLLIN | EPOLLET };
+	struct timespec from, to;
+	int ep = -1;
+	char byte;
+	clock_gettime(CLOCK_MONOTONIC, &from);
+	switch (w->how) {
+	case RECEIVES:
+		w->result = recv(w->fd, &byte, 1, 0);
+		break;
+	case ACCEPTS:
+		w->result = accept(w->fd, 0, 0);
+		break;
+	case SENDS:
+		do
+			w->result = send(w->fd, much, sizeof much, MSG_NOSIGNAL);
+		while (w->result > 0);
+		break;
+	case POLLS:
+		w->result = poll(&pfd, 1, 2000);
+		break;
+	case WATCHES:
+		ep = epoll_create1(EPOLL_CLOEXEC);
+		w->result = epoll_ctl(ep, EPOLL_CTL_ADD, w->fd, &event) ? -1 : epoll_wait(ep, &event, 1, 2000);
+		break;
+	}
+	w->error = w->result < 0 ? errno : 0;
+	clock_gettime(CLOCK_MONOTONIC, &to);
+	w->ms = (to.tv_sec - from.tv_sec) * 1000 + (to.tv_nsec - from.tv_nsec) / 1000000;
+	if (ep >= 0)
+		close(ep);
+	return 0;
+}
+
+/* A socket on this machine: listening, bound without a peer, connected to
+ * `other`, or not used yet, with `other` bound. */
+enum made { LISTENING, ALONE, CONNECTED, UNUSED };
+
+static int make_socket(int family, int type, enum made made, int *other)
+{
+	struct sockaddr_in at = { .sin_family = family, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+	struct sockaddr *name = (struct sockaddr *)&at;
+	/* A Unix socket's name is one the system chooses. */
+	socklen_t len = family == AF_UNIX ? sizeof at.sin_family : sizeof at;
+	int pair[2], fd;
+	if (family == AF_UNIX && made == CONNECTED) {
+		if (socketpair(family, type, 0, pair))
+			return -1;
+		*other = pair[1];
+		return pair[0];
+	}
+	if (made == UNUSED) {
+		*other = make_socket(family, type, ALONE, 0);
+		return socket(family, type, 0);
+	}
+	fd = socket(family, type, 0);
+	if (fd < 0 || bind(fd, name, len) || (type == SOCK_STREAM && listen(fd, 1)))
+		return -1;
+	if (made != CONNECTED)
+		return fd;
+	*other = socket(family, type, 0);
+	if (*other < 0 || getsockname(fd, name, &len) || connect(*other, name, len))
+		return -1;
+	if (type == SOCK_STREAM) {
+		int accepted = accept(fd, 0, 0);
+		close(fd);
+		return accepted;
+	}
+	return getsockname(*other, name, &len) || connect(fd, name, len) ? -1 : fd;
+}
+
+static void check_shut_sockets(void)
+{
+	static const struct {
+		const char *name;
+		int family, type;
+		enum made made;
+		enum waits how;
+		/* How it is shut and what that says; what the wait then gives. */
+		int shut, refused;
+		long result;
+		int error;
+	} cases[] = {
+		{ "a TCP connection read", AF_INET, SOCK_STREAM, CONNECTED, RECEIVES, SHUT_RD, 0, 0, 0 },
+		{ "a TCP connection written", AF_INET, SOCK_STREAM, CONNECTED, SENDS, SHUT_WR, 0, -1, EPIPE },
+		{ "a TCP connection polled", AF_INET, SOCK_STREAM, CONNECTED, POLLS, SHUT_RDWR, 0, 1, 0 },
+		{ "a TCP listener", AF_INET, SOCK_STREAM, LISTENING, ACCEPTS, SHUT_RDWR, 0, -1, EINVAL },
+		{ "a TCP listener watched", AF_INET, SOCK_STREAM, LISTENING, WATCHES, SHUT_RD, 0, 1, 0 },
+		{ "a UDP socket", AF_INET, SOCK_DGRAM, ALONE, RECEIVES, SHUT_RDWR, ENOTCONN, 0, 0 },
+		{ "a UDP socket with a peer", AF_INET, SOCK_DGRAM, CONNECTED, RECEIVES, SHUT_RD, 0, 0, 0 },
+		{ "a UDP socket watched", AF_INET, SOCK_DGRAM, CONNECTED, WATCHES, SHUT_RD, 0, 1, 0 },
+		{ "a Unix stream read", AF_UNIX, SOCK_STREAM, CONNECTED, RECEIVES, SHUT_RD, 0, 0, 0 },
+		{ "a Unix stream written", AF_UNIX, SOCK_STREAM, CONNECTED, SENDS, SHUT_WR, 0, -1, EPIPE },
+		{ "a Unix stream watched", AF_UNIX, SOCK_STREAM, CONNECTED, WATCHES, SHUT_RDWR, 0, 1, 0 },
+		{ "a Unix listener", AF_UNIX, SOCK_STREAM, LISTENING, ACCEPTS, SHUT_RD, 0, -1, EINVAL },
+		{ "a Unix listener polled", AF_UNIX, SOCK_STREAM, LISTENING, POLLS, SHUT_RDWR, 0, 1, 0 },
+		{ "a Unix datagram socket", AF_UNIX, SOCK_DGRAM, ALONE, RECEIVES, SHUT_RD, 0, 0, 0 },
+		{ "a Unix datagram socket not used yet", AF_UNIX, SOCK_DGRAM, UNUSED, RECEIVES, SHUT_RD, 0, 0, 0 },
+		{ "a Unix datagram pair polled", AF_UNIX, SOCK_DGRAM, CONNECTED, POLLS, SHUT_RD, 0, 1, 0 },
+		{ "a Unix packet pair", AF_UNIX, SOCK_SEQPACKET, CONNECTED, RECEIVES, SHUT_RD, 0, 0, 0 },
+	};
+	for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+		struct timeval limit = { .tv_sec = 2 };
+		int other = -1, fd = make_socket(cases[i].family, cases[i].type, cases[i].made, &other), status = -1;
+		struct waiter thread_waits = { .fd = fd, .how = cases[i].how }, child_waits = thread_waits;
+		pthread_t thread;
+		setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
+		setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof limit);
+		pid_t pid = fd < 0 ? -1 : fork();
+		if (pid == 0) {
+			wait_for_socket(&child_waits);
+			if (child_waits.ms > 1000)
+				_exit(2);
+			if (child_waits.result != cases[i].result)
+				_exit(3);
+			_exit(child_waits.error != cases[i].error ? 4 : 0);
+		}
+		if (pid < 0 || pthread_create(&thread, 0, wait_for_socket, &thread_waits)) {
+			CHECK("a socket to shut", 0, "%s", cases[i].name);
+			continue;
+		}
+		usleep(50000);
+		int refused = shutdown(fd, cases[i].shut) ? errno : 0;
+		pthread_join(thread, 0);
+		waitpid(pid, &status, 0);
+		CHECK("a socket that is shut", refused == cases[i].refused, "%s: errno %d", cases[i].name, refused);
+		CHECK("a socket that is shut ends a thread's wait",
+		      thread_waits.ms < 1000 && thread_waits.result == cases[i].result &&
+			      thread_waits.error == cases[i].error,
+		      "%s: %ld (errno %d) after %ld ms", cases[i].name, thread_waits.result, thread_waits.error,
+		      thread_waits.ms);
+		/* One not used yet is each process's own, on Veda. */
+		CHECK("a socket that is shut ends another process's wait", status == 0 || cases[i].made == UNUSED,
+		      "%s: status %#x (exit 2: late, 3: its result, 4: its errno)", cases[i].name, status);
+		close(fd);
+		if (other >= 0)
+			close(other);
+	}
+	/* What came before is still read, and the other way goes on. */
+	int sv[2];
+	char buf[4];
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv))
+		return;
+	send(sv[1], "ab", 2, 0);
+	CHECK("a socket that reads no more reads what came before",
+	      shutdown(sv[0], SHUT_RD) == 0 && recv(sv[0], buf, sizeof buf, 0) == 2 &&
+		      recv(sv[0], buf, sizeof buf, 0) == 0,
+	      "it does not");
+	CHECK("a write to a socket that reads no more",
+	      send(sv[1], "c", 1, MSG_NOSIGNAL) == -1 && errno == EPIPE && send(sv[0], "d", 1, 0) == 1 &&
+		      recv(sv[1], buf, sizeof buf, 0) == 1,
+	      "not refused, or the other way too");
+	close(sv[0]);
+	close(sv[1]);
+}
+
+/* Calls on a socket that was shut, by this process or by another that has it:
+ * those that read find the end, and those that send fail, with nothing to send
+ * too. A receive of datagrams that does not wait is told of none instead (or
+ * one that takes them until there are none would never end). */
+static void check_calls_on_shut_sockets(void)
+{
+	static const struct {
+		const char *name;
+		int family, type;
+		enum made made;
+		/* What a receive that does not wait gives, but for the end. */
+		int error;
+	} cases[] = {
+		{ "a TCP connection", AF_INET, SOCK_STREAM, CONNECTED, 0 },
+		{ "a UDP socket", AF_INET, SOCK_DGRAM, ALONE, EAGAIN },
+		{ "a UDP socket with a peer", AF_INET, SOCK_DGRAM, CONNECTED, EAGAIN },
+		{ "a UDP socket not used yet", AF_INET, SOCK_DGRAM, UNUSED, EAGAIN },
+		{ "a Unix stream", AF_UNIX, SOCK_STREAM, CONNECTED, 0 },
+		{ "a Unix datagram socket", AF_UNIX, SOCK_DGRAM, ALONE, EAGAIN },
+		{ "a Unix datagram pair", AF_UNIX, SOCK_DGRAM, CONNECTED, EAGAIN },
+		{ "a Unix datagram socket not used yet", AF_UNIX, SOCK_DGRAM, UNUSED, EAGAIN },
+		{ "a Unix packet pair", AF_UNIX, SOCK_SEQPACKET, CONNECTED, 0 },
+	};
+	for (size_t i = 0; i < 2 * (sizeof cases / sizeof *cases); i++) {
+		const int made = cases[i / 2].made, by_another = i % 2;
+		/* One not used yet is each process's own, on Veda. */
+		if (made == UNUSED && by_another)
+			continue;
+		struct timeval limit = { .tv_sec = 2 };
+		struct sockaddr_storage at;
+		socklen_t len = sizeof at;
+		int other = -1, fd = make_socket(cases[i / 2].family, cases[i / 2].type, made, &other);
+		const char *name = cases[i / 2].name, *by = by_another ? "another process" : "this one";
+		char byte;
+		setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
+		/* Its peer, or a datagram socket's name (its own, if it has one). */
+		if (made == CONNECTED)
+			len = 0;
+		else if (getsockname(made == UNUSED ? other : fd, (struct sockaddr *)&at, &len))
+			len = 0;
+		if (cases[i / 2].type == SOCK_STREAM)
+			CHECK("nothing sent", send(fd, "", 0, MSG_NOSIGNAL) == 0, "%s: errno %d", name, errno);
+		pid_t pid = by_another ? fork() : 0;
+		if (pid == 0) {
+			shutdown(fd, SHUT_RDWR);
+			if (by_another)
+				_exit(0);
+		} else if (pid > 0) {
+			waitpid(pid, 0, 0);
+		}
+		ssize_t n = recv(fd, &byte, 1, MSG_DONTWAIT);
+		int error = n < 0 ? errno : 0;
+		CHECK("a receive that does not wait, on a socket that was shut",
+		      n == (cases[i / 2].error ? -1 : 0) && error == cases[i / 2].error, "%s, by %s: %zd, errno %d", name, by,
+		      n, error);
+		n = recv(fd, &byte, 1, 0);
+		CHECK("a receive on a socket that was shut", n == 0, "%s, by %s: %zd, errno %d", name, by, n, errno);
+		for (size_t size = 0; size <= 1; size++) {
+			errno = 0;
+			n = sendto(fd, "x", size, MSG_NOSIGNAL, len ? (struct sockaddr *)&at : 0, len);
+			CHECK("a send on a socket that was shut", n == -1 && errno == EPIPE,
+			      "%s, by %s: %zd of %zu, errno %d", name, by, n, size, errno);
+		}
+		close(fd);
+		if (other >= 0)
+			close(other);
+	}
+}
+
+/* Waits with a mask of their own (ppoll, pselect, epoll_pwait), as programs
+ * wait for a signal they otherwise block: one that was pending ends the
+ * wait, its handler running once with that mask, and the program's own mask
+ * comes back. What is ready comes before the signal, which then waits on. */
+static volatile sig_atomic_t let_in;
+
+static void on_let_in(int signal)
+{
+	(void)signal;
+	let_in++;
+}
+
+/* Whether SIGUSR2 is blocked, and whether it is pending, as `kept` says. */
+static int blocked_and(int kept)
+{
+	sigset_t mask, pending;
+	sigprocmask(SIG_SETMASK, 0, &mask);
+	sigpending(&pending);
+	return sigismember(&mask, SIGUSR2) && sigismember(&pending, SIGUSR2) == kept;
+}
+
+static void check_waits_with_masks(void)
+{
+	const struct timespec at_once = { 0 }, long_enough = { .tv_sec = 2 };
+	struct sigaction sa = { .sa_handler = on_let_in }, old_action;
+	sigset_t usr2, none, old;
+	int fds[2], ep = epoll_create1(EPOLL_CLOEXEC);
+	if (ep < 0 || pipe2(fds, O_CLOEXEC)) {
+		CHECK("a pipe and an epoll to wait for", 0, "none");
+		return;
+	}
+	struct pollfd in = { .fd = fds[0], .events = POLLIN };
+	struct epoll_event ev = { .events = EPOLLIN };
+	epoll_ctl(ep, EPOLL_CTL_ADD, fds[0], &ev);
+	sigemptyset(&none);
+	sigemptyset(&usr2);
+	sigaddset(&usr2, SIGUSR2);
+	sigaction(SIGUSR2, &sa, &old_action);
+	sigprocmask(SIG_BLOCK, &usr2, &old);
+
+	static const char *const names[] = { "ppoll", "ppoll on a pipe", "ppoll that does not wait", "pselect",
+					     "epoll_pwait" };
+	for (int i = 0; i < 5; i++) {
+		fd_set reads;
+		FD_ZERO(&reads);
+		FD_SET(fds[0], &reads);
+		let_in = 0;
+		raise(SIGUSR2);
+		errno = 0;
+		int r = i == 0   ? ppoll(0, 0, &long_enough, &none)
+		        : i == 1 ? ppoll(&in, 1, &long_enough, &none)
+		        : i == 2 ? ppoll(&in, 1, &at_once, &none)
+		        : i == 3 ? pselect(fds[0] + 1, &reads, 0, 0, &long_enough, &none)
+		                 : epoll_pwait(ep, &ev, 1, 2000, &none);
+		int error = errno, ran = let_in;
+		CHECK(names[i], r == -1 && error == EINTR && ran == 1 && blocked_and(0),
+		      "a pending signal: %d (errno %d), %d handlers", r, error, ran);
+	}
+
+	/* No time to wait: epoll's says so first, unlike poll's. */
+	let_in = 0;
+	raise(SIGUSR2);
+	int r = epoll_pwait(ep, &ev, 1, 0, &none);
+	CHECK("epoll_pwait that does not wait", r == 0 && !let_in && blocked_and(1), "%d, %d handlers", r, let_in);
+	/* What is ready. */
+	int ready = write(fds[1], "x", 1) == 1;
+	r = ppoll(&in, 1, &long_enough, &none);
+	CHECK("ppoll of what is ready", ready && r == 1 && !let_in && blocked_and(1), "%d, %d handlers", r, let_in);
+	r = epoll_pwait(ep, &ev, 1, 2000, &none);
+	CHECK("epoll_pwait of what is ready", r == 1 && !let_in && blocked_and(1), "%d, %d handlers", r, let_in);
+
+	sigprocmask(SIG_SETMASK, &old, 0);
+	CHECK("the signal is acted on once it is let in", let_in == 1, "%d handlers", let_in);
+	sigaction(SIGUSR2, &old_action, 0);
+	close(ep);
+	close(fds[0]);
+	close(fds[1]);
 }
 
 /* Starts `program child MODE ARG` with its output on a pipe, and `given`
@@ -4452,6 +5067,16 @@ static int child(const char *mode, const char *arg)
 		printf("child says hello %s\n", getenv("VEDA_TEST") ? getenv("VEDA_TEST") : "(no env)");
 		return 7;
 	}
+	if (!strcmp(mode, "quiet")) {
+		/* What a Linux program has take its place (verification/linux):
+		   says whose child it is, closes its output, and waits for its
+		   input to end, ten seconds at most. */
+		printf("quiet %d\n", getppid());
+		fclose(stdout);
+		struct pollfd in = { .fd = 0 };
+		poll(&in, 1, 10000);
+		return 0;
+	}
 	if (!strcmp(mode, "abort"))
 		abort();
 	if (!strcmp(mode, "cwd")) {
@@ -4516,6 +5141,10 @@ int main(int argc, char **argv)
 	check_heap();
 	check_mmap();
 	check_system_files();
+	check_file_mappings();
+	check_mapping_past_the_end();
+	check_replaced_memory();
+	check_growing();
 	check_databases();
 	check_memfd();
 	check_shared_memory();
@@ -4539,6 +5168,10 @@ int main(int argc, char **argv)
 	check_children_holding_files();
 	check_asynchronous_signals();
 	check_signals_in_the_c_library();
+	check_waits_with_masks();
+	check_epoll_waiters();
+	check_shut_sockets();
+	check_calls_on_shut_sockets();
 	check_file_locks();
 	check_veda_interfaces();
 	check_epoll();

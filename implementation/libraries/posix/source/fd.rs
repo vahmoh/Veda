@@ -284,6 +284,23 @@ fn close(slot: Slot) {
     }
 }
 
+/// As `execve` replaces the program: the descriptors marked close-on-exec
+/// are closed.
+pub fn replaced() {
+    for (fd, _, cloexec) in snapshot() {
+        if cloexec {
+            let _ = remove(fd);
+        }
+    }
+}
+
+/// Lets go of every descriptor, which another process has now. This one
+/// closes none of them: its record locks stay.
+pub fn give_up() {
+    let slots = with(|t| core::mem::take(&mut t.slots));
+    drop(slots);
+}
+
 /// The descriptor `fd` was met not ready (`EAGAIN`), or emptied or filled
 /// by a read or write: the `epoll` instances watching it look at it again.
 pub fn not_ready(fd: i32) {

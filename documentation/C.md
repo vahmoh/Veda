@@ -104,10 +104,10 @@ which calls into it.
 | Unix domain sockets: stream, datagram, seqpacket | Bound to a path, a node of the VFS (`S_IFSOCK`; `unlink` removes it); bound to an abstract name (a `sun_path` that starts with a NUL), a name in the VFS's abstract namespace while open. Connections are kernel sockets (channels for seqpacket) between the two programs |
 | Names | `getaddrinfo` and `gethostbyname` ask the network service's resolver (which caches answers, knows `localhost` and puts IPv4 first) after `/system/etc/hosts`, if there is one; `res_query`, `res_send` and reverse lookups use musl's DNS client with the service's DNS servers |
 | Users, groups, services | The databases Linux keeps in `/etc` are in `/system/etc`: `passwd` and `group` have the first account (`user`, 1000, its home `/home/user`), and `getuid` says 1000 for every account; a program finds its own account in `HOME`, `USER` and `LOGNAME` ([Accounts](ACCOUNTS.md#limitations-and-next-steps)); `services` is IANA's registry of service names and ports, which `getaddrinfo`, `getservbyname` and `getnameinfo` read |
-| `epoll` | A kernel port per instance: a wait costs what changed, however many descriptors are registered. Level-triggered, edge-triggered (as on Linux; each write to an eventfd is an event) and one-shot |
+| `epoll` | A kernel port per instance: a wait costs what changed, however many descriptors are registered. Level-triggered (what stays ready wakes every thread that waits), edge-triggered (as on Linux; each write to an eventfd is an event) and one-shot |
 | `eventfd`, `pidfd_open` | A counter with an event (`EFD_SEMAPHORE`, `EFD_NONBLOCK`); the child's process handle, readable once it has ended (how tokio waits for children) |
 | `timerfd` | On the monotonic, real-time and boot clocks, one-shot or periodic, absolute or relative (`TFD_TIMER_ABSTIME`): a count of expirations to read, and an event that `poll` and `epoll` wait on, which a thread of the layer signals as timers expire |
-| `mmap`, `mprotect`, `munmap`, `madvise` | Private anonymous memory is the kernel's, its pages freed once unmapped (in part too) or dropped with `MADV_DONTNEED`; files are mapped as copies, read-only if shared, but a mapping of a file of `/system` that does not write it is the system image's own pages, shared with every process that maps them and never writable; any part of a mapping can be protected or unmapped, kept from a child `fork` makes (`MADV_DONTFORK`) or wiped for it (`MADV_WIPEONFORK`, private anonymous memory alone) |
+| `mmap`, `mprotect`, `munmap`, `madvise` | Private anonymous memory is the kernel's, its pages freed once unmapped (in part too) or dropped with `MADV_DONTNEED`; a mapping of a file that does not write it is the file's own pages (a file of `/system`: the system image's), shared with every process that maps them, showing what is written into the file and never writable; a private one that writes, or reaches past the file's last page, is a copy; `MAP_FIXED` puts a mapping in others' place in one step, which no other thread sees undone; any part of a mapping can be protected or unmapped, kept from a child `fork` makes (`MADV_DONTFORK`) or wiped for it (`MADV_WIPEONFORK`, private anonymous memory alone) |
 | Memory files (`memfd_create`) | A VMO: shared mappings are the memory itself, in every process the descriptor goes to (over Unix domain sockets, or to the programs a program starts); `ftruncate` and writes grow it; seals that fix its size (`F_SEAL_SHRINK`, `F_SEAL_GROW`, `F_SEAL_SEAL`, and `F_SEAL_EXEC` with `MFD_NOEXEC_SEAL`); `/dev/fd/N` opened read-only gives a descriptor whose handle cannot write the memory, nor can any process it goes to |
 | Shared memory (`shm_open`, `shm_unlink`) | An object of the VFS's `/dev/shm`: memory with a name, which every process opens by it (or is given its descriptor). A shared mapping is the memory itself, writable if the descriptor is; reads and writes are the memory too, and `ftruncate` and writes size it, to the byte. It lasts while it has a name or something has it open, its memory while a mapping does; it is never kept on the home disk |
 | Semaphores (`sem_init`, `sem_open`) | The C library's, on futexes: one for the program's threads, or one that processes share in memory they map (`sem_init` with `pshared`, in a memory file or a shared memory object), whose futex, the word in that memory, is theirs wherever it is mapped (as for the process-shared locks, conditions and barriers of `PTHREAD_PROCESS_SHARED`). A named one (`sem_open`, `sem_unlink`) is in a shared memory object of its own, which the C library makes, then links to its name, ready |
@@ -126,12 +126,21 @@ which calls into it.
 **Sockets** take `bind`, `listen`, `accept4`, `connect`, the send and
 receive calls and their message forms, `shutdown`, `getsockname`,
 `getpeername`, time-outs, `poll`, `select`, `epoll` and `FIONREAD`.
+`shutdown` of either side, or both, wakes whoever waits for it, in other
+threads and processes too, with what Linux gives them: the end of the
+stream to a read, `EPIPE` to a write, `EINVAL` to an `accept`,
+`ECONNRESET` to a `connect`. Processes share a socket from when it has an
+address: one that has none yet as a process `fork`s is a socket of its own
+in each.
 
 - **TCP and UDP**: a `connect` that does not wait gives `EINPROGRESS`,
   then `poll` and `SO_ERROR`; `MSG_PEEK`, `MSG_WAITALL`, `MSG_DONTWAIT`
   and `MSG_TRUNC`; the options programs set (`TCP_NODELAY`, keep-alives,
   `SO_LINGER`...). An IPv6 socket reaches IPv4 through mapped addresses
-  (`::ffff:a.b.c.d`) unless it is `IPV6_V6ONLY`.
+  (`::ffff:a.b.c.d`) unless it is `IPV6_V6ONLY`. Should the network service
+  fail, it starts again without the sockets it had: a connection's stream
+  ends, and an `accept` fails (`ECONNRESET`, then `EINVAL`, until the socket
+  listens again).
 - **Unix domain**: also `socketpair`, `MSG_CMSG_CLOEXEC`, `SO_PEERCRED`,
   `SO_PASSCRED` and autobind. `SCM_RIGHTS` carries files, pipes, the
   terminal, sockets, directories and child processes' descriptors (on a
@@ -185,7 +194,7 @@ program the Terminal runs.
 | File locks | Advisory, as Linux has them, which the VFS arbitrates between processes: `flock`'s, held by the open file description; record locks (`F_SETLK`, `F_SETLKW`, `F_GETLK`, and `lockf`), held by the process, which go as it ends or closes any descriptor of the file; and OFD locks (`F_OFD_SETLK`, `F_OFD_SETLKW`, `F_OFD_GETLK`). `F_SETLKW` reports `EDEADLK` where Linux does, and a signal ends its wait as it ends other blocking calls ([Processes and signals](#processes-and-signals)). Only files take locks: on a directory, a pipe, a socket or a memory file a lock fails with `ENOLCK` (unlocking succeeds), as it does past 4096 locks on a file or 65536 in all. SQLite, in the web engine and in Python, locks its databases with them, as on Linux, without a write-ahead log (Shared file mappings, below) |
 | Shared libraries | For dynamically linked programs (`-pie`) alone, which a statically linked program cannot load; one loaded stays until the program ends ([Linking and loading](LINKING.md#limits)) |
 | Timers | A timer of processor time (`ITIMER_VIRTUAL`, `ITIMER_PROF`, a POSIX timer on a CPU-time clock) counts user and system time as one, and expires within 10 ms of its time |
-| Shared file mappings | Read-only, as changes would never reach the file: `PROT_WRITE` fails with `ENODEV`, and `mprotect` cannot add it (`EACCES`). Memory files and shared memory objects are memory: their shared mappings are it |
+| Shared file mappings | Read-only, as changes would never reach the file: `PROT_WRITE` fails with `ENODEV`, and `mprotect` cannot add it (`EACCES`). They show what is written into the file with `write` and `pwrite`, zeros past its end, and what it had once another file has its name. Memory files and shared memory objects are memory: their shared mappings are it |
 | Network sockets | TCP and UDP only. No raw or ICMP sockets (`EPROTONOSUPPORT`; `ping` is the network service's), multicast (`ENOPROTOOPT`), out-of-band data (`MSG_OOB`: `EOPNOTSUPP` to send, `EINVAL` to receive), ancillary data such as `IP_PKTINFO` (`sendmsg` with control messages: `EOPNOTSUPP`) or list of the interfaces (`getifaddrs` fails: there is no netlink) |
 | `/etc/resolv.conf` | None: the C library asks the network service, and programs that read it themselves find no DNS servers |
 | C++ | No compiler for it in the image; the cross toolchain compiles C++, with libstdc++ and libatomic, static or shared (`/system/lib/libstdc++.so.6` and `libatomic.so.1`, which the image has) |
@@ -393,19 +402,24 @@ licences ([Licensing](LICENSING.md)), whose texts the image carries in
 
 - **`verification/c/posix.c`** checks the C library and the POSIX layer:
   startup, standard I/O, memory, the system image's files mapped in place,
-  the C library's databases, memory files, shared memory and semaphores
+  other files' mappings showing what is written into them, mappings that
+  take others' place, the C library's databases, memory files, shared
+  memory and semaphores
   between processes (named, and in memory they share, with a lock there),
   suspending threads, files (their links, permission bits, owners and
   times too, and the walk of names through links), pipes, threads, clocks
   (threads' CPU time too) and the time
-  zone, signals, `posix_spawn`, `fork` (the child's memory its own but
+  zone, signals, waits with a mask of their own (`ppoll`, `pselect`,
+  `epoll_pwait`), `posix_spawn`, `fork` (the child's memory its own but
   for shared memory, pipes, files' offsets, an `eventfd` and an `epoll`
   instance in the child, memory wiped for it and memory kept from it,
   handlers, children made while another thread allocates), the network
   (binding TCP ports, ports
   shared by IPv4 and IPv6-only sockets, and the host's servers through
-  QEMU), nice values and processors, `timerfd`, `epoll`, `eventfd`, Unix
-  domain sockets, and sockets shared with child processes.
+  QEMU), nice values and processors, `timerfd`, `epoll` (several threads
+  that wait for the same), `eventfd`, `posix_fallocate`, Unix domain
+  sockets, sockets shut while others wait on them, and sockets shared with
+  child processes.
 - **`verification/c/cxx.cc`** checks the C++ library: exceptions (across
   threads too), run-time types, static constructors, containers, streams,
   threads, and, linked dynamically, exceptions between it and a C++

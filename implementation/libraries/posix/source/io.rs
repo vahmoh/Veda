@@ -787,7 +787,8 @@ fn poll_one(p: &Pollfd) -> (i16, Option<(Waitable, u32)>) {
 }
 
 /// `poll`: waits until a descriptor is ready or `deadline` (monotonic ns,
-/// `None` = forever) passes.
+/// `None` = forever) passes; `EINTR` if none is and a signal is to be acted
+/// on, though the time be over, as on Linux.
 pub unsafe fn poll(fds: usize, count: usize, deadline: Option<u64>) -> SysResult {
     if count > fd::MAX_FDS {
         return Err(EINVAL);
@@ -811,6 +812,9 @@ pub unsafe fn poll(fds: usize, count: usize, deadline: Option<u64>) -> SysResult
                 ready += 1;
             }
             waits.extend(wait);
+        }
+        if ready == 0 && crate::interrupt::to_act_on() {
+            return Err(EINTR);
         }
         let now = time::monotonic_ns();
         if ready > 0 || deadline.is_some_and(|d| now >= d) {

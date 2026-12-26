@@ -200,6 +200,15 @@ impl Stream {
         Ok(done)
     }
 
+    /// Sends nothing, as a socket does: `EPIPE` once this end writes no more
+    /// or nobody reads what it does, as on Linux, where a pipe takes it.
+    pub fn send_nothing(&self) -> Result<usize, isize> {
+        match self.socket.write(&[]) {
+            Err(Error::PeerClosed | Error::BadState) => Err(EPIPE),
+            _ => Ok(0),
+        }
+    }
+
     /// Another handle to the endpoint, for another process, with the
     /// access a descriptor has and no more: the read end of a pipe cannot
     /// be written there either.
