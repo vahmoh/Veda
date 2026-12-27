@@ -340,6 +340,22 @@ impl Iommu {
         Ok(())
     }
 
+    /// Has device `sid`'s entry refuse everything, and `units` forget what
+    /// it was. What they cached of its domain stays: that is for the caller
+    /// to invalidate, once for all the devices it refuses.
+    pub(super) fn block(&self, units: &[usize], sid: u16) -> Result<(), &'static str> {
+        let _change = self.devices.change.lock();
+        self.devices.translation(sid).ok_or("the device table does not reach the device")?;
+        self.devices.write_translation(sid, amdvi::entry_blocked());
+        let entry = amdvi::invalidate_device_entry(sid);
+        // Every unit is told, even after one failed.
+        let mut told = Ok(());
+        for &u in units {
+            told = told.and(self.invalidate(u, &[entry]));
+        }
+        told
+    }
+
     /// Device `sid` left a guest's domain.
     pub(super) fn left_guest(&self, sid: u16) {
         let mut left = self.left.lock();
