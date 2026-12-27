@@ -11,7 +11,7 @@
 //! (`image::write_boot_overlay`), so that no run copies the image.
 
 use std::collections::{HashMap, VecDeque};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Child;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -435,19 +435,34 @@ fn deadline(last: Option<f32>) -> Duration {
     }
 }
 
+/// What the script at `path` is called where its runs are told, logged and
+/// timed: its path in the repository, as scripts of different directories
+/// share file names (`verification/ui/lock.vts` and
+/// `verification/agent/lock.vts`). One from elsewhere has its whole path,
+/// without the root, so that its log is among the others' too.
+fn name_of(path: &Path) -> String {
+    let whole = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let path = whole(path);
+    let path = path.strip_prefix(whole(&util::workspace_root())).unwrap_or(&path);
+    let parts = path.components().filter_map(|part| match part {
+        Component::Normal(part) => Some(part.to_string_lossy()),
+        _ => None,
+    });
+    parts.collect::<Vec<_>>().join("/")
+}
+
 /// Runs `scripts`, `o.jobs` at a time, each in a process of its own on the
 /// system `system::system_dir` holds, with a directory of its own
 /// (`$VEDA_OUT`: its overlay of the disk image, serial log, home disk,
 /// firmware variables). Each one's output goes to
-/// `target/veda/test-logs/NAME.log` (and a failing one's serial log beside
-/// it); each result is told as it comes, the longest scripts (as the last
-/// run timed them) first, and those that need the machine to themselves
-/// last, one at a time. A run that outlives its [`deadline`] is killed,
-/// and its QEMU with it. Fails if any script did.
+/// `target/veda/test-logs/NAME.log`, by its name ([`name_of`]), and a
+/// failing one's serial log beside it; each result is told as it comes, the
+/// longest scripts (as the last run timed them) first, and those that need
+/// the machine to themselves last, one at a time. A run that outlives its
+/// [`deadline`] is killed, and its QEMU with it. Fails if any script did.
 fn run_scripts(o: &Options, scripts: Vec<(PathBuf, Script)>) -> Result {
     let logs = util::out_dir().join("test-logs");
     util::create_dir_all(&logs)?;
-    let name_of = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let install = QemuInstall::locate()?;
     let mut runnable = Vec::new();
     // A device of this computer's (`--usb-host`, `--pci-host`) is one
@@ -464,7 +479,7 @@ fn run_scripts(o: &Options, scripts: Vec<(PathBuf, Script)>) -> Result {
     let timings: HashMap<String, f32> = std::fs::read_to_string(&timings_file)
         .unwrap_or_default()
         .lines()
-        .filter_map(|l| l.split_once(' ').and_then(|(n, s)| Some((n.to_string(), s.parse().ok()?))))
+        .filter_map(|l| l.rsplit_once(' ').and_then(|(n, s)| Some((n.to_string(), s.parse().ok()?))))
         .collect();
     let time = |p: &Path| timings.get(&name_of(p)).copied().unwrap_or(60.0);
     runnable.sort_by(|(a, _), (b, _)| time(b).total_cmp(&time(a)));
@@ -536,9 +551,13 @@ fn run_scripts(o: &Options, scripts: Vec<(PathBuf, Script)>) -> Result {
 }
 
 /// Runs `cmd` (a script's run: `exe script PATH --prebuilt DIR`), its
-/// output into `log`, for `limit` at most: past it the process is killed
-/// (its QEMU dies with it). The error says why the run failed.
+/// output into `log`, whose directory is made, for `limit` at most: past
+/// it the process is killed (its QEMU dies with it). The error says why the
+/// run failed.
 fn run_one(mut cmd: std::process::Command, log: &Path, limit: Duration) -> Result {
+    if let Some(dir) = log.parent() {
+        util::create_dir_all(dir)?;
+    }
     let out = std::fs::File::create(log).map_err(|e| format!("creating {}: {e}", log.display()))?;
     let err = out.try_clone().map_err(|e| format!("{}: {e}", log.display()))?;
     let mut child = cmd.stdout(out).stderr(err).spawn().map_err(|e| format!("starting {cmd:?}: {e}"))?;
@@ -785,6 +804,8 @@ pub fn shot(o: &Options) -> Result {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
 
     /// The workspace's members: each one's name and directory.
@@ -895,6 +916,23 @@ mod tests {
         assert_eq!(deadline(Some(200.0)), Duration::from_secs(800));
         assert_eq!(deadline(Some(10.0)), Duration::from_secs(300));
         assert_eq!(deadline(None), Duration::from_secs(1800));
+    }
+
+    /// Scripts of different directories share file names, and may run at
+    /// once: each one's log and time are its own all the same.
+    #[test]
+    fn scripts_of_one_file_name_are_told_apart() {
+        let root = util::workspace_root();
+        let mut scripts = util::files_under(&root.join("verification")).unwrap();
+        scripts.extend(util::files_under(&root.join("documentation")).unwrap());
+        scripts.retain(|f| f.extension().is_some_and(|e| e == "vts"));
+        let names: HashSet<String> = scripts.iter().map(|f| name_of(f)).collect();
+        assert_eq!(names.len(), scripts.len(), "scripts share a name");
+        assert!(names.contains("verification/ui/lock.vts") && names.contains("verification/agent/lock.vts"));
+        // However its path is given (the tests run in `automation/`).
+        assert_eq!(name_of(Path::new("../verification/agent/../ui/lock.vts")), "verification/ui/lock.vts");
+        // One from elsewhere has its log among the others', not beside it.
+        assert_eq!(name_of(Path::new("/elsewhere/lock.vts")), "elsewhere/lock.vts");
     }
 
     #[test]

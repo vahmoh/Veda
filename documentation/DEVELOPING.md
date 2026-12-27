@@ -28,7 +28,7 @@ Each is `cargo automation COMMAND`, run in the repository;
 | `iso` | Writes [the live system](#the-live-system), `target/veda/veda.iso` |
 | `shot` | Boots headless and saves `target/veda/screen.png` |
 | `script FILE` | Boots headless and runs a [script](#scripts-and-tests) |
-| `scripts FILE...` | Builds once, then runs the scripts side by side (logs in `target/veda/test-logs`) |
+| `scripts FILE...` | Builds once, then runs the scripts side by side (logs in `target/veda/test-logs`, each at its script's path) |
 | `test` | Runs the [tests](#scripts-and-tests); `--ui` adds the scripts |
 | `clippy` | Clippy over every crate as it is built, warnings as errors (the browser once the web engine is built) |
 | `acpi DIR` | What the device manager makes of a PC's ACPI tables (see [Reading the logs](#reading-the-logs)) |
@@ -307,7 +307,11 @@ the run, with its number.
   relative to the repository; those under `target/veda/` follow
   `$VEDA_OUT`. `scripts` and `test` write the system's image once
   (`target/veda/system/veda.img`), and each machine boots a qcow2 overlay
-  of it (`boot.qcow2` in its `$VEDA_OUT`).
+  of it (`boot.qcow2` in its `$VEDA_OUT`). What a script's run says goes to
+  `target/veda/test-logs/`, at the script's path in the repository
+  (`verification/ui/lock.vts.log`), as scripts of different directories
+  share file names; the serial console of one that fails is kept beside it
+  (`lock.vts.serial.log`).
 * **Deadlines.** A script of `test --ui` is killed, with its QEMU, past
   four times its last run (at least five minutes).
 * **The network.** The network cards' scripts check it against a server on

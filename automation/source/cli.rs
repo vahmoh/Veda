@@ -33,7 +33,8 @@ COMMANDS:
                 automation/source/script.rs)
     scripts FILE...
                 Build once, then run the scripts, several at once (--jobs N);
-                each one's log goes to target/veda/test-logs
+                each one's log goes to target/veda/test-logs, at the script's
+                path in the repository
     test        Run host unit tests, then the in-system integration tests
                 (--ui also runs the GUI automation scripts in verification/ui
                 and the agent's in verification/agent, several at once: --jobs N;
