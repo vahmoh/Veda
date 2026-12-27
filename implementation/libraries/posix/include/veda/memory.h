@@ -6,14 +6,15 @@
  * it, for programs that watch their own (a web engine's memory pressure
  * handler): Veda has no /proc, and this is what Linux's /proc/self/statm
  * would say of its resident memory. The memory behind a memory file, for
- * handing it to a Veda service. And what the system ends first when
- * memory runs out.
+ * handing it to a Veda service, and a memory file of memory a service
+ * gave. And what the system ends first when memory runs out.
  */
 
 #ifndef _VEDA_MEMORY_H
 #define _VEDA_MEMORY_H
 
 #include <stddef.h>
+#include <stdint.h>
 #include <sys/types.h>
 #include <veda/ipc.h>
 
@@ -38,6 +39,22 @@ size_t veda_process_memory(void);
  * memory file).
  */
 int veda_memory_file(int fd, veda_handle_t *vmo);
+
+/*
+ * And back: a memory file whose contents are the first SIZE bytes of the
+ * memory object VMO, on a new descriptor written to *FD. It is that
+ * memory, not a copy: so a program that is started can be handed what a
+ * Veda service gave this one, as the models service hands an engine a
+ * model that is part of the system's image. The descriptor may do what
+ * the handle may (it is open to read alone unless the handle may write),
+ * is closed as this process starts another program (FD_CLOEXEC), and has
+ * a handle of its own: VMO stays the caller's, to close (veda_close).
+ * Returns 0, or an errno value: EBADF (no such handle), EINVAL (not a
+ * memory object, one of fewer bytes, or a handle without VEDA_RIGHT_WAIT,
+ * which a descriptor needs to go to another program), EACCES (a handle
+ * without VEDA_RIGHT_DUPLICATE), EFAULT (FD is null), EMFILE.
+ */
+int veda_memory_file_create(veda_handle_t vmo, uint64_t size, int *fd);
 
 /*
  * Memory classes: what the system ends first when memory runs out. Memory

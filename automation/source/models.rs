@@ -23,6 +23,8 @@
 //! libraries: it asks for them by name.
 //!
 //! Once the engines are built, every image has them in `/system/models`.
+//! An image that is to have speech has them built first ([`build_once`];
+//! `speech`), and any other says that it has none.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -46,7 +48,8 @@ pub fn root() -> PathBuf {
     util::architecture_dir("VEDA_MODELS", "models")
 }
 
-fn lock() -> Result<util::Lock> {
+/// The lock over the engines' build and what is downloaded for it.
+pub fn lock() -> Result<util::Lock> {
     util::Lock::exclusive(&root().join(".lock"), "the engine's build")
 }
 
@@ -117,10 +120,16 @@ pub fn status() -> std::result::Result<String, String> {
         return Ok(format!("llama.cpp {llama}, transcribe.cpp {transcribe} ({}){gpu}{note}", root().display()));
     }
     let how = match tools().and_then(|()| cross_toolchain()) {
-        Ok(()) => "`cargo automation models` builds it (a few minutes)".to_string(),
+        Ok(()) => "`cargo automation models` builds it (a few minutes), as `iso` does the first time".to_string(),
         Err(e) => format!("`cargo automation models` builds it, but {e}"),
     };
-    Err(format!("not built (optional: language models and speech on this computer); {how}"))
+    Err(format!("not built (language models and speech on this computer); {how}"))
+}
+
+/// Builds the engines the first time an image needs them (afterwards
+/// `cargo automation models` builds them again, once their ports change).
+pub fn build_once() -> Result {
+    if built() { Ok(()) } else { command(&[]) }
 }
 
 /// The files under `dir`, at their paths relative to it, after `prefix`.
@@ -142,6 +151,11 @@ fn tree(dir: &Path, prefix: &str) -> Result<Vec<(String, Vec<u8>)>> {
 /// `licences/models/transcribe.cpp`), with where its source is.
 pub fn image_files() -> Result<Vec<(String, Vec<u8>)>> {
     if !built() {
+        util::status(
+            "Note",
+            "no engines that run models in the image: neither a language model nor speech runs on the computer \
+             itself (`cargo automation models` builds them)",
+        );
         return Ok(Vec::new());
     }
     if !is_current() {

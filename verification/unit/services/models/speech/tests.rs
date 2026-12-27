@@ -29,6 +29,8 @@ fn speech_is_one_voice_one_listener_and_one_judge() {
         assert!(crate::catalogue::CATALOGUE.iter().all(|entry| entry.file != file.name), "{}", file.name);
     }
     assert_eq!(files(PARTS).len(), 4);
+    // Where the system's image has them is no place of the engines' own files.
+    assert!(FOLDER.starts_with("/system/models/") && !FOLDER.ends_with('/'));
     assert_eq!(size(PARTS), 61_774_240 + 208_456_512 + 729_650_176 + 10_658_336);
 }
 
@@ -44,7 +46,7 @@ fn a_language_model_is_left_what_speech_does_not_take() {
     let voice = VOICE_WORKING + 61_774_240 + 208_456_512;
     assert_eq!(set_aside(PARTS, true, false, false, true), voice);
     assert_eq!(set_aside(PARTS, true, false, true, false), all - voice);
-    // Models kept in memory are in memory already.
+    // Models kept in memory, or that came in the system's image, are in memory already.
     assert_eq!(set_aside(PARTS, true, true, false, false), VOICE_WORKING + EARS_WORKING);
     // A stand-in that is one file in every part is counted once.
     let file: &'static [File] =

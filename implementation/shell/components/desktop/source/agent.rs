@@ -39,6 +39,7 @@ use proto::display::WindowInfo;
 use proto::shell::Mode;
 use runtime::object::Channel;
 use runtime::vm::Mapping;
+use shell::agentic::greeting;
 use shell::agentic::thread::{Block, Thread};
 use shell_common::presence::{self, RING_WIDTH};
 use ui::window::Display;
@@ -276,6 +277,13 @@ impl AgentModel {
             AgentState::Speaking if s.voice => "Speaking".into(),
             AgentState::Speaking => "Answering".into(),
         }
+    }
+
+    /// Why the agent has no voice, and whether Settings fetches one, where
+    /// it answers in writing: what the window's caption leaves unsaid.
+    fn voiceless(&self) -> Option<(&'static str, bool)> {
+        let s = self.status.as_ref().filter(|s| s.written && s.state == AgentState::Asleep)?;
+        Some((greeting::voiceless(s.voice_offered), s.voice_offered))
     }
 }
 
@@ -567,8 +575,14 @@ impl AgentWindow {
             } else {
                 ui.paragraph(Rect::new(28, y, w - 56, 60), &caption, 13.0, th.text_dim);
             }
-            if !working && !talking && matches!(m.agent.state(), Some(AgentState::Off | AgentState::Error)) {
-                let link = Rect::new(w / 2 - 70, y + 44, 140, 30);
+            // Without a voice, why, and the way to one.
+            let voiceless = m.agent.voiceless().filter(|_| !working && !talking);
+            if let Some((why, _)) = voiceless {
+                ui.label(Rect::new(28, y + 22, w - 56, 18), why, Font::Regular, 12.0, th.text_faint, Align::Center);
+            }
+            let failing = matches!(m.agent.state(), Some(AgentState::Off | AgentState::Error));
+            if !working && !talking && (failing || voiceless.is_some_and(|(_, offered)| offered)) {
+                let link = Rect::new(w / 2 - 70, y + if failing { 44 } else { 52 }, 140, 30);
                 if ui.button(link, "Open Settings") {
                     m.push(Action::Launch("settings".into(), vec!["agent".into()]));
                 }

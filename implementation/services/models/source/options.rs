@@ -27,6 +27,9 @@
 //!   engine and the listener are started with it. `models.speech=stand-in`
 //!   is the file the tests' own server has for it ([`STAND_IN`]), in fewer
 //!   of the bytes a kernel command line has.
+//! - `models.speech-in=<folder>` looks for the files of speech that came
+//!   with the system in that folder of its image, in place of
+//!   [`speech::FOLDER`]: a test's image has a stand-in in one of its own.
 //! - `models.in-memory` keeps models in memory though the computer has a
 //!   model disk.
 //! - `models.from=<host:port>` is `models.source=http://<host:port>/models/`
@@ -115,6 +118,8 @@ pub struct Options {
     pub engine: Option<String>,
     /// The file a test has stand for every model of speech.
     pub speech: Option<Stand>,
+    /// The folder of the system's image that has the files of speech.
+    pub speech_in: String,
     pub idle_seconds: u64,
     pub in_memory: bool,
     /// The model partition of an installed Veda: the service its disk's
@@ -132,6 +137,7 @@ impl Default for Options {
             extra: Vec::new(),
             engine: None,
             speech: None,
+            speech_in: speech::FOLDER.into(),
             idle_seconds: IDLE_SECONDS,
             in_memory: false,
             disk: None,
@@ -211,6 +217,7 @@ impl Options {
                 }
                 "engine" if value.starts_with('/') => options.engine = Some(value.into()),
                 "speech" => options.speech = Some(stand(value).ok_or_else(bad)?),
+                "speech-in" if value.starts_with("/system/") => options.speech_in = value.into(),
                 "idle" => options.idle_seconds = value.parse().map_err(|_| bad())?,
                 "disk" => options.disk = Some(proto::block::partition_service(value).ok_or_else(bad)?),
                 _ => return Err(bad()),

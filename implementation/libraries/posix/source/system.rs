@@ -3,12 +3,13 @@
 
 //! The system: name, memory, limits, processors, randomness.
 
+use runtime::object::{Handle, Vmo};
 use runtime::sync::Mutex;
 
 use crate::error::{self, SysResult};
 use crate::linux::errno::{EFAULT, EINVAL, EPERM, ESRCH};
 use crate::linux::{Rlimit, Sysinfo, Utsname, prctl, rlimit};
-use crate::{fd, signal, user};
+use crate::{fd, memfd, signal, user};
 
 /// The release `uname` reports.
 const RELEASE: &str = env!("CARGO_PKG_VERSION");
@@ -77,6 +78,38 @@ pub unsafe extern "C" fn veda_memory_file(fd: core::ffi::c_int, vmo: *mut abi::R
         Ok(h) => {
             // SAFETY: as the caller promises; the handle is the caller's now.
             unsafe { vmo.write(h.0.into_raw()) };
+            0
+        }
+        Err(e) => e as core::ffi::c_int,
+    }
+}
+
+/// `veda_memory_file_create(vmo, size, fd)` (`<veda/memory.h>`): a memory
+/// file whose memory is the first `size` bytes of `vmo`'s, on a descriptor
+/// written to `fd`, with the handle's rights. The descriptor has a handle
+/// of its own: `vmo` stays the caller's. EBADF for no handle, EINVAL for
+/// one of anything but memory, of less than `size` bytes, or without the
+/// right to wait.
+///
+/// # Safety
+/// `fd` has room for a descriptor.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn veda_memory_file_create(
+    vmo: abi::RawHandle,
+    size: u64,
+    fd: *mut core::ffi::c_int,
+) -> core::ffi::c_int {
+    let _layer = crate::interrupt::Layer::enter();
+    if fd.is_null() {
+        return EFAULT as core::ffi::c_int;
+    }
+    // SAFETY: never dropped, so never closed here.
+    let given = core::mem::ManuallyDrop::new(unsafe { Handle::from_raw(vmo) });
+    let own = given.duplicate(None).map(Vmo::from_handle).map_err(error::kernel);
+    match own.and_then(|own| memfd::of_memory(own, size)) {
+        Ok(made) => {
+            // SAFETY: as the caller promises.
+            unsafe { fd.write(made) };
             0
         }
         Err(e) => e as core::ffi::c_int,

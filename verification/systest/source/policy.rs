@@ -866,6 +866,12 @@ const PRIVATE_FILES: [&str; 5] = [
     "/home/.private/agent/anthropic-key",
 ];
 
+/// What a build of the system has for one service alone, in its image: the
+/// key that nobody made, which every image has for the tests (`agent::keys`;
+/// `verification/ui/agent-system-key.vts` has the agent read it).
+const IN_THE_IMAGE: &str = "/system/.private";
+const IN_THE_IMAGE_FILE: &str = "/system/.private/agent/tests/anthropic-key";
+
 /// A file of systest's own, which it tries to put among them, and where it
 /// tries to take theirs.
 const OWN: &str = "/tmp/systest-own";
@@ -950,6 +956,26 @@ pub fn test_private_directories() -> TestResult {
     refused("list", "/tmp/.private/compute", denied(fs.read_dir("/tmp/.private/compute".into())))?;
     let round = "/tmp/../tmp/.private/compute/driver/record";
     refused("read", round, denied(fs.read_file(round.into())))?;
+    // The same in the system image, whose other files everyone reads.
+    let system = fs.read_dir("/system".into()).map_err(s)?.map_err(f)?;
+    check(system.iter().any(|e| e.name == "bin"), "a listing of /system shows its programs")?;
+    check(!system.iter().any(|e| e.name == ".private"), "a listing of /system does not show .private")?;
+    let size = fs.stat("/system".into()).map_err(s)?.map_err(f)?.size;
+    check(size == system.len() as u64, "the size of /system is what a listing of it shows")?;
+    for at in [IN_THE_IMAGE, "/system/.private/agent", "/system/.private/agent/tests"] {
+        refused("stat", at, denied(fs.stat(at.into())))?;
+        refused("list", at, denied(fs.read_dir(at.into())))?;
+    }
+    for path in [IN_THE_IMAGE_FILE, "/system/bin/../.private/agent/tests/anthropic-key"] {
+        refused("stat", path, denied(fs.stat(path.into())))?;
+        refused("read", path, denied(fs.read_file(path.into())))?;
+        refused("open", path, denied(fs.open(path.into(), open_flags::READ)))?;
+        refused("open a file connection to", path, denied(fs.open_file(path.into(), open_flags::READ)))?;
+        refused("copy", path, denied(fs.copy_file(path.into(), TAKEN.into())))?;
+        refused("write", path, denied(fs.write_file(path.into(), contents()?, 4)))?;
+        refused("rename", path, denied(fs.rename(path.into(), TAKEN.into())))?;
+        refused("remove", path, denied(fs.remove(path.into())))?;
+    }
     // A directory of that name anywhere else in /tmp is a program's own.
     let deeper = "/tmp/systest-deeper/.private";
     fs.mkdir("/tmp/systest-deeper".into()).map_err(s)?.map_err(f)?;

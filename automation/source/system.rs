@@ -107,6 +107,14 @@ pub struct System {
 
 /// Builds all components and packs the initrd.
 pub fn build(o: &Options) -> Result<System> {
+    // The keys are read, and what speech needs is built and fetched, before
+    // anything else: an image that is to have them and cannot says so at
+    // once.
+    let keys = o.keys.image_files()?;
+    let speech = o.speech == Some(true);
+    if speech {
+        crate::speech::prepare()?;
+    }
     let artifacts = components::build_all(o.profile, &o.skip)?;
 
     util::status("Packing", "initrd");
@@ -176,8 +184,12 @@ pub fn build(o: &Options) -> Result<System> {
     // Python, its standard library and its checks, once it is built, and
     // its own tests if asked for.
     add_all(&mut initrd, &mut licensed, crate::python::image_files(o.python_tests)?);
-    // The engine that runs language models, once it is built.
+    // The engines that run language models and speech, once they are built,
+    // and the models of speech, where the image is to have them.
     add_all(&mut initrd, &mut licensed, crate::models::image_files()?);
+    if speech {
+        add_all(&mut initrd, &mut licensed, crate::speech::image_files()?);
+    }
     // The certificate authorities that OpenSSL trusts, whose TLS is curl's,
     // the web engine's and Python's: from the downloads of a build that has
     // them (curl's are the toolchain's).
@@ -197,6 +209,13 @@ pub fn build(o: &Options) -> Result<System> {
             initrd.add(&format!("tests/videos/fake/{name}"), util::read(&path)?);
         }
     }
+    // What stands for the models of speech where the image has them, for
+    // the scripts that check speech which came with the system.
+    initrd.add(&format!("tests/speech/{}", crate::modeltest::SPEECH_FILE), crate::modeltest::speech().to_vec());
+    // The keys the agent asks language model services with, if the image is
+    // to have any, and one that nobody made, for the tests.
+    add_all(&mut initrd, &mut licensed, keys);
+    o.keys.say();
     // The driver VM's Linux (`cargo automation linux`, or the first time
     // an image needs it) and its programs, unless its monitor is left out.
     let driver_vm = !o.skip.iter().any(|s| s == "driver-virtual-machine");
@@ -443,6 +462,7 @@ fn esp_contents<'a>(system: &'a System, boot_cfg: &'a str) -> image::EspContents
 /// Writes the disk image of `system` with the boot configuration of `o`
 /// to `path`; returns its size.
 pub fn write_image(o: &Options, system: &System, path: &Path) -> Result<u64> {
+    let _guard = o.keys.guard();
     let boot_cfg = boot_config(o, false)?;
     if let Some(dir) = path.parent() {
         util::create_dir_all(dir)?;
@@ -454,6 +474,7 @@ pub fn write_image(o: &Options, system: &System, path: &Path) -> Result<u64> {
 /// Writes the live system's ISO image of `system` to `path` (see
 /// `image::iso9660`); returns its size.
 pub fn write_iso(o: &Options, system: &System, path: &Path) -> Result<u64> {
+    let _guard = o.keys.guard();
     let boot_cfg = boot_config(o, true)?;
     if let Some(dir) = path.parent() {
         util::create_dir_all(dir)?;
@@ -495,6 +516,7 @@ pub const SAVED_IMAGE: &str = "veda.img";
 /// Keeps `system` in `dir`, for the scripts' runs: its parts, and its disk
 /// image with the boot configuration of `o`.
 pub fn save(o: &Options, system: &System, dir: &Path) -> Result {
+    let _guard = o.keys.guard();
     util::create_dir_all(dir)?;
     for (name, data) in SYSTEM_PARTS.iter().zip([&system.bootloader, &system.initrd]) {
         util::write_atomically(&dir.join(name), data)?;

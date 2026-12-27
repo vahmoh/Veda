@@ -23,6 +23,7 @@ mod drivertest;
 mod hostpci;
 mod hostweb;
 mod image;
+mod keys;
 #[cfg(test)]
 mod licence;
 mod lint;
@@ -40,6 +41,7 @@ mod qemu;
 mod qmp;
 mod runner;
 mod script;
+mod speech;
 mod system;
 mod target;
 mod thinktest;
@@ -57,13 +59,29 @@ use util::Result;
 /// `cargo automation iso`: the live system, for a USB stick.
 fn iso(o: &Options) -> Result {
     let path = o.out.clone().unwrap_or_else(system::iso_image);
+    // It speaks and hears from the start unless it is told not to: the live
+    // system would have to fetch the models at every start, and keep them
+    // in the same memory.
+    let architecture = architecture::current();
+    let speech = o.speech.unwrap_or(architecture.speech && !o.skip.iter().any(|s| s == "models"));
+    if o.speech.is_none() && !architecture.speech {
+        util::status("Note", format!("no speech in the image: its engines do not run on {}", architecture.name));
+    }
+    let o = &Options { speech: Some(speech), ..o.clone() };
     runner::build_iso(o, &path)?;
     println!(
         "\nWrite it to a USB stick with Rufus (partition scheme GPT, target system UEFI,\n\
          ISO mode), or as it is with any image writer. Start the PC from the stick\n\
          with UEFI, with Secure Boot off: Veda runs from memory and leaves the PC's\n\
-         disks alone. `cargo automation run --live` tries it in QEMU first."
+         disks alone. To try it in QEMU first:\n\
+         `cargo automation run --live{}{}`",
+        if speech { " --speech" } else { "" },
+        o.keys.options()
     );
+    // Said again where whoever is about to hand the image on reads it.
+    if let Some(named) = o.keys.named() {
+        println!("It has your key for {named} in it: the image and the stick are for you alone.");
+    }
     Ok(())
 }
 

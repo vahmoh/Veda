@@ -6,8 +6,11 @@
 
 use std::path::PathBuf;
 
+use ::agent::think::Service;
+
 use crate::components::Profile;
 use crate::hostpci;
+use crate::keys::Keys;
 use crate::qemu;
 use crate::util::{self, Result};
 
@@ -26,7 +29,9 @@ COMMANDS:
     iso         Build every component and write target/veda/veda.iso: a live system
                 that boots a PC from a USB stick (write it with Rufus, or as it is
                 with any image writer); it runs from memory and leaves the PC's
-                disks alone
+                disks alone. It speaks and hears from the start: the first time,
+                this builds the engines of speech and fetches their models, 964 MiB
+                (--no-speech leaves both out)
     run         Build, then boot Veda in QEMU
     shot        Boot headless, wait, and save a screenshot (dev aid)
     script FILE Boot headless and run an automation script (its language: see
@@ -101,10 +106,24 @@ BUILD OPTIONS:
     --skip PROGRAM      Leave a program out of the image (repeatable)
     --python-tests      Put Python's own tests in the image (its test package, some 90 MB),
                         once Python is built: `python3 -m test` runs them
+    --speech, --no-speech
+                        Put the voice and the listener in the image, or not (default: in
+                        iso's, and in no other's, where Settings fetches them once the
+                        engines are built). They are 964 MiB of models, which the computer
+                        has in memory while it runs. The first time, the engines they run in
+                        are built and the models fetched from their publishers, whose
+                        licences go in the image with them (see documentation/MODELS.md)
+    --anthropic-key FILE, --openai-key FILE
+                        Have the agent know the key in FILE from the first start, and think
+                        with that service's language model until Settings says otherwise: for
+                        development and testing. The image is not encrypted: whoever has it, a
+                        stick it is written to or a disk it is installed on has the key. Use one
+                        made for this, that expires, in a workspace with a spending limit (see
+                        documentation/AGENT.md)
 
 RUN OPTIONS:
     --smp N             Number of virtual CPUs (default 4)
-    --memory MiB        Guest RAM in MiB (default 2048)
+    --memory MiB        Guest RAM in MiB (default 2048; 6144 with --speech)
     --headless          No display window (serial console only)
     --no-iommu          Leave the IOMMU out of QEMU's machine (it has one, remapping
                         interrupts, as the driver VM's devices need)
@@ -168,6 +187,11 @@ pub struct Options {
     pub skip: Vec<String>,
     /// Python's own tests in the image.
     pub python_tests: bool,
+    /// The voice and the listener in the image, or not, as the command was
+    /// told; as is usual for it if it was not (`iso` has them).
+    pub speech: Option<bool>,
+    /// The keys for language model services in the image.
+    pub keys: Keys,
     /// `run`: start with a new, empty home directory.
     pub fresh_home: bool,
     /// `run`, `shot`, `script`: boot the live system from a USB stick.
@@ -180,6 +204,10 @@ pub struct Options {
     /// The options as given, for the scripts' own runs.
     pub given: Vec<String>,
 }
+
+/// The memory of a machine whose image has speech, unless it is given: the
+/// image is in memory whole, and the engines work beside the rest.
+const SPEECH_MEMORY_MIB: u32 = 6144;
 
 pub fn parse_options(args: &[String]) -> Result<Options> {
     let mut o = Options {
@@ -194,12 +222,15 @@ pub fn parse_options(args: &[String]) -> Result<Options> {
         generate: true,
         skip: Vec::new(),
         python_tests: false,
+        speech: None,
+        keys: Keys::default(),
         fresh_home: false,
         live: false,
         prebuilt: None,
         jobs: std::thread::available_parallelism().map_or(1, |n| (n.get() / 5).max(1)),
         given: args.to_vec(),
     };
+    let mut memory_given = false;
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         let mut value = |name: &str| it.next().cloned().ok_or(format!("{name} needs a value"));
@@ -217,6 +248,7 @@ pub fn parse_options(args: &[String]) -> Result<Options> {
                 o.vm.cpus = value(arg)?.parse().ok().filter(|&n| n > 0).ok_or("--smp expects a number of processors")?
             }
             "--memory" => {
+                memory_given = true;
                 o.vm.memory_mib =
                     value(arg)?.parse().ok().filter(|&m| m >= 256).ok_or("--memory expects MiB, 256 at least")?
             }
@@ -250,6 +282,10 @@ pub fn parse_options(args: &[String]) -> Result<Options> {
             "--no-generate" => o.generate = false,
             "--skip" => o.skip.push(value(arg)?),
             "--python-tests" => o.python_tests = true,
+            "--speech" => o.speech = Some(true),
+            "--no-speech" => o.speech = Some(false),
+            "--anthropic-key" => o.keys.set(Service::Anthropic, PathBuf::from(value(arg)?)),
+            "--openai-key" => o.keys.set(Service::OpenAi, PathBuf::from(value(arg)?)),
             "--fresh-home" => o.fresh_home = true,
             "--net" => {
                 let v = value(arg)?;
@@ -275,6 +311,9 @@ pub fn parse_options(args: &[String]) -> Result<Options> {
             }
             other => return Err(format!("unknown option '{other}' (see `cargo automation help`)")),
         }
+    }
+    if o.speech == Some(true) && !memory_given {
+        o.vm.memory_mib = SPEECH_MEMORY_MIB;
     }
     Ok(o)
 }
@@ -346,8 +385,46 @@ mod tests {
     }
 
     #[test]
+    fn speech_is_as_asked_and_has_the_memory_it_takes() {
+        // Not said, it is the command's to say.
+        let usual = parse_options(&[]).unwrap();
+        assert_eq!((usual.speech, usual.vm.memory_mib), (None, 2048));
+        let without = parse_options(&args("--no-speech")).unwrap();
+        assert_eq!((without.speech, without.vm.memory_mib), (Some(false), 2048));
+        let with = parse_options(&args("--speech")).unwrap();
+        assert_eq!((with.speech, with.vm.memory_mib), (Some(true), SPEECH_MEMORY_MIB));
+        // Memory that is given is what the machine has, in either order.
+        for given in ["--speech --memory 4096", "--memory 4096 --speech"] {
+            assert_eq!(parse_options(&args(given)).unwrap().vm.memory_mib, 4096, "{given}");
+        }
+        // The last word counts.
+        assert_eq!(parse_options(&args("--speech --no-speech")).unwrap().speech, Some(false));
+    }
+
+    /// An image has a key that an option names, and no other.
+    #[test]
+    fn a_key_is_the_one_its_option_names() {
+        let named = |given: &str| parse_options(&args(given)).unwrap().keys.named();
+        assert_eq!(named(""), None);
+        for (given, services) in [
+            ("--anthropic-key a", "Anthropic"),
+            ("--openai-key b", "OpenAI"),
+            ("--openai-key b --anthropic-key a", "Anthropic and OpenAI"),
+        ] {
+            assert_eq!(named(given).as_deref(), Some(services), "{given}");
+        }
+        for service in Service::ALL {
+            let option = format!("--{}-key", service.id());
+            assert_eq!(named(&format!("{option} file")).as_deref(), Some(service.name()), "{option}");
+            assert!(parse_options(&args(&option)).is_err() && HELP.contains(&option), "{option}");
+        }
+    }
+
+    #[test]
     fn scripts_get_the_options_but_the_commands_own() {
         let given = args("--ui --jobs 2 --no-gpu a.vts --prebuilt dir --sound hda");
         assert_eq!(passed_on(&given), ["--no-gpu", "--sound", "hda"]);
+        // Their own runs write images too, which are then as private.
+        assert_eq!(passed_on(&args("--ui --anthropic-key file")), ["--anthropic-key", "file"]);
     }
 }

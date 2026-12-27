@@ -305,6 +305,11 @@ message! {
         /// neither listens nor speaks. The microphone and the voice are
         /// not offered then.
         pub written: bool,
+        /// Speech is not on this computer and can be: Settings, on the
+        /// agent's page, fetches it. Where it is neither here nor
+        /// offered, the system was built without it, or the computer
+        /// cannot run it.
+        pub voice_offered: bool,
         /// That model is being loaded and is reading the agent's
         /// instructions ahead of the conversation, which on the
         /// processors takes a while: what is written meanwhile is
@@ -653,10 +658,12 @@ message! {
         pub name: String,
         /// The model of it that is asked until the user chooses another.
         pub model: String,
-        /// A key for it is stored.
+        /// The agent has a key for it.
         pub has_key: bool,
         /// The last characters of that key ("…a652"), never the key itself.
         pub key_hint: String,
+        /// That key came with the system, and was not given in Settings.
+        pub key_came: bool,
     }
 }
 

@@ -48,6 +48,8 @@ pub const ARCHITECTURE: Architecture = Architecture {
     check_port_tools,
     intel_gpus: false,
     nvidia_gpus: false,
+    // The models service has engines for AMD64's processors alone.
+    speech: false,
     gpu_c_target: None,
     machine: elf::arm64::MACHINE,
     // The boot program UEFI starts from a disk of its own on AArch64.

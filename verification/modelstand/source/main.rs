@@ -12,9 +12,9 @@
 //! sees is the same every time:
 //!
 //! - It reads the model it is given (`--model`, the memory the service
-//!   hands it) and says in every answer how many bytes it read and their
-//!   sum: a script sees that the model the engine got is the one that was
-//!   fetched.
+//!   hands it), maps it as the engine does, and says in every answer how
+//!   many bytes it has and their sum: a script sees that the model the
+//!   engine got is the one that was fetched, or that came with the system.
 //! - `/health` is answered `ok`; any other path but a conversation's is
 //!   not found.
 //! - A conversation is answered, a few words at a time, with what its
@@ -47,6 +47,7 @@
 //! words, and sound that is none is an error, as the listener's.
 
 use std::io::{BufRead, Read, Write};
+use std::os::fd::AsRawFd;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
@@ -265,30 +266,49 @@ fn listen() {
     }
 }
 
+/// All of the file at `path`, taken as the engine takes a model: read, as
+/// it does what the file says of itself, and mapped, as it does the rest,
+/// which is then the very memory the service handed over. They are to be
+/// the same.
+fn taken(path: &str) -> std::io::Result<&'static [u8]> {
+    let mut file = std::fs::File::open(path)?;
+    let mut read = Vec::new();
+    file.read_to_end(&mut read)?;
+    // SAFETY: a new mapping, where the system has room for it, which is
+    // never unmapped.
+    let at =
+        unsafe { libc::mmap(std::ptr::null_mut(), read.len(), libc::PROT_READ, libc::MAP_SHARED, file.as_raw_fd(), 0) };
+    if at == libc::MAP_FAILED {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: the mapping has as many bytes, and nobody writes a model that
+    // is whole.
+    let mapped: &'static [u8] = unsafe { std::slice::from_raw_parts(at.cast(), read.len()) };
+    if mapped != read {
+        return Err(std::io::Error::other("what is mapped is not what is read"));
+    }
+    Ok(mapped)
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let after = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
-    // The model it is given: all of it is read, as the engine maps all of
-    // it.
-    let model = match after("--model") {
-        Some(path) => {
-            let mut bytes = Vec::new();
-            match std::fs::File::open(&path).and_then(|mut file| file.read_to_end(&mut bytes)) {
-                Ok(_) => {
-                    let sum = bytes.iter().fold(0u32, |sum, &b| sum.wrapping_mul(31).wrapping_add(u32::from(b)));
-                    format!("model of {} bytes, sum {sum:08x}", bytes.len())
-                }
-                Err(e) => {
-                    eprintln!("modelstand: {path} cannot be read: {e}");
-                    std::process::exit(1);
-                }
-            }
-        }
-        None => {
-            eprintln!("modelstand: no --model");
+    let take = |path: String| {
+        taken(&path).unwrap_or_else(|e| {
+            eprintln!("modelstand: {path} cannot be read: {e}");
             std::process::exit(1);
-        }
+        })
     };
+    // The model it is given: all of it is taken, as the engine has all of
+    // it.
+    let Some(model) = after("--model").map(take) else {
+        eprintln!("modelstand: no --model");
+        std::process::exit(1);
+    };
+    let sum = model.iter().fold(0u32, |sum, &b| sum.wrapping_mul(31).wrapping_add(u32::from(b)));
+    let model = format!("model of {} bytes, sum {sum:08x}", model.len());
+    // And what goes with it: the listener's judge of a turn's end.
+    after("--turn").map(take);
     // Started without the engine's way of being talked to, it is the
     // listener.
     if after("--host").is_none() {

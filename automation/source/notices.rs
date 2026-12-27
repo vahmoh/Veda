@@ -130,6 +130,13 @@ const PARTS: &[(&str, &str, &str)] = &[
          nlohmann's JSON for Modern C++ among them). transcribe.cpp's recogniser, which hears, with the ggml, \
          miniz and Silero voice detector its release carries. Each under its own licence",
     ),
+    (
+        "speech",
+        "Models of speech",
+        "What the agent speaks and hears with on this computer, as their publishers have them: the voice, the \
+         listener and the judge of a turn's end. They are no part of Veda and not under its licence, but each under \
+         its own: the listener's is NVIDIA's, which is not a free-software licence",
+    ),
 ];
 
 /// The texts of `port`, for `/system/licences/<port>`, as the build that
@@ -504,6 +511,7 @@ pub fn readme(parts: &BTreeSet<String>, crates: &[Crate], noto: bool) -> Result<
                 let version = format!("{} and {}", llama.version, transcribe.version);
                 part(name, &version, &format!("{}, and each library's own", llama.licence), what, &texts);
             }
+            "speech" => part(name, "", &format!("each model's: {}", crate::speech::licences()), what, &texts),
             "python" | "curl" => {
                 let port = Port::named(dir)?;
                 part(name, &port.version, &format!("{}, and each library's own", port.licence), what, &texts);
@@ -631,7 +639,7 @@ mod tests {
 
     #[test]
     fn the_readme_describes_every_part() {
-        let parts: BTreeSet<String> = ["musl", "crates", "firmware"].iter().map(|p| p.to_string()).collect();
+        let parts: BTreeSet<String> = ["musl", "crates", "firmware", "speech"].iter().map(|p| p.to_string()).collect();
         let crates = vec![Crate {
             name: "a".into(),
             version: "1.0.0".into(),
@@ -650,6 +658,11 @@ mod tests {
         // In PARTS' order: the C library before the crates and the firmware.
         let at = |part: &str| text.find(&format!("[{part}]")).unwrap();
         assert!(at("musl") < at("Rust crates") && at("Rust crates") < at("Device firmware"));
+        // The models of speech, whose licences are not all free software's.
+        assert!(
+            text.contains(&format!("\n[Models of speech]\nlicence = each model's: {}\n", crate::speech::licences()))
+        );
+        assert!(text.contains("texts = /system/licences/speech\n") && text.contains("not a free-software licence"));
         assert!(readme(&parts, &crates, true).unwrap().contains("Noto"));
         let unknown: BTreeSet<String> = ["something"].iter().map(|p| p.to_string()).collect();
         assert!(readme(&unknown, &[], false).unwrap_err().contains("PARTS"));

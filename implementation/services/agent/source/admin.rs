@@ -287,6 +287,7 @@ impl agent::Server for Session<'_> {
                 model: service.model().to_string(),
                 has_key: key.is_some(),
                 key_hint: key.map(config::key_hint).unwrap_or_default(),
+                key_came: s.key_came(service),
             }
         };
         Ok(Service::ALL.into_iter().map(shown).collect())

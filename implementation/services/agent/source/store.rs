@@ -6,8 +6,12 @@
 //! asking), so the user's keys for the language model services and what
 //! the agent remembers about them stay out of reach of other programs.
 //!
+//! The keys that came with the system are in the system image's private
+//! directory of the agent's (`agent::keys`), which it reads and nobody
+//! writes.
+//!
 //! The store has a connection to the file system of its own, the only one
-//! that needs the agent's access to its private directory: the actions the
+//! that needs the agent's access to private directories: the actions the
 //! agent runs for the user act through another (see `worker::user_files`),
 //! which can give that access up.
 //!
@@ -20,20 +24,12 @@ use files::fs::{Error, Fs, FsError};
 /// The agent's private directory.
 pub const DIR: &str = "/home/.private/agent";
 
-/// The stored files: the settings, the keys, memory, the permissions and
-/// the timers.
+/// The stored files: the settings, the keys (`agent::keys::file`), memory,
+/// the permissions and the timers.
 pub const CONFIG: &str = "config.json";
 /// Where an earlier version kept the key of the speech service it used:
 /// removed as the agent starts (`Shared::load`).
 pub const RETIRED_KEY: &str = "deepgram-key";
-
-/// The user's key for a language model service.
-pub fn service_key(service: agent::think::Service) -> &'static str {
-    match service {
-        agent::think::Service::Anthropic => "anthropic-key",
-        agent::think::Service::OpenAi => "openai-key",
-    }
-}
 /// What the agent remembers about the user.
 pub const MEMORY: &str = "memory.json";
 /// The memory file as it was when it could not be read, kept aside.
@@ -83,6 +79,12 @@ impl Store {
             Err(_) => return None,
         };
         String::from_utf8(bytes).ok()
+    }
+
+    /// A text file that came with the system, in the folder at `folder` of
+    /// its image, if it has one there.
+    pub fn came(&self, folder: &str, name: &str) -> Option<String> {
+        String::from_utf8(self.fs.read(&format!("{folder}/{name}")).ok()?).ok()
     }
 
     /// Whether a stored file is there.

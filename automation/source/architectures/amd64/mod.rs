@@ -48,6 +48,7 @@ pub const ARCHITECTURE: Architecture = Architecture {
     check_port_tools,
     intel_gpus: true,
     nvidia_gpus: true,
+    speech: true,
     gpu_c_target: Some("x86_64-gpuvm-linux-gnu"),
     machine: elf::amd64::MACHINE,
     // The boot program UEFI starts from a disk of its own on x64.

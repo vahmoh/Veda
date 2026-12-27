@@ -26,6 +26,10 @@
 //! * **Sharing.** The descriptions of a memory file in one process (`dup`s,
 //!   reopenings) share its size and seals; another process it goes to gets
 //!   them as they are then, and the memory itself.
+//! * **Memory from elsewhere** ([`of_memory`]). A memory object a Veda
+//!   service handed out becomes a memory file as it is, not a copy: a file
+//!   of the system's image is its pages, which a program can so be given
+//!   without being able to open the file.
 
 use alloc::sync::Arc;
 use alloc::vec;
@@ -356,6 +360,23 @@ pub unsafe fn memfd_create(name: usize, flags: u32) -> SysResult {
     let file = Memfd::create(name, flags)?;
     let desc = crate::fd::Description::new(crate::fd::Object::Memfd(file), crate::linux::o::RDWR);
     crate::fd::insert(desc, flags & mfd::CLOEXEC != 0, 0).map(|n| n as usize)
+}
+
+/// A memory file whose contents are the first `size` bytes of `vmo`, on a
+/// descriptor that is closed as another program starts: to read alone,
+/// unless the handle may write. `EINVAL` for what is no memory, for less of
+/// it than `size`, and for a handle that cannot be waited for: no other
+/// program would take a descriptor made of that (`carry::can_wait_for`),
+/// and would start without it.
+pub fn of_memory(vmo: Vmo, size: u64) -> Result<i32, isize> {
+    let handle = vmo.0.basic_info().map_err(error::kernel)?;
+    if !handle.is_to(abi::ObjectType::Vmo, Rights::WAIT) {
+        return Err(EINVAL);
+    }
+    // As a memory file made without `MFD_ALLOW_SEALING` is.
+    let file = Memfd::arrived(vmo, Shared { size, seals: seal::SEAL }).ok_or(EINVAL)?;
+    let mode = if Rights(handle.rights).contains(Rights::WRITE) { linux::o::RDWR } else { linux::o::RDONLY };
+    crate::fd::insert(crate::fd::Description::new(crate::fd::Object::Memfd(file), mode), true, 0)
 }
 
 /// A handle to `vmo` without `rights`.

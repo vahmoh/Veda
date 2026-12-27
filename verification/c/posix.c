@@ -1784,6 +1784,84 @@ static int spawn_child(const char *mode, char *out, size_t cap, int *status)
 	return spawn_child_with(mode, 0, out, cap, status);
 }
 
+/* Memory that was given, as a memory file (veda_memory_file_create): what
+ * the models service hands an engine for a model that is part of the
+ * system's image. It is the memory itself, as long as it is said to be; a
+ * descriptor of a handle that only reads never writes it, and goes to a
+ * program that is started as any memory file's does. */
+static void check_given_memory(void)
+{
+	const size_t len = 2 * VEDA_PAGE_SIZE, size = VEDA_PAGE_SIZE + 5;
+	veda_handle_t vmo = VEDA_INVALID_HANDLE, reads = VEDA_INVALID_HANDLE, event = VEDA_INVALID_HANDLE,
+		      deaf = VEDA_INVALID_HANDLE, single = VEDA_INVALID_HANDLE;
+	const uint32_t to_read = VEDA_RIGHT_TRANSFER | VEDA_RIGHT_READ | VEDA_RIGHT_MAP | VEDA_RIGHT_GET_INFO;
+	void *mapped = 0;
+	if (veda_vmo_create(len, &vmo) != 0 || veda_vmo_map(vmo, 0, len, VEDA_MAP_READ | VEDA_MAP_WRITE, &mapped) != 0 ||
+	    veda_duplicate(vmo, to_read | VEDA_RIGHT_DUPLICATE | VEDA_RIGHT_WAIT, &reads) != 0 ||
+	    veda_duplicate(vmo, to_read | VEDA_RIGHT_DUPLICATE, &deaf) != 0 ||
+	    veda_duplicate(vmo, to_read | VEDA_RIGHT_WAIT, &single) != 0) {
+		CHECK("memory to make a file of", 0, "a memory object");
+		return;
+	}
+	char *memory = mapped;
+	strcpy(memory + VEDA_PAGE_SIZE, "here");
+	int fd = -1;
+	int made = veda_memory_file_create(vmo, size, &fd);
+	struct stat st = { 0 };
+	char back[8] = { 0 };
+	CHECK("a memory file of memory that was given",
+	      made == 0 && fstat(fd, &st) == 0 && st.st_size == (off_t)size && fcntl(fd, F_GETFD) == FD_CLOEXEC &&
+		      pread(fd, back, sizeof back, VEDA_PAGE_SIZE) == 5 && !strcmp(back, "here"),
+	      "%d: size %lld, read \"%s\"", made, (long long)st.st_size, back);
+	CHECK("it is the memory, not a copy",
+	      pwrite(fd, "HERE", 4, VEDA_PAGE_SIZE) == 4 && !strcmp(memory + VEDA_PAGE_SIZE, "HERE"),
+	      "the memory has \"%s\"", memory + VEDA_PAGE_SIZE);
+	int ro = -1;
+	made = veda_memory_file_create(reads, size, &ro);
+	void *w = MAP_FAILED;
+	errno = 0;
+	if (made == 0)
+		w = mmap(0, len, PROT_READ | PROT_WRITE, MAP_SHARED, ro, 0);
+	CHECK("one of a handle that only reads is not written",
+	      made == 0 && w == MAP_FAILED && errno == EACCES && pwrite(ro, "x", 1, 0) == -1 && errno == EBADF,
+	      "%d: mmap or pwrite: %s", made, strerror(errno));
+	/* As an engine reads it: opened anew by the descriptor's name, and
+	 * mapped past the file's last byte, to the page's end. */
+	char path[32];
+	snprintf(path, sizeof path, "/dev/fd/%d", ro);
+	int again = open(path, O_RDONLY | O_CLOEXEC);
+	char *r = again >= 0 ? mmap(0, len, PROT_READ, MAP_SHARED, again, 0) : MAP_FAILED;
+	CHECK("and is opened and mapped as a file is", r != MAP_FAILED && !strcmp(r + VEDA_PAGE_SIZE, "HERE"), "%s: %s",
+	      path, strerror(errno));
+	/* And by a program that is started with it, as the engine is. */
+	char said[64] = { 0 };
+	int status = -1, ran = made == 0 ? spawn_child_given("given", 0, ro, said, sizeof said, &status) : -1;
+	CHECK("a program that is started reads it", ran == 0 && status == 0 && !strcmp(said, "HERE"),
+	      "%d, status %#x: \"%s\"", ran, status, said);
+	veda_event_create(&event);
+	int none = -1;
+	int longer = veda_memory_file_create(vmo, len + 1, &none), other = veda_memory_file_create(event, 1, &none),
+	    absent = veda_memory_file_create(VEDA_INVALID_HANDLE, 1, &none), nowhere = veda_memory_file_create(vmo, size, 0);
+	CHECK("only of memory, and as much as there is",
+	      longer == EINVAL && other == EINVAL && absent == EBADF && nowhere == EFAULT && none == -1,
+	      "%d, %d, %d, %d", longer, other, absent, nowhere);
+	/* A program would start without a descriptor of a handle that cannot be
+	 * waited for; and the descriptor has a duplicate of the one given. */
+	int unheard = veda_memory_file_create(deaf, size, &none), alone = veda_memory_file_create(single, size, &none);
+	CHECK("and of a handle that can be waited for and duplicated",
+	      unheard == EINVAL && alone == EACCES && none == -1, "%d, %d", unheard, alone);
+	if (r != MAP_FAILED)
+		munmap(r, len);
+	close(again);
+	close(ro);
+	close(fd);
+	/* The handles stayed the caller's. */
+	CHECK("the handles are still the caller's to close",
+	      veda_vmo_unmap(mapped, len) == 0 && veda_close(vmo) == 0 && veda_close(reads) == 0 &&
+		      veda_close(deaf) == 0 && veda_close(single) == 0 && veda_close(event) == 0,
+	      "veda_close");
+}
+
 static void check_processes(void)
 {
 	char out[4096];
@@ -5063,6 +5141,16 @@ static int child(const char *mode, const char *arg)
 		pthread_mutex_unlock(&sh->lock);
 		return held ? 0 : 5;
 	}
+	if (!strcmp(mode, "given")) {
+		/* Descriptor 3 is a memory file (check_given_memory): says what
+		   its second page holds, read as an engine reads the model it is
+		   handed. */
+		struct stat st = { 0 };
+		int fd = open("/dev/fd/3", O_RDONLY | O_CLOEXEC);
+		char *r = fstat(fd, &st) == 0 ? mmap(0, st.st_size, PROT_READ, MAP_SHARED, fd, 0) : MAP_FAILED;
+		printf("%s", r != MAP_FAILED ? r + VEDA_PAGE_SIZE : strerror(errno));
+		return r != MAP_FAILED && pwrite(3, "x", 1, 0) == -1 && errno == EBADF ? 0 : 1;
+	}
 	if (!strcmp(mode, "echo")) {
 		printf("child says hello %s\n", getenv("VEDA_TEST") ? getenv("VEDA_TEST") : "(no env)");
 		return 7;
@@ -5147,6 +5235,7 @@ int main(int argc, char **argv)
 	check_growing();
 	check_databases();
 	check_memfd();
+	check_given_memory();
 	check_shared_memory();
 	check_semaphores();
 	check_files();

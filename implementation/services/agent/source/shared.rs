@@ -16,7 +16,7 @@ use agent::config::Config;
 use agent::memory::Memory;
 use agent::policy::{self, Permissions};
 use agent::think::Service;
-use agent::{notice, prompt, tools};
+use agent::{keys, notice, prompt, tools};
 use proto::agent::{ActionSpec, AppAgentInfo, ParamSpec, Presentation, Risk};
 use serde_json::{Value, json};
 
@@ -40,11 +40,14 @@ const MAX_LABEL: usize = 120;
 pub struct Shared {
     pub store: Store,
     pub config: Config,
-    /// The user's keys for the language model services, and where each
-    /// service is asked (its own address, unless a test has a stand-in
-    /// for it), in the order of [`Service::ALL`].
+    /// The keys for the language model services, and where each service is
+    /// asked (its own address, unless a test has a stand-in for it), in the
+    /// order of [`Service::ALL`].
     service_keys: [Option<String>; 2],
     endpoints: [String; 2],
+    /// The keys that came with the system ([`keys`]), in the same order:
+    /// each counts until the user stores another, or removes it.
+    came: [Option<String>; 2],
     pub memory: Memory,
     pub permissions: Permissions,
     /// What each application offered when it last ran (by application id).
@@ -210,10 +213,24 @@ fn listed() -> BTreeMap<String, String> {
 }
 
 impl Shared {
-    /// Loads everything from the private directory.
-    pub fn load() -> Shared {
+    /// Loads everything from the private directory, and the keys that came
+    /// with the system from the folder at `keys_in` of its image.
+    pub fn load(keys_in: &str) -> Shared {
         let store = Store::open();
-        let config = store.read(store::CONFIG).map(|t| Config::from_json(&t)).unwrap_or_default();
+        let came = Service::ALL.map(|service| {
+            let key = keys::read(service, &store.came(keys_in, keys::file(service))?)?;
+            println!("a key for {} came with this system", service.name());
+            Some(key)
+        });
+        let service_keys = Service::ALL.map(|service| {
+            keys::counts(service, store.read(keys::file(service)).as_deref(), came[service as usize].as_deref())
+        });
+        let config = store.read(store::CONFIG).map(|t| Config::from_json(&t));
+        let config = config.unwrap_or_else(|| {
+            // (Not of one that the user removed since.)
+            let has = |&service: &Service| came[service as usize].is_some() && service_keys[service as usize].is_some();
+            Config::first(Service::ALL.into_iter().filter(has))
+        });
         // The key of a speech service an earlier version used: nothing
         // asks for it any more, and the user can no longer see or remove
         // it in Settings, so it does not stay on the disk.
@@ -221,10 +238,6 @@ impl Shared {
             store.remove(store::RETIRED_KEY);
             println!("removed the key of a speech service this version does not use");
         }
-        let service_keys = Service::ALL.map(|service| {
-            let key = store.read(store::service_key(service)).map(|k| k.trim().to_string());
-            key.filter(|k| service.valid_key(k))
-        });
         let memory = load_memory(&store);
         let mut apps = BTreeMap::new();
         if let Some(v) = store.read(APPS).and_then(|t| serde_json::from_str::<Value>(&t).ok())
@@ -269,6 +282,7 @@ impl Shared {
             config,
             service_keys,
             endpoints: Service::ALL.map(|service| service.address().to_string()),
+            came,
             memory,
             permissions,
             apps,
@@ -295,19 +309,32 @@ impl Shared {
         self.signal_change();
     }
 
-    /// The user's key for `service`, if one is stored.
+    /// The key for `service`, if there is one: the user's, or the one that
+    /// came with the system.
     pub fn service_key(&self, service: Service) -> Option<&str> {
         self.service_keys[service as usize].as_deref()
+    }
+
+    /// Whether the key for `service` is the one that came with the system.
+    pub fn key_came(&self, service: Service) -> bool {
+        let key = self.service_key(service);
+        key.is_some() && key == self.came[service as usize].as_deref()
     }
 
     /// Stores (or removes) the user's key for `service`, and tells the
     /// main loop.
     pub fn set_service_key(&mut self, service: Service, key: Option<String>) {
+        let file = keys::file(service);
         match &key {
             Some(k) => {
-                self.store.write(store::service_key(service), k);
+                self.store.write(file, k);
             }
-            None => self.store.remove(store::service_key(service)),
+            // The system's would count again if nothing were stored: an
+            // empty file says that there is to be none.
+            None if self.came[service as usize].is_some() => {
+                self.store.write(file, "");
+            }
+            None => self.store.remove(file),
         }
         self.service_keys[service as usize] = key;
         self.config_generation += 1;

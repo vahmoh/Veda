@@ -21,7 +21,11 @@
 //! application's. `/tmp/.private/<service>` is the same service's in the
 //! same way, for what it does not keep: like all of `/tmp` it is empty
 //! after the next start. What can be had again belongs there (the compute
-//! service's copy of NVIDIA's driver).
+//! service's copy of NVIDIA's driver). And `/system/.private/<service>` is
+//! the same service's in the system image, whose other files everyone
+//! reads: what whoever built the system put in it for that service alone
+//! (a development image's keys, which the agent asks language models
+//! with). Nobody changes it, as nobody changes the image.
 //!
 //! **Installed packages.** `/home/packages` holds the files of the packages
 //! installed: every program reads them (and runs the programs among them),
@@ -69,10 +73,10 @@ use proto::accounts::SYSTEM_UID;
 use proto::fs::FsError;
 use proto::init::ClientIdentity;
 
-use crate::{HOME, TMP};
+use crate::{HOME, SYSTEM, TMP};
 
-/// The directory in `/home`, and the one in `/tmp`, that holds the
-/// services' private directories.
+/// The directory in `/home`, the one in `/tmp`, and the one in the system
+/// image, that holds the services' private directories.
 pub const PRIVATE: &str = ".private";
 /// The directory in `/home` that holds the installed packages' files.
 pub const PACKAGES: &str = "packages";
@@ -120,12 +124,11 @@ impl<'a> Client<'a> {
         self.home.is_none_or(|home| !home.is_empty() && home == name)
     }
 
-    /// Whether the client may reach `comps`, a path of the writable file
-    /// system.
+    /// Whether the client may reach the path `comps`.
     pub fn may_reach(&self, comps: &[&str]) -> bool {
         match comps {
-            [HOME | TMP, PRIVATE] => self.service,
-            [HOME | TMP, PRIVATE, owner, ..] => self.service && *owner == self.name,
+            [HOME | TMP | SYSTEM, PRIVATE] => self.service,
+            [HOME | TMP | SYSTEM, PRIVATE, owner, ..] => self.service && *owner == self.name,
             [HOME, PACKAGES, ..] => true,
             [HOME, name, ..] => self.owns(name),
             _ => true,
@@ -142,8 +145,8 @@ impl<'a> Client<'a> {
         }
     }
 
-    /// Whether a listing of directory `comps` (of the writable file system)
-    /// shows the client the entry `name`.
+    /// Whether a listing of directory `comps` shows the client the entry
+    /// `name`.
     pub fn sees(&self, comps: &[&str], name: &str) -> bool {
         match comps {
             [HOME] => match name {
@@ -151,8 +154,8 @@ impl<'a> Client<'a> {
                 PACKAGES => true,
                 home => self.owns(home),
             },
-            [TMP] => name != PRIVATE || self.service,
-            [HOME | TMP, PRIVATE] => self.service && name == self.name,
+            [TMP | SYSTEM] => name != PRIVATE || self.service,
+            [HOME | TMP | SYSTEM, PRIVATE] => self.service && name == self.name,
             _ => true,
         }
     }
@@ -216,9 +219,9 @@ pub fn may_change_password(who: &ClientIdentity) -> bool {
 /// Whether `comps` is a place no connection lends (`vfs::lend`): the root,
 /// `/home`, anything directly in it (a home whole, the installed
 /// packages, the private directories), or the private directories of
-/// `/tmp`.
+/// `/tmp` or of the system image.
 pub fn unlendable(comps: &[&str]) -> bool {
-    matches!(comps, [] | [HOME] | [HOME, _] | [TMP, PRIVATE])
+    matches!(comps, [] | [HOME] | [HOME, _] | [TMP | SYSTEM, PRIVATE])
 }
 
 /// Connections the VFS serves at once, of all kinds (the listener for new

@@ -38,7 +38,18 @@ pub const SUGGESTIONS: [&str; 4] = ["What can you do?", "Play some music", "Show
 /// on this computer: the agent answers what is written, and does not
 /// listen. It says nothing of where the language model is, which may be
 /// a service's.
-pub const WRITTEN: &str = "Just start typing: it answers in writing.";
+pub const WRITTEN: &str = "Just start typing: it has no voice here, and answers in writing.";
+
+/// Under the agent's ring on the desktop then: why it neither listens nor
+/// speaks, and what there is to do about it. `offered` says whether the
+/// voice and the listener can be fetched (`AgentStatus::voice_offered`).
+pub fn voiceless(offered: bool) -> &'static str {
+    if offered {
+        "To talk with me, fetch my voice in Settings."
+    } else {
+        "This system was built without a voice for me."
+    }
+}
 
 /// That line while the model is being loaded and reads the agent's
 /// instructions ahead (`AgentStatus::preparing`): what is written now

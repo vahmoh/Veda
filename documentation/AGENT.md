@@ -18,10 +18,13 @@ OpenAI's instead, asked with your own key for that service
 ([A service's model](#a-services-model)). It hears and speaks with the
 computer's own listener and voice ([Speech](MODELS.md#speech)), so no
 sound leaves the computer, whichever model it thinks with:
-[By voice on this computer](#by-voice-on-this-computer). Until those two
-have been fetched a conversation is in writing only: the agent answers
+[By voice on this computer](#by-voice-on-this-computer). Those two come
+with the live system and with what is installed from it. In a system built
+without them a conversation is in writing only until they have been
+fetched: the agent answers
 what is written in Agentic Mode, with the same tools, approvals and
-memory, and neither listens nor speaks.
+memory, and neither listens nor speaks. Its window then says so, and
+offers the page of Settings that fetches them.
 
 **Contents:** [How a conversation works](#how-a-conversation-works) · [The voice pipeline](#the-voice-pipeline) · [What it can do](#what-it-can-do) · [Applications in the background](#applications-in-the-background) · [Consent and safety](#consent-and-safety) · [Memory](#memory) · [By voice on this computer](#by-voice-on-this-computer) · [A service's model](#a-services-model) · [Settings](#settings) · [Making an application agent-compatible](#making-an-application-agent-compatible) · [Testing](#testing) · [Limitations](#limitations)
 
@@ -427,6 +430,9 @@ needs it is held, and runs only after you click Allow.
   and goes to its own service's address alone, over TLS
   ([A service's model](#a-services-model)). The private store replaces a
   file in one step, through a temporary name, so a crash never loses one.
+  A key that came with the system is in a directory of the system image
+  that is as private, but the image itself anyone can read who has it
+  ([A key that comes with the system](#a-key-that-comes-with-the-system)).
 * **The conversation stays out of the system log**, which every program
   can read (`dmesg`), which goes out of the serial port and which a live
   system keeps on its stick: the log says that something was said, that a
@@ -514,10 +520,12 @@ pages (`proto::agent`'s `memories`), each within one message.
 
 ## By voice on this computer
 
-A conversation is by voice once the computer's voice and its listener
-are here ([Speech](MODELS.md#speech); *Voice* in Settings → Agent
-fetches them, as does `model speech fetch` in the Terminal), whichever
-language model the agent thinks with. The agent finds them by itself
+A conversation is by voice where the computer's voice and its listener
+are here, whichever language model the agent thinks with. They come with
+the system `cargo automation iso` writes, and are here from its first
+start ([Speech](MODELS.md#speech)). In a system built without them, *Voice*
+in Settings → Agent fetches them, as does `model speech fetch` in the
+Terminal: the agent finds them by itself
 within seconds of their being fetched, and goes back to writing within
 seconds of their being removed. What is said near the
 computer and what the agent says go to those two models and nowhere
@@ -616,6 +624,8 @@ computer.
 | `implementation/services/agent/source/think.rs` | The two services' protocols: the request for a turn, the answer read event by event, the models a key may use, why a request was refused |
 | `implementation/services/agent/source/remote.rs` | A thread that sends a request and hands the answer to the agent's loop as it arrives |
 | `implementation/services/agent/source/chat.rs` | The conversation: the turns, the functions called, what is said |
+| `implementation/services/agent/source/keys.rs` | Where the keys are, and which one counts: the user's, or the one that came with the system |
+| `automation/source/keys.rs` | Putting a key in an image |
 | `implementation/libraries/web` (`http::send`) | The request, over Veda's own HTTP and TLS |
 
 The agent is `no_std` Rust on Veda, so it speaks the services' HTTP
@@ -653,7 +663,8 @@ protocols itself and uses none of their libraries.
   conversation; **one cut short** for its length runs no function.
 * **The key** is typed in Settings, kept in the agent's private directory
   (`anthropic-key`, `openai-key`) and shown again by its last characters
-  alone. It goes to `api.anthropic.com` or `api.openai.com` and nowhere
+  alone; or it [came with the system](#a-key-that-comes-with-the-system).
+  It goes to `api.anthropic.com` or `api.openai.com` and nowhere
   else; a test's stand-in is sent the word `test`. The service says
   whether it takes the key by listing its models, which Settings shows.
 * **While the network comes up** (as Veda starts, or a cable has just
@@ -669,17 +680,78 @@ A refusal by the service is said in plain words: a key it does not
 accept, a model the key may not use, too many requests, no credit left,
 or a service that cannot answer just now.
 
+### A key that comes with the system
+
+For development and testing, an image can be built with a key in it. The
+agent then has it from the first start, with nothing typed in Settings, and
+so has a live system, which forgets what is typed there at every restart:
+
+```bash
+cargo automation iso --anthropic-key ~/.config/veda/anthropic-key
+```
+
+`--openai-key FILE` does the same for OpenAI, and the other commands that
+build an image (`run`, `build`, `script`) take both. The file holds the key
+alone, on one line. The key is a file's and not the option's own, as other
+programs see a command line and the shell keeps it. To make the file, for
+you alone to read, without the key in the shell's history: run this, paste
+the key, and press Enter and then Ctrl+D.
+
+```bash
+mkdir -p ~/.config/veda && (umask 077; cat > ~/.config/veda/anthropic-key)
+```
+
+The agent thinks with that service's usual model until **Settings → Agent →
+Language model** says otherwise; an agent whose settings were changed
+already, as in `run`'s home directory, keeps them, and has the key. Settings
+says that the key came with the system. One typed there takes its place, and
+one removed there stays removed, though the image has it still (on a live
+system until the next start, which begins anew).
+
+**Who can read it.** In Veda, the agent: the key is in
+`/system/.private/agent`, which the file system service lets no other
+program open or see, and the agent's own tools reach it as little as they
+reach its other private files. The services that are handed the image whole,
+as they start the system from it or install it, could read it too: `init`,
+the file system, the device manager, the driver VM's monitor and the
+installer. The key is never in the log.
+
+Outside Veda, whoever has the image: the ISO, a stick it is written to and a
+disk it is installed on hold the key as it is, for the system partition is
+not encrypted, even where the home is. The Linux of the
+[driver VM](DRIVERVM.md) counts as outside: it drives USB and keeps the log
+on the stick a live system started from, so whoever took it over could read
+the stick. (The network's part of it sees the key in TLS alone.) So the build
+
+* takes a key from an option alone, for that build: never from the
+  environment or from a usual place, where it might be forgotten;
+* says each time that the image has it;
+* makes the images it writes for you alone to read (`0600`), those of
+  `scripts` and `run --live` in `target/veda` among them.
+
+**Use a key made for this**, and not one you use elsewhere. Veda never needs
+your account's password: a key signs nobody in, but whoever has it can use
+the service at your cost. For Anthropic, in the
+[Console](https://platform.claude.com):
+
+* make a workspace for it, and set the workspace's monthly spending limit;
+* scope the key to that workspace. One scoped to the organisation is
+  refused, as the agent does not say which workspace it means;
+* have it expire, in a day or a month as you need it, and delete it if a
+  stick is lost. Writing another image over a stick, or deleting the ISO,
+  does not make sure that the key is gone from it; deleting the key does.
+
 ## Settings
 
 | Settings → Agent | Sets | Default |
 |------------------|------|---------|
 | The switch beside the title | Whether the agent is on | On |
 | Name | What the agent is called, and answers to | Veda |
-| Voice | Fetches the voice and the listener, and says whether they are on this computer ([Speech](MODELS.md#speech)) | Not fetched |
+| Voice | Says whether the voice and the listener are on this computer, and fetches them where the system came without ([Speech](MODELS.md#speech)) | Part of the live system and of what is installed from it |
 | Answer when someone says its name | [Waking by name](#waking-by-name) | On |
 | Language model | A page of its own: a model on this computer ([Language models](MODELS.md)), or a model of Anthropic's or OpenAI's with your key for it ([A service's model](#a-services-model)) | A model on this computer |
 | Memory | A page of its own: what the agent remembers, and whether it learns ([Memory](#memory)) | Learning |
-| Advanced | How long a quiet conversation lasts; removes the voice's files; the actions always allowed, to take back; the trusted folders, where the agent builds and runs programs without asking ([Consent and safety](#consent-and-safety)) | 40 seconds, no folders |
+| Advanced | How long a quiet conversation lasts; removes the voice's files, where they were fetched; the actions always allowed, to take back; the trusted folders, where the agent builds and runs programs without asking ([Consent and safety](#consent-and-safety)) | 40 seconds, no folders |
 
 What is folded away under *Advanced* is counted there: how many actions
 are always allowed, and how many folders are trusted. A page opened from
@@ -852,6 +924,7 @@ Any program may register, so the agent bounds what one says about itself
 | `verification/ui/agent-voice.vts` | A conversation by voice on this computer (stand-ins for the voice, the listener and the service): nothing by voice before speech is fetched, the greeting, a turn heard and answered aloud, talking over an answer, a nod, "wait" and "go on", a speaker waited for, a function called, a typed turn answered aloud, the model ending the conversation, the quiet end | `cargo automation test --ui` |
 | `verification/ui/agent-voice-name.vts` | Waking by name with the listener on this computer: talk that is not a call, the name alone, the name with a request | `cargo automation test --ui` |
 | `verification/ui/settings-agent-services.vts` | Settings → Agent → Language model: a service's key stored and removed, its models listed, one chosen and answering | `cargo automation test --ui` |
+| `verification/ui/agent-system-key.vts` | A key that came with the system: the agent answering with it from the first start, what Settings says of it, and that it stays removed after a restart | `cargo automation test --ui` |
 | `verification/real/agent-voice.vts` | The agent by voice with the computer's real voice and listener, which bill nobody: called by its name, a question heard and answered aloud, an answer talked over, the quiet end ([Language models](MODELS.md#testing)) | By hand |
 | `verification/real/agent-anthropic.vts` | The agent with a real model of Anthropic's, which bills it: four short turns in writing, one of them about a picture | By hand |
 | `verification/real/agent-conversation.vts` | A whole conversation by voice in which nothing is a stand-in: the computer's real voice and listener, and a real model of Anthropic's, which bills it. Called by its name, the agent plays a track, takes the screen, changes the wallpaper and changes it back when it is talked over, works out a sum, sets a reminder, remembers something, writes a program while it looks at the pictures, and rests when it is thanked | By hand |
@@ -881,7 +954,10 @@ after the others.
 The stand-ins for Anthropic and OpenAI, `automation/source/thinktest.rs`,
 answer on the tests' web server (`agent.anthropic=http://{web}`,
 `agent.openai=http://{web}` on the kernel command line; `agent.think=`
-names the service and the model). Where no script plays the model, they
+names the service and the model). A stand-in is sent the word `test` and
+never a key, so a test needs none; for those about a key that came with the
+system, every image has one that was made up, which `agent.keys-in=tests`
+has the agent take for it. Where no script plays the model, they
 answer by rule, from what was written last. They refuse what the services
 refuse: turns out of order, a call without what came of it right after, a
 thought given back in another conversation than its own, a picture that

@@ -32,8 +32,9 @@ protection against every fault at once. To put Veda beside another
 system, free space for it with that system's own tool (Windows' *Disk
 Management*, *Shrink Volume*; GParted or the installer of a Linux): Veda
 moves and shrinks nothing, and installs into space that is free. At
-least 6 GB are needed in one piece (and half a gigabyte more on a disk
-without an EFI system partition); with 18 GB and more Veda has a
+least 7.5 GB are needed in one piece, or 6 GB for a system without
+[speech](MODELS.md#speech) (and half a gigabyte more on a disk
+without an EFI system partition); with 20 GB and more Veda has a
 partition for language models too. Shut the other system down fully (Windows: *Restart*,
 not *Shut down*, which hibernates; no hibernated Linux), and if Windows'
 disk is encrypted with BitLocker, have its recovery key at hand
@@ -52,7 +53,7 @@ disk is encrypted with BitLocker, have its recovery key at hand
 
    | Way | What happens | Offered when |
    |-----|--------------|--------------|
-   | **Install Veda beside** what is there | Veda takes free space of the disk, as much as the slider gives it. Nothing on the disk is changed. | The disk has a sound GUID partition table, 6 GB free in one piece, and an EFI system partition with room for Veda's loader (or room to make one) |
+   | **Install Veda beside** what is there | Veda takes free space of the disk, as much as the slider gives it. Nothing on the disk is changed. | The disk has a sound GUID partition table, 7.5 GB free in one piece (6 GB without speech), and an EFI system partition with room for Veda's loader (or room to make one) |
    | **Install Veda anew, and keep its files** | The system of the Veda on the disk is written again. Its home and its language models are kept. | A Veda is on the disk, whole |
    | **Erase the disk and install Veda** | Everything on the disk is lost. | The disk is large enough |
 
@@ -249,7 +250,7 @@ another system's:
 
 | Partition | Name in the table | Type GUID | Holds |
 |-----------|-------------------|-----------|-------|
-| System | `Veda` | `EF57B965-1E27-455E-9068-216B2553EF67` | FAT32: `\VEDA\INITRD.IMG` (the whole system but the kernel, read-only), `\VEDA\BOOT.CFG`. Room for two systems, 2 GB at least. |
+| System | `Veda` | `EF57B965-1E27-455E-9068-216B2553EF67` | FAT32: `\VEDA\INITRD.IMG` (the whole system but the kernel, read-only), `\VEDA\BOOT.CFG`. Room for two systems, 2 GB at least (about 3.5 GB for a system with speech). |
 | Home | `Veda home` | `4606EA6E-27FC-401E-88D6-7CD5B30CCE85` | The home directories, as the file system service keeps them ([Architecture](ARCHITECTURE.md#storage-and-files)). What the other two leave, 4 GB at least. |
 | Models | `Veda models` | `7CE58C75-2B09-4D19-BC29-9898E54B5137` | Language models ([Language models](MODELS.md)). A quarter of what the system leaves, 8 to 128 GB; none where the home would then have less than the models. |
 
@@ -488,6 +489,12 @@ build fails if they are missing.
   computer started from, already in memory, and the loader, with the
   kernel in it, is a file of that image; nothing is downloaded during an
   installation, and what was written is read back and compared.
+* **A key that came with the image** for a language model service, as an
+  image for development may have one, is installed with it, on a partition
+  that is not encrypted even where the home is: whoever has the disk has
+  the key ([The
+  agent](AGENT.md#a-key-that-comes-with-the-system)). An image without one
+  puts none on the disk.
 * **Firmware variables** the loader writes are few and bounded: one boot
   entry, `BootOrder`, `BootNext`, and two small ones of Veda's own under
   its own vendor GUID, visible to boot services only. Everything read

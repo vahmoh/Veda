@@ -1,0 +1,65 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# A live system that came with its voice and its listener, as an ISO does
+# (1920x1080; documentation/MODELS.md), with stand-ins for their models and
+# for the programs they run in: the image has the file that stands for
+# every model of speech, and the models service is told where
+# (models.speech-in=). The computer has no network and no model disk, so
+# nothing can be fetched, and nothing has to be: from the start the agent
+# holds its conversations by voice and listens for its name. The voice
+# speaks and the listener hears from the image's own memory. There is
+# nothing to fetch and nothing to remove, and Settings says so: its Agent
+# page has no button for either.
+# Results are checked with the shell's `logger` command, which writes to
+# the serial log.
+live
+net none
+memory 4096
+boot-cmdline "run=terminal models.speech=stand-in models.engine=/system/bin/modelstand models.speech-in=/system/tests/speech"
+fail-on "PANIC"
+wait-serial "desktop ready" 120
+wait-serial "models: ready (0 models in memory" 60
+wait-serial "models: the voice and the listener came with this system" 30
+wait-serial "agent: speech is on this computer: conversations are by voice" 30
+wait-serial "agent: listening for its name" 30
+wait-serial "started terminal" 60
+reject-serial "agent: no speech on this computer"
+wait 3
+key meta_l-up
+wait 2
+type "model speech > speech.txt; grep 'here, as part of this system' speech.txt && logger speech-came"
+key ret
+wait-serial "terminal: speech-came" 30
+type "model speech fetch > fetch.txt; logger fetch-$?; grep 'here already' fetch.txt && logger nothing-to-fetch"
+key ret
+wait-serial "terminal: fetch-0" 30
+wait-serial "terminal: nothing-to-fetch" 30
+# The voice says a sentence into a file, and the listener hears it.
+type "model say -o hello.wav good morning to you all. 2> said.txt; logger said-$?; grep '(2.5 s of sound' said.txt && logger said-all"
+key ret
+wait-serial "terminal: said-0" 60
+wait-serial "terminal: said-all" 30
+type "model hear hello.wav > heard.txt; logger heard-$?; grep 'good morning to you all.' heard.txt && logger heard-right"
+key ret
+wait-serial "terminal: heard-0" 60
+wait-serial "terminal: heard-right" 30
+# They are part of the system: they stay.
+type "model speech remove 2> removed.txt; logger remove-$?; grep 'part of this system' removed.txt && logger they-stay"
+key ret
+wait-serial "terminal: remove-1" 30
+wait-serial "terminal: they-stay" 30
+type "model say -o again.wav once more; logger again-$?"
+key ret
+wait-serial "terminal: again-0" 60
+reject-serial "models: the voice and the listener are removed"
+# What Settings says of them. It is opened from the terminal: of two
+# programs started with the system, either may be the one in front.
+type "run settings agent"
+key ret
+wait-serial "started settings" 30
+wait-serial "settings: language models: the voice and the listener are part of this system" 60
+wait 3
+key meta_l-up
+wait 3
+shot target/veda/models-speech-system.png

@@ -37,6 +37,23 @@ fn a_fresh_agent_thinks_with_a_model_on_this_computer() {
     assert_eq!((c.think_provider.as_str(), c.think_model.as_str()), ("local", "auto"));
 }
 
+/// Whoever built the system with a key for a service has the agent think
+/// with that service's model until Settings says otherwise.
+#[test]
+fn a_fresh_agent_thinks_with_the_service_whose_key_came_with_the_system() {
+    use crate::think::Service;
+    assert_eq!(Config::first([]), Config::default());
+    for service in Service::ALL {
+        let c = Config::first([service]);
+        assert_eq!((c.service(), c.think_model.as_str()), (Some(service), service.model()));
+        assert!(c.validate().is_ok());
+        // The rest is as it always is.
+        let d = Config::default();
+        assert_eq!(Config { think_provider: d.think_provider.clone(), think_model: d.think_model.clone(), ..c }, d);
+    }
+    assert_eq!(Config::first(Service::ALL).service(), Some(Service::Anthropic));
+}
+
 #[test]
 fn the_agent_asks_this_computer_or_a_service_it_knows() {
     let with = |provider: &str| Config { think_provider: provider.into(), ..Config::default() };

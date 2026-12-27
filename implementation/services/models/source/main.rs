@@ -23,11 +23,12 @@
 //!   the model and nothing else ([`engine`]). It is started when the
 //!   model is first asked something and stopped when nothing has been
 //!   asked for a while.
-//! * **Speech** is three models of Veda's choosing, fetched and kept as
-//!   the others are ([`models::speech`]): a voice and a listener, each
-//!   in a program of its own beside the engine ([`voice`], [`ears`]),
-//!   and a judge of a turn's end in the listener's. A language model is
-//!   judged to fit beside them.
+//! * **Speech** is three models of Veda's choosing ([`models::speech`]),
+//!   which come with the system, in its image, or are fetched and kept as
+//!   the others are where the image was built without them: a voice and a
+//!   listener, each in a program of its own beside the engine ([`voice`],
+//!   [`ears`]), and a judge of a turn's end in the listener's. A language
+//!   model is judged to fit beside them.
 //! * **Who may do what.** Anyone may ask what there is; an administrator,
 //!   from Settings or the Terminal, fetches and removes models; the
 //!   agent, for whoever is signed in, talks with them
@@ -81,6 +82,9 @@ const ENGINE_PLAIN: &str = "/system/models/llama-server-plain";
 /// And the listener's programs, for the same two.
 const LISTENER: &str = "/system/models/transcribe-stdio";
 const LISTENER_PLAIN: &str = "/system/models/transcribe-stdio-plain";
+/// Why there is no speech where the image has neither, for whoever built
+/// it to know what to do about it.
+const NO_ENGINES: &str = "this system was built without speech, which `cargo automation iso` puts in an image";
 
 /// Connections served at once, and of one process.
 const MAX_CLIENTS: usize = 32;
@@ -358,6 +362,12 @@ impl Service {
         speech::files(&self.parts).iter().all(|file| files.iter().any(|f| f.name == file.name && f.whole))
     }
 
+    /// Whether every file of speech came with the system.
+    fn speech_came(&self) -> bool {
+        let files = self.shelf(|s| s.files());
+        speech::files(&self.parts).iter().all(|file| files.iter().any(|f| f.name == file.name && f.system))
+    }
+
     /// The voice's engine and the listener's: off where their threads are
     /// gone.
     fn speech_engines(&self) -> (EngineState, EngineState) {
@@ -368,7 +378,7 @@ impl Service {
 
     /// The memory speech will still take when it is used.
     fn set_aside(&self) -> u64 {
-        let resident = self.shelf(|s| s.kind()) == Store::Memory;
+        let resident = self.speech_came() || self.shelf(|s| s.kind()) == Store::Memory;
         let (voice, ears) = self.speech_engines();
         let runs = |engine| engine != EngineState::Off;
         speech::set_aside(&self.parts, self.speech_here(), resident, runs(voice), runs(ears))
@@ -402,20 +412,21 @@ impl Service {
             () if self.vectors == Vectors::None => {
                 Some("this computer's processors are too old for speech, which needs SSE4.2".into())
             }
-            () if self.program.is_none() || self.hearer.is_none() => {
-                Some("the engines of speech are not part of this system".into())
-            }
+            () if self.program.is_none() || self.hearer.is_none() => Some(NO_ENGINES.into()),
             () => self
                 .voice
                 .as_ref()
                 .and_then(|voice| said(voice.state().problem))
                 .or_else(|| self.ears.as_ref().and_then(|ears| said(ears.state().problem))),
         };
+        let fetched = files.iter().filter(|f| !f.system && all.iter().any(|file| file.name == f.name));
         Speech {
             usable: self.speech_usable(),
             kept,
+            system: self.speech_came(),
             size,
             done,
+            fetched: fetched.map(|f| f.done).sum(),
             memory: speech::memory(&self.parts),
             voice,
             ears,
@@ -444,7 +455,7 @@ impl Service {
         }
         // What this system cannot run is not fetched to find that out.
         if !self.speech_usable() {
-            return refused(failure(ModelsError::Engine, "the engines of speech are not part of this system"));
+            return refused(failure(ModelsError::Engine, NO_ENGINES));
         }
         if let Some(other) = self.fetching {
             return refused(failure(ModelsError::Busy, format!("{other} is being fetched")));
@@ -495,6 +506,13 @@ impl Service {
         if self.fetching == Some(SPEECH) {
             return Err(failure(ModelsError::Busy, "they are being fetched: stop that first"));
         }
+        // What came with the system is in its image, which nothing changes;
+        // there may be a copy beside it that was fetched for an earlier one.
+        let all = speech::files(&self.parts);
+        let fetched = self.shelf(|s| s.files()).iter().any(|f| !f.system && all.iter().any(|file| file.name == f.name));
+        if self.speech_came() && !fetched {
+            return Err(failure(ModelsError::Invalid, "the voice and the listener are part of this system"));
+        }
         // Their programs are stopped, and what they held is the
         // computer's again.
         if let Some(voice) = &self.voice {
@@ -503,13 +521,16 @@ impl Service {
         if let Some(ears) = &self.ears {
             ears.give(ears::Job::Stop);
         }
-        for file in speech::files(&self.parts) {
+        for file in all {
             match self.shelf(|s| s.remove(file.name)) {
                 Ok(()) | Err(models::store::StoreError::NotFound) => {}
                 Err(e) => return Err(failure(ModelsError::Storage, e.to_string())),
             }
         }
-        println!("the voice and the listener are removed");
+        match self.speech_came() {
+            true => println!("the fetched copy of the voice and the listener is removed: this system has its own"),
+            false => println!("the voice and the listener are removed"),
+        }
         Ok(())
     }
 
@@ -521,7 +542,7 @@ impl Service {
             return Err(failure(ModelsError::Denied, ""));
         }
         if !self.speech_usable() {
-            return Err(failure(ModelsError::Engine, "the engines of speech are not part of this system"));
+            return Err(failure(ModelsError::Engine, NO_ENGINES));
         }
         if !self.speech_here() {
             return Err(failure(ModelsError::NoSpeech, ""));
@@ -1186,8 +1207,9 @@ fn main() {
     }
     .filter(|program| std::fs::metadata(program).is_ok_and(|m| m.is_file()));
     let parts = options.parts();
-    let shelf: Arc<Mutex<Box<dyn Shelf>>> =
-        Arc::new(Mutex::new(shelf::open(options.in_memory, options.disk.as_deref())));
+    let shelf = shelf::open(options.in_memory, options.disk.as_deref());
+    let shelf = shelf::with_system(shelf, &options.speech_in, &speech::files(&parts));
+    let shelf: Arc<Mutex<Box<dyn Shelf>>> = Arc::new(Mutex::new(shelf));
     let board = Event::create().ok().map(|event| Arc::new(Board { done: Mutex::new(Vec::new()), event }));
     let Some(board) = board else {
         println!("cannot make an event: the service does not start");
@@ -1265,6 +1287,7 @@ fn main() {
         None => println!("ready ({} models {wherein}; no engine for this computer)", kept.1),
     }
     match (service.speech_usable(), service.speech_here()) {
+        (true, true) if service.speech_came() => println!("the voice and the listener came with this system"),
         (true, true) => println!("the voice and the listener are here"),
         (true, false) => println!("the voice and the listener have not been fetched"),
         (false, _) => println!("no engines of speech for this computer"),

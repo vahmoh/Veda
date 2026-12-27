@@ -36,7 +36,8 @@ on the GPU VM's processors (`verification/real/models-gpu-vm.vts`).
 
 With a model on this computer the agent holds the conversation itself:
 it answers what is typed in Agentic Mode, with its tools. With the
-computer's own voice and listener fetched as well, it listens and speaks
+computer's own voice and listener, which the live system and what is
+installed from it come with, it listens and speaks
 too, and nothing of the conversation leaves the computer. By voice it
 has run in QEMU with Kokoro and Nemotron themselves and a stand-in for
 the language model (`verification/real/agent-voice.vts`): called by its
@@ -49,7 +50,8 @@ language model on this computer beside them it has not been run
 ([Limits](#limits)).
 
 The computer has a voice and a listener of its own ([Speech](#speech)):
-Kokoro speaks and Nemotron hears, both on the processors, fetched and
+Kokoro speaks and Nemotron hears, both on the processors, from files
+that come with the system, or are fetched and
 kept as models are. From the Terminal a sentence is said, aloud or into
 a file, and a recording is heard word by word as it comes; that runs and
 is tested in QEMU with the real models and with stand-ins.
@@ -87,7 +89,7 @@ catalogue's judgement from the 4B's showing, not a measurement.
 | `implementation/applications/settings/source/models.rs` | Settings → Agent → Language model, and the voice on Settings → Agent |
 | `implementation/services/agent/source/{local,chat}.rs` | The agent's conversation with a model on this computer |
 | `implementation/services/compute/`, `implementation/guests/linux/compute/` | The GPU VM, where the engine for a card runs ([NVIDIA](NVIDIA.md)) |
-| `automation/source/models.rs`, `modeltest.rs` | Building the engines; the tests' stand-ins for a model and for the models of speech |
+| `automation/source/models.rs`, `speech.rs`, `modeltest.rs` | Building the engines; putting the models of speech in an image; the tests' stand-ins for a model and for the models of speech |
 | `verification/modelstand/` | A stand-in for the engine, the voice and the listener, for the tests that need no model's arithmetic |
 
 ## For a person
@@ -105,19 +107,25 @@ NVIDIA once you have said that you have read NVIDIA's licence and agree
 to it. *Advanced* has what the computer has to run models with, and what
 each model is and needs. The voice and the listener are on the page
 before it, **Settings → Agent**: *Voice* says what they are and under
-which licences, and fetches them; *Voice files*, under *Advanced* there,
+which licences, and that they came with the system. Where they did not,
+it fetches them, and *Voice files*, under *Advanced* there,
 removes them. `documentation/models.vts` takes the README's picture of
 Settings on this page, with Qwen3.5 4B fetched and thought with by the
 agent.
 
-Once the agent thinks with a model on this computer, open Agentic Mode
-(Super+A) and write. It answers in writing, does what its tools do (opens
-applications, changes settings, plays music), asks before what needs
-asking, and stops on Esc. Nothing you write leaves the computer. To talk
-with it as well, fetch the computer's voice and its listener (*Voice* in
-Settings → Agent, or `model speech fetch`; 964 MiB): the agent then
-answers aloud, hears what you say, and answers to its name, all on this
-computer. Without them the microphone and the voice are not offered.
+Once the agent thinks with a model on this computer, say "Hey Veda" and
+talk with it, or open Agentic Mode (Super+A), where you may write to it as
+well. It does what its tools do (opens applications, changes settings,
+plays music), asks before what needs asking, and stops on Esc. Nothing you
+say or write leaves the computer.
+
+Its voice and its listener came with the system if it was started from
+`cargo automation iso`'s live system, or installed from it. A system built
+without them (`--no-speech`, or `cargo automation run` and `build` as they
+are) can fetch them: *Voice* in Settings → Agent, or `model speech fetch`;
+964 MiB. Until they are here the agent answers in writing what is written
+to it, and its window and its workspace say what is missing, and where to
+fetch it.
 
 The Terminal has the same with `model`:
 
@@ -134,8 +142,8 @@ model unload                    stop the engine: its memory is the computer's ag
 model cuda [--agree]            fetch NVIDIA's CUDA libraries
 model cuda remove               remove them
 model speech                    the voice and the listener, and how they stand here
-model speech fetch              fetch them
-model speech remove             remove their files
+model speech fetch              fetch them, where the system came without
+model speech remove             remove the files that were fetched
 model speech load               start them now, so that the first word comes at once
 model say [-o FILE] WORDS...    say something in Veda's voice: aloud, or into a WAV file
 model hear FILE                 what the listener hears in a recording, as it hears it
@@ -429,14 +437,43 @@ so that every Veda sounds and hears alike and nobody has to choose.
 | The listener | Nemotron Speech Streaming 0.6B, English | 696 MiB | NVIDIA Open Model License | The listener (transcribe.cpp) |
 | The end of a turn | Smart Turn v3.2 | 10 MiB | BSD-2-Clause | The listener |
 
-They are fetched together (*Voice* in Settings → Agent, or
-`model speech fetch`; 964 MiB), from where
-each is published, checked against the size and SHA-256 Veda pins, kept
-where models are kept, and removed together (`models::speech`). They are
-not part of Veda's image. Nemotron's licence is NVIDIA's own and not a
-free-software licence: it comes to the computer from its publisher,
-under [that licence](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/),
-when an administrator fetches it.
+**They come with the system.** `cargo automation iso` puts them in the
+image it writes, 964 MiB together, so that the agent hears and speaks from
+the first start, without a network and without anything to fetch
+(`automation/source/speech.rs`). The build fetches each once, from where it
+is published, checks it against the size and SHA-256 Veda pins
+(`models::speech`), and keeps it in `target/models/downloads/model`; and
+builds the engines first, if they never were. In the system they are
+read-only files, in `/system/models/speech`, which are never copied: a
+file of the system image is memory already, and the voice and the listener
+are handed those very pages, to read and nothing else
+([`veda_memory_file_create`](C.md)). An installation has them because it
+has the image.
+
+What it costs is memory: the image is in memory from the start to the end,
+so a system with speech keeps 964 MiB more of it, whether anyone talks or
+not. `--no-speech` leaves them out, for a computer with little memory. The
+other commands (`run`, `build`, the scripts) leave them out unless
+`--speech` asks for them, so that a start in QEMU stays quick. There is no
+speech on ARM64, whose processors the engines are not built for.
+
+**A system without them** has them fetched by an administrator (*Voice* in
+Settings → Agent, or `model speech fetch`), from the same places, checked
+in the same way, kept where models are kept, and removed together. A live
+system has no model disk: there they are in memory, and gone at the next
+start. A system built without the engines cannot run them at all. It says
+so in `model speech` and in Settings, and the build says so as it leaves
+them out.
+
+**Their licences.** Nemotron's is NVIDIA's own and not a free-software
+licence. It allows passing the model on, with
+[its text](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/)
+and a notice, and asks whoever uses the model to keep to its terms. So an
+image with speech has each model's licence, the notice, and where the
+model came from, in `/system/licences/speech`, which Settings shows on its
+About page ([Licensing](LICENSING.md)). Whoever passes such an image on
+passes the model on, under those terms; `--no-speech` makes an image
+without it.
 
 **The voice** is a second engine: the same program that runs language
 models, started with the voice's two files as memory and nothing else, on
@@ -491,7 +528,8 @@ Both are started when first asked for, or by `model speech load`, and
 stopped when nothing has been asked of them for ten minutes. The agent asks
 for both while it listens for its name, so they stay. When the service
 judges which language model suits the computer, it sets aside the memory
-speech takes: 1.8 GiB with both running and their files read. Speech runs
+speech takes: 1.8 GiB with both running and their files read, or 0.9 GiB
+beside what the image takes where their files came with it. Speech runs
 on the processors only.
 
 The agent uses them where it asks its language model itself: its
@@ -530,7 +568,9 @@ the person.
   answer for ten minutes, or whose answer nobody wants any more, is told to
   stop, and is ended if it has not fifteen seconds later, whatever else it
   says (`models::patience`): the next to ask would wait for it otherwise.
-* **The models of speech** are checked as a model file is, and parsed by
+* **The models of speech** are checked as a model file is, by the build
+  when they come with the image, which is trusted as the rest of it is.
+  They are parsed by
   programs that hold nothing else. What the listener hears is text, as
   what a model says is.
 * **NVIDIA's libraries** are checked to be the ones Veda pins, and run
@@ -571,7 +611,13 @@ the person.
   an answer are written later while the voice still works on the
   sentences ahead: in QEMU on four processors, two seconds later.
 * **Speech is English**, in one voice, on the processors: the listener's
-  model hears English alone, and neither runs on a card.
+  model hears English alone, and neither runs on a card, so a graphics
+  card's driver changes nothing about it.
+* **An image with speech is read before anything is shown.** The loader
+  reads the whole image into memory first, and it is some 2.5 times as
+  large with the models of speech: from a slow USB stick the screen stays
+  black for as much longer. It has to fit in one free piece of the
+  computer's memory, too.
 * **A sentence sounds when it is whole.** The voice makes a sentence's
   sound in one piece, in about half the time it takes to play.
 * **The engine on a card has run on one card**, by hand (see
@@ -630,8 +676,10 @@ In QEMU (`cargo automation script FILE`):
 | `verification/ui/models-agent.vts` | The agent with a model on this computer: a typed turn answered in writing, a function called and its result used, the conversation going on, Esc |
 | `verification/ui/settings-models.vts` | Settings → Agent → Language model: the models offered, fetching one, "Use" and the agent answering with it, removing it after asking |
 | `verification/ui/settings-speech.vts` | Settings → Agent: the voice and the listener, fetching them, the agent finding them, removing them after asking, the agent writing again |
+| `verification/ui/models-speech-system.vts` | A live system that came with its voice and its listener (stand-ins), with no network and no model disk: the agent by voice from the start, a sentence said and heard, nothing to fetch, nothing removed |
 | `verification/real/models.vts` | The real engine and Qwen3.5 0.8B on the processors |
 | `verification/real/models-speech.vts` | The real voice and the real listener on the processors: Kokoro says a sentence, Nemotron hears it word by word, Smart Turn judges its end |
+| `verification/real/models-speech-system.vts` | The same in a live system that came with them (`--speech`), from the image's own memory, with no network and no model disk |
 | `verification/real/agent-voice.vts` | The agent by voice with the real voice and the real listener (and a stand-in for the language model): called by its name, a question heard and answered aloud, an answer talked over, the quiet end. What the user says is said by the computer's own voice first, kept by the script and played into the microphone |
 | `verification/real/agent-conversation.vts` | The same with a real model of Anthropic's: a whole conversation by voice in which nothing is a stand-in ([The agent](AGENT.md#testing)) |
 | `verification/real/models-agent.vts` | The agent with Qwen3.5 0.8B: a typed turn answered in writing by the real model, which only converses |
@@ -657,5 +705,5 @@ through the GPU VM has been seen there only.
 
 The options tests give the service on the kernel command line
 (`models.source=`, `models.from=`, `models.entry=`, `models.speech=`,
-`models.engine=`, `models.idle=`, `models.in-memory`) are in
-`models::options`.
+`models.speech-in=`, `models.engine=`, `models.idle=`, `models.in-memory`)
+are in `models::options`.

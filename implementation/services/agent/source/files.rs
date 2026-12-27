@@ -5,7 +5,8 @@
 //!
 //! The agent service is a system service, and the file system lets it into
 //! its own private directory (`/home/.private/agent`), where its settings,
-//! the keys, memory and permissions live. Its file actions act for
+//! the keys, memory and permissions live, and into the system image's
+//! (`crate::keys`). Its file actions act for
 //! the user, with paths that come from the language model, from documents
 //! and from the Trash's records (which any program can write): every path
 //! they act on — sources and destinations alike — is resolved here, and
@@ -26,14 +27,14 @@ use files::path::{self, file_name, is_within, join, parent};
 /// The home folder of the account the agent serves, the first account's
 /// (`agent::lock`): `~`, and where relative paths start.
 pub const HOME: &str = path::FIRST_HOME;
-/// The directory of the services' private directories.
-const PRIVATE: &str = "/home/.private";
+/// The directories of the services' private directories.
+const PRIVATE: [&str; 3] = ["/home/.private", "/tmp/.private", "/system/.private"];
 
 /// A path the agent may act on: `path` (`~/…`, absolute, or relative to the
 /// home folder) normalised, outside every private directory.
 pub fn resolve(path: &str) -> Result<String, String> {
     let p = path::resolve(HOME, path.trim());
-    if is_within(&p, PRIVATE) {
+    if PRIVATE.iter().any(|private| is_within(&p, private)) {
         return Err("that location is private".into());
     }
     Ok(p)

@@ -94,6 +94,30 @@ fn private_directories_in_tmp_are_their_services_alone() {
     assert!(unlendable(&[HOME, PRIVATE]) && unlendable(&[HOME, USER]) && !unlendable(&[HOME, USER, "x"]));
 }
 
+/// What a build of the system has for one service is that service's alone;
+/// the rest of the system image is everyone's to read.
+#[test]
+fn private_directories_of_the_system_image_are_their_services_alone() {
+    let key = [SYSTEM, PRIVATE, "agent", "anthropic-key"];
+    assert!(AGENT.may_reach(&key) && AGENT.may_reach(&[SYSTEM, PRIVATE]) && AGENT.may_reach(&key[..3]));
+    assert!(!SHELL.may_reach(&key) && !SHELL.may_reach(&key[..3]) && SHELL.may_reach(&[SYSTEM, PRIVATE]));
+    // An application, one named like the service, and the service once it
+    // has renounced its access (the agent's connection for people's files).
+    for c in [APP, ALICE, AGENT.renounced()] {
+        assert!(!c.may_reach(&key) && !c.may_reach(&key[..3]) && !c.may_reach(&[SYSTEM, PRIVATE]));
+        assert!(!c.sees(&[SYSTEM], PRIVATE) && !c.sees(&[SYSTEM, PRIVATE], "agent"));
+        assert!(c.may_reach(&[SYSTEM]) && c.may_reach(&[SYSTEM, "bin", "agent"]) && c.sees(&[SYSTEM], "bin"));
+        assert!(c.may_reach(&[SYSTEM, "x", PRIVATE]) && c.sees(&[SYSTEM, "x"], PRIVATE));
+    }
+    assert!(AGENT.sees(&[SYSTEM], PRIVATE) && AGENT.sees(&[SYSTEM, PRIVATE], "agent"));
+    assert!(SHELL.sees(&[SYSTEM], PRIVATE) && !SHELL.sees(&[SYSTEM, PRIVATE], "agent"));
+    // Nor does a link lead the service there that anyone else may have made.
+    for link in [&[TMP, "link"][..], &[HOME, "alice", "link"], &[HOME, PACKAGES, "link"]] {
+        assert!(!AGENT.led_by(&Leader::after(None, link)).may_reach(&key), "{link:?}");
+    }
+    assert!(unlendable(&[SYSTEM, PRIVATE]) && !unlendable(&[SYSTEM]) && !unlendable(&[SYSTEM, "bin"]));
+}
+
 #[test]
 fn each_accounts_home_is_its_own() {
     let mine = [HOME, "alice", "Documents", "notes.txt"];

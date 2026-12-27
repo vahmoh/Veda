@@ -166,7 +166,9 @@ registers (as `mcontext_t`) and lets it go on, as a garbage collector that
 scans stacks does (`veda_thread_suspend`, `veda_thread_registers`,
 `veda_thread_resume`), `<veda/memory.h>` says how much memory the
 process holds (`veda_process_memory`), hands a memory file's memory to
-a Veda service (`veda_memory_file`), moves the process to a more
+a Veda service (`veda_memory_file`) and makes a memory file of memory a
+service gave (`veda_memory_file_create`, as the models service hands an
+engine a model that is in the system's image), moves the process to a more
 expendable memory class, ended sooner when memory runs out
 (`veda_process_set_memory_class`, as the browser's web processes do), and
 says whether a child was ended for memory rather than crashed

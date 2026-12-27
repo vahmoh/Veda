@@ -21,8 +21,9 @@
 //! model sends a conversation and is sent the answer as it is made
 //! ([`models::Client::chat`], [`chat`]).
 //!
-//! Speech is three small models of the service's choosing, fetched
-//! together and kept beside the others ([`Speech`]): a voice, which is
+//! Speech is three small models of the service's choosing ([`Speech`]),
+//! which come with the system, or are fetched together and kept beside the
+//! others where the system was built without them: a voice, which is
 //! given a sentence and makes its sound ([`models::Client::speak`],
 //! [`voice`]); a listener, which is sent sound and says the words as they
 //! are spoken; and a judge of whether a speaker has finished
@@ -453,10 +454,16 @@ message! {
         pub usable: bool,
         /// Whether its models are here: all of them, or not.
         pub kept: Kept,
-        /// The bytes they take where models are kept, and how many of
-        /// them are here.
+        /// They came with this system, whose image has them: they are
+        /// here from the start, and are neither fetched nor removed.
+        pub system: bool,
+        /// The bytes they take, and how many of them are here.
         pub size: u64,
         pub done: u64,
+        /// The bytes of them that were fetched, which removing them gives
+        /// back where models are kept: none of those that came with this
+        /// system, unless they were fetched for an earlier one.
+        pub fetched: u64,
         /// The memory speech takes while the computer listens and speaks
         /// (bytes): a language model is judged to fit beside it.
         pub memory: u64,
@@ -591,8 +598,10 @@ protocol! {
         /// when it is done, `progress` and [`models::Client::stop_fetch`]
         /// are the same.
         12 => fn fetch_speech(progress: Option<Channel>) -> Result<(), Failure>;
-        /// Removes the models of speech, stopping the voice and the
-        /// listener first.
+        /// Removes the models of speech that were fetched, stopping the
+        /// voice and the listener first. Those that came with this system
+        /// stay ([`Speech::system`]): with nothing fetched beside them,
+        /// that is refused ([`ModelsError::Invalid`]).
         13 => fn remove_speech() -> Result<(), Failure>;
         /// Starts the voice and the listener, so that the first words are
         /// heard and the first sentence spoken at once: the answer comes

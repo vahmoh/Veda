@@ -30,5 +30,8 @@ fn says_how_to_begin() {
     // In writing, the model may be a service's: the line does not say
     // that it is on this computer.
     assert!(WRITTEN.starts_with("Just start typing") && !WRITTEN.contains("this computer"));
+    // Without a voice, the way to one is named where there is one.
+    assert!(voiceless(true).contains("Settings"));
+    assert!(!voiceless(false).contains("Settings"));
     assert!(SUGGESTIONS.iter().all(|s| !s.is_empty() && s.len() < 40));
 }

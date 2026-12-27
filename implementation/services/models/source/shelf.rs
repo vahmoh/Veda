@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! Where the models are kept: on the model disk, or in memory on a
-//! computer that has none.
+//! computer that has none; and those that came with the system.
 //!
 //! **The model disk** is the model partition of an installed Veda, which
 //! the boot configuration names (`models.disk=`), or else the disk whose
@@ -17,17 +17,35 @@
 //! twice: the engine is handed that same memory to read the model from
 //! ([`Shelf::memory`]), where a model from the disk is first read into
 //! memory for it.
+//!
+//! **With the system** ([`with_system`]) come files of its image: the
+//! models of speech, where the image was built with them
+//! (`models::speech::FOLDER`). The image is in memory whole for as long as
+//! the computer runs, so those files are there to be used at no further
+//! cost: an engine is handed the image's own pages. They are here beside
+//! either kind of shelf, checked as the image was built, and nothing
+//! writes or removes them.
 
 use std::collections::BTreeMap;
+use std::ffi::c_int;
 use std::fs::File;
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::fs::FileExt;
 
+use abi::Rights;
 use ipc::Bytes;
+use models::speech;
 use models::store::{self, BLOCK, Disk, StoreError};
 use proto::block::{self as blk, block};
+use proto::fs::{FsError, vfs};
 use runtime::println;
 use runtime::time::Duration;
+
+unsafe extern "C" {
+    /// `<veda/memory.h>`: a memory file of the first `size` bytes of `vmo`,
+    /// on a descriptor written to `fd`.
+    fn veda_memory_file_create(vmo: abi::RawHandle, size: u64, fd: *mut c_int) -> c_int;
+}
 
 /// How long the model disk's driver has to register it after the service
 /// starts: the drivers start alongside.
@@ -47,11 +65,15 @@ pub struct Kept {
     /// The bytes of it that are here.
     pub done: u64,
     pub whole: bool,
+    /// It came with the system: it is not the shelf's to remove.
+    pub system: bool,
 }
 
 /// Where the models are kept.
 pub trait Shelf: Send {
     fn kind(&self) -> proto::models::Store;
+    /// What is here. A file that came with the system and was fetched too
+    /// (for an earlier system) is here twice, the system's first.
     fn files(&self) -> Vec<Kept>;
     /// Its room for files, and the largest file it can take now (bytes).
     fn space(&self) -> (u64, u64);
@@ -154,7 +176,14 @@ impl Disk for BlockDisk {
 struct OnDisk(store::Store<BlockDisk>);
 
 fn kept(file: &store::File) -> Kept {
-    Kept { name: file.name.clone(), size: file.size, sha256: file.sha256, done: file.done, whole: file.whole }
+    Kept {
+        name: file.name.clone(),
+        size: file.size,
+        sha256: file.sha256,
+        done: file.done,
+        whole: file.whole,
+        system: false,
+    }
 }
 
 impl Shelf for OnDisk {
@@ -257,7 +286,7 @@ impl Shelf for Memory {
         // SAFETY: the descriptor is new, and this value's alone.
         let file = unsafe { File::from_raw_fd(fd) };
         file.set_len(size).map_err(|e| memory_error("no memory for the model", e))?;
-        let kept = Kept { name: name.into(), size, sha256: *sha256, done: 0, whole: false };
+        let kept = Kept { name: name.into(), size, sha256: *sha256, done: 0, whole: false, system: false };
         self.files.insert(name.into(), InMemory { file, kept });
         Ok(0)
     }
@@ -322,4 +351,104 @@ pub fn open(in_memory: bool, partition: Option<&str>) -> Box<dyn Shelf> {
         }
     }
     Box::new(Memory::default())
+}
+
+/// A shelf, and the files that came with the system beside it.
+struct WithSystem {
+    system: BTreeMap<String, InMemory>,
+    shelf: Box<dyn Shelf>,
+}
+
+impl Shelf for WithSystem {
+    fn kind(&self) -> proto::models::Store {
+        self.shelf.kind()
+    }
+
+    fn files(&self) -> Vec<Kept> {
+        self.system.values().map(|f| f.kept.clone()).chain(self.shelf.files()).collect()
+    }
+
+    fn space(&self) -> (u64, u64) {
+        self.shelf.space()
+    }
+
+    fn begin(&mut self, name: &str, size: u64, sha256: &[u8; 32]) -> Result<u64, StoreError> {
+        self.shelf.begin(name, size, sha256)
+    }
+
+    fn append(&mut self, name: &str, data: &[u8]) -> Result<(), StoreError> {
+        self.shelf.append(name, data)
+    }
+
+    fn checkpoint(&mut self, name: &str) -> Result<(), StoreError> {
+        self.shelf.checkpoint(name)
+    }
+
+    fn finish(&mut self, name: &str) -> Result<(), StoreError> {
+        self.shelf.finish(name)
+    }
+
+    fn pause(&mut self, name: &str) {
+        self.shelf.pause(name);
+    }
+
+    fn remove(&mut self, name: &str) -> Result<(), StoreError> {
+        self.shelf.remove(name)
+    }
+
+    /// Of the shelf's: what the system came with is in memory, and is read
+    /// there.
+    fn read(&mut self, name: &str, offset: u64, buf: &mut [u8]) -> Result<usize, StoreError> {
+        self.shelf.read(name, offset, buf)
+    }
+
+    fn memory(&self, name: &str) -> Option<RawFd> {
+        self.system.get(name).map(|f| f.file.as_raw_fd()).or_else(|| self.shelf.memory(name))
+    }
+}
+
+/// The memory of the file at `path` of the system's image, `size` bytes, on
+/// a descriptor that only reads it; `Ok(None)` where the image has none, and
+/// `Err` in words where it has another or cannot be read.
+fn of_the_image(files: &vfs::Client, path: &str, size: u64) -> Result<Option<File>, String> {
+    let (memory, length) = match files.read_file(path.into()) {
+        Ok(Ok(found)) => found,
+        Ok(Err(FsError::NotFound)) => return Ok(None),
+        Ok(Err(e)) => return Err(e.to_string()),
+        Err(e) => return Err(e.to_string()),
+    };
+    if length != size {
+        return Err(format!("it has {length} bytes, not {size}"));
+    }
+    // What an engine is handed is read, and nothing else: the image's
+    // memory may be run too, being where its programs run from.
+    let reads = Rights::BASIC | Rights::READ | Rights::MAP;
+    let memory = memory.0.duplicate(Some(reads)).map_err(|e| e.to_string())?;
+    let mut fd = -1;
+    // SAFETY: a handle of this program's, and a descriptor to write.
+    match unsafe { veda_memory_file_create(memory.raw(), size, &mut fd) } {
+        // SAFETY: the descriptor is new, and this value's alone.
+        0 => Ok(Some(unsafe { File::from_raw_fd(fd) })),
+        e => Err(std::io::Error::from_raw_os_error(e).to_string()),
+    }
+}
+
+/// `shelf`, and beside it those of `files` that came with this system, in
+/// `folder` of its image.
+pub fn with_system(shelf: Box<dyn Shelf>, folder: &str, files: &[speech::File]) -> Box<dyn Shelf> {
+    let Ok(channel) = proto::connect(vfs::NAME) else { return shelf };
+    let image = vfs::Client::new(channel);
+    let mut system = BTreeMap::new();
+    for file in files {
+        match of_the_image(&image, &format!("{folder}/{}", file.name), file.size) {
+            Ok(Some(memory)) => {
+                let (name, size) = (String::from(file.name), file.size);
+                let kept = Kept { name, size, sha256: file.sha256, done: size, whole: true, system: true };
+                system.insert(file.name.into(), InMemory { file: memory, kept });
+            }
+            Ok(None) => {}
+            Err(why) => println!("the system's {} cannot be used: {why}", file.name),
+        }
+    }
+    if system.is_empty() { shelf } else { Box::new(WithSystem { system, shelf }) }
 }

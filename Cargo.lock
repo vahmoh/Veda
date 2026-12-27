@@ -229,6 +229,7 @@ name = "automation"
 version = "0.2.0"
 dependencies = [
  "acpi",
+ "agent",
  "audio",
  "base64ct",
  "bootinfo",
@@ -1814,6 +1815,7 @@ version = "0.2.0"
 dependencies = [
  "audio",
  "base64ct",
+ "libc",
  "serde_json",
  "testvoice",
 ]

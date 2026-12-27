@@ -21,7 +21,8 @@
 //! * [`notice`]: what the computer tells the agent in a conversation, with
 //!   what came from elsewhere as data.
 //! * [`memory`]: what the agent remembers about the user.
-//! * [`config`]: the agent's settings.
+//! * [`config`]: the agent's settings, and [`keys`]: the keys for the
+//!   language model services, those that came with the system too.
 //! * [`policy`]: which actions need the user's approval, and the actions
 //!   the user always allows.
 //! * [`background`]: where an application's action runs (in the
@@ -56,6 +57,7 @@ pub mod files;
 pub mod gap;
 pub mod gate;
 pub mod given;
+pub mod keys;
 pub mod local;
 pub mod meant;
 pub mod memory;

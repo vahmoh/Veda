@@ -78,8 +78,10 @@ fn what_is_said_of_models_travels_whole() {
     round_trip(Speech {
         usable: true,
         kept: Kept::Partial,
+        system: false,
         size: 1_010_539_264,
         done: 270_230_752,
+        fetched: 270_230_752,
         memory: 2 << 30,
         voice: Engine::Ready,
         ears: Engine::Off,

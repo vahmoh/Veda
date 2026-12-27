@@ -1,0 +1,63 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# The computer's real voice and its real listener in a live system that
+# came with them, as the one `cargo automation iso` writes does (1920x1080;
+# documentation/MODELS.md): the same as models-speech.vts, but with no
+# network and no model disk, so nothing is fetched and nothing is kept.
+# Both engines run from the image's own memory, which they are handed to
+# read, and the agent listens for its name from the start. The voice says a
+# sentence into a file, the listener hears that recording as it comes, and
+# a sentence is said aloud.
+# The image has to have the models (964 MiB; `--speech` fetches them once),
+# so it is not part of `cargo automation test`:
+#
+#   cargo automation script verification/real/models-speech-system.vts --speech
+requires models
+requires native-speed
+live
+net none
+memory 6144
+boot-cmdline "run=terminal"
+fail-on "PANIC"
+wait-serial "desktop ready" 300
+wait-serial "models: ready (0 models in memory; the engine is /system/models/llama-server" 60
+wait-serial "models: the voice and the listener came with this system" 60
+wait-serial "agent: speech is on this computer: conversations are by voice" 30
+wait-serial "agent: listening for its name" 30
+wait-serial "models: the listener is loaded" 300
+wait-serial "models: the voice is loaded" 300
+wait-serial "started terminal" 60
+wait 3
+key meta_l-up
+wait 2
+type "model speech"
+key ret
+wait 2
+# The voice says a sentence into a file.
+type "model say -o said.wav Switch my wallpaper to the dunes. 2> said.txt; logger said-$?"
+key ret
+wait-serial "terminal: said-0" 300
+# The listener hears it: the words as they come, the end of the turn, and
+# the sentence.
+type "model hear said.wav > heard.txt 2> hearing.txt; logger heard-$?"
+key ret
+wait-serial "terminal: heard-0" 300
+type "cat said.txt hearing.txt heard.txt"
+key ret
+wait 2
+type "grep -i 'wallpaper to the dunes' heard.txt && logger heard-right; grep -i 'heard: switch' hearing.txt && logger heard-as-said; grep '% likely' hearing.txt && logger turn-judged"
+key ret
+wait-serial "terminal: heard-right" 30
+wait-serial "terminal: heard-as-said" 30
+wait-serial "terminal: turn-judged" 30
+shot target/veda/models-speech-system-real.png
+# Said aloud: the audio service plays it to its end.
+type "model say Good morning. The wallpaper is the dunes now.; logger aloud-$?"
+key ret
+wait-serial '"model say" opened (24000 Hz, 1 ch)' 30
+wait-serial "terminal: aloud-0" 120
+wait-serial '"model say" closed' 30
+type "model speech > speech.txt; grep 'Voice      ready' speech.txt && grep 'Listener   ready' speech.txt && logger speech-ready"
+key ret
+wait-serial "terminal: speech-ready" 30

@@ -10,7 +10,10 @@
 //! soon they answer and what they cost (documentation/MODELS.md has the
 //! measurements). Each is pinned as a catalogue's model is: where it is
 //! fetched from, its size and its SHA-256, as its publisher lists them.
-//! They are fetched together, and speech is here when all of them are.
+//! They come with the system, in [`FOLDER`] of its image, where the image
+//! was built with them, as an ISO is unless its builder says otherwise
+//! (`cargo automation iso`). Where it was not they are fetched together,
+//! as other models are. Speech is here when all of them are.
 //!
 //! **The voice** runs in the engine that runs language models (llama.cpp's
 //! server), started with the voice in place of one: it is asked for a
@@ -26,12 +29,17 @@
 //! model had a hand in.
 
 use base64ct::{Base64, Encoding};
-use proto::models::{NAME_BYTES, NAMES, Role, SPEAK_BYTES, VOICE_RATE};
+pub use proto::models::Role;
+use proto::models::{NAME_BYTES, NAMES, SPEAK_BYTES, VOICE_RATE};
 use serde_json::{Value, json};
 
 use crate::aloud::aloud;
 use crate::catalogue::sha256;
 use crate::fit::MIB;
+
+/// Where the system's image has the files of [`PARTS`], each under its
+/// name, where it was built with them.
+pub const FOLDER: &str = "/system/models/speech";
 
 /// One file of a model of speech, pinned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,8 +181,9 @@ pub fn memory(parts: &[Part]) -> u64 {
 /// The memory speech will still take when it is used, of what is free
 /// now: what a language model is not to count on. Nothing where speech
 /// is not here (`here`). A program that runs has its memory already
-/// (`voice_runs`, `ears_run`); and where the shelf keeps models in
-/// memory (`resident`) the files are in memory already, running or not.
+/// (`voice_runs`, `ears_run`); and where models are kept in memory, or
+/// these came with the system, whose image is in memory (`resident`), the
+/// files are in memory already, running or not.
 pub fn set_aside(parts: &[Part], here: bool, resident: bool, voice_runs: bool, ears_run: bool) -> u64 {
     if !here {
         return 0;

@@ -1,0 +1,60 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# A key for a language model service that came with the system (1280x800;
+# documentation/AGENT.md, The key). Whoever builds an image for development
+# and testing may put theirs in it (`--anthropic-key`); here it is one that
+# was made up, which every image has for this (`agent.keys-in=`). Nothing is
+# typed in Settings: from the first start the agent thinks with that
+# service's usual model, and answers. A stand-in on the host answers for
+# the service (`agent.anthropic=`; automation/source/thinktest.rs), and is
+# sent the word "test" in place of the key. Settings says where the key is
+# from, and removes it as it does one that was typed: it stays removed
+# after a restart, though the image has it still, and the agent thinks with
+# this computer's own models, as it does where no key came. The key is
+# never in the log.
+web-server
+memory 4096
+boot-cmdline "run=settings:models agent.keys-in=tests agent.anthropic=http://{web} agent.log-words"
+boot-cmdline "models.engine=/system/bin/modelstand"
+fail-on "PANIC"
+fail-on "made-up-for-the-tests"
+wait-serial "agent: a key for Anthropic came with this system" 90
+wait-serial "is here (thinks with claude-haiku-5-5, Anthropic's, with the system's key)" 30
+wait-serial "desktop ready" 90
+wait-serial "started settings" 60
+wait-serial "agent settings: Anthropic lists 3 models" 60
+wait-serial "agent settings: the agent thinks with claude-haiku-5-5 of anthropic" 30
+wait 4
+# Maximise the window (Super+Up).
+key meta_l-up
+wait 3
+shot target/veda/agent-system-key-1-settings.png
+# The agent answers what is written to it.
+key meta_l-a
+wait-serial "the shell shows the agentic mode" 20
+wait 3
+type "Hello there"
+key ret
+wait-serial "agent: asking claude-haiku-5-5 of Anthropic's" 30
+wait-serial "agent: agent: You said: Hello there [1 messages; claude-haiku-5-5" 60
+wait-serial "state: Asleep" 30
+key meta_l-a
+wait-serial "the shell shows the desktop mode" 20
+wait 3
+# The key is removed, as the user's last word on it.
+click 0.921 0.601
+wait-serial "agent settings: removing the Anthropic key" 20
+wait-serial "agent: Anthropic key removed" 20
+wait 3
+shot target/veda/agent-system-key-2-removed.png
+reset
+wait-serial "agent: a key for Anthropic came with this system" 90
+wait-serial "is here (thinks with auto, on this computer)" 30
+wait-serial "started settings" 90
+wait 6
+key meta_l-up
+wait 3
+shot target/veda/agent-system-key-3-stays-removed.png
+reject-serial "agent settings: Anthropic lists"
+reject-serial "with the system's key"

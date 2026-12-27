@@ -291,7 +291,14 @@ pub fn fetch(port: &Port, downloads: &Path) -> Result {
 /// archive another build has (the toolchain's, the driver VM's Linux's, the
 /// crates', the web engine's or Python's) is copied.
 pub fn download(url: &str, sha256: &str, pinned_by: &str, downloads: &Path) -> Result<PathBuf> {
-    download_as(url, file_name(url), sha256, pinned_by, downloads, |to| util::run(&mut curl(url, to)))
+    download_named(url, file_name(url), sha256, pinned_by, downloads)
+}
+
+/// [`download`], keeping what is at `url` as `file` in `downloads`: for
+/// what is kept in a directory of its own there, or shares its name with
+/// others.
+pub fn download_named(url: &str, file: &str, sha256: &str, pinned_by: &str, downloads: &Path) -> Result<PathBuf> {
+    download_as(url, file, sha256, pinned_by, downloads, |to| util::run(&mut curl(url, to)))
 }
 
 /// [`download`], keeping the archive as `file` in `downloads`, where `get`

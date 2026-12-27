@@ -16,7 +16,7 @@ use serde::Serialize;
 
 /// Defaults: a language model on this computer, whichever the models
 /// service has ready, so that nothing leaves the computer until the user
-/// chooses a service.
+/// chooses a service, or whoever built the system did ([`Config::first`]).
 pub const DEFAULT_NAME: &str = "Veda";
 pub const DEFAULT_PROVIDER: &str = crate::local::PROVIDER;
 pub const DEFAULT_THINK: &str = crate::local::AUTO;
@@ -70,6 +70,18 @@ pub fn valid_id(s: &str) -> bool {
 }
 
 impl Config {
+    /// The settings of an agent that has none stored: the defaults. Where a
+    /// key for a service `came` with the system (`crate::keys`), it thinks
+    /// with that service's usual model, as that is what the key is there
+    /// for; of two, with the first's.
+    pub fn first(came: impl IntoIterator<Item = crate::think::Service>) -> Config {
+        let d = Config::default();
+        match came.into_iter().next() {
+            Some(service) => Config { think_provider: service.id().into(), think_model: service.model().into(), ..d },
+            None => d,
+        }
+    }
+
     /// The agent thinks with a model on this computer (`crate::local`).
     pub fn local(&self) -> bool {
         self.think_provider == crate::local::PROVIDER

@@ -47,6 +47,20 @@ fn a_test_puts_one_file_in_the_place_of_speech() {
 }
 
 #[test]
+fn speech_that_came_with_the_system_is_looked_for_where_the_image_has_it() {
+    assert_eq!(Options::default().speech_in, speech::FOLDER);
+    // A test's image has its stand-in in a folder of its own, so that the
+    // other tests are of a system that came without speech.
+    let options = Options::read(["models.speech=stand-in", "models.speech-in=/system/tests/speech"])
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(options.speech_in, "/system/tests/speech");
+    // Nothing outside the image came with the system.
+    for bad in ["models.speech-in=/home/user", "models.speech-in=speech", "models.speech-in="] {
+        assert!(Options::read([bad]).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn a_test_names_its_server_its_models_and_its_engine() {
     let digest = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
     let entry = format!("models.entry=tiny:tiny.gguf:4096:{digest}");

@@ -172,6 +172,26 @@ pub fn write_atomically(path: &Path, data: impl AsRef<[u8]>) -> Result {
     })
 }
 
+/// While there is one, what this program creates is for its user alone to
+/// read and write (the process's `umask`): for files with a secret in them,
+/// which are then never anyone else's to read, not while they are written
+/// either.
+pub struct Private(libc::mode_t);
+
+impl Private {
+    pub fn begin() -> Private {
+        // SAFETY: it changes the process's mask, and nothing in memory.
+        Private(unsafe { libc::umask(0o077) })
+    }
+}
+
+impl Drop for Private {
+    fn drop(&mut self) {
+        // SAFETY: as in `begin`.
+        unsafe { libc::umask(self.0) };
+    }
+}
+
 /// Makes the directory `path` and its parents.
 pub fn create_dir_all(path: &Path) -> Result {
     std::fs::create_dir_all(path).map_err(|e| format!("creating {}: {e}", path.display()))

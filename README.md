@@ -126,27 +126,33 @@ cargo automation toolchain   # once, about half an hour: GCC, musl, Rust and cur
 cargo automation linux       # once: the driver VM's Linux and Mesa, the GPU VM's C library
 cargo automation web         # once, an hour or more (optional): WebKit, for the browser
 cargo automation python      # once, a few minutes (optional): Python, its standard library
-cargo automation models      # once, some minutes (optional): the engine that runs language models
+cargo automation models      # once, some minutes (optional): the engines that run language models and speech
 cargo automation run         # build Veda and boot it in QEMU
 ```
 
 The agent thinks, listens and speaks on the computer itself. Fetch a
 language model in **Settings → Agent → Language model** (Veda suggests
-the one that suits the computer), then press **Super+A** for Agentic Mode
-and write to it. For a conversation by voice, fetch the voice in
-**Settings → Agent**, then say **"Hey Veda"**, click the ring on the
-taskbar or press **Super+Space**. Try *"Play Neon Horizon"*, *"Show me
-the lighthouse photo, full screen"* or *"Delete the City Lights photo"*
-(it asks you first).
+the one that suits the computer), then say **"Hey Veda"**, click the ring
+on the taskbar or press **Super+Space**, and talk; or press **Super+A** for
+Agentic Mode and write. The live system comes with the voice and the
+listener. `cargo automation run` leaves them out to start quickly: add
+`--speech`, or fetch them in **Settings → Agent**. Try *"Play Neon
+Horizon"*, *"Show me the lighthouse photo, full screen"* or *"Delete the
+City Lights photo"* (it asks you first).
 
 **With a service's model:** the agent can think with a model of
 Anthropic's or OpenAI's instead, with your own key for it, in
 **Settings → Agent → Language model**. Only the conversation's words go
 to the service: what you say is still heard, and what the agent says
 still spoken, on the computer. See [The agent](documentation/AGENT.md)
-and [Language models](documentation/MODELS.md).
+and [Language models](documentation/MODELS.md). To test without typing the
+key at every start, build an image that has it:
+`cargo automation iso --anthropic-key FILE`. Whoever has that image has the
+key, so [use one made for this](documentation/AGENT.md#a-key-that-comes-with-the-system).
 
-**On a PC:** `cargo automation iso` writes a live system for a USB stick.
+**On a PC:** `cargo automation iso` writes a live system for a USB stick
+(about 3.8 GB with the voice and the listener, which the first one fetches
+and builds the engines for; `--no-speech` leaves them out).
 Start it in UEFI mode, with VT-x and VT-d (AMD-V and AMD-Vi on AMD's
 processors) on and Secure Boot off, and choose **Try without installing** in
 its boot menu. It runs from memory and leaves the PC's disks alone; see

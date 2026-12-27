@@ -47,11 +47,14 @@ gencommon = { path = "../implementation/generation/libraries" }
 nvidia = { workspace = true, features = ["installer"] }
 compute = { path = "../implementation/services/compute" }
 guest-compute = { path = "../implementation/guests/linux/compute" }
+# The models of speech an image has: which they are, where they are fetched
+# from and what pins them is the models service's to say.
+models = { path = "../implementation/services/models" }
+# The keys for language model services a development image has: what they
+# are and where the agent looks for them is the agent's to say.
+agent = { path = "../implementation/services/agent" }
 
 [dev-dependencies]
-# The stand-in for the models of speech that the models service knows by a
-# word is the file the tests' server makes: a test checks it.
-models = { path = "../implementation/services/models" }
 # The checks of screenshots are tested on pictures the tests make.
 image = { workspace = true, features = ["encode"] }
 # The test tables are whole tables, as the driver VM takes the firmware's.

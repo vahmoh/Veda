@@ -75,6 +75,10 @@ pub struct Architecture {
     /// Whether NVIDIA's kernel modules are built for the guest's Linux, for
     /// the GPU VM (the same settings: `NVIDIA_MODULES`).
     pub nvidia_gpus: bool,
+    /// Whether the engines of speech run on it, which the models service
+    /// starts: an image of it can have the voice and the listener then
+    /// (`speech`).
+    pub speech: bool,
     /// What the GPU VM's Linux programs on glibc are built for, by the
     /// toolchain that makes their C library (the ports' `GPU_GUEST`), where
     /// the architecture has a GPU VM.

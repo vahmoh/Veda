@@ -546,6 +546,7 @@ pub fn test_links_open_nothing() -> TestResult {
             ("/home/.private", "wlan/networks"),
             ("/home/someone", "Documents/notes.txt"),
             ("/tmp/.private", "compute/driver/record"),
+            ("/system/.private", "agent/tests/anthropic-key"),
             ("/home/user/../.private", "agent/key"),
         ] {
             t.symlink(target, "way")?;

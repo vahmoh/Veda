@@ -698,7 +698,11 @@ gives every other device to Linux in [the driver VM](DRIVERVM.md).
   `/tmp/.private/<service>` is the same service's in the same way, for
   what it does not keep: like all of `/tmp` it is gone at the next start.
   The compute service has its copy of NVIDIA's driver there
-  ([NVIDIA](NVIDIA.md#the-driver)). The root, `/home`, `/tmp`,
+  ([NVIDIA](NVIDIA.md#the-driver)). And `/system/.private/<service>` is
+  what a build of the system has for that service alone, in the image
+  whose other files everyone reads: the agent's keys in an image for
+  development ([The agent](AGENT.md#a-key-that-comes-with-the-system)).
+  The root, `/home`, `/tmp`,
   `/home/.private`, `/tmp/.private` and `/home/packages` cannot be
   removed, moved or replaced.
 - **Homes.** Each account's home, `/home/<name>`, is its own
@@ -1685,7 +1689,8 @@ the actions every `ui` application offers over the `agentapp` protocol
   anything there, or work with that account's applications, so that nothing
   of the first account's reaches another ([Accounts](ACCOUNTS.md)).
 - **Private store.** The settings, the keys for language model services,
-  memory and permissions live in `/home/.private/agent`. The worker reaches the user's files
+  memory and permissions live in `/home/.private/agent`; a key may have come
+  with the system, in `/system/.private/agent`. The worker reaches the user's files
   through a connection of its own, which has given up private access, and
   checks every path.
 - **On the screen.** The agent tells the shell the conversation as it

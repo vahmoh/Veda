@@ -346,7 +346,7 @@ fn cross_tool(name: &str) -> PathBuf {
 
 /// The symbols the POSIX layer gives the C library (and, for the `veda_`
 /// ones, C programs: `<veda/ipc.h>`); all else in it stays private.
-const POSIX_LAYER_EXPORTS: [&str; 41] = [
+const POSIX_LAYER_EXPORTS: [&str; 42] = [
     "__veda_syscall",
     "__veda_startup",
     "__veda_init",
@@ -380,6 +380,7 @@ const POSIX_LAYER_EXPORTS: [&str; 41] = [
     "veda_thread_registers",
     "veda_process_memory",
     "veda_memory_file",
+    "veda_memory_file_create",
     "veda_process_set_memory_class",
     "veda_child_ended_for_memory",
     "veda_confine_files",

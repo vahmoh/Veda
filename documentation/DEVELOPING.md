@@ -23,9 +23,10 @@ Each is `cargo automation COMMAND`, run in the repository;
 | `linux` | Rebuilds the driver VM's Linux, its toolchain and Mesa in `target/linux` (the first build builds them, given the tools) |
 | `web` | Builds the web engine, WPE WebKit and the libraries it stands on, in `target/web` (an hour or more): once, before images have the browser ([The web browser](BROWSER.md#building-it)) |
 | `python` | Builds Python, CPython's interpreter and standard library with the libraries its modules stand on, in `target/python` (a few minutes): once, before images have Python ([Python on Veda](PYTHON.md#building-it)) |
+| `models` | Builds the engines that run models, llama.cpp's server and transcribe.cpp's recogniser, in `target/models` (some minutes): once, before images can run language models and speech; `iso` does it by itself if it has to ([Language models](MODELS.md#the-engine)) |
 | `build` | Builds `target/veda/veda.img` |
 | `run` | Builds, then boots Veda in a QEMU window |
-| `iso` | Writes [the live system](#the-live-system), `target/veda/veda.iso` |
+| `iso` | Writes [the live system](#the-live-system), `target/veda/veda.iso`, with the voice and the listener in it |
 | `shot` | Boots headless and saves `target/veda/screen.png` |
 | `script FILE` | Boots headless and runs a [script](#scripts-and-tests) |
 | `scripts FILE...` | Builds once, then runs the scripts side by side (logs in `target/veda/test-logs`, each at its script's path) |
@@ -40,8 +41,15 @@ Their options (of values separated by `|`, the first is the default):
   `--cmdline "..."` (kernel arguments, 256 bytes at most with the
   build's), `--no-generate` (reuse the generated media), `--skip PROGRAM`
   (leave a program out; repeatable), `--python-tests` (CPython's own
-  tests in the image, some 90 MB, once Python is built).
-* **QEMU:** `--smp N` (default 4), `--memory MiB` (default 2048),
+  tests in the image, some 90 MB, once Python is built), `--speech` or
+  `--no-speech` (the voice and the listener in the image, 964 MiB of
+  models: default with `iso`, and without for the others;
+  [Language models](MODELS.md#speech)), `--anthropic-key FILE` and
+  `--openai-key FILE` (the agent has the key from the first start, and so
+  has whoever has the image;
+  [The agent](AGENT.md#a-key-that-comes-with-the-system)).
+* **QEMU:** `--smp N` (default 4), `--memory MiB` (default 2048, or 6144
+  with `--speech`),
   `--headless`, `--serial FILE`, `--gdb` (a debugger on localhost:1234),
   `--qemu-arg ARG` (repeatable), `--gpu` or `--no-gpu` (default: a 3D GPU
   if QEMU has one), `--no-iommu`, `--sound virtio|hda`, `--no-audio`,
@@ -197,6 +205,17 @@ a PC's clock keeps local time under Windows. `run --live` boots it in QEMU
 from a virtual USB stick (`target/veda/stick.iso`), and so do scripts with
 a `live` line, on a machine with a disk for it to leave alone
 (`verification/ui/live-usb.vts`).
+
+The agent hears and speaks in it from the start: the image has the models
+of speech ([Language models](MODELS.md#speech)), which the first `iso`
+fetches (964 MiB) and builds the engines for. The ISO is then about 3.8 GB,
+as it holds the image twice, once for a disc or Rufus and once for a stick
+it is written to as it is, so take a stick of 8 GB; `--no-speech` makes one
+of about 1.5 GB. The loader reads the whole image into memory before
+anything is on the screen, which takes a slow stick a while, and there it
+stays: of a computer's 4 GB, an image with speech leaves some 2.4 GB for
+everything else, so 8 GB or more are better. `run --live --speech` tries
+it in QEMU.
 
 It starts with the boot menu, which `menu=` in its `BOOT.CFG` asks for:
 **Try without installing** starts it, by itself once 10 seconds have
@@ -500,6 +519,8 @@ fetches it.
 | The system's shared libraries ([Linking and loading](LINKING.md)), without the symbols linking does not read: the C library's shared object, which is the dynamic linker, and GCC's runtime's | `/system/lib/libc.so`; `/system/lib/libgcc_s.so.1`, `libstdc++.so.6`, `libatomic.so.1` |
 | The native C toolchain, `target/toolchain/native/system` | `/system/bin/gcc` ..., `/system/include`, `/system/lib`, `/system/libexec` |
 | Python, once built (`target/python`): the interpreter (also as `python3.15` and `python`) and its standard library; its tests in an image built with `--python-tests`; `verification/python`, for `systest` and the scripts | `/system/bin/python3`, `/system/lib/python3.15/`; `/system/lib/python3.15/test/`; `/system/tests/python/` |
+| The engines that run models, once built (`target/models`) ([Language models](MODELS.md#the-engine)); with `--speech`, the models of the voice and the listener; the file that stands for them, for the scripts | `/system/models/llama-server`, `/system/models/transcribe-stdio`, `/system/models/gpu/`; `/system/models/speech/`; `/system/tests/speech/` |
+| With `--anthropic-key` and `--openai-key`, the keys, which the agent alone reads; and one that was made up, for the scripts | `/system/.private/agent/`; `/system/.private/agent/tests/` |
 | The databases Linux keeps in `/etc`: `passwd` and `group` (the first account) and `services` (IANA's registry, from the `iana-etc` port) | `/system/etc/` |
 | The system's repository (`automation/source/packages.rs`): its index, signed and offering nothing yet; its configuration, with the public key the index is checked against; what the system provides (`veda` at its version) | `/system/packages/index.vidx`, `/system/etc/packages/repositories/system.repo`, `/system/etc/packages/provides` |
 | The tests' repositories, signed by a key whose secret is no secret, with their public key; their packages hold the C test program `hello`, and the Calculator's program as an application's (`apps`) | `/system/tests/packages/` |

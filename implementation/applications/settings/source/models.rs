@@ -154,6 +154,18 @@ pub struct Voice {
     pub side: i32,
 }
 
+/// What the Agent page says of the files of the voice and the listener,
+/// which are here ([`ModelsPage::voice_files`]).
+pub struct VoiceFiles {
+    /// Where they came from, and what they take where models are kept.
+    pub about: String,
+    /// What they are, each with its licence.
+    pub parts: String,
+    /// They were fetched, and can be removed ([`ModelsPage::voice_removal`]):
+    /// what came with the system cannot.
+    pub removable: bool,
+}
+
 /// The model the agent thinks with, of those that are here: `provider`
 /// and `set` are the agent's settings, `loaded` the model the engine has,
 /// and `all` the models in the order the service lists them. As the agent
@@ -582,11 +594,12 @@ impl ModelsPage {
                 }
                 Reply::Status(status, all, speech) => {
                     self.said(&status, &all);
-                    let kept = |speech: &Option<Speech>| speech.as_ref().map(|s| s.kept);
+                    let kept = |speech: &Option<Speech>| speech.as_ref().map(|s| (s.kept, s.system));
                     if kept(&self.speech) != kept(&speech)
-                        && let Some(now) = kept(&speech)
+                        && let Some((now, system)) = kept(&speech)
                     {
                         let state = match now {
+                            Kept::Here if system => "part of this system",
                             Kept::Here => "here",
                             Kept::Fetching => "being fetched",
                             Kept::Partial => "here in part",
@@ -629,7 +642,7 @@ impl ModelsPage {
             Some(_) if self.status.is_none() => true,
             Some(Ask::Cuda) => self.status.as_ref().is_some_and(|s| s.cuda != Cuda::Absent),
             Some(Ask::RemoveCuda) => self.status.as_ref().is_some_and(|s| s.cuda != Cuda::Here),
-            Some(Ask::RemoveSpeech) => self.speech.as_ref().is_none_or(|s| s.kept != Kept::Here),
+            Some(Ask::RemoveSpeech) => self.speech.as_ref().is_none_or(|s| s.kept != Kept::Here || s.fetched == 0),
             Some(Ask::Remove(id, ..)) => !self.models.iter().any(|m| m.id == *id && m.kept != Kept::Absent),
         };
         if gone {
@@ -843,16 +856,24 @@ impl ModelsPage {
         }
     }
 
-    /// What the voice and the listener take, and what they are, where they
-    /// are here.
-    pub fn voice_files(&self) -> Option<(String, String)> {
+    /// The files of the voice and the listener, where they are here.
+    pub fn voice_files(&self) -> Option<VoiceFiles> {
         let speech = self.speech.as_ref().filter(|s| s.kept == Kept::Here)?;
-        Some((format!("They take {} where models are kept.", bytes(speech.size)), speech_parts(speech)))
+        let fetched = bytes(speech.fetched);
+        let about = match (speech.system, speech.fetched) {
+            (true, 0) => "They came with this system, and are part of it.".into(),
+            (true, _) => format!("They came with this system. A copy fetched before takes {fetched}."),
+            (false, _) => format!("They take {fetched} where models are kept."),
+        };
+        Some(VoiceFiles { about, parts: speech_parts(speech), removable: speech.fetched > 0 })
     }
 
-    /// Draws in `place` the button that removes the voice and the listener,
-    /// which asks first.
+    /// Draws in `place`, if it is any, the button that removes the voice and
+    /// the listener that were fetched, which asks first.
     pub fn voice_removal(&mut self, ui: &mut Ui, place: Rect) {
+        if place.w == 0 {
+            return;
+        }
         if !self.administers() {
             return rows::instead(ui, place, "An administrator removes them");
         }
@@ -1208,6 +1229,11 @@ impl ModelsPage {
                 "Remove NVIDIA's CUDA libraries?",
                 "Models then run on the processors, and a model that runs on the graphics card is stopped. The \
                  libraries can be fetched from NVIDIA again.",
+            ),
+            Ask::RemoveSpeech if self.speech.as_ref().is_some_and(|s| s.system) => self.removal(
+                ui,
+                "Remove the copy that was fetched?",
+                "The agent goes on listening and speaking with the voice and the listener that came with this system.",
             ),
             Ask::RemoveSpeech => self.removal(
                 ui,

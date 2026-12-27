@@ -16,6 +16,8 @@ bench = false
 
 [dependencies]
 serde_json = { workspace = true }
+# The model is mapped, as the engine maps it.
+libc = { workspace = true }
 # Sound goes in and out as base64 in a line of JSON.
 base64ct = { workspace = true }
 # The voice speaks in the tests' voice, at the rate of the real one, and

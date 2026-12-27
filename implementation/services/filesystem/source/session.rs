@@ -175,8 +175,8 @@ impl Session<'_> {
     }
 
     /// Refuses a path that the client does not reach as it `need`s to: where
-    /// its view reaches nothing, nothing is there. Private directories, and
-    /// others' homes, are denied.
+    /// its view reaches nothing, nothing is there. Private directories (the
+    /// system image's too), and others' homes, are denied.
     fn check(&mut self, path: &str, names: &[&str], need: Reach, leader: Option<&Leader>) -> Attempt<()> {
         let reach = self.client.reach(names);
         if reach < need {
@@ -186,11 +186,9 @@ impl Session<'_> {
             };
             return Err(self.refuse_path(path, names, why, error)?.into());
         }
-        if Mount::of(names).is_none() {
-            let access = self.client.access(leader);
-            if !access.may_reach(names) || need == Reach::Write && !access.may_change(names) {
-                return Err(FsError::Denied.into());
-            }
+        let access = self.client.access(leader);
+        if !access.may_reach(names) || need == Reach::Write && !access.may_change(names) {
+            return Err(FsError::Denied.into());
         }
         Ok(())
     }
@@ -209,8 +207,7 @@ impl Session<'_> {
             if client.reach(names) == Reach::None {
                 return Err(FsError::NotFound);
             }
-            let may_reach = Mount::of(names).is_some() || client.access(Some(leader)).may_reach(names);
-            if may_reach { Ok(()) } else { Err(FsError::Denied) }
+            if client.access(Some(leader)).may_reach(names) { Ok(()) } else { Err(FsError::Denied) }
         };
         let at = self.fs.files.walk(&names, follows, &may_pass)?;
         if at.leader.is_some() {
@@ -258,8 +255,8 @@ impl Session<'_> {
                 let own = if home.is_empty() { 0 } else { is_there(self.fs, home)? };
                 own + is_there(self.fs, PACKAGES)?
             }
-            ([HOME | TMP], _) if !access.service => size.saturating_sub(is_there(self.fs, PRIVATE)?),
-            ([HOME | TMP, PRIVATE], _) if access.service => is_there(self.fs, access.name)?,
+            ([HOME | TMP | SYSTEM], _) if !access.service => size.saturating_sub(is_there(self.fs, PRIVATE)?),
+            ([HOME | TMP | SYSTEM, PRIVATE], _) if access.service => is_there(self.fs, access.name)?,
             _ => size,
         })
     }
@@ -327,8 +324,7 @@ impl Session<'_> {
     fn seen(&mut self, at: &Walked, mut entry: DirEntry) -> Attempt<Option<DirEntry>> {
         let (directory, leader) = (at.names(), at.leader.as_ref());
         let path = [&directory[..], &[entry.name.as_str()]].concat();
-        let is_hidden =
-            Mount::of(&directory).is_none() && !self.client.access(leader).sees(&directory, path[directory.len()]);
+        let is_hidden = !self.client.access(leader).sees(&directory, path[directory.len()]);
         if is_hidden || self.client.reach(&path) == Reach::None {
             return Ok(None);
         }

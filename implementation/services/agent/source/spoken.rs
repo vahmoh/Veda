@@ -100,6 +100,8 @@ pub(crate) struct Speech {
     service: Option<models::Client>,
     /// The voice and the listener are here, and the agent uses them.
     here: bool,
+    /// They are not here, and this computer can have them.
+    offered: bool,
     next_ask: u64,
     /// When the voice and the listener are asked for again, to stay loaded.
     next_load: u64,
@@ -108,20 +110,23 @@ pub(crate) struct Speech {
 }
 
 impl Speech {
-    /// Asks the models service whether the voice and the listener are
-    /// here, and this computer runs them.
-    fn ask(&mut self) -> bool {
+    /// Asks the models service whether this computer runs the voice and
+    /// the listener, and whether they are here: (here, offered).
+    fn ask(&mut self) -> (bool, bool) {
         if self.service.is_none() {
             self.service = proto::connect(models::NAME).ok().map(models::Client::new);
         }
-        let Some(service) = &self.service else { return false };
+        let Some(service) = &self.service else { return (false, false) };
         service.set_timeout(SPEECH_ANSWER_NS);
         match service.speech() {
-            Ok(speech) => speech.usable && speech.kept == Kept::Here,
+            Ok(speech) => {
+                let here = speech.kept == Kept::Here;
+                (speech.usable && here, speech.usable && !here)
+            }
             // A late answer is not taken for the next one's.
             Err(_) => {
                 self.service = None;
-                false
+                (false, false)
             }
         }
     }
@@ -235,6 +240,11 @@ impl Agent {
         self.speech.here
     }
 
+    /// Whether speech is not on this computer and can be.
+    pub(crate) fn voice_offered(&self) -> bool {
+        self.speech.offered
+    }
+
     /// Has the next [`Agent::speech_check`] ask, however lately the last
     /// did.
     pub(crate) fn speech_changed(&mut self) {
@@ -248,18 +258,21 @@ impl Agent {
             return;
         }
         self.speech.next_ask = now + SPEECH_ASK_NS;
-        let here = self.voice.is_some() && self.speech.ask();
-        if here == self.speech.here {
+        let (here, offered) = if self.voice.is_some() { self.speech.ask() } else { (false, false) };
+        if (here, offered) == (self.speech.here, self.speech.offered) {
             return;
         }
-        self.speech.here = here;
-        if here {
-            println!("speech is on this computer: conversations are by voice");
-        } else {
-            println!("no speech on this computer: the agent answers in writing");
+        self.speech.offered = offered;
+        if here != self.speech.here {
+            self.speech.here = here;
+            if here {
+                println!("speech is on this computer: conversations are by voice");
+            } else {
+                println!("no speech on this computer: the agent answers in writing");
+            }
+            // The instructions say whether the user is heard.
+            self.prompt_stale = true;
         }
-        // The instructions say whether the user is heard.
-        self.prompt_stale = true;
         self.publish();
     }
 

@@ -257,6 +257,8 @@ struct Service {
     /// The models the key may use, once the service has listed them.
     models: Vec<ModelChoice>,
     asked: bool,
+    /// Not before this: it could not be reached a moment ago.
+    ask_at: u64,
     listed: bool,
     /// All its models are shown, however many.
     all: bool,
@@ -294,6 +296,7 @@ impl Service {
             message: None,
             models: Vec::new(),
             asked: false,
+            ask_at: 0,
             listed: false,
             all: false,
             saved: None,
@@ -312,6 +315,7 @@ impl Service {
     /// the agent is set to, if it is to one.
     fn about(&self, used: Option<&str>) -> String {
         match (self.info.has_key, used) {
+            (true, _) if self.info.key_came => format!("A key came with this system ({}).", self.info.key_hint),
             (true, _) => format!("Your key is saved ({}).", self.info.key_hint),
             (false, Some(_)) => String::from("The agent needs your API key to answer."),
             (false, None) => String::from("Needs your API key."),
@@ -612,6 +616,10 @@ const LISTENS_LATER: &str =
 
 /// How long a setting must stay unchanged before it is saved.
 const SETTLE_NS: u64 = 350_000_000;
+/// A service that could not be reached is asked again this long after, while
+/// the page is shown: the network may still be coming up, or the user joins
+/// one.
+const ASK_AGAIN_NS: u64 = 5_000_000_000;
 
 fn explain(e: AgentError) -> String {
     match e {
@@ -746,7 +754,7 @@ impl AgentPage {
                                 // whether it takes the key.
                                 service.close_field();
                                 service.models.clear();
-                                (service.asked, service.listed) = (false, false);
+                                (service.asked, service.ask_at, service.listed) = (false, 0, false);
                                 service.saved = Some(one_is_here);
                             }
                             Err(e) => {
@@ -768,6 +776,9 @@ impl AgentPage {
                             }
                             Err(e) => {
                                 println!("agent settings: {} does not list its models ({e})", service.info.name);
+                                if e == AgentError::Network {
+                                    (service.asked, service.ask_at) = (false, now + ASK_AGAIN_NS);
+                                }
                                 service.message = Some((false, service.explain(e)));
                             }
                         }
@@ -1163,13 +1174,13 @@ impl AgentPage {
                 ..Row::default()
             });
         }
-        if let Some((about, detail)) = &files {
+        if let Some(files) = &files {
             rows.push(Row {
                 icon: Some(Icon::Speaker),
                 title: "Voice files",
-                about,
-                detail,
-                end: End::Control(96),
+                about: &files.about,
+                detail: &files.parts,
+                end: End::Control(if files.removable { 96 } else { 0 }),
                 ..Row::default()
             });
         }
@@ -1241,7 +1252,7 @@ impl AgentPage {
                 acts.push((s.info.id.clone(), act));
             }
             // With a key, the service is asked what the key may use.
-            if s.info.has_key && !s.asked {
+            if s.info.has_key && !s.asked && ui.now() >= s.ask_at {
                 s.asked = true;
                 self.send(Request::ServiceModels(s.info.id.clone()));
             }

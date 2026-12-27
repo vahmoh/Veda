@@ -409,9 +409,16 @@ fn speech(service: &models::Client) -> Result<(), Failed> {
         Kept::Absent => "not fetched (`model speech fetch`)".to_string(),
         Kept::Partial => format!("partly fetched: {} of {}", bytes(s.done), bytes(s.size)),
         Kept::Fetching => format!("being fetched: {} of {}", bytes(s.done), bytes(s.size)),
+        Kept::Here if s.system => "here, as part of this system".to_string(),
         Kept::Here => "here".to_string(),
     };
     println!("Kept       {kept}; {} in all, and {} of memory when both run", bytes(s.size), bytes(s.memory));
+    if s.system && s.fetched > 0 {
+        println!(
+            "           (a copy fetched before takes {} where models are kept: `model speech remove`)",
+            bytes(s.fetched)
+        );
+    }
     let engine = |engine: Engine| match engine {
         Engine::Off => "off",
         Engine::Loading => "loading",
@@ -420,11 +427,10 @@ fn speech(service: &models::Client) -> Result<(), Failed> {
     let listening = if s.listening { ", and listening" } else { "" };
     println!("Voice      {}", engine(s.voice));
     println!("Listener   {}{listening}", engine(s.ears));
-    if !s.usable {
-        println!("The engines of speech are not part of this system.");
-    }
     if !s.problem.is_empty() {
         println!("{}", s.problem);
+    } else if !s.usable {
+        println!("This computer does not run them.");
     }
     Ok(())
 }
@@ -444,6 +450,16 @@ fn fetch_speech(service: &models::Client) -> Result<(), Failed> {
     }
     answered(watched(service, |service, progress| service.fetch_speech(progress))?)?;
     println!("The voice and the listener are here.");
+    Ok(())
+}
+
+fn remove_speech(service: &models::Client) -> Result<(), Failed> {
+    answered(service.remove_speech())?;
+    let s: Speech = answered(service.speech().map(Ok))?;
+    match s.system {
+        true => println!("The copy that was fetched is removed; this system has its own voice and listener."),
+        false => println!("The voice and the listener are removed."),
+    }
     Ok(())
 }
 
@@ -691,9 +707,7 @@ fn main() {
         }
         Command::Speech => connect().and_then(|s| speech(&s)),
         Command::FetchSpeech => connect().and_then(|s| fetch_speech(&s)),
-        Command::RemoveSpeech => connect()
-            .and_then(|s| answered(s.remove_speech()))
-            .map(|()| println!("The voice and the listener are removed.")),
+        Command::RemoveSpeech => connect().and_then(|s| remove_speech(&s)),
         Command::LoadSpeech => connect().and_then(|s| {
             // Loading their models takes as long as it takes.
             s.set_timeout(0);

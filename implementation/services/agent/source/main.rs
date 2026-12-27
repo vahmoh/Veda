@@ -189,6 +189,7 @@ impl Agent {
             pending: self.approvals.len() as u32,
             voice: self.voice_on,
             written: !self.spoken(),
+            voice_offered: self.voice_offered(),
             preparing: self.chat.warming(),
         }
     }
@@ -400,6 +401,7 @@ fn run() -> i32 {
     let mut wake_at_start = false;
     let mut keep_background = ::agent::background::KEEP_NS;
     let mut think: Option<(String, String)> = None;
+    let mut keys_in: Option<String> = None;
     let mut stand_ins: Vec<(Service, String)> = Vec::new();
     let mut test: Option<String> = None;
     for a in runtime::env::args().iter().skip(1) {
@@ -413,6 +415,11 @@ fn run() -> i32 {
                 let model = if model.is_empty() { service.model() } else { model };
                 think = Some((service.id().to_string(), model.to_string()));
             }
+        }
+        // A test has a key come with the system that was made up for it:
+        // `agent.keys-in=tests` (`::agent::keys`).
+        if let Some(named) = a.strip_prefix("agent.keys-in=") {
+            keys_in = Some(named.to_string());
         }
         // A test's stand-in for a language model service:
         // `agent.anthropic=http://10.0.2.2:5000`. It is sent the word
@@ -450,7 +457,11 @@ fn run() -> i32 {
             keep_background = s.saturating_mul(1_000_000_000);
         }
     }
-    let shared = Arc::new(Mutex::new(Shared::load()));
+    let keys_in = ::agent::keys::folder(keys_in.as_deref()).unwrap_or_else(|| {
+        println!("agent.keys-in= names no folder of the system's keys: the usual one is looked in");
+        ::agent::keys::WITH_SYSTEM.to_string()
+    });
+    let shared = Arc::new(Mutex::new(Shared::load(&keys_in)));
     {
         let mut s = shared.lock();
         if let Some((provider, model)) = think {
@@ -461,6 +472,7 @@ fn run() -> i32 {
             s.set_endpoint(*service, endpoint);
         }
         let with = match s.config.service() {
+            Some(service) if s.key_came(service) => format!("{}'s, with the system's key", service.name()),
             Some(service) if s.service_key(service).is_some() => format!("{}'s, key set", service.name()),
             Some(service) => format!("{}'s, no key yet", service.name()),
             None => String::from("on this computer"),
@@ -491,6 +503,7 @@ fn run() -> i32 {
         pending: 0,
         voice: true,
         written: false,
+        voice_offered: false,
         preparing: false,
     }));
     let Some(settings) = SettingsServer::start(shared.clone(), published.clone(), registrar.clone()) else {

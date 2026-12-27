@@ -42,6 +42,9 @@ fn private_directories_are_out_of_reach() {
         "~/../.private/agent",
         "/home/user/../.private/agent/config.json",
         "../.private",
+        "/system/.private/agent/anthropic-key",
+        "/system/apps/../.private",
+        "/tmp/.private/compute/driver/record",
     ] {
         assert!(resolve(p).is_err(), "{p}");
     }
