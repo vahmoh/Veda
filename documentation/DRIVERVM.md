@@ -267,7 +267,10 @@ With AMD-Vi (the IVRS table's units) the same holds by other structures:
 one device table, with an entry for every requester id, which passes a
 device's requests through and aborts its interrupts until one is routed to
 it; a guest's domain is a v1 page table; and a function that left its guest
-has an entry that translates nothing.
+has an entry that translates nothing. A guest may let its device ask not to
+snoop the processors' caches, so the page table has every request snoop: the
+device would otherwise read what a page held before it was cleared for the
+guest.
 
 On ARM64 the domain is an SMMUv3's stage 2, over a linear stream table
 whose default is to pass requests through. A stream that leaves a guest

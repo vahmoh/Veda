@@ -267,6 +267,9 @@ pub fn interrupts_remapped(table: u64, log_entries: u32) -> u64 {
 
 /// Page table entries: present.
 pub const PRESENT: u64 = 1 << 0;
+/// A page's: the device's requests snoop the processors' caches, whatever
+/// the device asks for.
+const FORCE_COHERENT: u64 = 1 << 60;
 
 /// An entry of a table above the last, pointing to the table at `table`
 /// whose level is `next_level` (1 the last). Reading and writing are
@@ -276,12 +279,14 @@ pub fn directory_entry(table: u64, next_level: u32) -> u64 {
 }
 
 /// The entry that maps the 4 KiB page at `frame`; not present if it may be
-/// neither read nor written.
+/// neither read nor written. A guest may let its device ask not to snoop.
+/// Without snooping, the device would read what memory held before the page
+/// was cleared for the guest, as long as the zeros are only in a cache.
 pub fn page_entry(frame: u64, read: bool, write: bool) -> u64 {
     if !read && !write {
         return 0;
     }
-    PRESENT | (frame & ADDRESS) | if read { READ } else { 0 } | if write { WRITE } else { 0 }
+    PRESENT | FORCE_COHERENT | (frame & ADDRESS) | if read { READ } else { 0 } | if write { WRITE } else { 0 }
 }
 
 /// The level of the table an entry points to (0: it maps a page).
@@ -804,9 +809,10 @@ mod tests {
             assert_eq!(e, expected);
             assert_eq!(next_level(e), level);
         }
-        assert_eq!(page_entry(0xA000, true, false), 0x2000_0000_0000_A001);
-        assert_eq!(page_entry(0xA000, false, true), 0x4000_0000_0000_A001);
-        assert_eq!(page_entry(0xA000, true, true), 0x6000_0000_0000_A001);
+        // Present, coherent whatever the device asks for (bit 60), read, write.
+        assert_eq!(page_entry(0xA000, true, false), 0x3000_0000_0000_A001);
+        assert_eq!(page_entry(0xA000, false, true), 0x5000_0000_0000_A001);
+        assert_eq!(page_entry(0xA000, true, true), 0x7000_0000_0000_A001);
         assert_eq!(page_entry(0xA000, false, false), 0);
         assert_eq!(next_level(page_entry(0xA000, true, true)), 0);
         let address = (5u64 << 39) | (6 << 30) | (7 << 21) | (8 << 12) | 0x123;
