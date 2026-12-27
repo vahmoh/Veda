@@ -40,13 +40,13 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use abi::arm64::vcpu_exit;
 use abi::{Error, VcpuExit, VcpuState};
-use bootinfo::architecture::HCR_HOST;
 use hv::arm64::features;
 use hv::arm64::gic::{self, Access, INTIDS, Private, Registers};
 use hv::arm64::memory::is_gic;
 use hv::arm64::platform::{affinity_of, is_guest_pstate};
 
 use super::super::cpu::{self, read_register, write_register};
+use super::super::start::HCR_HOST;
 use super::super::thread::FpuState;
 use super::super::{entry, gic as host_gic, percpu};
 use super::{MAINTENANCE_PPI, VIRTUAL_TIMER_PPI, active_priority_registers, list_registers};

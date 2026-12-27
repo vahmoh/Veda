@@ -9,8 +9,8 @@
 //! **Beside what is there** ([`Mode::Beside`]), everything is written
 //! where nothing is, and the partition table last:
 //!
-//! 1. Veda's system partition, a new file system with the kernel and the
-//!    system image, into free space; then read back and compared.
+//! 1. Veda's system partition, a new file system with the system image,
+//!    into free space; then read back and compared.
 //! 2. The first sectors of what will be Veda's home and model partitions
 //!    are cleared, so that nothing an older system left in that free
 //!    space is taken for a home. An encrypted home is made there
@@ -54,10 +54,9 @@ use crate::survey::{self, Needs};
 /// What is installed: the files of the system that installs.
 #[derive(Debug, Clone, Copy)]
 pub struct Payload<'a> {
-    /// Veda's UEFI loader.
+    /// Veda's UEFI loader, with the kernel in it.
     pub loader: &'a [u8],
-    pub kernel: &'a [u8],
-    /// The system image (a `VINITRD` archive).
+    /// The system image (a `VINITRD` archive), of the loader's build.
     pub image: &'a [u8],
 }
 
@@ -69,9 +68,6 @@ impl Payload<'_> {
             |what: &str| Err(Failure::new(InstallError::Unavailable, format!("the installer's {what} is damaged")));
         if !self.loader.starts_with(b"MZ") || !boot::is_loader(self.loader) {
             return wrong("copy of Veda's loader");
-        }
-        if !self.kernel.starts_with(b"\x7FELF") {
-            return wrong("copy of Veda's kernel");
         }
         match initrd::Archive::open(self.image) {
             Ok(archive) if archive.bytes().len() == self.image.len() => Ok(()),
@@ -90,7 +86,7 @@ impl Payload<'_> {
             Item { path: boot::GRUB_SCRIPT, data: &texts },
             Item { path: boot::README_PATH, data: &texts },
         ];
-        Needs { system: (self.kernel.len() + self.image.len()) as u64 + 64 * 1024, esp: fat::needed(&items) }
+        Needs { system: self.image.len() as u64 + 64 * 1024, esp: fat::needed(&items) }
     }
 }
 
@@ -194,7 +190,6 @@ impl<D: Sectors> Job<'_, D> {
     /// configuration, and reads it back.
     fn system(&mut self, span: Span, config: &str, id: u32) -> Result<(), Failure> {
         let items = [
-            Item { path: boot::KERNEL, data: self.payload.kernel },
             Item { path: boot::IMAGE, data: self.payload.image },
             Item { path: boot::BOOT_CONFIG, data: config.as_bytes() },
         ];

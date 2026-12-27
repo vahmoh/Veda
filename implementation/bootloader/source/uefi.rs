@@ -124,38 +124,6 @@ pub enum AllocateType {
     Address = 2,
 }
 
-/// UEFI memory types (`EFI_MEMORY_TYPE`).
-pub mod memory_type {
-    pub const RESERVED: u32 = 0;
-    pub const LOADER_CODE: u32 = 1;
-    pub const LOADER_DATA: u32 = 2;
-    pub const BOOT_SERVICES_CODE: u32 = 3;
-    pub const BOOT_SERVICES_DATA: u32 = 4;
-    pub const RUNTIME_SERVICES_CODE: u32 = 5;
-    pub const RUNTIME_SERVICES_DATA: u32 = 6;
-    pub const CONVENTIONAL: u32 = 7;
-    pub const UNUSABLE: u32 = 8;
-    pub const ACPI_RECLAIM: u32 = 9;
-    pub const ACPI_NVS: u32 = 10;
-    pub const MMIO: u32 = 11;
-    pub const MMIO_PORT_SPACE: u32 = 12;
-    pub const PAL_CODE: u32 = 13;
-    pub const PERSISTENT: u32 = 14;
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct MemoryDescriptor {
-    pub ty: u32,
-    pub physical_start: u64,
-    pub virtual_start: u64,
-    pub number_of_pages: u64,
-    pub attribute: u64,
-}
-
-/// `MemoryDescriptor::attribute`: the memory can be cached write-back.
-pub const EFI_MEMORY_WB: u64 = 1 << 3;
-
 #[repr(C)]
 pub struct BootServices {
     pub hdr: TableHeader,
@@ -163,8 +131,9 @@ pub struct BootServices {
     pub restore_tpl: usize,
     pub allocate_pages: unsafe extern "efiapi" fn(AllocateType, u32, usize, *mut u64) -> Status,
     pub free_pages: unsafe extern "efiapi" fn(u64, usize) -> Status,
-    pub get_memory_map:
-        unsafe extern "efiapi" fn(*mut usize, *mut MemoryDescriptor, *mut usize, *mut usize, *mut u32) -> Status,
+    /// `GetMemoryMap(MemoryMapSize, MemoryMap, MapKey, DescriptorSize,
+    /// DescriptorVersion)`: the map is `bootloader::memory::FirmwareMap`'s.
+    pub get_memory_map: unsafe extern "efiapi" fn(*mut usize, *mut u8, *mut usize, *mut usize, *mut u32) -> Status,
     pub allocate_pool: unsafe extern "efiapi" fn(u32, usize, *mut *mut u8) -> Status,
     pub free_pool: unsafe extern "efiapi" fn(*mut u8) -> Status,
     pub create_event: usize,
@@ -182,8 +151,12 @@ pub struct BootServices {
     pub locate_handle: usize,
     pub locate_device_path: usize,
     pub install_configuration_table: usize,
-    pub load_image: usize,
-    pub start_image: usize,
+    /// `LoadImage(BootPolicy, ParentImageHandle, DevicePath, SourceBuffer,
+    /// SourceSize, ImageHandle)`.
+    pub load_image: unsafe extern "efiapi" fn(u8, Handle, *const c_void, *const c_void, usize, *mut Handle) -> Status,
+    /// `StartImage(ImageHandle, ExitDataSize, ExitData)`: it returns when
+    /// the image does.
+    pub start_image: unsafe extern "efiapi" fn(Handle, *mut usize, *mut *mut u16) -> Status,
     pub exit: usize,
     pub unload_image: usize,
     pub exit_boot_services: unsafe extern "efiapi" fn(Handle, usize) -> Status,

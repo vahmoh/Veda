@@ -8,9 +8,8 @@
 //! and what the PC's maker keeps there for its drivers, such as a laptop's
 //! speaker amplifiers' calibration. Veda runs no firmware code once it has
 //! started: the loader reads those variables before it leaves the
-//! firmware's boot services, into memory of their own
-//! ([`BootInfo::firmware_variables`](crate::BootInfo::firmware_variables)),
-//! and the kernel hands them to user space as they are, read-only.
+//! firmware's boot services, into memory of their own, and the kernel hands
+//! them to user space as they are, read-only.
 //!
 //! Layout (little-endian; each record starts 8-byte aligned):
 //!
@@ -23,6 +22,8 @@
 //! ```
 
 use core::fmt;
+
+use crate::Guid;
 
 /// `"EVAR"`
 pub const MAGIC: u32 = u32::from_le_bytes(*b"EVAR");
@@ -188,22 +189,7 @@ impl fmt::Display for Name<'_> {
         for c in char::decode_utf16(units) {
             write!(f, "{}", c.unwrap_or(char::REPLACEMENT_CHARACTER))?;
         }
-        write!(f, "-{}", Guid(self.guid))
-    }
-}
-
-/// A GUID as UEFI lays it out (its first three fields little-endian),
-/// written as one is: `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`.
-pub struct Guid<'a>(pub &'a [u8; 16]);
-
-impl fmt::Display for Guid<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let g = self.0;
-        let a = u32::from_le_bytes([g[0], g[1], g[2], g[3]]);
-        let b = u16::from_le_bytes([g[4], g[5]]);
-        let c = u16::from_le_bytes([g[6], g[7]]);
-        write!(f, "{a:08x}-{b:04x}-{c:04x}-{:02x}{:02x}-", g[8], g[9])?;
-        g[10..].iter().try_for_each(|x| write!(f, "{x:02x}"))
+        write!(f, "-{}", Guid(*self.guid))
     }
 }
 
@@ -228,5 +214,5 @@ fn record_at(records: &[u8], at: usize) -> Option<(Variable<'_>, usize)> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/bootinfo/variables/tests.rs"]
+#[path = "../../../../verification/unit/libraries/bootorder/variables/tests.rs"]
 mod tests;

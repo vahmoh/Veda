@@ -158,6 +158,7 @@ pub fn udelay(us: u64) {
 }
 
 /// Ticks in nanoseconds (for the log).
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 pub fn ticks_to_ns(ticks: i64) -> i64 {
     let hz = TICKS_HZ.load(Ordering::Relaxed).max(1) as i128;
     (ticks as i128 * 1_000_000_000 / hz) as i64

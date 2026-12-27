@@ -6,78 +6,24 @@
 //! PSCI's `CPU_ON` starts each AP where the kernel says, in physical
 //! memory, at the exception level the boot processor started in, with its
 //! MMU off and a word of the kernel's in `x0`. The AP reads what it needs
-//! from a page that word points at, gets to where the kernel runs as the
-//! loader took the boot processor there (`bootinfo::set_up_processor`), and
-//! jumps to [`ap_entry`] on its idle thread's stack. It turns its MMU on in
-//! the kernel's code at its physical address, so a temporary table maps that
-//! address.
+//! from a page that word points at ([`Start`]), gets to where the kernel
+//! runs as the boot processor did (`start`), and jumps to [`ap_entry`] on
+//! its idle thread's stack. It turns its MMU on in the kernel's code at its
+//! physical address, so a temporary table maps that address.
 
 use alloc::sync::Arc;
-use core::arch::{asm, global_asm};
+use core::arch::asm;
 use core::sync::atomic::{AtomicU32, Ordering};
-
-use bootinfo::architecture::{
-    CNTHCTL_EL1, CPTR_EL1, HCR_HOST, HCR_RW, ICC_SRE, MAIR, SCTLR, SCTLR_OFF, SPSR_EL1H, TCR, memory_attribute,
-};
 
 use super::cpu::write_register;
 use super::memory::flush_cache_range;
+use super::start::{Start, memory_attribute, vk_ap_start};
 use super::{cpu, gic, paging, percpu, power};
 use crate::memory::{phys, phys_to_virt};
 use crate::scheduler::percpu::MAX_CPUS;
 use crate::scheduler::{self, Thread};
 use crate::synchronization::SpinLock;
 use crate::time;
-
-/// What an AP reads as it starts, with its MMU off.
-#[repr(C)]
-struct Start {
-    /// `TTBR0` and `TTBR1`, as `x3` and `x4` of `set_up_processor`.
-    low: u64,
-    high: u64,
-    stack: u64,
-    entry: u64,
-    argument: u64,
-}
-
-// The AP reads its `Start` (`x0`), and goes on as `set_up_processor` takes
-// it, keeping `x0` to `x4`.
-global_asm!(
-    r#"
-    .section .text
-    .balign 16
-    .globl vk_ap_start
-vk_ap_start:
-    ldp     x3, x4, [x0, #0]
-    ldp     x1, x2, [x0, #16]
-    ldr     x0, [x0, #32]
-"#,
-    bootinfo::set_up_processor!(),
-    r#"
-    mov     sp, x1
-    mov     x29, #0
-    mov     x30, #0
-    br      x2
-    .ltorg
-    .globl vk_ap_end
-vk_ap_end:
-"#,
-    hcr_host = const HCR_HOST,
-    hcr_rw = const HCR_RW,
-    icc_sre = const ICC_SRE,
-    cnthctl_el1 = const CNTHCTL_EL1,
-    cptr_el1 = const CPTR_EL1,
-    spsr_el1h = const SPSR_EL1H,
-    sctlr_off = const SCTLR_OFF,
-    mair = const MAIR,
-    tcr = const TCR,
-    sctlr = const SCTLR,
-);
-
-unsafe extern "C" {
-    static vk_ap_start: u8;
-    static vk_ap_end: u8;
-}
 
 /// Idle threads created by the BSP for each AP.
 static IDLE_THREADS: SpinLock<[Option<Arc<Thread>>; MAX_CPUS]> = SpinLock::new([const { None }; MAX_CPUS]);
@@ -170,11 +116,10 @@ pub fn start_secondary_cpus(max_cpus: usize) -> usize {
     if targets.is_empty() {
         return 0;
     }
+    // Each starts there with its caches off: memory holds the kernel's code
+    // (`bootinfo::architecture`).
     let kernel = super::kernel_image();
-    let (start, end) = (core::ptr::addr_of!(vk_ap_start) as u64, core::ptr::addr_of!(vk_ap_end) as u64);
-    let entry = start - kernel.virt_base + kernel.phys_base;
-    // It runs with its caches off: memory must hold it.
-    flush_cache_range(start, end - start);
+    let entry = vk_ap_start as *const () as u64 - kernel.virt_base + kernel.phys_base;
     let low = identity_table(entry);
     let context = phys::alloc_zeroed().expect("no memory for the AP's start");
     for &(index, affinity) in &targets {
@@ -197,7 +142,7 @@ pub fn start_secondary_cpus(max_cpus: usize) -> usize {
         unsafe { (page as *mut Start).write_volatile(start) };
         flush_cache_range(page, size_of::<Start>() as u64);
         let before = STARTED.load(Ordering::Acquire);
-        // SAFETY: the entry is the code above, where it is, which memory
+        // SAFETY: the entry is `start`'s code, where it is, which memory
         // holds, and the AP's `Start` is at `context`.
         if let Err(e) = unsafe { power::cpu_on(affinity, entry, context) } {
             crate::kwarn!("smp: PSCI cannot start the CPU of affinity {:#x}: error {}", affinity, e);

@@ -1,14 +1,17 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! `bootloader` — the Veda UEFI boot loader.
+//! `bootloader` — the Veda UEFI boot loader, with the kernel in it: the two
+//! are one EFI program, and never differ in version.
 //!
 //! Responsibilities, in order:
 //!
 //! 1. find the system: on the volume the loader was started from (a USB
 //!    stick's, a disk image's), or, for an installed Veda, on the
 //!    partition its installation names ([`installed`]); and tell the
-//!    firmware of a Veda installed since a loader last ran,
+//!    firmware of a Veda installed since a loader last ran. A stick's
+//!    loader that is to start an installed Veda starts that one's own
+//!    loader, and is done,
 //! 2. read `\VEDA\BOOT.CFG` there, and show the boot menu if it asks for
 //!    one, or if an installed Veda shares the computer with other systems
 //!    ([`menu`]); and ask for the password of the person's files, if they
@@ -16,19 +19,20 @@
 //! 3. pick and set a graphics mode (of the display's own shape, where the
 //!    firmware gives its EDID) and clear the screen: it stays blank until
 //!    the window system's splash fades in,
-//! 4. read `KERNEL.ELF` and `INITRD.IMG`, and load the kernel's segments
-//!    (an ELF64 executable's) into fresh physical pages,
+//! 4. load the segments of the kernel, an ELF64 executable, into fresh
+//!    physical pages, and read the system image, `INITRD.IMG`, which has to
+//!    be of the same build,
 //! 5. build the initial page tables (identity map, direct map, kernel image),
 //! 6. read the firmware's variables that an operating system may read
-//!    ([`bootinfo::variables`]),
+//!    ([`bootorder::variables`]),
 //! 7. exit boot services, translate the firmware memory map into the
 //!    [`bootinfo`] format, and
 //! 8. switch to the new address space and jump to the kernel.
 //!
-//! A loader that cannot start an installed Veda hands the computer back to
-//! its firmware, which goes on with the next system it starts: a Veda
-//! that is damaged, or whose partitions were removed, does not keep a
-//! person from the other systems on the computer.
+//! The loader of an installed Veda that cannot start it hands the computer
+//! back to what started the loader. The firmware goes on with the next
+//! system it starts: a Veda that is damaged, or whose partitions were
+//! removed, does not keep a person from the other systems on the computer.
 //!
 //! Parts of it that take neither the firmware nor the hardware are its
 //! library's (`lib.rs`), tested on the host.
@@ -61,14 +65,16 @@ macro_rules! log {
 }
 
 use core::ffi::c_void;
+use core::fmt::{self, Write as _};
 use core::ptr;
 
 use bootinfo::{
-    BOOTINFO_MAGIC, BOOTINFO_VERSION, BootInfo, BootTime, Framebuffer, HHDM_BASE, KERNEL_RUNS_MAX, KernelImage,
-    KernelRun, MemoryKind, MemoryMap, MemoryRegion, PaintReport, PhysRegion, PixelFormat, SCREEN_MODES, ScreenReport,
-    made_wc, memory_type, variables,
+    BootInfo, BootTime, Framebuffer, HHDM_BASE, KERNEL_RUNS_MAX, KernelImage, KernelRun, MemoryKind, MemoryMap,
+    MemoryRegion, PhysRegion, PixelFormat,
 };
-use uefi::{memory_type as mt, *};
+use bootloader::memory::{self, Allocations, FirmwareMap, memory_type as mt};
+use bootorder::variables;
+use uefi::*;
 
 /// What says in the loader's file that it is Veda's: an installation
 /// replaces a loader where the firmware looks for one by itself only if
@@ -76,46 +82,27 @@ use uefi::{memory_type as mt, *};
 /// the loader reads it when it starts, so that the linker keeps it.
 static MARK: [u8; bootorder::MARK.len()] = *bootorder::MARK.as_bytes().first_chunk().unwrap();
 
+/// The kernel's executable, and the build that it and this loader are of,
+/// which their system image names too: the loader is built with both
+/// (`build_loader` in `automation/source/components.rs`).
+static KERNEL: &[u8] = include_bytes!(env!("VEDA_KERNEL"));
+const BUILD: &str = env!("VEDA_BUILD");
+
 const PAGE: u64 = 4096;
 const BOOT_STACK_SIZE: u64 = 128 * 1024;
-/// How long a message stays before the loader hands the computer back to
-/// its firmware (microseconds).
+/// How long a message stays before the loader hands the computer back
+/// (microseconds).
 const MESSAGE_STALL: usize = 6_000_000;
-/// Most separately recorded allocations handed to the kernel.
-const MAX_TAGS: usize = 256;
 /// Most variables the loader takes from the firmware: more than any keeps,
 /// and an end for one that lists a variable again and again.
 const MAX_VARIABLES: usize = 4096;
-
-/// The allocations handed to the kernel and what they hold.
-///
-/// Everything is allocated as ordinary loader data and told apart here,
-/// not with the OS-defined memory types the UEFI specification allows:
-/// some firmware mishandles those (VirtualBox's indexes a table with them
-/// and crashes).
-struct Tags {
-    list: [(u64, u64, MemoryKind); MAX_TAGS],
-    len: usize,
-}
-
-impl Tags {
-    fn add(&mut self, base: u64, pages: u64, kind: MemoryKind) -> Result<()> {
-        // Extend the last range when this one follows it.
-        if let Some(last) = self.list[..self.len].last_mut()
-            && last.2 == kind
-            && last.0 + last.1 * PAGE == base
-        {
-            last.1 += pages;
-            return Ok(());
-        }
-        let slot = self.list.get_mut(self.len).ok_or("too many boot allocations")?;
-        *slot = (base, pages, kind);
-        self.len += 1;
-        Ok(())
-    }
-}
+/// Most of the firmware's graphics modes the loader chooses from.
+const MAX_MODES: usize = 32;
 
 type Result<T> = core::result::Result<T, &'static str>;
+
+/// What the loader has to say in the kernel's log (`BootInfo::log`).
+type Report = config::Text<{ bootinfo::LOG_MAX }>;
 
 /// Where page tables, and what else the switch to them takes, get memory.
 pub trait FrameSource {
@@ -175,10 +162,10 @@ struct Firmware {
     image: Handle,
     st: &'static SystemTable,
     bs: &'static BootServices,
-    tags: core::cell::RefCell<Tags>,
-    /// Whether a start that fails hands the computer back to the firmware:
-    /// an installed Veda's, as long as the firmware's boot services are
-    /// there to go back to.
+    allocations: core::cell::RefCell<Allocations>,
+    /// Whether a start that fails hands the computer back to what started
+    /// the loader: an installed Veda's, as long as the firmware's boot
+    /// services are there to go back to.
     returns: core::cell::Cell<bool>,
     /// Whether the controllers of the computer's disks have been
     /// connected (`installed`), which is done once.
@@ -224,7 +211,7 @@ impl Firmware {
             return Err("out of memory");
         }
         if let Some(kind) = tag {
-            self.tags.borrow_mut().add(addr, pages, kind)?;
+            self.allocations.borrow_mut().add(addr, pages, kind)?;
         }
         Ok(addr)
     }
@@ -444,7 +431,7 @@ impl Firmware {
     }
 
     /// The firmware's variables that an operating system may read (those
-    /// with runtime access), as `bootinfo::variables` records in memory of
+    /// with runtime access), as `bootorder::variables` records in memory of
     /// their own; none if it has none.
     fn variables(&self) -> Result<PhysRegion> {
         // How much memory they take, then the records.
@@ -491,26 +478,24 @@ impl Firmware {
             second: t.second,
             valid: 1,
             utc_offset_minutes: if t.time_zone == UNSPECIFIED_TIMEZONE { i16::MAX } else { -t.time_zone },
-            _pad: [0; 6],
         }
     }
 }
 
-/// Selects and activates a graphics mode ([`choose_mode`]): the
-/// framebuffer, and the modes there were, for the kernel's log.
-fn setup_graphics(fw: &Firmware, preferred: Option<(u32, u32)>) -> Result<(Framebuffer, ScreenReport)> {
+/// Selects and activates a graphics mode ([`choose_mode`]), of 32-bit
+/// pixels: its framebuffer. Reports the modes there were.
+fn setup_graphics(fw: &Firmware, preferred: Option<(u32, u32)>, report: &mut Report) -> Result<Framebuffer> {
     let gop: *mut GraphicsOutput = fw.locate(&GRAPHICS_OUTPUT_PROTOCOL)?;
     // SAFETY: valid GOP instance from the firmware.
     let gop_ref = unsafe { &mut *gop };
     // SAFETY: the mode structure of a valid GOP.
     let (max_mode, entered) = unsafe { ((*gop_ref.mode).max_mode, (*gop_ref.mode).mode) };
-    let mut report = ScreenReport { chosen: u8::MAX, entered: u8::MAX, ..ScreenReport::default() };
     // The modes of 32-bit pixels: their numbers and sizes.
-    let mut numbers = [0u32; SCREEN_MODES];
-    let mut sizes = [(0u32, 0u32); SCREEN_MODES];
+    let mut numbers = [0u32; MAX_MODES];
+    let mut sizes = [(0u32, 0u32); MAX_MODES];
     let mut count = 0;
     for m in 0..max_mode {
-        if count == SCREEN_MODES {
+        if count == MAX_MODES {
             break;
         }
         let mut size = 0usize;
@@ -523,36 +508,58 @@ fn setup_graphics(fw: &Firmware, preferred: Option<(u32, u32)>) -> Result<(Frame
         if info.pixel_format != PIXEL_BGR_RESERVED_8BIT && info.pixel_format != PIXEL_RGB_RESERVED_8BIT {
             continue;
         }
-        let (w, h) = (info.horizontal_resolution, info.vertical_resolution);
-        if m == entered {
-            report.entered = count as u8;
-        }
-        (numbers[count], sizes[count]) = (m, (w, h));
-        report.modes[count] = [w.min(u16::MAX as u32) as u16, h.min(u16::MAX as u32) as u16];
+        (numbers[count], sizes[count]) = (m, (info.horizontal_resolution, info.vertical_resolution));
         count += 1;
     }
-    report.count = count as u8;
+    let (numbers, sizes) = (&numbers[..count], &sizes[..count]);
     let own = fw.display_size(gop);
-    if let Some((w, h)) = own {
-        report.own = [w.min(u16::MAX as u32) as u16, h.min(u16::MAX as u32) as u16];
-    }
-    if let Some(i) = choose_mode(&sizes[..count], preferred.unwrap_or((1280, 800)), own) {
-        report.chosen = i as u8;
+    let chosen = choose_mode(sizes, preferred.unwrap_or((1280, 800)), own);
+    if let Some(i) = chosen {
         // SAFETY: valid mode number.
         unsafe { (gop_ref.set_mode)(gop, numbers[i]) };
     }
+    let _ = report_modes(report, sizes, chosen, numbers.iter().position(|&m| m == entered), own);
     // SAFETY: the mode structure is valid after SetMode.
     let mode = unsafe { &*gop_ref.mode };
     let info = unsafe { &*mode.info };
-    let framebuffer = Framebuffer {
+    Ok(Framebuffer {
         phys_base: mode.frame_buffer_base,
         size: mode.frame_buffer_size as u64,
         width: info.horizontal_resolution,
         height: info.vertical_resolution,
         stride: info.pixels_per_scan_line,
         format: if info.pixel_format == PIXEL_RGB_RESERVED_8BIT { PixelFormat::Rgbx } else { PixelFormat::Bgrx },
-    };
-    Ok((framebuffer, report))
+    })
+}
+
+/// Reports the firmware's screen modes, which of them the loader chose and
+/// which the firmware had on, and the display's own size (a panel's that
+/// the firmware stretches a mode of another shape over, the window system's
+/// screen keeps that shape).
+fn report_modes(
+    report: &mut Report,
+    modes: &[(u32, u32)],
+    chosen: Option<usize>,
+    entered: Option<usize>,
+    own: Option<(u32, u32)>,
+) -> fmt::Result {
+    if modes.is_empty() {
+        return Ok(());
+    }
+    write!(report, "the firmware's screen modes: ")?;
+    for (i, (w, h)) in modes.iter().enumerate() {
+        let which = match (chosen == Some(i), entered == Some(i)) {
+            (true, true) => " (chosen, the firmware's)",
+            (true, false) => " (chosen)",
+            (false, true) => " (the firmware's)",
+            (false, false) => "",
+        };
+        write!(report, "{}{w}x{h}{which}", if i > 0 { ", " } else { "" })?;
+    }
+    match own {
+        Some((w, h)) => writeln!(report, "; the display's own: {w}x{h}"),
+        None => writeln!(report, "; the display's own size is not known (no EDID)"),
+    }
 }
 
 /// The mode to set of `modes` (their widths and heights) for a screen of
@@ -610,49 +617,53 @@ fn preferred_timing(edid: &[u8]) -> Option<(u32, u32)> {
     (w > 0 && h > 0).then_some((w, h))
 }
 
-/// Clears the screen write-combining if the framebuffer is not (see
-/// `blank`); how it went, for the kernel's log.
-fn clear_screen(fw: &Firmware, fb: &Framebuffer) -> PaintReport {
-    let mut report = PaintReport::default();
+/// Clears the screen, write-combining where it can (see `blank`), and
+/// reports how: a real PC's framebuffer is often uncached, which shows as
+/// the screen being painted from the top down.
+fn clear_screen(fw: &Firmware, fb: &Framebuffer, report: &mut Report) {
     if fb.phys_base == 0 {
-        return report;
+        return;
     }
     let surface =
         blank::Surface { base: fb.phys_base as *mut u32, width: fb.width, height: fb.height, stride: fb.stride };
     let start = architecture::ticks();
-    report.found = architecture::memory_type(fb.phys_base);
-    if report.found == memory_type::WRITE_COMBINING {
-        blank::clear(&surface);
-        report.painted = report.found;
-        report.made_wc = made_wc::ALREADY;
-        report.paint_ticks = (architecture::ticks() - start).max(1);
-        return report;
-    }
-    let painted =
-        ram_limit(fw).and_then(|limit| architecture::clear_write_combining(&mut ScratchFrames(fw), &surface, limit));
-    match painted {
-        Ok(ticks) => {
-            report.painted = memory_type::WRITE_COMBINING;
-            report.made_wc = made_wc::PAGE_ATTRIBUTES;
-            report.paint_ticks = ticks.max(1);
-            report.setup_ticks = (architecture::ticks() - start).saturating_sub(ticks);
-        }
-        Err(e) => {
-            log!("cannot clear the screen write-combining: {e}");
-            let painting = architecture::ticks();
+    let found = architecture::memory_type(fb.phys_base);
+    let combined = (found != blank::WRITE_COMBINING).then(|| {
+        let limit = direct_map_limit_now(fw)?;
+        architecture::clear_write_combining(&mut ScratchFrames(fw), &surface, limit)
+    });
+    let painting = match combined {
+        Some(Ok(ticks)) => ticks,
+        _ => {
+            let start = architecture::ticks();
             blank::clear(&surface);
-            report.painted = report.found;
-            report.made_wc = made_wc::NOT;
-            report.paint_ticks = (architecture::ticks() - painting).max(1);
+            architecture::ticks() - start
         }
-    }
-    log!(
-        "screen cleared in {} ticks: the framebuffer is {}, painted {}",
-        report.paint_ticks,
-        memory_type::name(report.found),
-        memory_type::name(report.painted)
-    );
-    report
+    };
+    let making = (architecture::ticks() - start).saturating_sub(painting);
+
+    // The counter's ticks in a millisecond, by the firmware's clock.
+    let start = architecture::ticks();
+    // SAFETY: stalling is always safe during boot services.
+    unsafe { (fw.bs.stall)(1000) };
+    let millisecond = (architecture::ticks() - start).max(1);
+    let [painting, making] = [painting, making].map(|ticks| {
+        let tenths = ticks * 10 / millisecond;
+        (tenths / 10, tenths % 10)
+    });
+    let _ = write!(report, "the loader cleared the screen in {}.{} ms; ", painting.0, painting.1);
+    let _ = match combined {
+        None => writeln!(report, "the framebuffer is {found}"),
+        Some(Ok(_)) => writeln!(
+            report,
+            "the firmware's framebuffer is {found}, painted write-combining through the loader's page tables \
+             (made in {}.{} ms)",
+            making.0, making.1
+        ),
+        Some(Err(e)) => {
+            writeln!(report, "the framebuffer is {found}, and could not be painted write-combining: {e}")
+        }
+    };
 }
 
 /// Page allocator for the page tables the screen is cleared through
@@ -669,65 +680,38 @@ impl FrameSource for ScratchFrames<'_> {
     }
 }
 
-/// The memory the firmware's memory map says can be cached, as a copy of
-/// the map has it, for the architectures whose direct map holds nothing
-/// else (a processor may read ahead in what is mapped as memory).
-pub struct Ram {
-    map: u64,
-    size: usize,
-    desc_size: usize,
+/// Room for the firmware's memory map, and for what the allocations that
+/// follow add to it.
+fn memory_map_buffer(fw: &Firmware) -> Result<Buffer> {
+    let (mut size, mut key, mut stride, mut version) = (0usize, 0usize, 0usize, 0u32);
+    // SAFETY: a size query with a null buffer is explicitly allowed.
+    unsafe { (fw.bs.get_memory_map)(&mut size, ptr::null_mut(), &mut key, &mut stride, &mut version) };
+    Buffer::new(fw, size + 16 * stride.max(memory::DESCRIPTOR))
 }
 
-impl Ram {
-    /// Its descriptors.
-    fn descriptors(&self) -> impl Iterator<Item = &MemoryDescriptor> {
-        // SAFETY: within the map, which the loader's memory holds.
-        (0..self.size / self.desc_size)
-            .map(|i| unsafe { &*((self.map as usize + i * self.desc_size) as *const MemoryDescriptor) })
+/// The firmware's memory map as it is now, read into `buffer`, and the key
+/// to it, which `ExitBootServices` takes.
+fn read_memory_map<'a>(fw: &Firmware, buffer: &'a mut Buffer) -> Result<(FirmwareMap<'a>, usize)> {
+    let (mut size, mut key, mut stride, mut version) = (buffer.len, 0usize, 0usize, 0u32);
+    // SAFETY: a buffer of `size` bytes.
+    let s = unsafe { (fw.bs.get_memory_map)(&mut size, buffer.ptr(), &mut key, &mut stride, &mut version) };
+    if is_error(s) {
+        return Err("GetMemoryMap failed");
     }
-
-    /// Its ranges (start and end), each as long as it goes.
-    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
-    pub fn ranges(&self) -> impl Iterator<Item = (u64, u64)> {
-        let mut descriptors = self.descriptors().filter(|d| d.attribute & EFI_MEMORY_WB != 0).peekable();
-        core::iter::from_fn(move || {
-            let d = descriptors.next()?;
-            let (start, mut end) = (d.physical_start, d.physical_start + d.number_of_pages * PAGE);
-            while let Some(next) = descriptors.next_if(|n| n.physical_start == end) {
-                end += next.number_of_pages * PAGE;
-            }
-            Some((start, end))
-        })
-    }
+    let map = FirmwareMap::new(buffer.bytes(size), stride).ok_or("the firmware's memory map cannot be read")?;
+    Ok((map, key))
 }
 
 /// The end of what the direct map covers: all RAM, and at least what the
 /// architecture needs (`architecture::DIRECT_MAP_MIN`), to a GiB.
-fn ram_limit(fw: &Firmware) -> Result<u64> {
-    let (bytes, desc_size) = memory_map_size(fw);
-    let capacity = bytes + 16 * desc_size;
-    let map = fw.alloc_zeroed(capacity as u64, None)?;
-    ram_limit_of(fw, map, capacity).map(|(limit, _)| limit)
+fn direct_map_limit(map: &FirmwareMap) -> u64 {
+    map.end().max(architecture::DIRECT_MAP_MIN).next_multiple_of(1 << 30)
 }
 
-/// [`ram_limit`], reading the memory map into `map` (`capacity` bytes), and
-/// the memory that map holds.
-fn ram_limit_of(fw: &Firmware, map: u64, capacity: usize) -> Result<(u64, Ram)> {
-    let mut limit = architecture::DIRECT_MAP_MIN;
-    let (mut size, mut key, mut ds, mut ver) = (capacity, 0usize, 0usize, 0u32);
-    // SAFETY: a buffer of `capacity` bytes.
-    let s = unsafe { (fw.bs.get_memory_map)(&mut size, map as *mut MemoryDescriptor, &mut key, &mut ds, &mut ver) };
-    if is_error(s) || ds == 0 {
-        return Err("GetMemoryMap failed");
-    }
-    let ram = Ram { map, size, desc_size: ds };
-    for d in ram.descriptors() {
-        let end = d.physical_start + d.number_of_pages * PAGE;
-        if d.ty != mt::MMIO && d.ty != mt::RESERVED {
-            limit = limit.max(end);
-        }
-    }
-    Ok((limit.next_multiple_of(1 << 30), ram))
+/// [`direct_map_limit`] of the firmware's memory map as it is now.
+fn direct_map_limit_now(fw: &Firmware) -> Result<u64> {
+    let mut buffer = memory_map_buffer(fw)?;
+    read_memory_map(fw, &mut buffer).map(|(map, _)| direct_map_limit(&map))
 }
 
 /// Page allocator for the page-table builder (boot data pages).
@@ -745,8 +729,8 @@ impl FrameSource for TableFrames<'_> {
 
 /// Loads the kernel, an ELF64 executable linked at [`bootinfo::KERNEL_BASE`],
 /// into physically contiguous pages: its entry point, and where it is.
-fn load_kernel(fw: &Firmware, file: &[u8]) -> Result<(u64, KernelImage)> {
-    let elf = elf::Elf::parse(file).map_err(|_| "the kernel is not a valid ELF64 executable")?;
+fn load_kernel(fw: &Firmware) -> Result<(u64, KernelImage)> {
+    let elf = elf::Elf::parse(KERNEL).map_err(|_| "the kernel is not a valid ELF64 executable")?;
     let (lo, hi) = elf.span();
     if elf.is_position_independent() || lo != bootinfo::KERNEL_BASE {
         return Err("the kernel is not linked at KERNEL_BASE");
@@ -765,16 +749,11 @@ fn load_kernel(fw: &Firmware, file: &[u8]) -> Result<(u64, KernelImage)> {
     let mut run_count = 0;
     for r in elf::page_runs(&elf, elf::Relro::ReadOnly) {
         let slot = runs.get_mut(run_count).ok_or("the kernel has too many segments")?;
-        *slot = KernelRun {
-            offset: r.start - lo,
-            len: r.len,
-            writable: r.perms.write,
-            executable: r.perms.exec,
-            _pad: [0; 6],
-        };
+        *slot = KernelRun { offset: r.start - lo, len: r.len, writable: r.perms.write, executable: r.perms.exec };
         run_count += 1;
     }
-    Ok((elf.entry(), KernelImage { phys_base: phys, virt_base: lo, size, run_count: run_count as u64, runs }))
+    log!("kernel: {} KiB at phys {:#x}, entry {:#x}", size / 1024, phys, elf.entry());
+    Ok((elf.entry(), KernelImage { phys_base: phys, virt_base: lo, run_count: run_count as u64, runs }))
 }
 
 /// Maps the kernel image's pages with the permissions of their runs (W^X).
@@ -785,26 +764,6 @@ fn map_kernel<F: FrameSource>(space: &mut architecture::KernelSpace<F>, k: &Kern
         }
     }
     Ok(())
-}
-
-fn convert_type(ty: u32) -> MemoryKind {
-    match ty {
-        mt::CONVENTIONAL | mt::BOOT_SERVICES_CODE | mt::BOOT_SERVICES_DATA => MemoryKind::Usable,
-        mt::LOADER_CODE | mt::LOADER_DATA => MemoryKind::LoaderReclaimable,
-        mt::ACPI_RECLAIM => MemoryKind::AcpiReclaimable,
-        mt::ACPI_NVS => MemoryKind::AcpiNvs,
-        mt::MMIO | mt::MMIO_PORT_SPACE => MemoryKind::Mmio,
-        mt::UNUSABLE => MemoryKind::Unusable,
-        _ => MemoryKind::Reserved,
-    }
-}
-
-/// Size information for the firmware memory map.
-fn memory_map_size(fw: &Firmware) -> (usize, usize) {
-    let (mut size, mut key, mut desc_size, mut ver) = (0usize, 0usize, 0usize, 0u32);
-    // SAFETY: a size query with a null buffer is explicitly allowed.
-    unsafe { (fw.bs.get_memory_map)(&mut size, ptr::null_mut(), &mut key, &mut desc_size, &mut ver) };
-    (size, desc_size.max(core::mem::size_of::<MemoryDescriptor>()))
 }
 
 /// The system of the installed Veda `here`, whose loader this is: its
@@ -818,7 +777,7 @@ fn start_installed(fw: &Firmware, here: &installed::Found) -> Result<(*mut FileP
     if !here.config.first {
         log!("installed: Veda does not start first: no menu");
     } else if installed::chained(fw) {
-        log!("installed: another system's loader started this one: no menu");
+        log!("installed: another loader started this one: no menu");
     } else {
         installed::choose(fw, here);
     }
@@ -829,8 +788,9 @@ fn start_installed(fw: &Firmware, here: &installed::Found) -> Result<(*mut FileP
 
 /// The system on the volume this loader was started from: a USB stick's
 /// live system, with its menu, or a disk image's. The stick's loader also
-/// tells the firmware of the Vedas installed on the computer's disks, and
-/// starts the one an installation from it has just made.
+/// tells the firmware of the Vedas installed on the computer's disks. The
+/// one an installation from it has just made, or that the person chooses,
+/// starts by its own loader: this returns only if it does not start.
 fn start_from_here(fw: &Firmware) -> Result<(*mut FileProtocol, config::Config)> {
     let root = fw.boot_volume()?;
     let mut cfg = fw.config(root)?;
@@ -865,10 +825,10 @@ fn start_from_here(fw: &Firmware) -> Result<(*mut FileProtocol, config::Config)>
             _ => None,
         },
     };
-    let Some(disk) = disk else { return Ok((root, cfg)) };
-    let root = installed::system(fw, &disk.config.system)
-        .ok_or("the partition with Veda's system is not on this computer's disks")?;
-    Ok((root, fw.config(root)?))
+    match disk {
+        Some(disk) => Err(installed::start(fw, &disk)),
+        None => Ok((root, cfg)),
+    }
 }
 
 fn boot(fw: &Firmware) -> Result<core::convert::Infallible> {
@@ -881,7 +841,8 @@ fn boot(fw: &Firmware) -> Result<core::convert::Infallible> {
     };
     let home_key = unlock::home_key(fw, cfg.cmdline());
 
-    let (framebuffer, screen) = setup_graphics(fw, cfg.resolution)?;
+    let mut report = Report::new();
+    let framebuffer = setup_graphics(fw, cfg.resolution, &mut report)?;
     log!(
         "framebuffer {}x{} stride {} at {:#x}",
         framebuffer.width,
@@ -889,17 +850,15 @@ fn boot(fw: &Firmware) -> Result<core::convert::Infallible> {
         framebuffer.stride,
         framebuffer.phys_base
     );
-    let paint = clear_screen(fw, &framebuffer);
+    clear_screen(fw, &framebuffer, &mut report);
 
-    let kernel_file = fw.read_file(root, "\\VEDA\\KERNEL.ELF", None)?.ok_or("\\VEDA\\KERNEL.ELF not found")?;
-    // SAFETY: the kernel file was read into kernel_file.base.
-    let kernel_bytes = unsafe { core::slice::from_raw_parts(kernel_file.base as *const u8, kernel_file.size as usize) };
-    let (entry, kernel) = load_kernel(fw, kernel_bytes)?;
-    log!("kernel: {} KiB at phys {:#x}, entry {:#x}", kernel.size / 1024, kernel.phys_base, entry);
-
+    let (entry, kernel) = load_kernel(fw)?;
     let initrd =
         fw.read_file(root, "\\VEDA\\INITRD.IMG", Some(MemoryKind::Initrd))?.ok_or("\\VEDA\\INITRD.IMG not found")?;
     log!("initrd: {} KiB at {:#x}", initrd.size / 1024, initrd.base);
+    // SAFETY: the file was read into initrd.base with initrd.size bytes.
+    let image = unsafe { core::slice::from_raw_parts(initrd.base as *const u8, initrd.size as usize) };
+    bootloader::check_image(image, BUILD)?;
 
     let rsdp_phys = fw.config_table(&ACPI_20_TABLE).or_else(|| fw.config_table(&ACPI_10_TABLE)).unwrap_or(0);
     let boot_time = fw.boot_time();
@@ -913,23 +872,18 @@ fn boot(fw: &Firmware) -> Result<core::convert::Infallible> {
 
     // Allocate everything the kernel will receive before taking the final
     // memory map.
-    let boot_info_phys = fw.alloc_zeroed(PAGE, Some(MemoryKind::BootData))?;
+    let boot_info_phys = fw.alloc_zeroed(size_of::<BootInfo>() as u64, Some(MemoryKind::BootData))?;
     let stack = fw.alloc_zeroed(BOOT_STACK_SIZE, Some(MemoryKind::BootData))?;
     let home_key = home_key.map(|key| unlock::Handed::new(fw, &key)).transpose()?;
-    let (map_bytes, desc_size) = memory_map_size(fw);
-    // Head-room for the descriptors created by the allocations below.
-    let map_capacity = map_bytes + 16 * desc_size;
-    let raw_map = fw.alloc_zeroed(map_capacity as u64, None)?;
-    // Each recorded allocation can split a firmware region in up to three.
-    let max_entries = map_capacity / desc_size + 2 * MAX_TAGS;
-    let regions =
-        fw.alloc_zeroed((max_entries * core::mem::size_of::<MemoryRegion>()) as u64, Some(MemoryKind::BootData))?;
+    let mut map_buffer = memory_map_buffer(fw)?;
+    let most_regions = map_buffer.len / memory::DESCRIPTOR + 2 * memory::MOST_ALLOCATIONS;
+    let regions = fw.alloc_zeroed((most_regions * size_of::<MemoryRegion>()) as u64, Some(MemoryKind::BootData))?;
 
     // The direct map covers all RAM, and what the architecture needs.
-    let (phys_limit, ram) = ram_limit_of(fw, raw_map, map_capacity)?;
-
+    let (map, _) = read_memory_map(fw, &mut map_buffer)?;
+    let phys_limit = direct_map_limit(&map);
     let mut frames = TableFrames(fw);
-    let mut space = architecture::KernelSpace::new(&mut frames, phys_limit, &ram)?;
+    let mut space = architecture::KernelSpace::new(&mut frames, phys_limit, &map)?;
     map_kernel(&mut space, &kernel)?;
     let root = space.root();
     log!("page tables at {:#x}, direct map limit {:#x}", root, phys_limit);
@@ -937,129 +891,63 @@ fn boot(fw: &Firmware) -> Result<core::convert::Infallible> {
     // ExitBootServices: no firmware calls (including printing) after this,
     // and no firmware to go back to.
     fw.returns.set(false);
-    let mut map_size;
-    let mut desc_size_out = 0usize;
     let mut attempts = 0;
-    loop {
-        map_size = map_capacity;
-        let (mut key, mut ver) = (0usize, 0u32);
-        // SAFETY: valid buffer; see above.
-        let s = unsafe {
-            (fw.bs.get_memory_map)(
-                &mut map_size,
-                raw_map as *mut MemoryDescriptor,
-                &mut key,
-                &mut desc_size_out,
-                &mut ver,
-            )
-        };
-        if is_error(s) {
-            return Err("GetMemoryMap failed");
-        }
+    let map = loop {
+        let (map, key) = read_memory_map(fw, &mut map_buffer)?;
         // SAFETY: the map key is current.
-        let s = unsafe { (fw.bs.exit_boot_services)(fw.image, key) };
-        if s == SUCCESS {
-            break;
+        if unsafe { (fw.bs.exit_boot_services)(fw.image, key) } == SUCCESS {
+            break map;
         }
         attempts += 1;
         if attempts > 4 {
             return Err("ExitBootServices failed");
         }
-    }
+    };
     heap::close();
 
-    // Translate, sort and merge the firmware map; loader data is split by
-    // the recorded allocations.
-    let mut tags = fw.tags.borrow_mut();
-    let tag_count = tags.len;
-    tags.list[..tag_count].sort_unstable_by_key(|t| t.0);
-    let out = regions as *mut MemoryRegion;
-    let mut count = 0usize;
-    let mut push = |base: u64, end: u64, kind: MemoryKind| {
-        if end > base && count < max_entries {
-            let r = MemoryRegion { base, pages: (end - base) / PAGE, kind, _pad: 0 };
-            // SAFETY: `count < max_entries`, the capacity of `regions`.
-            unsafe { out.add(count).write(r) };
-            count += 1;
-        }
+    let regions = regions as *mut MemoryRegion;
+    // SAFETY: memory allocated above for as many.
+    let regions = unsafe {
+        let none = MemoryRegion { base: 0, pages: 0, kind: MemoryKind::Reserved };
+        (0..most_regions).for_each(|i| regions.add(i).write(none));
+        core::slice::from_raw_parts_mut(regions, most_regions)
     };
-    for i in 0..map_size / desc_size_out {
-        // SAFETY: within the returned map.
-        let d = unsafe { &*((raw_map as usize + i * desc_size_out) as *const MemoryDescriptor) };
-        if d.number_of_pages == 0 {
-            continue;
-        }
-        let (start, end) = (d.physical_start, d.physical_start + d.number_of_pages * PAGE);
-        let kind = match convert_type(d.ty) {
-            MemoryKind::Usable if d.ty != mt::CONVENTIONAL && fw.has_asked.get() => MemoryKind::FirmwareLeftovers,
-            kind => kind,
-        };
-        if d.ty != mt::LOADER_DATA {
-            push(start, end, kind);
-            continue;
-        }
-        let mut cur = start;
-        for &(base, pages, tag) in &tags.list[..tag_count] {
-            let (ts, te) = (base.max(cur), (base + pages * PAGE).min(end));
-            if ts >= te {
-                continue;
-            }
-            push(cur, ts, kind);
-            push(ts, te, tag);
-            cur = te;
-        }
-        push(cur, end, kind);
-    }
-    // SAFETY: `count` regions were initialised above.
-    let slice = unsafe { core::slice::from_raw_parts_mut(out, count) };
-    slice.sort_unstable_by_key(|r| r.base);
-    let mut merged = 0usize;
-    for i in 0..count {
-        let r = slice[i];
-        if merged > 0 && slice[merged - 1].kind == r.kind && slice[merged - 1].end() == r.base {
-            slice[merged - 1].pages += r.pages;
-        } else {
-            slice[merged] = r;
-            merged += 1;
-        }
-    }
+    let regions = map.regions(&mut fw.allocations.borrow_mut(), fw.has_asked.get(), regions);
 
     let info = boot_info_phys as *mut BootInfo;
     let mut cmdline = [0u8; bootinfo::CMDLINE_MAX];
     cmdline[..cfg.cmdline_len].copy_from_slice(&cfg.cmdline[..cfg.cmdline_len]);
-    // SAFETY: the BootInfo page was allocated and zeroed above.
+    // SAFETY: memory for it was allocated above.
     unsafe {
         info.write(BootInfo {
-            magic: BOOTINFO_MAGIC,
-            version: BOOTINFO_VERSION,
-            size: core::mem::size_of::<BootInfo>() as u32,
-            hhdm_base: HHDM_BASE,
             hhdm_limit: phys_limit,
-            memory_map: MemoryMap { entries: (HHDM_BASE + regions) as *const MemoryRegion, len: merged as u64 },
+            memory_map: MemoryMap {
+                entries: (HHDM_BASE + regions.as_ptr() as u64) as *const MemoryRegion,
+                len: regions.len() as u64,
+            },
             kernel,
             framebuffer,
             initrd,
             rsdp_phys,
             boot_time,
-            boot_stack: PhysRegion { base: stack, size: BOOT_STACK_SIZE },
             cmdline,
             cmdline_len: cfg.cmdline_len as u32,
             entropy_len: entropy_len as u32,
             entropy,
-            paint,
-            screen,
+            log: report.bytes,
+            log_len: report.length as u32,
             firmware_variables,
             home_key: home_key.as_ref().map_or(PhysRegion::EMPTY, unlock::Handed::place),
         });
     }
-    log!("handing over to the kernel ({} memory regions)", merged);
+    log!("handing over to the kernel ({} memory regions)", regions.len());
 
     let stack_top = HHDM_BASE + stack + BOOT_STACK_SIZE;
     let info_virt = HHDM_BASE + boot_info_phys;
     // SAFETY: boot services have exited; the kernel's address space maps
     // this code where it is, the stack and the kernel, and the kernel's
     // entry follows the documented contract.
-    unsafe { architecture::enter_kernel(root, stack_top, entry, info_virt) }
+    unsafe { architecture::enter_kernel(root, stack_top, &kernel, entry, info_virt) }
 }
 
 #[unsafe(export_name = "efi_main")]
@@ -1077,7 +965,7 @@ extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
         image,
         st,
         bs: unsafe { &*st.boot_services },
-        tags: core::cell::RefCell::new(Tags { list: [(0, 0, MemoryKind::Reserved); MAX_TAGS], len: 0 }),
+        allocations: core::cell::RefCell::new(Allocations::new()),
         returns: core::cell::Cell::new(false),
         disks_connected: core::cell::Cell::new(false),
         has_asked: core::cell::Cell::new(false),
@@ -1088,10 +976,13 @@ extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
     fw.print(err);
     fw.print("\n");
     if fw.returns.get() {
-        // An installed Veda: the firmware goes on with the next system it
-        // starts, once the message was there to read.
-        log!("handing the computer back to its firmware");
-        fw.print("The computer goes on with the next system it starts.\n");
+        // An installed Veda: what started its loader goes on, once the
+        // message was there to read. The firmware does so with the next
+        // system it starts.
+        log!("handing the computer back to what started this loader");
+        if !installed::chained(&fw) {
+            fw.print("The computer goes on with the next system it starts.\n");
+        }
         // SAFETY: stalling is always safe during boot services.
         unsafe { (fw.bs.stall)(MESSAGE_STALL) };
         return LOAD_ERROR;

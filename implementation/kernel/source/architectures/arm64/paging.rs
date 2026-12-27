@@ -26,10 +26,10 @@ use alloc::vec::Vec;
 use core::arch::asm;
 use core::sync::atomic::Ordering;
 
-use bootinfo::architecture::memory_attribute;
 use bootinfo::{BootInfo, MemoryKind};
 
 use super::cpu::{read_register, write_register};
+use super::start::memory_attribute;
 use crate::memory::aspace::Perms;
 use crate::memory::paging::{Cache, Flags, MapError};
 use crate::memory::{phys, phys_to_virt};

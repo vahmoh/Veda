@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! What a UEFI firmware keeps about the systems a computer starts, without
-//! the firmware: for Veda's loader, which tells a computer's firmware of a
-//! Veda installed beside other systems, and for the installer, which
-//! writes what the loader goes by.
+//! What a UEFI firmware keeps, without the firmware. About the systems a
+//! computer starts: for Veda's loader, which tells a computer's firmware of
+//! a Veda installed beside other systems, and for the installer, which
+//! writes what the loader goes by. And the variables that an operating
+//! system may read, which the loader hands on to the driver VM.
 //!
 //! * [`path`]: device paths, which say where on the computer something
 //!   is: the partition, the file.
@@ -12,6 +13,7 @@
 //!   can start.
 //! * [`Installed`]: `LOADER.CFG`, which an installation leaves on the EFI
 //!   system partition for the loader.
+//! * [`variables`]: the firmware's variables, as the loader hands them over.
 //!
 //! What the loader alone decides, such as Veda's place in the order the
 //! firmware tries them in (`BootOrder`), is in the loader's own library
@@ -26,6 +28,7 @@
 
 pub mod option;
 pub mod path;
+pub mod variables;
 
 use core::fmt;
 

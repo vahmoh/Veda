@@ -4,7 +4,7 @@
 //! The PC's firmware variables, which the guest reads.
 //!
 //! Veda's loader read the firmware's variables that an operating system
-//! may read before Veda started (`bootinfo::variables`), and the device
+//! may read before Veda started (`bootorder::variables`), and the device
 //! manager hands them over. The guest reads them with the platform's
 //! hypercall (`hv::platform::hypercall::FIRMWARE_VARIABLE`), which does
 //! what UEFI's `GetVariable` and `GetNextVariableName` do; it cannot change
@@ -14,7 +14,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use bootinfo::variables::{Name, Variables};
+use bootorder::variables::{Name, Variables};
 use hv::platform::{Variable, error, variable};
 use runtime::object::Vmo;
 use runtime::println;

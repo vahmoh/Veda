@@ -377,6 +377,7 @@ dependencies = [
  "bootorder",
  "elf",
  "encryption",
+ "initrd",
  "zeroize",
 ]
 
@@ -789,7 +790,7 @@ name = "driver-virtual-machine"
 version = "0.2.0"
 dependencies = [
  "abi",
- "bootinfo",
+ "bootorder",
  "build",
  "hv",
  "initrd",

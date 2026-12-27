@@ -172,7 +172,6 @@ impl Profile {
 
 /// Paths of everything produced by [`build_all`].
 pub struct Artifacts {
-    pub bootloader: PathBuf,
     pub kernel: PathBuf,
     pub programs: Vec<(Program, PathBuf)>,
 }
@@ -181,13 +180,39 @@ fn target_dir() -> PathBuf {
     util::target_dir()
 }
 
-/// Builds `package` for `target`; returns the path of its executable, `file`.
-fn build(package: &str, target: &str, profile: Profile, file: &str) -> Result<PathBuf> {
-    util::status("Building", format!("{package} ({target})"));
+/// Builds the kernel; returns the path of its executable.
+fn build_kernel(profile: Profile) -> Result<PathBuf> {
+    let target = architecture::current().kernel_target;
+    util::status("Building", format!("kernel ({target})"));
     util::run(
-        util::cargo_for(target).args(["build", "--package", package, "--target", target]).args(profile.cargo_flag()),
+        util::cargo_for(target).args(["build", "--package", "kernel", "--target", target]).args(profile.cargo_flag()),
     )?;
-    Ok(target_dir().join(target).join(profile.dir()).join(file))
+    Ok(target_dir().join(target).join(profile.dir()).join("kernel"))
+}
+
+/// Builds the loader with `kernel`, the kernel's executable, in it: one EFI
+/// program, which starts the system image that names the same `build`, and
+/// no other. Returns that program.
+pub fn build_loader(profile: Profile, kernel: &[u8], build: &str) -> Result<Vec<u8>> {
+    let target = architecture::current().uefi_target;
+    let dir = target_dir().join(target).join(profile.dir());
+    // Another command may build one here with a kernel and an image of its
+    // own: each has the place to itself until it has read its loader.
+    let _lock = util::Lock::exclusive(&dir.join(".loader.lock"), "the loader")?;
+    let file = dir.join("kernel.elf");
+    // Cargo builds the loader again when this file is written.
+    if !std::fs::read(&file).is_ok_and(|there| there == kernel) {
+        util::write_atomically(&file, kernel)?;
+    }
+    util::status("Building", format!("bootloader ({target})"));
+    util::run(
+        util::cargo_for(target)
+            .args(["build", "--package", "bootloader", "--target", target])
+            .args(profile.cargo_flag())
+            .env("VEDA_KERNEL", &file)
+            .env("VEDA_BUILD", build),
+    )?;
+    util::read(&dir.join("bootloader.efi"))
 }
 
 /// Builds every program except those named in `skip`.
@@ -267,11 +292,10 @@ fn build_std_programs(programs: &[Program], profile: Profile) -> Result<Vec<(Pro
     Ok(built)
 }
 
-/// Builds the loader, the kernel and the user-space programs (all but `skip`).
+/// Builds the kernel and the user-space programs (all but `skip`): all but
+/// the loader, which goes by what the image holds ([`build_loader`]).
 pub fn build_all(profile: Profile, skip: &[String]) -> Result<Artifacts> {
-    let arch = architecture::current();
-    let bootloader = build("bootloader", arch.uefi_target, profile, "bootloader.efi")?;
-    let kernel = build("kernel", arch.kernel_target, profile, "kernel")?;
+    let kernel = build_kernel(profile)?;
     let programs = build_programs(profile, skip)?;
-    Ok(Artifacts { bootloader, kernel, programs })
+    Ok(Artifacts { kernel, programs })
 }

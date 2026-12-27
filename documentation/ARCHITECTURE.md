@@ -31,10 +31,11 @@ who may call what, and links to each subsystem's own document.
 ## Boot
 
 1. The firmware (under QEMU, OVMF on AMD64 and AAVMF on ARM64) loads the
-   loader (`implementation/bootloader/`) from UEFI's boot path for the
-   architecture (`\EFI\BOOT\BOOTX64.EFI` on AMD64, `\EFI\BOOT\BOOTAA64.EFI`
-   on ARM64) on the EFI system partition; an installed Veda's, from its
-   own boot entry (`\EFI\veda\vedax64.efi`,
+   loader (`implementation/bootloader/`), an EFI program that the kernel is
+   built into, from UEFI's boot path for the architecture
+   (`\EFI\BOOT\BOOTX64.EFI` on AMD64, `\EFI\BOOT\BOOTAA64.EFI` on ARM64) on
+   the EFI system partition; an installed Veda's, from its own boot entry
+   (`\EFI\veda\vedax64.efi`,
    [Installing Veda](INSTALLING.md#the-loader-and-the-firmware)).
 2. The loader reads `\VEDA\BOOT.CFG` (an installed Veda's loader, from
    Veda's system partition, which its `LOADER.CFG` names), shows the boot
@@ -42,12 +43,12 @@ who may call what, and links to each subsystem's own document.
    one, asks for the password of the person's files if they are
    [encrypted](INSTALLING.md#encrypted-files), picks a GOP mode near
    `BOOT.CFG`'s size in the display's own shape, and clears the screen
-   through a write-combining mapping. It reads
-   `KERNEL.ELF` and `INITRD.IMG`, loads the kernel, builds its page tables
-   (identity map, direct map at
+   through a write-combining mapping. It loads the kernel, reads the
+   system image, `\VEDA\INITRD.IMG`, which has to be of its own build,
+   builds the kernel's page tables (identity map, direct map at
    `0xFFFF800000000000`, kernel at `0xFFFFFFFF80000000`, each page with its
    segment's permissions), reads the firmware variables an operating system
-   may read (`bootinfo::variables`), exits boot services and jumps to the
+   may read (`bootorder::variables`), exits boot services and enters the
    kernel with a `bootinfo::BootInfo`.
 3. The kernel initialises memory, ACPI, the interrupt controllers, timers
    and the other CPUs, then starts `bin/init` from the initrd, the only
@@ -73,6 +74,16 @@ who may call what, and links to each subsystem's own document.
 | `screensaver` | the screensaver | yes: it tells the window system again when to start it |
 | `package-manager` | installed software: packages and their repositories | yes: it recovers the change it was making |
 | `installer` | installs Veda on a disk; only in a Veda started to install ([Installing Veda](INSTALLING.md)) | no: an installation is not begun twice |
+
+**One program, one build.** The loader's file holds the kernel, so the two
+are always of one version, and what one hands to the other (`bootinfo`)
+needs none. The system image is a file beside it. It names its build in
+`/system/etc/build`: a digest of the kernel and of all the image's files,
+apart from the copy of the loader that an installation puts on a disk. The
+loader is built last, with that name in it, and starts no image with
+another. A stick on which one of the two files was replaced, or an
+installation that was cut short, says so instead of starting a system
+whose parts do not fit together.
 
 **The startup sequence**
 (`implementation/services/compositor/source/startup.rs`).
@@ -102,18 +113,21 @@ key, and **Install Veda** starts it with `install` on the command line
 too: `device-manager` then starts the disk driver, `init` the `installer`
 service and its window, and the computer's disks are read, and written
 once the person has said so ([Installing Veda](INSTALLING.md)). Once a
-Veda is installed, the menu also offers to start it. A disk image's
-system has no menu; an installed Veda's loader has one of its own, of the
-computer's other systems, where it is the first the firmware starts.
+Veda is installed, the menu also offers to start it, which the loader
+installed with it then does. A disk image's system has no menu; an
+installed Veda's loader has one of its own, of the computer's other
+systems, where it is the first the firmware starts.
 
 **The loader's library** (`implementation/bootloader/source/lib.rs`), tested
 on the host, is what the loader decides that takes neither the firmware nor
-the hardware: Veda's place in the order the firmware starts systems in
-(`order`), the installations it has told the firmware of (`record`), whether
-another system's loader started it (`chained`), the partition a person's
-files are on (`home`), and their password as it is typed (`password`). What
-it reads that the installer or the file system service writes is in
-`implementation/libraries/{bootorder,encryption}`, which they use too.
+the hardware: what the firmware's memory map says to the kernel (`memory`),
+whether the system image is of the loader's build (`check_image`), Veda's
+place in the order the firmware starts systems in (`order`), the
+installations it has told the firmware of (`record`), the partition a
+person's files are on (`home`), and their password as it is typed
+(`password`). What it reads that the installer or the file system service
+writes is in `implementation/libraries/{bootorder,encryption}`, which they
+use too.
 
 ## The kernel
 
@@ -1774,6 +1788,7 @@ differs from AMD64, beyond names:
 
 | Subject | On ARM64 |
 |---------|----------|
+| Start | The loader enters the kernel with the MMU off, at the exception level firmware left the processor in, and the kernel sets all its processors up itself, the first as the others (`start`). On AMD64 it is entered with paging on, on the loader's page tables |
 | Privilege | One kernel, which runs at EL2 with the Virtualization Host Extensions where firmware leaves it there, and otherwise at EL1, where it has no virtual machines. Its code does not tell them apart: under `E2H`, the `*_EL1` registers name EL2's |
 | Address spaces | As on AMD64, but for the two tables: `TTBR1` holds the kernel's half and `TTBR0` a program's, tagged with an ASID, so a switch flushes nothing. When ASIDs run out, processes share one that is flushed as it is loaded. The direct map covers RAM only, as a processor may fetch from anything mapped as memory |
 | Page tables | An entry that is valid is replaced in two steps (break before make), and written tables are made visible to the walkers with a barrier. A page fault does not drop a stale translation, so the kernel cleans up after itself |
@@ -1795,7 +1810,7 @@ Libraries are crates named after their directory
 
 | Path | Contents |
 |------|----------|
-| `implementation/bootloader/` | UEFI loader (`bootloader`) |
+| `implementation/bootloader/` | UEFI loader (`bootloader`), which the kernel is built into |
 | `implementation/kernel/` | microkernel (`kernel`) |
 | `implementation/libraries/{abi,bootinfo,initrd,elf}` | shared formats and the kernel ABI |
 | `implementation/libraries/{runtime,heap,build}` | user runtime, allocator, build helper |
@@ -1814,7 +1829,7 @@ Libraries are crates named after their directory
 | `implementation/libraries/tls` | the TLS client for applications: rustls and its pure-Rust cryptography provider |
 | `implementation/libraries/web` | URLs, and HTTP/1.1 and WebSocket clients over TCP or TLS |
 | `implementation/libraries/bluetooth` | Bluetooth above L2CAP: SDP, AVDTP, the A2DP source, the SBC encoder, the paired devices' file, and the client API ([Bluetooth](BLUETOOTH.md)) |
-| `implementation/libraries/{disks,bootorder}` | what an installed Veda shares a computer by: GUID partition tables and where an installation goes on a disk, and the firmware's boot entries and Veda's loader's configuration, as the loader and the installer read and write them ([Installing Veda](INSTALLING.md)) |
+| `implementation/libraries/{disks,bootorder}` | what an installed Veda shares a computer by: GUID partition tables and where an installation goes on a disk, and the firmware's boot entries and Veda's loader's configuration, as the loader and the installer read and write them ([Installing Veda](INSTALLING.md)), with the firmware's variables, as the loader hands them on to [the driver VM](DRIVERVM.md) |
 | `implementation/libraries/encryption` | the encryption of a home: its blocks, its key locked with a password, and what a password can be ([Installing Veda](INSTALLING.md#encrypted-files)) |
 | `implementation/libraries/packages` | packages: versions and dependencies, the package and index formats and their signatures, the resolver, and the transactions that install and remove packages and recover ([Packages](PACKAGES.md)) |
 | `implementation/services/`, `implementation/drivers/`, `implementation/applications/` | system services (the accounts among them, [Accounts](ACCOUNTS.md)), drivers and applications (the applications with their manifests, `<name>.app`, and what they share in `common`) |

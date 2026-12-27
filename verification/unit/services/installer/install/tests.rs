@@ -22,7 +22,6 @@ use crate::survey::tests::{LINUX, disk_with, mark, windows_pc};
 /// write of its installation.
 struct System {
     loader: Vec<u8>,
-    kernel: Vec<u8>,
     image: Vec<u8>,
 }
 
@@ -43,16 +42,14 @@ impl System {
         let mut loader = bytes(150_000, seed);
         loader[..2].copy_from_slice(b"MZ");
         loader[4096..4096 + boot::LOADER_MARK.len()].copy_from_slice(boot::LOADER_MARK);
-        let mut kernel = bytes(400_000, seed + 1);
-        kernel[..4].copy_from_slice(b"\x7FELF");
         let mut archive = initrd::builder::Builder::new();
         archive.add("bin/init", bytes(1_500_000, seed + 2));
         archive.add("bin/shell", bytes(700_000, seed + 3));
-        System { loader, kernel, image: archive.build() }
+        System { loader, image: archive.build() }
     }
 
     fn payload(&self) -> Payload<'_> {
-        Payload { loader: &self.loader, kernel: &self.kernel, image: &self.image }
+        Payload { loader: &self.loader, image: &self.image }
     }
 }
 
@@ -130,11 +127,9 @@ fn whole_veda(disk: &mut Sparse, system: &System) -> (Span, Span, Span, Option<S
     let models = present.models.map(at);
     assert_eq!((sys.name.as_str(), home.name.as_str()), ("Veda", "Veda home"));
 
-    // The system partition: the kernel and the image, byte for byte, and
-    // a boot configuration that names this installation's partitions.
-    let items =
-        [Item { path: "VEDA/KERNEL.ELF", data: &system.kernel }, Item { path: "VEDA/INITRD.IMG", data: &system.image }];
-    fat::check(disk, sys.span, &items, &mut |_| true).unwrap();
+    // The system partition: the image, byte for byte, and a boot
+    // configuration that names this installation's partitions.
+    fat::check(disk, sys.span, &[Item { path: "VEDA/INITRD.IMG", data: &system.image }], &mut |_| true).unwrap();
     let config = text(disk, sys.span, "VEDA/BOOT.CFG");
     let mut cmdline = format!("cmdline=home={}", home.guid);
     if let Some(models) = &models {
@@ -370,9 +365,7 @@ fn a_veda_is_installed_anew_and_keeps_its_files() {
     assert_eq!(Table::open_to_change(&mut disk).unwrap(), table);
     assert!(disk.same(&mut before, home) && disk.same(&mut before, models.unwrap()));
     // The new system is there, under the GUIDs the old one had.
-    let items =
-        [Item { path: "VEDA/KERNEL.ELF", data: &new.kernel }, Item { path: "VEDA/INITRD.IMG", data: &new.image }];
-    fat::check(&mut disk, sys, &items, &mut |_| true).unwrap();
+    fat::check(&mut disk, sys, &[Item { path: "VEDA/INITRD.IMG", data: &new.image }], &mut |_| true).unwrap();
     let loader = [Item { path: "EFI/veda/vedax64.efi", data: &new.loader }];
     fat::check(&mut disk, esp, &loader, &mut |_| true).unwrap();
     let home_guid = table.partitions().iter().find(|p| Kind::of(&p.type_guid) == Kind::VedaHome).unwrap().guid;
@@ -508,7 +501,6 @@ fn what_cannot_be_done_is_refused_before_anything_is_written() {
         Payload { loader: b"not a loader", ..payload },
         // Another system's loader: it does not carry Veda's words.
         Payload { loader: &[b"MZ".as_slice(), &[0x90; 4000]].concat(), ..payload },
-        Payload { kernel: b"not a kernel", ..payload },
         Payload { image: &system.image[..system.image.len() - 1], ..payload },
         Payload { image: b"VINITRD", ..payload },
     ] {
@@ -522,7 +514,7 @@ fn stopping_leaves_the_disk_as_it_was() {
     let mut disk = windows_pc(256, 60);
     let mut before = disk.clone();
     let table = Table::open_to_change(&mut disk).unwrap();
-    for stop_at in [0, 1, 1_000_000, 3_000_000, 5_000_000] {
+    for stop_at in [0, 1, 1_000_000, 3_000_000, 4_000_000] {
         let mut seen = Seen { stop_at: Some(stop_at), ..Seen::default() };
         let stopped = run(&mut disk, &system, Mode::Beside, 40 * GIB, &mut seen).unwrap_err();
         assert_eq!(stopped.error, InstallError::Cancelled, "{stop_at}");

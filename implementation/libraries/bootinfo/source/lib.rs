@@ -1,25 +1,25 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The boot handoff protocol between `bootloader` (the UEFI loader) and `kernel`.
+//! What the loader (`bootloader`) hands to the kernel (`kernel`).
 //!
-//! The loader jumps to the kernel's entry point with paging enabled, on
-//! page tables of its own that map:
+//! The loader enters the kernel with a stack, a [`BootInfo`], and page
+//! tables of the loader's own that map:
 //!
-//! * low physical memory where it is (so the loader can survive the switch;
-//!   the kernel drops it as soon as it installs its own tables),
+//! * low physical memory where it is, for the code that switches to them
+//!   (the kernel drops it as soon as it installs its own tables),
 //! * all physical RAM, the direct map, at [`HHDM_BASE`],
 //! * the kernel image at its link address, [`KERNEL_BASE`], each page
 //!   with the permissions of its segment ([`KernelImage::runs`]).
 //!
-//! The entry point takes the [`BootInfo`]. Every pointer stored inside it is
-//! a *virtual* address inside the direct map, so the kernel can use it
-//! immediately. How the processor is entered, and where the direct map and
-//! the kernel are, is the architecture's part of the protocol
-//! ([`architecture`]).
+//! Every pointer stored in the [`BootInfo`] is a *virtual* address inside
+//! the direct map, so the kernel can use it immediately. How the processor
+//! is entered, and where the direct map and the kernel are, is the
+//! architecture's part ([`architecture`]).
 //!
-//! All structures are `#[repr(C)]` and contain only plain data, because the
-//! loader and kernel are separate binaries that must agree on the layout.
+//! The two are always built together, the kernel into the loader, so
+//! nothing here has a version. They are compiled for targets of their own,
+//! though: all structures are `#[repr(C)]` and contain only plain data.
 
 #![no_std]
 
@@ -29,15 +29,8 @@ pub mod architecture;
 #[cfg(target_arch = "aarch64")]
 #[path = "architectures/arm64/mod.rs"]
 pub mod architecture;
-pub mod variables;
 
-pub use architecture::{HHDM_BASE, KERNEL_BASE, memory_type};
-
-/// `BootInfo::magic` value (`"VEDABOOT"` in little-endian).
-pub const BOOTINFO_MAGIC: u64 = u64::from_le_bytes(*b"VEDABOOT");
-
-/// Version of this protocol. Bump on any layout change.
-pub const BOOTINFO_VERSION: u32 = 8;
+pub use architecture::{HHDM_BASE, KERNEL_BASE};
 
 /// Maximum length of the kernel command line, in bytes.
 pub const CMDLINE_MAX: usize = 256;
@@ -45,18 +38,14 @@ pub const CMDLINE_MAX: usize = 256;
 /// Size of the entropy seed the loader passes to the kernel.
 pub const ENTROPY_MAX: usize = 64;
 
+/// Maximum length of what the loader has to say in the kernel's log, in
+/// bytes.
+pub const LOG_MAX: usize = 1024;
+
 /// Everything the kernel needs to know about the machine at boot.
 #[repr(C)]
 #[derive(Debug)]
 pub struct BootInfo {
-    /// Must equal [`BOOTINFO_MAGIC`].
-    pub magic: u64,
-    /// Must equal [`BOOTINFO_VERSION`].
-    pub version: u32,
-    /// Size of this structure in bytes (sanity check).
-    pub size: u32,
-    /// Virtual address at which physical address 0 is mapped.
-    pub hhdm_base: u64,
     /// Highest physical address (exclusive) covered by the direct map.
     pub hhdm_limit: u64,
     /// Physical memory layout, sorted by start address, non-overlapping.
@@ -71,8 +60,6 @@ pub struct BootInfo {
     pub rsdp_phys: u64,
     /// Wall-clock time read from the firmware just before handoff.
     pub boot_time: BootTime,
-    /// Stack the kernel was entered on (physical range).
-    pub boot_stack: PhysRegion,
     /// Kernel command line (UTF-8, not NUL terminated).
     pub cmdline: [u8; CMDLINE_MAX],
     /// Number of valid bytes in [`BootInfo::cmdline`].
@@ -82,71 +69,17 @@ pub struct BootInfo {
     /// Random bytes from the firmware's `EFI_RNG_PROTOCOL` (if it has one),
     /// which seed the kernel's random number generator.
     pub entropy: [u8; ENTROPY_MAX],
-    /// How the loader cleared the screen, for the kernel's log.
-    pub paint: PaintReport,
-    /// The screen's modes and the display's own size, for the kernel's log.
-    pub screen: ScreenReport,
+    /// What the loader has to say in the kernel's log, in lines (UTF-8).
+    pub log: [u8; LOG_MAX],
+    /// Number of valid bytes in [`BootInfo::log`].
+    pub log_len: u32,
     /// The firmware's variables that an operating system may read, as the
-    /// loader read them ([`variables`]); empty if it found none.
+    /// loader read them (`bootorder::variables`); empty if it found none.
     pub firmware_variables: PhysRegion,
     /// The key to the person's files, if they are encrypted and the person
     /// typed the password; empty if not. It is in a page of its own, which
     /// the kernel wipes once it has handed the key on.
     pub home_key: PhysRegion,
-}
-
-/// How the loader cleared the screen (it paints it black): how long it
-/// took, and the framebuffer's memory type. Firmware often leaves the
-/// framebuffer uncached, where every write is a bus transaction of its own
-/// and the screen is seen being painted; write-combining makes it a burst.
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
-pub struct PaintReport {
-    /// Ticks of the clock's counter the painting took (the counter the
-    /// kernel's clock counts; 0: nothing was painted).
-    pub paint_ticks: u64,
-    /// Ticks spent making the framebuffer write-combining.
-    pub setup_ticks: u64,
-    /// The framebuffer's memory type ([`memory_type`]) as the loader found
-    /// it, and as it painted.
-    pub found: u8,
-    pub painted: u8,
-    /// How it was made write-combining ([`made_wc`]).
-    pub made_wc: u8,
-    pub _pad: [u8; 5],
-}
-
-/// How many of the firmware's graphics modes [`ScreenReport`] holds.
-pub const SCREEN_MODES: usize = 32;
-
-/// The graphics modes the firmware offers (of 32-bit pixels: those the
-/// loader can use), which one the loader chose and which one the firmware
-/// had on, and the display's own size as its EDID gives it (the panel's
-/// native resolution), for the kernel's log.
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ScreenReport {
-    /// Width and height of each, in the firmware's order.
-    pub modes: [[u16; 2]; SCREEN_MODES],
-    pub count: u8,
-    /// Indices into `modes` (`u8::MAX`: none of them).
-    pub chosen: u8,
-    pub entered: u8,
-    pub _pad: u8,
-    /// Width and height (0: the firmware gave no EDID).
-    pub own: [u16; 2],
-}
-
-/// How the framebuffer was made write-combining for painting.
-pub mod made_wc {
-    /// It was not: it was already, or there is no framebuffer.
-    pub const ALREADY: u8 = 0;
-    /// The loader painted through page tables of its own, which map the
-    /// framebuffer write-combining by its page attributes, whatever the
-    /// firmware made of its range.
-    pub const PAGE_ATTRIBUTES: u8 = 1;
-    /// It could not be.
-    pub const NOT: u8 = 2;
 }
 
 impl BootInfo {
@@ -161,12 +94,10 @@ impl BootInfo {
         &self.entropy[..(self.entropy_len as usize).min(ENTROPY_MAX)]
     }
 
-    /// Returns `true` if the magic, version and size fields are what this
-    /// build of the protocol expects.
-    pub fn is_valid(&self) -> bool {
-        self.magic == BOOTINFO_MAGIC
-            && self.version == BOOTINFO_VERSION
-            && self.size as usize == core::mem::size_of::<BootInfo>()
+    /// The loader's lines for the kernel's log.
+    pub fn log(&self) -> impl Iterator<Item = &str> {
+        let len = (self.log_len as usize).min(LOG_MAX);
+        core::str::from_utf8(&self.log[..len]).unwrap_or("").lines()
     }
 }
 
@@ -203,8 +134,6 @@ pub struct KernelImage {
     pub phys_base: u64,
     /// Virtual address of its first page, [`KERNEL_BASE`].
     pub virt_base: u64,
-    /// Its size in bytes, whole pages.
-    pub size: u64,
     /// How many of `runs` there are.
     pub run_count: u64,
     /// The image's pages by permissions, in address order, from its
@@ -231,7 +160,6 @@ pub struct KernelRun {
     pub len: u64,
     pub writable: bool,
     pub executable: bool,
-    pub _pad: [u8; 6],
 }
 
 /// The physical memory map, an array of [`MemoryRegion`]s.
@@ -262,7 +190,6 @@ pub struct MemoryRegion {
     pub base: u64,
     pub pages: u64,
     pub kind: MemoryKind,
-    pub _pad: u32,
 }
 
 impl MemoryRegion {
@@ -298,19 +225,12 @@ pub enum MemoryKind {
     BootData = 9,
     /// Defective or otherwise unusable RAM.
     Unusable = 10,
-    /// The firmware's variables ([`variables`]).
+    /// The firmware's variables ([`BootInfo::firmware_variables`]).
     FirmwareVariables = 12,
     /// RAM that the firmware used until it started Veda, if a password was
     /// typed: the keys that were pressed may still be there. Free RAM once
     /// the kernel has wiped it.
     FirmwareLeftovers = 13,
-}
-
-impl MemoryKind {
-    /// RAM that the kernel may hand out once boot-time data is consumed.
-    pub const fn is_reclaimable_ram(self) -> bool {
-        matches!(self, MemoryKind::Usable | MemoryKind::LoaderReclaimable | MemoryKind::FirmwareLeftovers)
-    }
 }
 
 /// Pixel layout of a 32-bit-per-pixel framebuffer.
@@ -352,14 +272,4 @@ pub struct BootTime {
     pub valid: u8,
     /// Offset from UTC in minutes, or `i16::MAX` if unknown (assume UTC).
     pub utc_offset_minutes: i16,
-    pub _pad: [u8; 6],
 }
-
-// The layouts are shared between two separately compiled binaries: catch
-// accidental changes at compile time.
-const _: () = {
-    assert!(core::mem::size_of::<MemoryRegion>() == 24);
-    assert!(core::mem::size_of::<Framebuffer>() == 32);
-    assert!(core::mem::size_of::<BootTime>() == 16);
-    assert!(core::mem::size_of::<PaintReport>() == 24);
-};

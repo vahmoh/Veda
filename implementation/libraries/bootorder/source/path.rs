@@ -131,13 +131,9 @@ impl File {
         &self.units[..self.length]
     }
 
-    /// Whether it is the file `other` names: as FAT reads names, in
-    /// either case, and however many `\` stand between its parts.
-    pub fn is(&self, other: &[u16]) -> bool {
-        same(self.units(), other)
-    }
-
-    /// Whether it is the file `name` names (`EFI/veda/vedax64.efi`).
+    /// Whether it is the file `name` names (`EFI/veda/vedax64.efi`): as FAT
+    /// reads names, in either case, and however many `\` stand between its
+    /// parts.
     pub fn is_named(&self, name: &str) -> bool {
         let mut units = [0u16; MOST_FILE];
         let mut length = 0;
@@ -146,7 +142,7 @@ impl File {
             *slot = unit;
             length += 1;
         }
-        self.is(&units[..length])
+        same(self.units(), &units[..length])
     }
 }
 

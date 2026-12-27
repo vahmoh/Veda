@@ -12,6 +12,10 @@
 //! instruction is used: on uncached memory (where the loader cannot help
 //! it) a string store stores a byte at a time.
 
+/// The memory type that lets the painting's stores go out in bursts, as
+/// `architecture::memory_type` names it.
+pub const WRITE_COMBINING: &str = "write-combining";
+
 #[derive(Clone, Copy)]
 pub struct Surface {
     pub base: *mut u32,

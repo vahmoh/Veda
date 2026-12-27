@@ -10,8 +10,8 @@ pub const TARGET: &str = "aarch64-unknown-none-softfloat";
 
 /// The linker's arguments (LLVM's linker, as the target has it). The
 /// kernel is linked at `bootinfo::KERNEL_BASE`, which the loader checks the
-/// executable against, with segments on 4 KiB pages. Functions with the
-/// same code are kept once (Rust promises no function an address of its
-/// own).
+/// executable against, with segments on 4 KiB pages; the loader enters it
+/// in `start`. Functions with the same code are kept once (Rust promises no
+/// function an address of its own).
 pub const LINK_ARGS: &[&str] =
-    &["--no-pie", "--image-base=0xffffffff80000000", "--entry=kernel_entry", "--icf=all", "-zmax-page-size=4096"];
+    &["--no-pie", "--image-base=0xffffffff80000000", "--entry=vk_start", "--icf=all", "-zmax-page-size=4096"];

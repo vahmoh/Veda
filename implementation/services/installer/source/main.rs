@@ -8,9 +8,9 @@
 //! `installer` library (`lib.rs`) holds what it decides and writes, tested
 //! on the host against disks in memory.
 //!
-//! * **What it installs** is the system it runs from: the kernel and the
-//!   loader, which the system image carries (`/system/installer`), and the
-//!   system image itself, which the kernel hands on as it was loaded.
+//! * **What it installs** is the system it runs from: the loader, with the
+//!   kernel in it, which the system image carries (`/system/installer`), and
+//!   the system image itself, which the kernel hands on as it was loaded.
 //! * **Who may ask.** The application `install` alone, in an
 //!   administrator's session, and the programs the kernel command line
 //!   asks for (the tests): no other program reads what the disks hold, or
@@ -56,10 +56,8 @@ const MAX_CLIENTS: usize = 8;
 /// The application that installs.
 const APPLICATION: &str = "install";
 
-/// Where the system image carries the loader and the kernel it was
-/// started by.
+/// Where the system image carries the loader it was started by.
 const LOADER: &str = "/system/installer/loader.efi";
-const KERNEL: &str = "/system/installer/kernel.elf";
 
 /// How long the launcher may take to answer.
 const LAUNCHER_TIMEOUT_NS: u64 = 5_000_000_000;
@@ -80,13 +78,12 @@ fn failure(error: InstallError, detail: impl Into<String>) -> Failure {
 /// The system that installs: what it writes to a disk.
 struct System {
     loader: Vec<u8>,
-    kernel: Vec<u8>,
     image: &'static [u8],
 }
 
 impl System {
     /// Takes the system image the service was started with, and reads the
-    /// loader and the kernel from it.
+    /// loader from it.
     fn load() -> Result<System, String> {
         let vmo = runtime::env::take_handle(proto::installer::IMAGE_ROLE).map(Vmo::from_handle);
         let vmo = vmo.ok_or("the installer was not given the system image")?;
@@ -97,14 +94,14 @@ impl System {
         let mapped: &'static [u8] = unsafe { core::slice::from_raw_parts(address as *const u8, size) };
         // The archive without what rounds it up to whole pages.
         let image = initrd::Archive::open(mapped).map_err(|_| "the system image is damaged")?.bytes();
-        let read = |path: &str| std::fs::read(path).map_err(|e| format!("cannot read {path}: {e}"));
-        let system = System { loader: read(LOADER)?, kernel: read(KERNEL)?, image };
+        let loader = std::fs::read(LOADER).map_err(|e| format!("cannot read {LOADER}: {e}"))?;
+        let system = System { loader, image };
         system.payload().check().map_err(|e| e.detail)?;
         Ok(system)
     }
 
     fn payload(&self) -> Payload<'_> {
-        Payload { loader: &self.loader, kernel: &self.kernel, image: self.image }
+        Payload { loader: &self.loader, image: self.image }
     }
 }
 
@@ -439,7 +436,7 @@ fn main() {
         println!("cannot register the installer");
     }
     if let Ok(system) = &system {
-        println!("ready (a system of {} MiB to install)", (system.image.len() + system.kernel.len()) >> 20);
+        println!("ready (a system of {} MiB to install)", system.image.len() >> 20);
     }
     let shared = Arc::new(Shared { progress: Mutex::new(Progress::idle()), stop: AtomicBool::new(false) });
     let mut service = Service { system, needs, carried, shared, listener, clients: Vec::new(), next_client: 0 };

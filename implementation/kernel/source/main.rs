@@ -71,65 +71,10 @@ fn parse_cmdline(cmdline: &str) -> Options {
     o
 }
 
-/// Logs the firmware's screen modes, the one the loader chose, and the
-/// display's own size (a panel's that the firmware stretches a mode of
-/// another shape over, the window system's screen keeps that shape).
-fn log_screen(s: &bootinfo::ScreenReport) {
-    use core::fmt::Write;
-    let mut modes = alloc::string::String::new();
-    for (i, [w, h]) in s.modes.iter().take(s.count as usize).enumerate() {
-        let sep = if i > 0 { ", " } else { "" };
-        let _ = write!(modes, "{sep}{w}x{h}");
-        modes.push_str(match (i as u8 == s.chosen, i as u8 == s.entered) {
-            (true, true) => " (chosen, the firmware's)",
-            (true, false) => " (chosen)",
-            (false, true) => " (the firmware's)",
-            (false, false) => "",
-        });
-    }
-    if modes.is_empty() {
-        return;
-    }
-    match s.own {
-        [0, _] | [_, 0] => {
-            kinfo!("boot: the firmware's screen modes: {}; the display's own size is not known (no EDID)", modes)
-        }
-        [w, h] => kinfo!("boot: the firmware's screen modes: {}; the display's own: {}x{}", modes, w, h),
-    }
-}
-
-/// Logs how the loader cleared the screen: a real PC's framebuffer is often
-/// uncached, which shows as the screen being painted from the top down,
-/// until something makes it write-combining.
-fn log_paint(s: &bootinfo::PaintReport) {
-    use bootinfo::{made_wc, memory_type};
-    if s.paint_ticks == 0 {
-        return;
-    }
-    let ms = |ticks: u64| {
-        let us = time::ticks_to_ns(ticks as i64) / 1000;
-        alloc::format!("{}.{} ms", us / 1000, us % 1000 / 100)
-    };
-    let found = memory_type::name(s.found);
-    let how = match s.made_wc {
-        made_wc::ALREADY => alloc::format!("the framebuffer is {}", found),
-        made_wc::PAGE_ATTRIBUTES => alloc::format!(
-            "the firmware's framebuffer is {}, painted write-combining through the loader's page tables (made in {})",
-            found,
-            ms(s.setup_ticks)
-        ),
-        _ => alloc::format!("the framebuffer is {}, and could not be painted write-combining", found),
-    };
-    kinfo!("boot: the loader cleared the screen in {}; {}", ms(s.paint_ticks), how);
-}
-
 /// The kernel, once the architecture's entry code has the boot CPU ready
 /// to log and take exceptions (`architecture::kernel_entry`): sets up
 /// memory, the platform and the other CPUs, and starts `init`.
 fn kernel_main(boot: &'static BootInfo) -> ! {
-    if !boot.is_valid() {
-        panic!("invalid boot information (loader/kernel version mismatch)");
-    }
     let opts = parse_cmdline(boot.cmdline());
     kinfo!("Veda kernel {} starting", env!("CARGO_PKG_VERSION"));
     architecture::cpu::report();
@@ -160,8 +105,9 @@ fn kernel_main(boot: &'static BootInfo) -> ! {
     // Platform: ACPI, interrupt controllers, clocks and timers.
     acpi::init(boot.rsdp_phys, boot.hhdm_limit);
     architecture::init_platform();
-    log_screen(&boot.screen);
-    log_paint(&boot.paint);
+    for line in boot.log() {
+        kinfo!("boot: {}", line);
+    }
     time::set_boot_time(&boot.boot_time, opts.tz);
     architecture::init_timer();
 

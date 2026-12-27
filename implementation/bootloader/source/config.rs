@@ -16,8 +16,8 @@ use bootinfo::CMDLINE_MAX;
 
 /// A short text, made without an allocator.
 pub struct Text<const N: usize> {
-    bytes: [u8; N],
-    length: usize,
+    pub bytes: [u8; N],
+    pub length: usize,
 }
 
 impl<const N: usize> Text<N> {

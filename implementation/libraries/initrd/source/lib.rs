@@ -198,14 +198,14 @@ impl<'a> Archive<'a> {
 #[cfg(feature = "std")]
 pub mod builder {
     use super::*;
-    use std::collections::HashMap;
+    use std::collections::{BTreeMap, HashMap};
     use std::string::String;
     use std::vec::Vec;
 
     /// Accumulates files and serialises them into a `VINITRD` image.
     #[derive(Default)]
     pub struct Builder {
-        files: Vec<(String, Vec<u8>)>,
+        files: BTreeMap<String, Vec<u8>>,
     }
 
     impl Builder {
@@ -219,20 +219,23 @@ pub mod builder {
             let path = path.trim_start_matches('/');
             assert!(!path.is_empty(), "empty initrd path");
             assert!(path.split('/').all(|c| !c.is_empty() && c != "." && c != ".."), "invalid initrd path: {path}");
-            assert!(!self.files.iter().any(|(p, _)| p == path), "duplicate initrd path: {path}");
-            self.files.push((path.into(), data));
+            assert!(self.files.insert(path.into(), data).is_none(), "duplicate initrd path: {path}");
             self
+        }
+
+        /// The files added: their paths, in order, and what they hold.
+        pub fn files(&self) -> impl Iterator<Item = (&str, &[u8])> {
+            self.files.iter().map(|(path, data)| (path.as_str(), data.as_slice()))
         }
 
         /// Serialises the archive. The data of files of the same contents
         /// is stored once, which their entries share (in path order, the
         /// first one's).
-        pub fn build(mut self) -> Vec<u8> {
-            self.files.sort_by(|a, b| a.0.cmp(&b.0));
+        pub fn build(self) -> Vec<u8> {
             let count = self.files.len();
             let entries_off = HEADER_SIZE;
             let strings_off = entries_off + count * ENTRY_SIZE;
-            let strings_size: usize = self.files.iter().map(|(p, _)| p.len()).sum();
+            let strings_size: usize = self.files.keys().map(String::len).sum();
             let align = |x: u64| x.div_ceil(DATA_ALIGN) * DATA_ALIGN;
             let mut data_off = align((strings_off + strings_size) as u64);
 
@@ -273,7 +276,7 @@ pub mod builder {
             out.resize(HEADER_SIZE, 0);
             out.extend_from_slice(&entries);
             out.extend_from_slice(&strings);
-            for ((_, data), off) in self.files.iter().zip(offsets) {
+            for (data, off) in self.files.values().zip(offsets) {
                 if let Some(off) = off {
                     out.resize(off as usize, 0);
                     out.extend_from_slice(data);

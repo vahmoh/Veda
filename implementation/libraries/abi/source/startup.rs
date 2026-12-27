@@ -48,7 +48,7 @@ pub mod role {
     /// VMO holding a [`crate::KernelBootInfo`].
     pub const BOOT_INFO: u32 = 4;
     /// VMO holding the firmware's variables that an operating system may
-    /// read, as the loader read them (in `bootinfo::variables`' layout);
+    /// read, as the loader read them (in `bootorder::variables`' layout);
     /// only given if there are some.
     pub const FIRMWARE_VARIABLES: u32 = 5;
     /// VMO with the key to the person's files (`encryption::KEY` bytes); only

@@ -3,9 +3,10 @@
 
 # Veda installed anew over the Veda on a disk: its system is written
 # again, and its home is kept. The stick's menu offers to start the Veda
-# on the computer once there is one, and starts it. Started to install
-# again, the installer proposes to install anew, which keeps what the
-# home directory holds: the installed Veda restores it afterwards.
+# on the computer once there is one, and starts it by its own loader,
+# which shows no menu of its own. Started to install again, the installer
+# proposes to install anew, which keeps what the home directory holds:
+# the installed Veda restores it afterwards.
 live
 input usb
 target-disk 24576
@@ -50,6 +51,8 @@ shot target/veda/install-renew-menu.png
 qmp send-key '{"keys":[{"type":"qcode","data":"ret"}]}'
 wait-serial "menu: Start the Veda on this computer chosen" 10
 wait-serial "desktop ready" 180
+expect-serial "installed: Veda's system is on partition"
+expect-serial "installed: another loader started this one: no menu"
 expect-serial "home directory restored from the home disk"
 reject-serial "installed: the firmware starts Veda as"
 # Installed anew: the home is kept.

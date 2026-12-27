@@ -249,7 +249,7 @@ another system's:
 
 | Partition | Name in the table | Type GUID | Holds |
 |-----------|-------------------|-----------|-------|
-| System | `Veda` | `EF57B965-1E27-455E-9068-216B2553EF67` | FAT32: `\VEDA\KERNEL.ELF`, `\VEDA\INITRD.IMG` (the whole system, read-only), `\VEDA\BOOT.CFG`. Room for two systems, 2 GB at least. |
+| System | `Veda` | `EF57B965-1E27-455E-9068-216B2553EF67` | FAT32: `\VEDA\INITRD.IMG` (the whole system but the kernel, read-only), `\VEDA\BOOT.CFG`. Room for two systems, 2 GB at least. |
 | Home | `Veda home` | `4606EA6E-27FC-401E-88D6-7CD5B30CCE85` | The home directories, as the file system service keeps them ([Architecture](ARCHITECTURE.md#storage-and-files)). What the other two leave, 4 GB at least. |
 | Models | `Veda models` | `7CE58C75-2B09-4D19-BC29-9898E54B5137` | Language models ([Language models](MODELS.md)). A quarter of what the system leaves, 8 to 128 GB; none where the home would then have less than the models. |
 
@@ -258,7 +258,7 @@ Veda has one directory, as each of them has:
 
 | File | What it is |
 |------|------------|
-| `\EFI\veda\vedax64.efi` (`vedaaa64.efi` on ARM64) | Veda's loader, which the firmware's entry starts |
+| `\EFI\veda\vedax64.efi` (`vedaaa64.efi` on ARM64) | Veda's loader, with the kernel in it, which the firmware's entry starts |
 | `\EFI\veda\LOADER.CFG` | Which partition Veda's system is on (by its GUID), whether Veda starts first, how long its menu waits, and this installation's number |
 | `\EFI\veda\grub.cfg`, `add-to-grub.sh` | The entry for GRUB's menu, and the script that adds it |
 | `\EFI\veda\README.TXT` | What the directory is, and how to remove Veda |
@@ -295,7 +295,7 @@ the disk itself.
         │                                        │   plans, writes, reports
         ▼                                        └─ Install Veda (window): shows, asks,
   after the restart: tells the firmware               follows
-  of the new Veda, and starts it
+  of the new Veda, and starts its loader
 ```
 
 * **The stick's loader** (`implementation/bootloader`) adds `install` to
@@ -333,9 +333,8 @@ power can go at any of them. The order of the writes is what makes it so
 **Beside what is there**, everything is written where nothing is, and the
 partition table last:
 
-1. Veda's system partition, a new file system with the kernel and the
-   system image, into free space; then read back and compared with what
-   was to be written.
+1. Veda's system partition, a new file system with the system image, into
+   free space; then read back and compared with what was to be written.
 2. The first sectors of what will be Veda's home and model partitions are
    cleared, so that nothing an older system left in that space is taken
    for a home. If the files are to be encrypted, a new home is put there,
@@ -362,7 +361,9 @@ moment.
 disk that loses power part way is an empty disk, not one whose table
 names partitions that are half overwritten. **Anew over a Veda** writes
 that Veda's system partition and its loader again, and neither its home,
-its models nor the table.
+its models nor the table. Cut short, it leaves an image that is not whole,
+or not of the build of the loader there: that loader does not start it,
+says so, and Veda has to be installed again.
 
 What keeps the installer from harming a disk:
 
@@ -424,18 +425,21 @@ does it**, while the firmware's boot services are still there
   Vedas the computer has (`VedaInstalling`) and names the stick as what
   the firmware starts next (`BootNext`). After the installation the
   firmware starts the stick's loader again, which finds a Veda that was
-  not there before, tells the firmware of it, and starts it from the
-  disk at once, with no menu.
+  not there before, tells the firmware of it, and starts it at once, with
+  no menu.
+* **From the stick, an installed Veda starts by its own loader**, after
+  an installation as from the stick's menu: the stick's loader has the
+  firmware load and start `\EFI\veda\vedax64.efi`, and is done. The two
+  can be of different versions, each with its own kernel.
 * **Firmware that connects little.** Firmware that starts quickly (and
   OVMF, when told what to start from) connects only the disk it starts
   from. The loader connects the controllers of the computer's disks
   itself before it looks for installed Vedas or for another system's
   loader, and only those: PCI's mass storage class, and SD cards' hosts.
 * **The menu** is shown only where Veda is first and the firmware
-  started the loader. The loader knows that from `BootCurrent`: if the
-  entry the firmware started is not the loader's own file on its own
-  partition, another system's loader started it (GRUB's `chainloader`),
-  and that one has shown its menu.
+  started the loader. The loader looks at the program that started it: if
+  that one is a file on a disk, as GRUB and the stick's loader are, Veda
+  has been chosen there already. The firmware's own boot manager is none.
 * **Starting another system** sets `BootNext` and resets the computer,
   instead of loading the other loader from Veda's: the other system then
   sees the computer as the firmware starts it, with the measurements
@@ -448,23 +452,22 @@ does it**, while the firmware's boot services are still there
   to the file system service alone. None of them keeps a copy. The kernel
   also wipes all memory that the firmware used, which can still hold the
   keys that were pressed, before anything else gets it.
-* **Failing safely.** An installed loader that cannot start Veda returns
-  to the firmware with an error, which makes the firmware go on with the
-  next entry. The stick's loader, with nothing to go on to, says what is
-  wrong and stays.
+* **Failing safely.** An installed loader that cannot start Veda says why
+  and returns with an error to what started it. That makes the firmware
+  go on with the next entry, and GRUB show its menu again. The stick's
+  loader, with nothing to go on to, says what is wrong and stays.
 
 What an installation leaves for the loader (its configuration, and where
 its files are) is in the library `bootorder`, which the installer and the
 loader share, with the device paths and boot entries that the loader reads
 and writes. What the loader alone decides (Veda's place in `BootOrder`,
-which installations the firmware has been told of, whether another system's
-loader started it, the password as it is typed) is in a library of its own
-(`implementation/bootloader/source/lib.rs`). Both are `no_std` and allocate
-nothing, and are tested on the host, with entries as real firmware writes
-them. The loader's file carries the words *Veda's loader for UEFI*
-(`bootorder::MARK`), by which the installer knows a loader of Veda's at the
-removable-media path from another system's; the build fails if they are
-missing.
+which installations the firmware has been told of, the password as it is
+typed) is in a library of its own (`implementation/bootloader/source/lib.rs`).
+Both are `no_std` and allocate nothing, and are tested on the host, with
+entries as real firmware writes them. The loader's file carries the words
+*Veda's loader for UEFI* (`bootorder::MARK`), by which the installer knows a
+loader of Veda's at the removable-media path from another system's; the
+build fails if they are missing.
 
 ## Security
 
@@ -481,10 +484,10 @@ missing.
   models to the models service).
 * **Erasing asks twice**, in words that name the disk and what is lost,
   and the second time with a box to tick.
-* **What is installed is what runs**: the kernel and the system image
-  are those the computer started from, already in memory; nothing is
-  downloaded during an installation, and what was written is read back
-  and compared.
+* **What is installed is what runs**: the system image is the one the
+  computer started from, already in memory, and the loader, with the
+  kernel in it, is a file of that image; nothing is downloaded during an
+  installation, and what was written is read back and compared.
 * **Firmware variables** the loader writes are few and bounded: one boot
   entry, `BootOrder`, `BootNext`, and two small ones of Veda's own under
   its own vendor GUID, visible to boot services only. Everything read
@@ -583,8 +586,9 @@ missing.
 * **`bootorder`**: device paths and boot entries as firmware
   writes them, malformed ones, the loader's configuration.
 * **`bootloader`**, its library: the order's edits, the installations it
-  has told the firmware of, whether another system's loader started it, the
-  partition the files are on, the line their password is typed on.
+  has told the firmware of, that it takes the system image of its own build
+  alone, the partition the files are on, the line their password is typed
+  on.
 * **`installer`**: surveys of disks as Windows and Linux
   leave them; installations on disks in memory, each then read by
   `fatfs` and by Veda's own reader; **a power failure at every write**
@@ -626,9 +630,10 @@ to run the scripts.
 
 ## What comes next
 
-* Signing the loader, for Secure Boot.
-* Updates in place, into the second half of the system partition, with
-  the loader falling back to the system that last started.
+* Signing the loader, and with it the kernel, for Secure Boot.
+* Updates in place: the new system's image into the second half of the
+  system partition, and its loader beside the one that runs, which stays to
+  fall back to.
 * SATA and eMMC disks, with their drivers; disks with 4096-byte sectors.
 * An `os-prober` rule for Veda, offered to the distributions.
 * Encrypting a home that is not.

@@ -124,7 +124,7 @@ On AMD64:
 | Component | Target | Notes |
 |-----------|--------|-------|
 | `implementation/bootloader/` (the UEFI loader) | `x86_64-unknown-uefi` | Freestanding, soft-float, PE/COFF (the format UEFI's firmware starts) |
-| `implementation/kernel/` | `x86_64-unknown-none` | Freestanding, soft-float, an ELF64 executable linked at its address |
+| `implementation/kernel/` | `x86_64-unknown-none` | Freestanding, soft-float, an ELF64 executable linked at its address, which the loader is built with |
 | User space on `runtime` alone (`implementation/libraries/`, the system services in `implementation/services/`, `implementation/drivers/`) | `x86_64-unknown-linux-musl`, `#![no_std]` | Hard-float SSE2, position-independent ELF64 executables with nothing of Linux's or musl's, linked by `rust-lld` |
 | User space on the standard library (`implementation/applications/`, the services that use it) | `x86_64-unknown-veda` (the `rust` port's) | Static position-independent ELF executables on the C library, linked by `x86_64-veda-gcc`; Veda's libraries in them as they are, `no_std` |
 | `implementation/libraries/posix` (in the C library), `implementation/services/media-decoder`'s Rust half | `x86_64-unknown-none` | The System V ABI of C programs; linked into musl's `libc.a` |
@@ -187,7 +187,8 @@ the loader's are hard-float, and programs follow the AAPCS64:
   has.
 * **The loader's library.** The loader's package has one too
   (`implementation/bootloader/source/lib.rs`): what the loader decides that
-  takes neither the firmware nor the hardware, such as Veda's place in the
+  takes neither the firmware nor the hardware, such as what the firmware's
+  memory map says to the kernel (`bootloader::memory`) or Veda's place in the
   order the firmware starts systems in (`bootloader::order`). It is used,
   checked and tested as the kernel's is. What another component writes for
   the loader to read, such as `LOADER.CFG` or the lock of an encrypted home,

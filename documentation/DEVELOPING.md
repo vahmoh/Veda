@@ -466,6 +466,11 @@ fetches it.
   whole machine, also take turns across every checkout, worktrees
   included, whatever directories they build in: one waits, saying so,
   while another runs (`$XDG_RUNTIME_DIR/veda/heavy-builds.lock`).
+* **The loader comes last.** It is built with the kernel in it and with the
+  name of the build that its system image is of
+  ([Boot](ARCHITECTURE.md#boot)), which only `cargo automation` gives it.
+  One that Cargo builds by itself has no kernel, and is there to be checked
+  (`.cargo/config.toml`).
 * **No paths of the build machine.** Programs name the checkout, Cargo's
   home and the target directory `/veda`, `/cargo` and `/veda/target`
   (`--remap-path-prefix` through Cargo's configuration, so a build by hand
@@ -483,6 +488,8 @@ fetches it.
 |--------|--------------|
 | The programs in `PROGRAMS` (`automation/source/components.rs`), without the symbols that `target/x86_64-unknown-linux-musl/` (on `runtime` alone), `target/x86_64-unknown-none/` (on it, soft-float: Linux compatibility, which leaves the vector registers to the Linux program it runs), `target/std/x86_64-unknown-veda/` (on the standard library) and `target/std/dynamic/x86_64-unknown-veda/` (on it, linked dynamically) keep | `/system/bin/<name>` |
 | `verification/linux`'s Linux programs, by Linux's toolchains, and the Linux roots of those linked dynamically: the dynamic linkers and C libraries they load ([Linux programs on Veda](LINUX.md#tests)) | `/system/tests/linux/` |
+| The name of the build, a digest of the kernel and of the image's files, which the loader compares with its own | `/system/etc/build` |
+| The loader, with the kernel in it, for the installer to put on a disk | `/system/installer/loader.efi` |
 | `LICENSE` (the GPL, version 3) | `/system/LICENSE.txt` |
 | The licence texts of what the image has of others' (as each part's release has them: the toolchain's, curl's, the driver VM's and the web engine's `licences` stages, the firmware lists' licences, the crates' packages), each port's `SOURCE`, and `README`, the list of the parts that Settings shows on its About page (`automation/source/notices.rs`) | `/system/licences/` |
 | The fonts and their licence, `implementation/ports/fonts/` | `/system/fonts/` |

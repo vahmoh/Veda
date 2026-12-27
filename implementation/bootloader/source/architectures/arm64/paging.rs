@@ -8,7 +8,7 @@
 //! While boot services are active the firmware identity-maps all memory, so
 //! table pages can be written through their physical addresses.
 
-use bootinfo::architecture::memory_attribute;
+use bootinfo::architecture::WRITE_BACK;
 
 use crate::FrameSource;
 
@@ -49,7 +49,7 @@ fn entry(phys: u64, flags: u64) -> u64 {
         | VALID
         | ACCESSED
         | INNER_SHAREABLE
-        | memory_attribute::WRITE_BACK << 2
+        | WRITE_BACK << 2
         | NOT_EXECUTABLE_BELOW
         | (flags & NOT_GLOBAL);
     if flags & WRITABLE == 0 {

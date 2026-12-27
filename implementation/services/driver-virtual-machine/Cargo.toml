@@ -22,7 +22,7 @@ test = false
 bench = false
 
 [dependencies]
-bootinfo = { workspace = true }
+bootorder = { workspace = true }
 abi = { workspace = true }
 hv = { workspace = true }
 ipc = { workspace = true }

@@ -9,8 +9,10 @@ edition.workspace = true
 license.workspace = true
 
 # What the loader decides that takes neither the firmware nor the hardware,
-# tested on the host: the order of the firmware's systems, the installations
-# it has told the firmware of, and the password as it is typed.
+# tested on the host: what the firmware's memory map says to the kernel,
+# whether the system image is of the loader's build, the order of the
+# firmware's systems, the installations it has told the firmware of, and the
+# password as it is typed.
 [lib]
 path = "source/lib.rs"
 
@@ -25,7 +27,11 @@ bootinfo = { workspace = true }
 bootorder = { workspace = true }
 elf = { workspace = true }
 encryption = { workspace = true }
+initrd = { workspace = true }
 zeroize = { workspace = true }
+
+[dev-dependencies]
+initrd = { workspace = true, features = ["std"] }
 
 [lints]
 workspace = true

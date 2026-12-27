@@ -40,13 +40,17 @@ shot target/veda/install-beside-done.png
 expect-target-sound
 expect-target-kept
 # Enter restarts the computer: the stick's loader tells the firmware of
-# the installed Veda, and starts it.
+# the installed Veda, and starts it by its own loader, which shows no menu
+# of its own.
 key ret
 restarted 120
 wait-serial "desktop ready" 180
 expect-serial "installed: the firmware starts Veda as Boot"
 expect-serial "first of its systems"
 expect-serial "installed: Veda was installed: starting it from the disk"
+expect-serial "installed: Veda's system is on partition"
+expect-serial "installed: another loader started this one: no menu"
+reject-serial "menu: Veda starts"
 expect-serial "home directory new, on the home disk"
 # The stick is taken out. The firmware starts Veda's loader, whose menu
 # has the other system.
@@ -67,5 +71,6 @@ expect-serial "GRUB has an entry for Veda"
 wait-serial "desktop ready" 180
 reject-serial "menu: Veda starts"
 expect-serial "installed: Veda's system is on partition"
+expect-serial "installed: another loader started this one: no menu"
 expect-target-sound
 expect-target-kept

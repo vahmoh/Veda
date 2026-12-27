@@ -4,15 +4,16 @@
 //! The small files that make a computer start an installed Veda: where
 //! each goes, and what it says.
 //!
-//! On **Veda's system partition**, beside the kernel and the system image,
-//! the boot configuration the loader reads ([`boot_config`]): it names the
+//! On **Veda's system partition**, beside the system image, the boot
+//! configuration the loader reads ([`boot_config`]): it names the
 //! partitions of this installation by their GUIDs, so that the system
 //! finds its home whichever disk the firmware counts first.
 //!
 //! On **the EFI system partition**, in a directory of Veda's own
 //! ([`DIRECTORY`]) as every system has one there:
 //!
-//! * Veda's loader, under the name of its architecture ([`Names`]);
+//! * Veda's loader, with the kernel in it, under the name of its
+//!   architecture ([`Names`]);
 //! * the loader's configuration ([`loader_config`]): which partition is
 //!   Veda's system, and whether Veda is to start first;
 //! * an entry for GRUB's menu ([`grub_entry`]) and a script that adds it
@@ -38,7 +39,6 @@ pub const README_PATH: &str = "EFI/veda/README.TXT";
 
 /// The system's files on Veda's system partition, where the loader looks
 /// for them on a USB stick too.
-pub const KERNEL: &str = "VEDA/KERNEL.ELF";
 pub const IMAGE: &str = "VEDA/INITRD.IMG";
 pub const BOOT_CONFIG: &str = "VEDA/BOOT.CFG";
 
@@ -232,7 +232,8 @@ pub const README: &str = "\
 This directory belongs to Veda, an operating system installed on this
 computer.
 
-  vedax64.efi / vedaaa64.efi   Veda's loader, which the firmware starts
+  vedax64.efi / vedaaa64.efi   Veda's loader and kernel, which the firmware
+                               starts
   LOADER.CFG                   tells the loader where Veda's system is
   grub.cfg                     an entry for the GRUB menu of a Linux
   add-to-grub.sh               adds that entry: run it from that Linux as

@@ -11,9 +11,8 @@
 //! screen is cleared write-combining all the same (see `blank`); this
 //! finds what the firmware gave, for the kernel's log.
 
-use bootinfo::memory_type as mt;
-
 use super::read_msr;
+use crate::blank::WRITE_COMBINING;
 
 const IA32_MTRRCAP: u32 = 0xFE;
 const IA32_MTRR_DEF_TYPE: u32 = 0x2FF;
@@ -26,6 +25,31 @@ const MTRR_VALID: u64 = 1 << 11;
 /// The PAT as the processor powers on (WB, WT, UC-, UC, twice).
 const PAT_DEFAULT: u64 = 0x0007_0406_0007_0406;
 const ADDRESS_MASK: u64 = 0x000F_FFFF_FFFF_F000;
+
+/// The processor's memory types (the MTRRs' and PAT's encodings).
+mod mt {
+    pub const UNCACHED: u8 = 0;
+    pub const WRITE_COMBINING: u8 = 1;
+    pub const WRITE_THROUGH: u8 = 4;
+    pub const WRITE_PROTECTED: u8 = 5;
+    pub const WRITE_BACK: u8 = 6;
+    /// The PAT's UC- (uncached unless the MTRRs say write-combining).
+    pub const UNCACHED_MINUS: u8 = 7;
+    /// The loader could not tell.
+    pub const UNKNOWN: u8 = 0xFF;
+
+    /// A name for the log.
+    pub fn name(t: u8) -> &'static str {
+        match t {
+            UNCACHED | UNCACHED_MINUS => "uncached",
+            WRITE_COMBINING => super::WRITE_COMBINING,
+            WRITE_THROUGH => "write-through",
+            WRITE_PROTECTED => "write-protected",
+            WRITE_BACK => "write-back",
+            _ => "of an unknown memory type",
+        }
+    }
+}
 
 /// CPUID's `eax` and `edx` for `leaf`.
 fn cpuid(leaf: u32) -> (u32, u32) {
@@ -125,16 +149,16 @@ fn pat_type(address: u64) -> u8 {
 }
 
 /// The memory type of the page at `address` in the firmware's address
-/// space: its MTRRs' and its PAT entry's together, as the processor's
-/// manual tabulates them.
-pub fn memory_type(address: u64) -> u8 {
+/// space, by name: its MTRRs' and its PAT entry's together, as the
+/// processor's manual tabulates them.
+pub fn memory_type(address: u64) -> &'static str {
     let (mtrr, pat) = (mtrr_type(address), pat_type(address));
-    match pat {
+    mt::name(match pat {
         mt::UNKNOWN | mt::WRITE_BACK => mtrr,
         mt::WRITE_COMBINING => mt::WRITE_COMBINING,
         mt::UNCACHED_MINUS if mtrr == mt::WRITE_COMBINING => mt::WRITE_COMBINING,
         mt::UNCACHED_MINUS | mt::UNCACHED => mt::UNCACHED,
         _ if matches!(mtrr, mt::UNCACHED | mt::WRITE_COMBINING) => mt::UNCACHED,
         _ => pat,
-    }
+    })
 }

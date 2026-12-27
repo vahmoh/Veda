@@ -13,6 +13,13 @@ include = [
     { path = "../implementation/ports/.crates/config.toml", optional = true },
 ]
 
+[env]
+# What the loader is built with: the kernel's executable, and the name of
+# the build that they and the system image are of. `cargo automation` gives
+# them; to check the loader alone, as rust-analyzer does, any file does.
+VEDA_KERNEL = { value = "Cargo.toml", relative = true }
+VEDA_BUILD = "none"
+
 [alias]
 # `cargo automation <command>` drives every development workflow (build,
 # run, test).

@@ -19,6 +19,9 @@
 //! * [`begin`] and [`fresh`] bring the computer back to the stick's
 //!   loader after an installation, so that this happens before the
 //!   person takes the stick out; the new Veda then starts at once.
+//! * [`start`] is how the stick's loader starts an installed Veda: by that
+//!   Veda's own loader, so that a system is only ever started by the
+//!   loader that was installed with it.
 //! * [`choose`] is the menu of an installed Veda that starts first: Veda,
 //!   and the other systems the firmware knows. Another system is started
 //!   by the firmware itself, after a restart (`BootNext`), exactly as if
@@ -32,9 +35,9 @@
 use core::ffi::c_void;
 use core::ptr;
 
-use bootinfo::variables::attributes::{BOOTSERVICE_ACCESS, NON_VOLATILE, RUNTIME_ACCESS};
 use bootloader::{order, record};
 use bootorder::option::LoadOption;
+use bootorder::variables::attributes::{BOOTSERVICE_ACCESS, NON_VOLATILE, RUNTIME_ACCESS};
 use bootorder::{Installed, Names, option, path};
 
 use crate::uefi::{
@@ -97,8 +100,9 @@ const fn name<const N: usize>(text: &str) -> [u16; N] {
 /// A Veda installed on a disk.
 #[derive(Clone, Copy)]
 pub struct Found {
-    /// The EFI system partition its loader is on: its node in a device
-    /// path, and its GUID.
+    /// The EFI system partition its loader is on: the firmware's handle of
+    /// it, its node in a device path, and its GUID.
+    volume: Handle,
     drive: [u8; path::HARD_DRIVE_SIZE],
     partition: bootorder::Guid,
     /// What its installation left for the loader.
@@ -250,7 +254,7 @@ impl Firmware {
         // SAFETY: the file was read into `file.base`, `file.size` bytes.
         let bytes = unsafe { core::slice::from_raw_parts(file.base as *const u8, file.size as usize) };
         let config = Installed::parse(core::str::from_utf8(bytes).ok()?)?;
-        Some(Found { drive, partition, config })
+        Some(Found { volume: handle, drive, partition, config })
     }
 
     /// The loader's own image, as the firmware loaded it.
@@ -366,18 +370,49 @@ pub fn register(fw: &Firmware, found: &Found) {
     crate::log!("installed: the firmware starts Veda as Boot{:04X}, {} of its systems", number, place);
 }
 
-/// Whether another system's loader started this one (GRUB's menu, with an
-/// entry for Veda), and not the firmware.
+/// Whether another loader started this one, and not the firmware: the USB
+/// stick's, or GRUB from an entry for Veda. The person has then chosen Veda
+/// already. Such a loader is a file on a disk. The firmware's own boot
+/// manager is none: it names itself by its place in the firmware, or not
+/// at all.
 pub fn chained(fw: &Firmware) -> bool {
-    let mut current = [0u8; 2];
-    let Ok(Some(&[low, high])) = fw.variable(&BOOT_CURRENT, &GLOBAL_VARIABLE, &mut current) else { return false };
-    let mut bytes = [0u8; MOST_OPTION];
-    let started = fw.variable(&order::name(u16::from_le_bytes([low, high])), &GLOBAL_VARIABLE, &mut bytes);
-    let Some(loaded) = fw.loaded() else { return false };
-    let partition = fw.device_path(loaded.device_handle).and_then(path::partition);
-    // SAFETY: the firmware's device path of the file it loaded, or null.
-    let file = unsafe { measured(loaded.file_path.cast()) }.and_then(path::file);
-    bootloader::chained(started.ok().flatten(), partition.as_ref(), file.as_ref())
+    let Some(parent) = fw.loaded().map(|image| image.parent_handle).filter(|parent| !parent.is_null()) else {
+        return false;
+    };
+    let Ok(parent) = fw.protocol::<LoadedImage>(parent, &LOADED_IMAGE_PROTOCOL) else { return false };
+    // SAFETY: the firmware's protocol of the image that started this one,
+    // which is there until this one returns to it, and its device path of
+    // that image's file, or null.
+    unsafe { measured((*parent).file_path.cast()) }.and_then(path::file).is_some()
+}
+
+/// Starts the installed Veda `found` by its own loader. Returns only if
+/// Veda does not start: why.
+pub fn start(fw: &Firmware, found: &Found) -> &'static str {
+    const UNREADABLE: &str = "the loader of the Veda on this computer cannot be read";
+    // The path of the loader's volume, then that of its file there.
+    let Some(volume) = fw.device_path(found.volume) else { return UNREADABLE };
+    let volume = &volume[..path::nodes(volume).map(|node| node.bytes.len()).sum()];
+    let mut whole = [0u8; MOST_PATH + 128];
+    let (before, rest) = whole.split_at_mut(volume.len());
+    before.copy_from_slice(volume);
+    let Some(size) = path::file_node(Names::here().loader, rest) else { return UNREADABLE };
+    rest[size..][..path::END_NODE.len()].copy_from_slice(&path::END_NODE);
+
+    let mut image = ptr::null_mut();
+    // SAFETY: this image's handle, a whole device path, and room for the
+    // new image's handle; the firmware reads the file by itself.
+    let status = unsafe { (fw.bs.load_image)(0, fw.image, whole.as_ptr().cast(), ptr::null(), 0, &mut image) };
+    if is_error(status) || image.is_null() {
+        crate::log!("installed: the firmware does not load {}: {:#x}", Names::here().loader, status);
+        return UNREADABLE;
+    }
+    crate::log!("installed: starting the loader of the Veda on this computer");
+    // SAFETY: the image just loaded, and no wish for what it says when it
+    // returns.
+    let status = unsafe { (fw.bs.start_image)(image, ptr::null_mut(), ptr::null_mut()) };
+    crate::log!("installed: the loader of the Veda on this computer returned: {:#x}", status);
+    "the loader of the Veda on this computer failed"
 }
 
 /// Another system the firmware starts: its boot option's number, and its

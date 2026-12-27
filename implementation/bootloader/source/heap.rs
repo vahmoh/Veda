@@ -13,8 +13,10 @@ use core::alloc::{GlobalAlloc, Layout};
 use core::ptr;
 use core::sync::atomic::{AtomicPtr, Ordering};
 
+use bootloader::memory::memory_type;
+
 use crate::PAGE;
-use crate::uefi::{AllocateType, BootServices, is_error, memory_type};
+use crate::uefi::{AllocateType, BootServices, is_error};
 
 /// The firmware's services that give the memory; null without them, when
 /// there is none to be had.

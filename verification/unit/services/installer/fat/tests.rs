@@ -320,9 +320,9 @@ fn a_system_partition_is_made_and_reads_back() {
         disk.write(lba, &[0xEE; 512]).unwrap();
     }
     disk.forget();
-    let (kernel, image) = (bytes(482_133, 1), bytes(40 * 1024 * 1024 + 17, 2));
+    let (other, image) = (bytes(482_133, 1), bytes(40 * 1024 * 1024 + 17, 2));
     let items = [
-        Item { path: "VEDA/KERNEL.ELF", data: &kernel },
+        Item { path: "VEDA/OTHER.IMG", data: &other },
         Item { path: "VEDA/INITRD.IMG", data: &image },
         Item { path: "VEDA/BOOT.CFG", data: b"cmdline=home=1\n" },
     ];
@@ -335,17 +335,17 @@ fn a_system_partition_is_made_and_reads_back() {
     .unwrap();
     // Told of the bytes as they went, up to all of them.
     assert!(told.is_sorted());
-    assert_eq!(told.last(), Some(&((kernel.len() + image.len() + 15) as u64)));
+    assert_eq!(told.last(), Some(&((other.len() + image.len() + 15) as u64)));
     // Not a sector outside the partition was written.
     assert!(disk.written().iter().all(|w| w.first >= span.first && w.last <= span.last));
 
     check(&mut disk, span, &items, &mut go).unwrap();
     assert_eq!(id(&mut disk, span).unwrap(), 0x1234_ABCD);
-    assert!(holds(&mut disk, span, "veda/kernel.elf").unwrap(), "names match whatever their case");
+    assert!(holds(&mut disk, span, "veda/other.img").unwrap(), "names match whatever their case");
     assert!(!holds(&mut disk, span, "VEDA/OTHER").unwrap());
     assert!(!holds(&mut disk, span, "VEDA").unwrap(), "a directory is no file");
     assert_eq!(read(&mut disk, span, "VEDA/BOOT.CFG", 100).unwrap().as_deref(), Some(&b"cmdline=home=1\n"[..]));
-    assert_eq!(read(&mut disk, span, "VEDA/KERNEL.ELF", 100).unwrap(), None, "larger than was asked for");
+    assert_eq!(read(&mut disk, span, "VEDA/OTHER.IMG", 100).unwrap(), None, "larger than was asked for");
     assert_eq!(free(&mut disk, span).unwrap() % 4096, 0);
 
     // Another hand's code reads it as FAT32, named, dated, and holding
@@ -354,13 +354,13 @@ fn a_system_partition_is_made_and_reads_back() {
         assert!(read_theirs(&mut disk, span, item.path).as_deref() == Some(item.data), "{}", item.path);
     }
     assert_eq!(names(&mut disk, span, ""), ["VEDA"]);
-    assert_eq!(names(&mut disk, span, "VEDA"), ["KERNEL.ELF", "INITRD.IMG", "BOOT.CFG"]);
+    assert_eq!(names(&mut disk, span, "VEDA"), ["OTHER.IMG", "INITRD.IMG", "BOOT.CFG"]);
     let fs = theirs(&mut disk, span);
     assert_eq!((fs.fat_type(), fs.volume_label().as_str(), fs.volume_id()), (FatType::Fat32, "VEDA", 0x1234_ABCD));
     let stats = fs.stats().unwrap();
-    let taken = 1 + 1 + [kernel.len(), image.len(), 15].iter().map(|n| n.div_ceil(4096) as u32).sum::<u32>();
+    let taken = 1 + 1 + [other.len(), image.len(), 15].iter().map(|n| n.div_ceil(4096) as u32).sum::<u32>();
     assert_eq!((stats.cluster_size(), stats.total_clusters() - stats.free_clusters()), (4096, taken));
-    let entry = fs.root_dir().open_dir("VEDA").unwrap().iter().flatten().find(|e| e.file_name() == "KERNEL.ELF");
+    let entry = fs.root_dir().open_dir("VEDA").unwrap().iter().flatten().find(|e| e.file_name() == "OTHER.IMG");
     let modified = entry.unwrap().modified();
     assert_eq!((modified.date.year, modified.date.month, modified.date.day), (2026, 12, 12));
 }
@@ -420,7 +420,7 @@ fn what_reads_back_wrong_is_found() {
     more.push(0);
     let shorter = [Item { path: "VEDA/INITRD.IMG", data: &more }];
     assert!(matches!(check(&mut disk, span, &shorter, &mut go), Err(FatError::Differs(_))));
-    let absent = [Item { path: "VEDA/KERNEL.ELF", data: b"x" }];
+    let absent = [Item { path: "VEDA/OTHER.IMG", data: b"x" }];
     assert!(matches!(check(&mut disk, span, &absent, &mut go), Err(FatError::Differs(_))));
     assert!(matches!(check(&mut disk, span, &[Item { path: "VEDA", data: b"" }], &mut go), Err(FatError::Differs(_))));
 

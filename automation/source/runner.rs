@@ -36,7 +36,6 @@ use crate::util::{self, Result};
 /// [`NOT_TESTED`] (a test checks it).
 const HOST_TESTED: &[(&str, &[&str])] = &[
     ("abi", &[]),
-    ("bootinfo", &[]),
     ("elf", &[]),
     ("posix", &[]),
     ("linux-compatibility", &[]),
@@ -768,9 +767,9 @@ pub fn build(o: &Options) -> Result<PathBuf> {
     util::status(
         "Finished",
         format!(
-            "{} (kernel {}, initrd {}) in {:.1}s",
+            "{} (loader {}, initrd {}) in {:.1}s",
             util::human_size(size),
-            util::human_size(system.kernel.len() as u64),
+            util::human_size(system.bootloader.len() as u64),
             util::human_size(system.initrd.len() as u64),
             started.elapsed().as_secs_f32()
         ),

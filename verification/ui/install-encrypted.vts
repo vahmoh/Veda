@@ -57,8 +57,8 @@ shot target/veda/install-encrypted-done.png
 expect-target-sound
 key ret
 restarted 120
-# The first start, which the stick's loader sees to: a wrong password,
-# and then the right one.
+# The first start, by way of the stick's loader: a wrong password, and then
+# the right one.
 wait-serial "home: encrypted: waiting for its password" 60
 wait 1
 shot target/veda/install-encrypted-asked.png

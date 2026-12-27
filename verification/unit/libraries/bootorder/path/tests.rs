@@ -29,7 +29,7 @@ fn a_path_leads_to_a_partition_and_a_file() {
     assert_eq!(named.units(), utf16("\\EFI\\veda\\vedax64.efi"));
     assert!(named.is_named("EFI/veda/vedax64.efi"));
     assert!(named.is_named("efi/VEDA/VedaX64.EFI"));
-    assert!(named.is(&utf16("\\\\EFI\\veda\\\\vedax64.efi")));
+    assert!(named.is_named("\\\\EFI\\veda\\\\vedax64.efi"));
     assert!(!named.is_named("EFI/veda/vedaaa64.efi"));
     assert!(!named.is_named("EFI/veda"));
     assert!(!named.is_named("EFI/veda/vedax64.efi/more"));

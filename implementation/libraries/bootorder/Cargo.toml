@@ -3,7 +3,7 @@
 
 [package]
 name = "bootorder"
-description = "What a UEFI firmware keeps about the systems a computer starts, without the firmware: its boot options and the device paths in them, read and written, and what an installed Veda's loader goes by"
+description = "What a UEFI firmware keeps, without the firmware: its boot options and the device paths in them, what an installed Veda's loader goes by, and the variables an operating system may read"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

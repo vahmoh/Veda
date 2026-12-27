@@ -4,10 +4,9 @@
 //! CPU identification, system registers and per-CPU feature initialisation.
 //!
 //! The kernel runs at EL1, or at EL2 with the Virtualization Host Extensions
-//! (see `bootinfo::architecture`): the code does not tell them apart, as
-//! the `*_EL1` registers it names are then EL2's. What does differ (which
-//! timer is the kernel's, whether it can run guests) depends on
-//! [`at_el2`].
+//! (see `super::start`): the code does not tell them apart, as the `*_EL1`
+//! registers it names are then EL2's. What does differ (which timer is the
+//! kernel's, whether it can run guests) depends on [`at_el2`].
 
 use core::arch::asm;
 use core::sync::atomic::{AtomicBool, Ordering};

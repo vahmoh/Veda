@@ -18,7 +18,10 @@ pub use memtype::memory_type;
 
 use core::fmt;
 
-use crate::{FrameSource, Ram};
+use bootinfo::KernelImage;
+use bootloader::memory::FirmwareMap;
+
+use crate::FrameSource;
 
 /// The direct map covers all RAM, and at least the low 4 GiB, where a PC's
 /// devices' registers are (the MMIO hole).
@@ -87,7 +90,7 @@ impl fmt::LowerHex for Root {
 }
 
 impl<'a, F: FrameSource> KernelSpace<'a, F> {
-    pub fn new(frames: &'a mut F, direct_map_limit: u64, _ram: &Ram) -> Result<Self, &'static str> {
+    pub fn new(frames: &'a mut F, direct_map_limit: u64, _map: &FirmwareMap) -> Result<Self, &'static str> {
         let step = levels::Step::new(frames)?;
         let mut pt = paging::PageTables::new(frames, supports_1g_pages())?;
         // Identity map (slot 0) and direct map (slot 256) share the same
@@ -129,7 +132,7 @@ impl<'a, F: FrameSource> KernelSpace<'a, F> {
 /// # Safety
 /// After `ExitBootServices`; `root` maps this code where it is, the stack
 /// and the kernel, and `entry` follows the documented contract.
-pub unsafe fn enter_kernel(root: Root, stack_top: u64, entry: u64, info: u64) -> ! {
+pub unsafe fn enter_kernel(root: Root, stack_top: u64, _kernel: &KernelImage, entry: u64, info: u64) -> ! {
     // No-execute support (the tables' NX bits need it).
     const IA32_EFER: u32 = 0xC000_0080;
     write_msr(IA32_EFER, read_msr(IA32_EFER) | (1 << 11));

@@ -24,7 +24,6 @@ use crate::util::{self, Result};
 /// Files placed on the EFI system partition.
 pub struct EspContents<'a> {
     pub bootloader: &'a [u8],
-    pub kernel: &'a [u8],
     pub initrd: &'a [u8],
     pub boot_cfg: &'a str,
 }
@@ -34,10 +33,9 @@ const BOOT_CFG: &str = "VEDA/BOOT.CFG";
 
 impl<'a> EspContents<'a> {
     /// The partition's files: where they go, and what they hold.
-    fn files(&self) -> [(&'static str, &'a [u8]); 4] {
+    fn files(&self) -> [(&'static str, &'a [u8]); 3] {
         [
             (crate::architecture::current().uefi_boot_path, self.bootloader),
-            ("VEDA/KERNEL.ELF", self.kernel),
             ("VEDA/INITRD.IMG", self.initrd),
             (BOOT_CFG, self.boot_cfg.as_bytes()),
         ]
@@ -180,7 +178,7 @@ mod tests {
     use super::*;
 
     fn esp_contents(boot_cfg: &str) -> EspContents<'_> {
-        EspContents { bootloader: b"MZ loader", kernel: b"ELF kernel", initrd: &[7; 10_000], boot_cfg }
+        EspContents { bootloader: b"MZ loader", initrd: &[7; 10_000], boot_cfg }
     }
 
     #[test]

@@ -16,6 +16,8 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use sha2::{Digest, Sha256};
+
 use crate::architecture;
 use crate::cli::Options;
 use crate::components;
@@ -96,10 +98,10 @@ fn media_files() -> Result<Vec<(String, PathBuf)>> {
     Ok(files)
 }
 
-/// The contents of the boot disk apart from its configuration file.
+/// The contents of the boot disk apart from its configuration file: the
+/// loader, with the kernel in it, and the system image.
 pub struct System {
     pub bootloader: Vec<u8>,
-    pub kernel: Vec<u8>,
     pub initrd: Vec<u8>,
 }
 
@@ -287,26 +289,36 @@ pub fn build(o: &Options) -> Result<System> {
         }
         initrd.add(&format!("apps/{name}"), text.into_bytes());
     }
-    let bootloader = util::read(&artifacts.bootloader)?;
+    // The loader last, with the kernel in it: it starts the image that names
+    // the same build, and no other. Only its own copy, below, is not in
+    // that name.
+    let kernel = shipped(&artifacts.kernel, None)?;
+    let build = build_name(&kernel, &initrd);
+    initrd.add("etc/build", build.clone().into_bytes());
+    let bootloader = components::build_loader(o.profile, &kernel, &build)?;
     // What an installation knows a loader of Veda's by, where the firmware
     // looks for one by itself: a loader without it would not be replaced
     // by the next installation, and the installer refuses to install one.
     let mark = bootorder::MARK.as_bytes();
     if !bootloader.windows(mark.len()).any(|part| part == mark) {
-        return Err(format!(
-            "{} does not say that it is Veda's loader (bootorder::MARK)",
-            artifacts.bootloader.display()
-        ));
+        return Err("the loader does not say that it is Veda's (bootorder::MARK)".into());
     }
-    let kernel = shipped(&artifacts.kernel, None)?;
-    // What the installer writes to a disk beside the image itself: the
-    // loader and the kernel the image is started by (/system/installer).
+    // What the installer writes to a disk beside the image itself.
     if built.iter().any(|b| b == "/system/bin/installer") {
         initrd.add("installer/loader.efi", bootloader.clone());
-        initrd.add("installer/kernel.elf", kernel.clone());
     }
-    let initrd = initrd.build();
-    Ok(System { bootloader, kernel, initrd })
+    Ok(System { bootloader, initrd: initrd.build() })
+}
+
+/// What names the build of `kernel` and of the files in `initrd`: a digest
+/// of them all, the same for the same system whenever it is built.
+fn build_name(kernel: &[u8], initrd: &initrd::builder::Builder) -> String {
+    let mut hash = Sha256::new();
+    for part in std::iter::once(kernel).chain(initrd.files().flat_map(|(path, data)| [path.as_bytes(), data])) {
+        hash.update((part.len() as u64).to_le_bytes());
+        hash.update(part);
+    }
+    util::hex(&hash.finalize())
 }
 
 /// Adds `files` to `initrd`, noting in `licensed` the parts whose licence
@@ -425,7 +437,7 @@ fn cmdline(given: &str, live: bool, tz: Option<&str>) -> Result<String> {
 
 /// The boot partition's files for `system` with `boot_cfg`.
 fn esp_contents<'a>(system: &'a System, boot_cfg: &'a str) -> image::EspContents<'a> {
-    image::EspContents { bootloader: &system.bootloader, kernel: &system.kernel, initrd: &system.initrd, boot_cfg }
+    image::EspContents { bootloader: &system.bootloader, initrd: &system.initrd, boot_cfg }
 }
 
 /// Writes the disk image of `system` with the boot configuration of `o`
@@ -475,7 +487,7 @@ pub fn system_dir() -> PathBuf {
 }
 
 /// The parts of a system, as `save` keeps them.
-const SYSTEM_PARTS: [&str; 3] = ["bootloader.efi", "kernel.elf", "initrd.img"];
+const SYSTEM_PARTS: [&str; 2] = ["bootloader.efi", "initrd.img"];
 
 /// The disk image a saved system keeps beside its parts.
 pub const SAVED_IMAGE: &str = "veda.img";
@@ -484,7 +496,7 @@ pub const SAVED_IMAGE: &str = "veda.img";
 /// image with the boot configuration of `o`.
 pub fn save(o: &Options, system: &System, dir: &Path) -> Result {
     util::create_dir_all(dir)?;
-    for (name, data) in SYSTEM_PARTS.iter().zip([&system.bootloader, &system.kernel, &system.initrd]) {
+    for (name, data) in SYSTEM_PARTS.iter().zip([&system.bootloader, &system.initrd]) {
         util::write_atomically(&dir.join(name), data)?;
     }
     write_image(o, system, &dir.join(SAVED_IMAGE)).map(drop)
@@ -492,8 +504,8 @@ pub fn save(o: &Options, system: &System, dir: &Path) -> Result {
 
 /// The system `save` kept in `dir`.
 pub fn load(dir: &Path) -> Result<System> {
-    let [bootloader, kernel, initrd] = SYSTEM_PARTS.map(|name| util::read(&dir.join(name)));
-    Ok(System { bootloader: bootloader?, kernel: kernel?, initrd: initrd? })
+    let [bootloader, initrd] = SYSTEM_PARTS.map(|name| util::read(&dir.join(name)));
+    Ok(System { bootloader: bootloader?, initrd: initrd? })
 }
 
 #[cfg(test)]
@@ -518,6 +530,28 @@ mod tests {
         assert_eq!(cmdline(&"x".repeat(room), true, None).unwrap().len(), bootinfo::CMDLINE_MAX - INSTALL_WORDS);
         let error = cmdline(&"x".repeat(room + 1), true, None).unwrap_err();
         assert!(error.contains("no room"), "{error}");
+    }
+
+    #[test]
+    fn a_build_is_named_by_everything_in_it() {
+        let name = |kernel: &[u8], files: &[(&str, &[u8])]| {
+            let mut initrd = initrd::builder::Builder::new();
+            for (path, data) in files {
+                initrd.add(path, data.to_vec());
+            }
+            build_name(kernel, &initrd)
+        };
+        let this = name(b"kernel", &[("bin/init", b"init"), ("etc/version", b"1")]);
+        assert_eq!(this, name(b"kernel", &[("etc/version", b"1"), ("bin/init", b"init")]));
+        for other in [
+            name(b"kernel2", &[("bin/init", b"init"), ("etc/version", b"1")]),
+            name(b"kernel", &[("bin/init", b"init2"), ("etc/version", b"1")]),
+            name(b"kernel", &[("bin/init2", b"init"), ("etc/version", b"1")]),
+            name(b"kernel", &[("bin/init", b"init")]),
+            name(b"kernelbin/init", &[("bin/init", b"init"), ("etc/version", b"1")]),
+        ] {
+            assert_ne!(this, other);
+        }
     }
 
     #[test]

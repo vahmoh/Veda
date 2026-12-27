@@ -3,11 +3,12 @@
 
 //! The ARM64 (AArch64) architecture.
 //!
-//! The loader jumps to [`kernel_entry`], which sets the boot processor up
-//! enough to log and to take exceptions, and hands over to the kernel; the
-//! kernel then reaches the processor and the machine only through the
-//! modules `crate::architecture` exposes. The rest (the interrupt
-//! controller, the assembly entry paths) stays in here.
+//! The loader enters the kernel in [`start`], which gets the boot processor
+//! to [`kernel_entry`]: this sets it up enough to log and to take
+//! exceptions, and hands over to the kernel; the kernel then reaches the
+//! processor and the machine only through the modules
+//! `crate::architecture` exposes. The rest (the interrupt controller, the
+//! assembly entry paths) stays in here.
 //!
 //! The machines are those of Arm's standards for operating systems: UEFI,
 //! ACPI, GICv3, PSCI and, for devices given to guests, SMMUv3. QEMU's
@@ -28,6 +29,7 @@ pub mod percpu;
 pub mod power;
 pub mod serial;
 pub mod smp;
+mod start;
 pub mod thread;
 pub mod timer;
 pub mod tlb;
@@ -46,10 +48,9 @@ fn kernel_image() -> &'static KernelImage {
     KERNEL_IMAGE.expect()
 }
 
-/// The kernel's entry point, where the loader jumps (see `link`): with
-/// exceptions masked, on the loader's tables and stack (see `bootinfo`).
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_entry(boot: &'static BootInfo) -> ! {
+/// Where the boot processor goes on from [`start`]: with exceptions masked,
+/// on the loader's tables and stack (see `bootinfo`).
+extern "C" fn kernel_entry(boot: &'static BootInfo) -> ! {
     // SAFETY: per-CPU structures of the BSP, set up exactly once.
     unsafe { percpu::install(0) };
     cpu::detect_features();
