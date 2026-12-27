@@ -1,9 +1,7 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Tests of `bootorder::record`.
-
-extern crate std;
+//! Tests of `bootloader::record`.
 
 use std::vec::Vec;
 

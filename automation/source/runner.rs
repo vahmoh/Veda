@@ -43,6 +43,7 @@ const HOST_TESTED: &[(&str, &[&str])] = &[
     ("media-decoder", &[]),
     ("initrd", &["std"]),
     ("heap", &[]),
+    ("bootloader", &[]),
     ("kernel", &[]),
     ("ipc", &[]),
     ("raster", &[]),

@@ -14,7 +14,7 @@
 //! * [`register`] gives the firmware a boot option for it (`Boot0004`,
 //!   "Veda") and puts it first or last among the systems the computer
 //!   starts (`BootOrder`), as the person chose when installing. Once for
-//!   each installation ([`bootorder::record`]): where the person, or
+//!   each installation ([`bootloader::record`]): where the person, or
 //!   another system, moves it afterwards is left alone.
 //! * [`begin`] and [`fresh`] bring the computer back to the stick's
 //!   loader after an installation, so that this happens before the
@@ -26,14 +26,16 @@
 //!   as Windows with BitLocker does, is as it always was.
 //!
 //! Everything read here is other systems' and their people's to write;
-//! `bootorder` reads it, tested on the host.
+//! `bootorder` and the loader's library (`lib.rs`) read it, tested on the
+//! host.
 
 use core::ffi::c_void;
 use core::ptr;
 
 use bootinfo::variables::attributes::{BOOTSERVICE_ACCESS, NON_VOLATILE, RUNTIME_ACCESS};
+use bootloader::{order, record};
 use bootorder::option::LoadOption;
-use bootorder::{Installed, Names, option, order, path, record};
+use bootorder::{Installed, Names, option, path};
 
 use crate::uefi::{
     BY_PROTOCOL, DEVICE_PATH_PROTOCOL, FILE_MODE_READ, FileProtocol, GLOBAL_VARIABLE, Guid, Handle,
@@ -331,7 +333,7 @@ pub fn register(fw: &Firmware, found: &Found) {
         None => {
             let mut bytes = [0u8; 256];
             let free = order::free(|number| taken[usize::from(number / 64)] & (1 << (number % 64)) != 0);
-            let built = option::build(&mut bytes, bootorder::NAME, &found.drive, loader);
+            let built = option::build(&mut bytes, bootloader::NAME, &found.drive, loader);
             let (Some(number), Some(size)) = (free, built) else {
                 return crate::log!("installed: the firmware has no room for another system");
             };
@@ -375,7 +377,7 @@ pub fn chained(fw: &Firmware) -> bool {
     let partition = fw.device_path(loaded.device_handle).and_then(path::partition);
     // SAFETY: the firmware's device path of the file it loaded, or null.
     let file = unsafe { measured(loaded.file_path.cast()) }.and_then(path::file);
-    bootorder::chained(started.ok().flatten(), partition.as_ref(), file.as_ref())
+    bootloader::chained(started.ok().flatten(), partition.as_ref(), file.as_ref())
 }
 
 /// Another system the firmware starts: its boot option's number, and its
@@ -467,7 +469,7 @@ pub fn choose(fw: &Firmware, own: &Found) {
     if count == 0 {
         return;
     }
-    let mut entries = [bootorder::NAME; 1 + MOST_OTHERS];
+    let mut entries = [bootloader::NAME; 1 + MOST_OTHERS];
     for (entry, other) in entries[1..].iter_mut().zip(others.iter().flatten()) {
         *entry = other.name();
     }

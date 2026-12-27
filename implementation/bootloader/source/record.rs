@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! The installations a loader knows of, kept in a variable of Veda's own:
-//! their numbers ([`Installed::installation`](crate::Installed)), each a
+//! their numbers ([`Installed::installation`](bootorder::Installed)), each a
 //! little-endian `u64`, the oldest first.
 //!
 //! A loader tells the firmware of an installation once, and writes its
@@ -37,5 +37,5 @@ pub fn with(list: &[u8], number: u64, out: &mut [u8; SIZE]) -> usize {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/bootorder/record/tests.rs"]
+#[path = "../../../verification/unit/bootloader/record/tests.rs"]
 mod tests;

@@ -183,6 +183,14 @@ the loader's are hard-float, and programs follow the AAPCS64:
   `lib.rs`, beside the kernel's `mod.rs`. On the host the library alone is
   checked and tested: the kernel has a panic handler of its own, as `std`
   has.
+* **The loader's library.** The loader's package has one too
+  (`implementation/bootloader/source/lib.rs`): what the loader decides that
+  takes neither the firmware nor the hardware, such as Veda's place in the
+  order the firmware starts systems in (`bootloader::order`). It is used,
+  checked and tested as the kernel's is. What another component writes for
+  the loader to read, such as `LOADER.CFG` or the lock of an encrypted home,
+  stays in a library they share (`bootorder`, `encryption`), so that the
+  tests of the one that writes it read it as the loader does.
 * **Floating point.** `sqrt`, `sin`, `floor`, `powf` and the like are
   **not** in `core` on stable: use `libm` (`libm::sinf(x)`) or num-traits'
   `Float`, whose methods are libm's (`use num_traits::Float;` gives

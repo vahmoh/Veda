@@ -8,6 +8,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+# What the loader decides that takes neither the firmware nor the hardware,
+# tested on the host: the order of the firmware's systems, the installations
+# it has told the firmware of, and the password as it is typed.
+[lib]
+path = "source/lib.rs"
+
 [[bin]]
 name = "bootloader"
 path = "source/main.rs"

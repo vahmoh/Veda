@@ -106,6 +106,15 @@ Veda is installed, the menu also offers to start it. A disk image's
 system has no menu; an installed Veda's loader has one of its own, of the
 computer's other systems, where it is the first the firmware starts.
 
+**The loader's library** (`implementation/bootloader/source/lib.rs`), tested
+on the host, is what the loader decides that takes neither the firmware nor
+the hardware: Veda's place in the order the firmware starts systems in
+(`order`), the installations it has told the firmware of (`record`), whether
+another system's loader started it (`chained`), the partition a person's
+files are on (`home`), and their password as it is typed (`password`). What
+it reads that the installer or the file system service writes is in
+`implementation/libraries/{bootorder,encryption}`, which they use too.
+
 ## The kernel
 
 `kernel` (`implementation/kernel/`):
@@ -1801,7 +1810,7 @@ Libraries are crates named after their directory
 | `implementation/libraries/wlan` | IEEE 802.11 (frames, RSN, handshakes, SAE, the station) |
 | `implementation/libraries/bluetooth` | Bluetooth above L2CAP: SDP, AVDTP, the A2DP source, the SBC encoder, the paired devices' file, and the client API ([Bluetooth](BLUETOOTH.md)) |
 | `implementation/libraries/{disks,bootorder}` | what an installed Veda shares a computer by: GUID partition tables and where an installation goes on a disk, and the firmware's boot entries and Veda's loader's configuration, as the loader and the installer read and write them ([Installing Veda](INSTALLING.md)) |
-| `implementation/libraries/encryption` | the encryption of a home: its blocks, its key locked with a password, and the line the loader has it typed on ([Installing Veda](INSTALLING.md#encrypted-files)) |
+| `implementation/libraries/encryption` | the encryption of a home: its blocks, its key locked with a password, and what a password can be ([Installing Veda](INSTALLING.md#encrypted-files)) |
 | `implementation/libraries/packages` | packages: versions and dependencies, the package and index formats and their signatures, the resolver, and the transactions that install and remove packages and recover ([Packages](PACKAGES.md)) |
 | `implementation/services/`, `implementation/drivers/`, `implementation/applications/` | system services (the accounts among them, [Accounts](ACCOUNTS.md)), drivers and applications (the applications with their manifests, `<name>.app`, and what they share in `common`) |
 | `implementation/shell/` | the shell ([The shell](#the-shell)): the splash's picture (`components/welcome`), the desktop shell (`components/desktop`), the lock screen (`components/lock`), the screensaver (`components/screensaver`) and what they share (`libraries`) |

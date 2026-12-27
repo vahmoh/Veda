@@ -10,13 +10,12 @@
 //!   is: the partition, the file.
 //! * [`option`]: boot options (`Boot0001`), each a system the firmware
 //!   can start.
-//! * [`order`]: the order the firmware tries them in (`BootOrder`).
-//! * [`record`]: the installations a loader has already told the firmware
-//!   of, so that it tells it once: where a person then moves Veda in the
-//!   firmware's settings is theirs to decide.
 //! * [`Installed`]: `LOADER.CFG`, which an installation leaves on the EFI
 //!   system partition for the loader.
-//! * [`home`]: the partition an installed Veda keeps its files on.
+//!
+//! What the loader alone decides, such as Veda's place in the order the
+//! firmware tries them in (`BootOrder`), is in the loader's own library
+//! (`implementation/bootloader/source/lib.rs`).
 //!
 //! Everything here reads bytes that come from a computer's firmware and
 //! disks, which other systems and their people write: it takes none of
@@ -26,9 +25,7 @@
 #![no_std]
 
 pub mod option;
-pub mod order;
 pub mod path;
-pub mod record;
 
 use core::fmt;
 
@@ -40,9 +37,6 @@ pub const MARK: &str = "Veda's loader for UEFI";
 /// partition, and the loader's configuration among them.
 pub const DIRECTORY: &str = "EFI/veda";
 pub const CONFIG: &str = "EFI/veda/LOADER.CFG";
-
-/// What an installed Veda is called among the systems the firmware starts.
-pub const NAME: &str = "Veda";
 
 /// The loader's names on the EFI system partition, which differ by the
 /// computer's architecture as UEFI names them.
@@ -171,35 +165,6 @@ impl Installed {
             }
         }
         Some(Installed { system: system?, first, menu: menu.min(MOST_MENU_SECONDS), installation })
-    }
-}
-
-/// The partition that a system's kernel command line has it keep its files
-/// on, as the system reads it (`home=<GUID>`); `None` for a live system,
-/// which keeps them in memory, and for one that names no partition.
-pub fn home(cmdline: &str) -> Option<Guid> {
-    if cmdline.split_whitespace().any(|word| word == "live") {
-        return None;
-    }
-    cmdline.split_whitespace().find_map(|word| word.strip_prefix("home=")).and_then(Guid::parse)
-}
-
-/// Whether a loader was started by another system's loader (GRUB's menu,
-/// say) and not by the firmware: by the boot option the firmware says it
-/// started (`current`, the bytes of `Boot####` for `BootCurrent`), the
-/// partition the loader is on and its file there. What cannot be told is
-/// taken for the firmware's start: a loader that shows its menu once too
-/// often does less harm than one that hides the other systems.
-pub fn chained(current: Option<&[u8]>, partition: Option<&Guid>, file: Option<&path::File>) -> bool {
-    let Some(started) = current.and_then(option::LoadOption::parse) else { return false };
-    if let (Some(theirs), Some(ours)) = (path::partition(started.path), partition)
-        && theirs != *ours
-    {
-        return true;
-    }
-    match (path::file(started.path), file) {
-        (Some(theirs), Some(ours)) => !theirs.is(ours.units()),
-        _ => false,
     }
 }
 

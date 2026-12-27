@@ -16,8 +16,8 @@ afterwards, what is on the disk, how an installation is made so that the
 other systems are safe, what it does not do yet, and why it is built the
 way it is. The code is `implementation/libraries/disks` (partition
 tables and where an installation goes), `implementation/libraries/bootorder`
-(the firmware's boot entries, as the loader and the installer read them),
-`implementation/services/installer` (the service that installs),
+(the firmware's boot entries, and what an installation leaves for the
+loader), `implementation/services/installer` (the service that installs),
 `implementation/applications/install` (its window) and
 `implementation/bootloader` (the loader, which tells the firmware of an
 installed Veda).
@@ -453,13 +453,18 @@ does it**, while the firmware's boot services are still there
   next entry. The stick's loader, with nothing to go on to, says what is
   wrong and stays.
 
-What the loader and the installer share (device paths, boot entries,
-`BootOrder`, the loader's configuration) is in the library `bootorder`,
-`no_std` and without an allocator, tested on the host with entries as
-real firmware writes them. The loader's file carries the words *Veda's
-loader for UEFI* (`bootorder::MARK`), by which the installer knows a
-loader of Veda's at the removable-media path from another system's; the
-build fails if they are missing.
+What an installation leaves for the loader (its configuration, and where
+its files are) is in the library `bootorder`, which the installer and the
+loader share, with the device paths and boot entries that the loader reads
+and writes. What the loader alone decides (Veda's place in `BootOrder`,
+which installations the firmware has been told of, whether another system's
+loader started it, the password as it is typed) is in a library of its own
+(`implementation/bootloader/source/lib.rs`). Both are `no_std` and allocate
+nothing, and are tested on the host, with entries as real firmware writes
+them. The loader's file carries the words *Veda's loader for UEFI*
+(`bootorder::MARK`), by which the installer knows a loader of Veda's at the
+removable-media path from another system's; the build fails if they are
+missing.
 
 ## Security
 
@@ -576,8 +581,10 @@ build fails if they are missing.
   table is written backup first, and that a whole table is there at
   every write of a table and of putting one back.
 * **`bootorder`**: device paths and boot entries as firmware
-  writes them, malformed ones, the order's edits, the loader's
-  configuration.
+  writes them, malformed ones, the loader's configuration.
+* **`bootloader`**, its library: the order's edits, the installations it
+  has told the firmware of, whether another system's loader started it, the
+  partition the files are on, the line their password is typed on.
 * **`installer`**: surveys of disks as Windows and Linux
   leave them; installations on disks in memory, each then read by
   `fatfs` and by Veda's own reader; **a power failure at every write**
@@ -589,7 +596,7 @@ build fails if they are missing.
   only its password opens.
 * **`encryption`**: blocks as IEEE 1619's examples and OpenSSL have them;
   locks with a wrong password, with every byte damaged, and with costs
-  that no computer could pay; the line the password is typed on.
+  that no computer could pay; what a password can be.
 * **`install`**: what the window proposes, says and asks for
   every kind of disk.
 * **In QEMU** (`verification/ui/install-*.vts`, with OVMF, a USB stick

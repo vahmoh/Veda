@@ -6,7 +6,7 @@
 //! that it opens.
 //!
 //! The partition with the files is the one the kernel command line names
-//! (`bootorder::home`). It holds the key, locked with the password, in its
+//! (`bootloader::home`). It holds the key, locked with the password, in its
 //! first and its last block (`encryption::Locks`). Any other partition, and
 //! one that cannot be read, is left to the system, which says what it found.
 //!
@@ -17,7 +17,8 @@
 use core::fmt;
 use core::ptr;
 
-use encryption::password::{MOST, Pressed, Typed};
+use bootloader::password::{Pressed, Typed};
+use encryption::password::MOST;
 use encryption::{BLOCK, Key, Locks, Refused};
 use zeroize::Zeroize;
 
@@ -85,7 +86,7 @@ fn read(fw: &Firmware, disk: *mut BlockIo, is_last: bool) -> Option<Buffer> {
 /// encrypted and the person types the password. Without it Veda starts all
 /// the same.
 pub fn home_key(fw: &Firmware, cmdline: &str) -> Option<Key> {
-    let disk = fw.partition(&bootorder::home(cmdline)?)?;
+    let disk = fw.partition(&bootloader::home(cmdline)?)?;
     let (first, last) = (read(fw, disk, false), read(fw, disk, true));
     let locks = Locks::read(first.as_ref().map(Buffer::whole), last.as_ref().map(Buffer::whole))?;
     let Some(console) = Console::open(fw, WIDTH, LINES) else {
