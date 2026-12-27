@@ -23,19 +23,15 @@ members = [
     "implementation/libraries/proto",
     "implementation/libraries/gfx",
     "implementation/libraries/ui",
-    "implementation/libraries/text",
     "implementation/libraries/files",
     "implementation/libraries/audio",
     "implementation/libraries/entropy",
     "implementation/libraries/encryption",
-    "implementation/libraries/netstack",
     "implementation/libraries/net",
     "implementation/libraries/tls",
-    "implementation/libraries/wlan",
     "implementation/libraries/bluetooth",
     "implementation/libraries/web",
     "implementation/libraries/acpi",
-    "implementation/libraries/gpio",
     "implementation/libraries/glsl",
     "implementation/libraries/gl",
     "implementation/libraries/egl",
@@ -154,19 +150,15 @@ proto = { path = "implementation/libraries/proto" }
 posix = { path = "implementation/libraries/posix" }
 gfx = { path = "implementation/libraries/gfx" }
 ui = { path = "implementation/libraries/ui" }
-text = { path = "implementation/libraries/text" }
 files = { path = "implementation/libraries/files" }
 audio = { path = "implementation/libraries/audio" }
 entropy = { path = "implementation/libraries/entropy" }
 encryption = { path = "implementation/libraries/encryption" }
-netstack = { path = "implementation/libraries/netstack" }
 net = { path = "implementation/libraries/net" }
 tls = { path = "implementation/libraries/tls" }
-wlan = { path = "implementation/libraries/wlan" }
 bluetooth = { path = "implementation/libraries/bluetooth" }
 web = { path = "implementation/libraries/web" }
 acpi = { path = "implementation/libraries/acpi" }
-gpio = { path = "implementation/libraries/gpio" }
 splash = { path = "implementation/shell/components/welcome" }
 glsl = { path = "implementation/libraries/glsl" }
 gl = { path = "implementation/libraries/gl" }

@@ -2,12 +2,18 @@
 # SPDX-License-Identifier: GPL-3.0-only
 
 [package]
-name = "wland"
+name = "wlan"
 description = "The Wi-Fi service: scanning, WPA2/WPA3 authentication, association, saved networks and reconnection"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 build = "../../libraries/build/source/program.rs"
+
+# What the Wi-Fi service does that takes no radio, tested on the host: IEEE
+# 802.11's frames, security, handshakes and station, the saved networks, and
+# which network to join.
+[lib]
+path = "source/lib.rs"
 
 [[bin]]
 name = "wlan"
@@ -16,14 +22,32 @@ test = false
 bench = false
 
 [dependencies]
-runtime = { workspace = true }
 abi = { workspace = true }
 ipc = { workspace = true }
 proto = { workspace = true }
-wlan = { workspace = true }
 files = { workspace = true }
-# Session keys handed to the radio are zeroed once given.
+sha1 = { workspace = true }
+sha2 = { workspace = true }
+hmac = { workspace = true }
+pbkdf2 = { workspace = true }
+hkdf = { workspace = true }
+aes = { workspace = true }
+ccm = { workspace = true }
+cmac = { workspace = true }
+aes-kw = { workspace = true }
+p256 = { workspace = true }
+subtle = { workspace = true }
+base16ct = { workspace = true }
+# Passwords and keys are zeroed once used, the session keys once the radio
+# has them.
 zeroize = { workspace = true }
+
+# `runtime` on Veda's targets alone: its `runtime` feature (the program's
+# entry point, allocator and panic handler) would clash with std's in the
+# library's tests on the host ("Library crates" in
+# documentation/CODING.md).
+[target.'cfg(any(target_os = "veda", target_env = "musl"))'.dependencies]
+runtime = { workspace = true }
 
 [build-dependencies]
 build = { workspace = true }

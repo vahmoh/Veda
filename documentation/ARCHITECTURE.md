@@ -575,11 +575,11 @@ gives every other device to Linux in [the driver VM](DRIVERVM.md).
   anything else, or at least its DMA turned off: what it had its device do
   would go on otherwise, in memory that is others' by then.
 - **GPIO.** `device-manager` drives the GPIO pins of a driver's devices on
-  its behalf, and no others (`gpio`: Intel's Tiger Lake-LP pads, which Alder
-  Lake-P kept), refusing pads the firmware owns or locked. It raises each
-  pin's interrupt from its controller's line with `irq_raise`: an
-  interrupt a program raises, which reaches a driver or a guest's processor
-  as a line's does.
+  its behalf, and no others (its library's `gpio`, tested on the host:
+  Intel's Tiger Lake-LP pads, which Alder Lake-P kept), refusing pads the
+  firmware owns or locked. It raises each pin's interrupt from its
+  controller's line with `irq_raise`: an interrupt a program raises, which
+  reaches a driver or a guest's processor as a line's does.
 - **The IOMMU.** Where there is one (VT-d or AMD-Vi), the kernel remaps
   every interrupt, so a device raises only its own MSIs (`msi_create` takes a
   resource naming the PCI function, which `device-manager` holds). Devices
@@ -814,8 +814,12 @@ the detail.
 | Layer | Processes | Does |
 |-------|-----------|------|
 | Drivers | `net`, `wifi` (`implementation/guests/linux/`), in the driver VM | move Ethernet frames through shared-memory rings (`proto::netring`) that neither side trusts; `wifi` offers Linux's radios as *managed* radios, which scan, join and encrypt on `wlan`'s commands |
-| Wi-Fi | `wlan`, on the `wlan` library | chooses networks, authenticates (open system or SAE), runs the key handshakes and gives the radio only the session keys, keeps saved networks, reconnects and roams; each radio is `wlan0` to `network` |
-| Network | `network`, on `netstack` and smoltcp | interfaces, DHCP, IPv6 autoconfiguration, routes, a caching DNS resolver, sockets, the firewall |
+| Wi-Fi | `wlan` | chooses networks, authenticates (open system or SAE), runs the key handshakes and gives the radio only the session keys, keeps saved networks, reconnects and roams; each radio is `wlan0` to `network` |
+| Network | `network`, on smoltcp | interfaces, DHCP, IPv6 autoconfiguration, routes, a caching DNS resolver, sockets, the firewall |
+
+What `wlan` and `network` do apart from radios, network cards and clients
+(802.11's frames, handshakes and station; the stack around smoltcp, with
+its firewall) is in their libraries (`source/lib.rs`), tested on the host.
 
 - **Sockets.** Each `net` socket is a channel with credit-based flow
   control both ways, so a slow client holds back only its own sockets; the
@@ -1338,7 +1342,6 @@ one left running for days moves as smoothly as in its first minute.
 | `image` | images on proven libraries: JPEG, PNG and BMP decoding by zune's decoders and QOI by the `qoi` crate, into Veda's pixel layout with limits, EXIF orientation and errors to show the user; scaling by `fast_image_resize`; encoding, for Paint and the build machine's tools: PNG and BMP by Veda's writers (PNG's deflate by `miniz_oxide`), JPEG by `jpeg-encoder`, QOI by `qoi` |
 | `gfx` | `Canvas` drawing on pixel buffers: fills, gradients, rounded rectangles, paths, bitmaps and pictures with rounded corners, shadows, text layout and rendering; downscaling and blurring; the damage between two frames, and where drawing touches an area |
 | `ui` | the immediate-mode toolkit: windows, frame pacing, input, widgets (buttons, toggles, sliders, text boxes, lists, scroll areas, tabs), menus, modal dialogs, the file dialog, vector icons and the tray's status glyphs, the dark theme; the places of a window's subsurfaces, which its frames keep clear but for what they draw over them |
-| `text` | the text editing model behind the Text Editor: line buffer, selections, grouped undo, search, soft-wrap layout, syntax highlighting |
 
 In `ui`, the application's `update` lays out and draws the widgets each
 frame, and they report their interactions in the same call; state that
@@ -1584,9 +1587,9 @@ C shim is the only code that calls FFmpeg.
 
 Applications keep their logic in `no_std` libraries tested on the host,
 their packages' (`source/lib.rs`, beside the program's `source/main.rs`:
-`paint`, `calculator`, `videos`, `interceptor`...); the program around
-each has the window, the files and the agent's actions, which run the
-same code as the keyboard and mouse.
+`editor`, `paint`, `calculator`, `videos`, `interceptor`...); the program
+around each has the window, the files and the agent's actions, which run
+the same code as the keyboard and mouse.
 
 - **The Calculator** works in fractions of 128-bit integers
   (`num-rational`), fractions times π, or 64-bit floats where nothing exact
@@ -1598,6 +1601,9 @@ same code as the keyboard and mouse.
   in their own time. The agent paints with up to 2000 strokes in one call
   (`paint_strokes`), each with its own colour, size, opacity and hardness,
   as one step to undo: a picture is a few hundred calls, not one a stroke.
+- **The Text Editor**'s library is its editing model: the line buffer,
+  selections, grouped undo, search, soft-wrap layout and syntax
+  highlighting.
 - **Text Editor and Paint** keep how the file was as they read or wrote it.
   Saving over one that another program has changed since asks first, as
   does saving a text of which parts could not be read: neither is lost
@@ -1732,9 +1738,9 @@ the actions every `ui` application offers over the `agentapp` protocol
   runs in every script. The agent's scripts (`verification/agent/*.vts`)
   play the agent's language model themselves, with a test microphone
   fed from the host.
-- **Simulated hardware.** `gpio::sim` is a GPIO controller as its
-  registers behave, which `device-manager` drives when a test's ACPI table
-  describes one (`drivervm-gpio.vts`).
+- **Simulated hardware.** `device_manager::gpio::sim` is a GPIO controller
+  as its registers behave, which `device-manager` drives when a test's ACPI
+  table describes one (`drivervm-gpio.vts`).
 
 ## Architectures
 
@@ -1798,16 +1804,15 @@ Libraries are crates named after their directory
 | `implementation/compatibility/linux` | Linux compatibility (`linux-compatibility`): Linux programs, as they were built, run in foreign mode ([Linux programs on Veda](LINUX.md)) |
 | `implementation/libraries/{ipc,proto}` | message encoding and the service protocols |
 | `implementation/libraries/{raster,font,image}` | vector rasterisation, fonts, images |
-| `implementation/libraries/{gfx,ui,text}` | 2D drawing, the GUI toolkit, the text editing model |
+| `implementation/libraries/{gfx,ui}` | 2D drawing, the GUI toolkit |
 | `implementation/libraries/files` | files for applications: paths, file types and the apps that open them, formatting, VFS access, archives, checksums, thumbnails |
 | `implementation/libraries/{glsl,gl,egl}` | the GLSL ES compiler (with its TGSI back end), OpenGL ES 3.0 with its software and GPU (virgl) renderers, and EGL and OpenGL ES's C functions over it |
 | `implementation/libraries/audio` | audio formats, resampling, mixing, FFT, the synthesiser, echo cancellation, voice activity detection and level metering |
-| `implementation/libraries/{acpi,gpio}` | the ACPI tables, the AML interpreter and resource templates, and Intel's GPIO pads (for `device-manager`) |
+| `implementation/libraries/acpi` | the ACPI tables, the AML interpreter and resource templates |
 | `implementation/libraries/{hv,iommu}` | what the hypervisor and the IOMMU driver know that touches no hardware: the guests' platform, its ACPI tables and the bridge's ABI, and each architecture's virtual devices, boot protocol and IOMMU tables |
-| `implementation/libraries/{netstack,net}` | the TCP/IP stack around smoltcp, with its firewall, and the networking API for applications |
+| `implementation/libraries/net` | the networking API for applications |
 | `implementation/libraries/tls` | the TLS client for applications: rustls and its pure-Rust cryptography provider |
 | `implementation/libraries/web` | URLs, and HTTP/1.1 and WebSocket clients over TCP or TLS |
-| `implementation/libraries/wlan` | IEEE 802.11 (frames, RSN, handshakes, SAE, the station) |
 | `implementation/libraries/bluetooth` | Bluetooth above L2CAP: SDP, AVDTP, the A2DP source, the SBC encoder, the paired devices' file, and the client API ([Bluetooth](BLUETOOTH.md)) |
 | `implementation/libraries/{disks,bootorder}` | what an installed Veda shares a computer by: GUID partition tables and where an installation goes on a disk, and the firmware's boot entries and Veda's loader's configuration, as the loader and the installer read and write them ([Installing Veda](INSTALLING.md)) |
 | `implementation/libraries/encryption` | the encryption of a home: its blocks, its key locked with a password, and what a password can be ([Installing Veda](INSTALLING.md#encrypted-files)) |

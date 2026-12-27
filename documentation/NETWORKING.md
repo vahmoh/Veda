@@ -25,9 +25,9 @@ are in this repository.
 |------|------------|
 | `implementation/guests/linux/net`, `implementation/guests/linux/wifi` | In [the driver VM](DRIVERVM.md): `net` offers Linux's network cards to `network` (`netdev`), `wifi` Linux's Wi-Fi radios to `wlan` as *managed* radios, which join access points on `wlan`'s commands |
 | `implementation/services/wlan` | `wlan`, the Wi-Fi service (`wlan` and `wlanphy` protocols): what to join and when, authentication, the key handshakes, saved networks |
-| `implementation/libraries/wlan` | `wlan`: 802.11 frames, RSN, CCMP/BIP, EAPOL, handshakes, SAE, the station's state machine, the saved-network format, the connection policy |
+| `implementation/services/wlan/source/lib.rs` | Its library, tested on the host: 802.11 frames, RSN, CCMP/BIP, EAPOL, handshakes, SAE, the station's state machine, the saved-network format, the connection policy |
 | `implementation/services/network` | `network`, the network service (`net` and `netdev` protocols), and the firewall's settings store (`store.rs`) |
-| `implementation/libraries/netstack` | `netstack`: interfaces, IPv4 and IPv6, DHCP, SLAAC, routing between interfaces, a caching DNS resolver, sockets on smoltcp, the firewall (`firewall.rs`) |
+| `implementation/services/network/source/stack` | Its library, the stack, tested on the host: interfaces, IPv4 and IPv6, DHCP, SLAAC, routing between interfaces, a caching DNS resolver, sockets on smoltcp, the firewall (`firewall.rs`) |
 | `implementation/ports/smoltcp` | [smoltcp](https://github.com/smoltcp-rs/smoltcp)'s release and Veda's patch (`implementation/ports/README.md` explains each change) |
 | `implementation/libraries/proto/source/{net,wlan,netring}.rs` | The service protocols and frame rings |
 | `implementation/libraries/net` | `net`: blocking, `std::net`-like `TcpStream`, `TcpListener` and `UdpSocket`, name resolution, ping, `net::wifi` |
@@ -135,10 +135,10 @@ kept for system services, so that applications together cannot use it all.
 
 ## The firewall
 
-The firewall (`netstack`'s `firewall.rs`) filters what comes from other
-machines before smoltcp sees it, on every interface but loopback. `network`
-applies its settings (`proto::net::FirewallConfig`), which Settings
-changes.
+The firewall (`network`'s `stack/firewall.rs`) filters what comes from
+other machines before smoltcp sees it, on every interface but loopback.
+`network` applies its settings (`proto::net::FirewallConfig`), which
+Settings changes.
 
 * **Defaults**: on; nothing comes in that this machine did not ask for;
   stealth; pings unanswered; a log. They hold from `network`'s start until
@@ -441,7 +441,7 @@ libcurl, with OpenSSL of their own ([curl on Veda](CURL.md)).
 | Tests | Cover |
 |-------|-------|
 | `wlan` | Frames, RSN, crypto vectors, handshakes, SAE, the profile and policy modules; station-against-access-point runs with every security type, wrong passwords, hidden networks, replays, deauthentication, silent access points, reconnection, rekeying, and frames forged or altered on the air |
-| `netstack` | Two stacks over a simulated cable: DHCP (renewals, server outages, other clients' acknowledgements), TCP (quiet connections, half closes, closing with data in flight, clients that left, transfers over a cable that loses, repeats and delays frames, run from one deadline to the next, segments far outside the window), UDP (empty datagrams, silent neighbours), DNS (unreachable servers included, another network's names), ICMP and its errors, IPv6 and its routers, a full link, a stack at rest; the firewall, packet by packet and between the stacks (what it lets in and turns away, stealth, pings, replies, fragments, floods, forged packets, the log) |
+| `network` | Two stacks over a simulated cable: DHCP (renewals, server outages, other clients' acknowledgements), TCP (quiet connections, half closes, closing with data in flight, clients that left, transfers over a cable that loses, repeats and delays frames, run from one deadline to the next, segments far outside the window), UDP (empty datagrams, silent neighbours), DNS (unreachable servers included, another network's names), ICMP and its errors, IPv6 and its routers, a full link, a stack at rest; the firewall, packet by packet and between the stacks (what it lets in and turns away, stealth, pings, replies, fragments, floods, forged packets, the log) |
 | smoltcp | Its own tests, with Veda's patch |
 | `tls` | Handshakes with an in-memory rustls server: every cipher suite, key exchange group and certificate type, data both ways, closing from either side, key updates, records split down to single bytes, expired, future, misnamed, untrusted and client-only certificates, broken servers, every bit of the server's first flight damaged in turn, session resumption (TLS 1.3 tickets and TLS 1.2 sessions, shared by cloned configurations, isolated between configurations, evicted when full, and a refused ticket falling back to a full handshake); the chains of api.deepgram.com, example.com and www.google.com (captured on 2026-10-03) against the built-in roots |
 | Test vectors | RFC 8439 (the smoltcp port's ChaCha20), RFC 3394, RFC 4493, IEEE 802.11's PSK, PRF, CCMP and SAE vectors; for TLS, RFC 8448's handshake trace, RFC 4231, RFC 8032, the TLS 1.2 PRF and RSA signatures made by OpenSSL; the kernel's generator against its known answers |

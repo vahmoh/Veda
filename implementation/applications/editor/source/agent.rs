@@ -15,7 +15,7 @@
 //! minutes to answer, with other documents in front by then: it is done to
 //! the document of that name, or to none.
 
-use text::{Document, Pos, Selection};
+use editor::{Document, Pos, Selection};
 use ui::agent::{
     self, Action, AppAgentInfo, Risk, Value, arg_bool, arg_f64, arg_opt_int, arg_opt_str, arg_path, arg_str, clip,
     json, show_path,

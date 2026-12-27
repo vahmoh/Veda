@@ -173,7 +173,9 @@ the loader's are hard-float, and programs follow the AAPCS64:
   the program uses it (`calculator::Calculator`): a protocol of the same
   name is imported under another (`proto::lock::lock as protocol`), and
   another program depending on the library may rename it (Settings'
-  `screensavers`).
+  `screensavers`). Where both have part of a module, the library's is the
+  directory's `lib.rs`, beside the program's `mod.rs` (the device manager's
+  `gpio`).
 * **The kernel's library.** The kernel's package has one as well
   (`implementation/kernel/source/lib.rs`): what the kernel decides that takes
   neither the hardware nor its own state, such as the slabs of its heap,

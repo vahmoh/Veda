@@ -12,7 +12,7 @@
 //!   (the interfaces', the DNS servers, the firewall's) is for Settings
 //!   alone; reading the firewall, and seeing other processes' sockets and
 //!   the hardware addresses, for Settings and the Terminal.
-//! * The firewall (`netstack`'s) decides what other machines may start
+//! * The firewall (the stack's) decides what other machines may start
 //!   with this one; `network` tells it which sockets are open to them, as
 //!   their applications' rules say, and keeps the applications the rules
 //!   keep off the network from it: their connections, pings and lookups are
@@ -26,8 +26,8 @@
 //!   application; one question waits per application, and none is asked
 //!   before the saved settings are read (they may answer it).
 //! * The protocol work itself — interfaces, DHCP, IPv6 autoconfiguration,
-//!   routing, DNS, TCP, UDP, ICMP — happens in `netstack` (smoltcp
-//!   underneath).
+//!   routing, DNS, TCP, UDP, ICMP — happens in the stack (smoltcp
+//!   underneath), which is its library's (`lib.rs`), tested on the host.
 //!
 //! Everything runs on one thread around a single wait: on device rings,
 //! device and client channels, socket channels, lookups' reply channels and
@@ -51,7 +51,7 @@ use alloc::vec::Vec;
 use core::net::{IpAddr, SocketAddr};
 
 use abi::signals;
-use netstack::{IfaceId, MAX_PENDING_LOOKUPS, MAX_SOCKETS, ResolveId, SockId, Stack, StackEvent};
+use network::stack::{self, IfaceId, MAX_PENDING_LOOKUPS, MAX_SOCKETS, ResolveId, SockId, Stack, StackEvent};
 use proto::init::ClientIdentity;
 use proto::net::{
     AddrFamily, AppRule, DeviceInfo, FIREWALL_NOTICE, FirewallConfig, FirewallEvent, FirewallNotice, FirewallProtocol,
@@ -122,7 +122,7 @@ struct RingLink {
     skipped: u64,
 }
 
-impl netstack::Link for RingLink {
+impl stack::Link for RingLink {
     fn receive(&mut self, buf: &mut [u8]) -> Option<usize> {
         for _ in 0..MAX_SKIPPED {
             let (meta, len) = self.link.recv(buf)?;
@@ -163,10 +163,10 @@ struct Device {
 /// The devices' links by interface, for the stack.
 struct DeviceLinks<'a>(&'a mut BTreeMap<u64, Device>);
 
-impl netstack::Links for DeviceLinks<'_> {
-    fn link(&mut self, id: IfaceId) -> Option<&mut dyn netstack::Link> {
+impl stack::Links for DeviceLinks<'_> {
+    fn link(&mut self, id: IfaceId) -> Option<&mut dyn stack::Link> {
         let dev = self.0.values_mut().find(|d| d.iface == Some(id))?;
-        dev.link.as_mut().map(|l| l as &mut dyn netstack::Link)
+        dev.link.as_mut().map(|l| l as &mut dyn stack::Link)
     }
 }
 

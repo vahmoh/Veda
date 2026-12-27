@@ -580,7 +580,7 @@ in Veda's programs on the standard library.
 
 | Port | Version | Licence | What Veda uses it for |
 |------|---------|---------|-----------------------|
-| `smoltcp` | 0.14.0 | 0BSD | `network`'s TCP/IP stack (`netstack`) |
+| `smoltcp` | 0.14.0 | 0BSD | `network`'s TCP/IP stack |
 | `zune-jpeg` | 0.5.15 | MIT OR Apache-2.0 OR Zlib | `image`'s JPEG decoder |
 | `libc` | 0.2.190 | MIT OR Apache-2.0 | Bindings of the C library |
 | `getrandom`, `getrandom-0.3` | 0.4.3, 0.3.4 | MIT OR Apache-2.0 | Random bytes; 0.3 for crates still on it (`rand` 0.9) |
@@ -704,7 +704,7 @@ What the patches change:
     acknowledgement of them was lost, is taken; one behind octets that went
     past the window waits for them, which the stream else ended without.
     `owes_ack` tells whether an acknowledgement is held back, for
-    `netstack` to let it go out before it forgets a connection.
+    `network`'s stack to let it go out before it forgets a connection.
   * **Empty datagrams** (`src/storage/packet_buffer.rs`,
     `src/socket/udp.rs`): `send_packets` and `recv_packets` count datagrams,
     as the bytes of empty ones add up to nothing; and one that finds no room

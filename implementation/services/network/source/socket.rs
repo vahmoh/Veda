@@ -38,7 +38,7 @@ use core::net::SocketAddr;
 use abi::signals::{PEER_CLOSED, PEER_WRITE_DISABLED, READABLE, WRITABLE};
 use abi::{Error, RawHandle};
 use ipc::{Encode, Encoder};
-use netstack::{PingEvent, SockId, Stack, TcpState};
+use network::stack::{PingEvent, SockId, Stack, TcpState};
 use proto::net::{MAX_SEND, NetError, RECEIVE_WINDOW, SocketEvent, SocketRequest, TcpOptions, UDP_UNMETERED_WINDOW};
 use runtime::object::{Channel, Socket};
 

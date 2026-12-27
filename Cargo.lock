@@ -755,7 +755,6 @@ dependencies = [
  "abi",
  "acpi",
  "build",
- "gpio",
  "hv",
  "initrd",
  "iommu",
@@ -844,8 +843,9 @@ dependencies = [
  "gfx",
  "proto",
  "runtime",
- "text",
  "ui",
+ "unicode-segmentation",
+ "unicode-width",
 ]
 
 [[package]]
@@ -1159,10 +1159,6 @@ version = "0.2.0"
 dependencies = [
  "libm",
 ]
-
-[[package]]
-name = "gpio"
-version = "0.2.0"
 
 [[package]]
 name = "gpu"
@@ -1858,16 +1854,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "netstack"
-version = "0.2.0"
-dependencies = [
- "entropy",
- "heapless",
- "proto",
- "smoltcp",
-]
-
-[[package]]
 name = "nettest"
 version = "0.2.0"
 dependencies = [
@@ -1884,11 +1870,13 @@ version = "0.2.0"
 dependencies = [
  "abi",
  "build",
+ "entropy",
  "files",
+ "heapless",
  "ipc",
- "netstack",
  "proto",
  "runtime",
+ "smoltcp",
 ]
 
 [[package]]
@@ -2880,14 +2868,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "text"
-version = "0.2.0"
-dependencies = [
- "unicode-segmentation",
- "unicode-width",
-]
-
-[[package]]
 name = "thiserror"
 version = "2.0.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3253,33 +3233,24 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 name = "wlan"
 version = "0.2.0"
 dependencies = [
+ "abi",
  "aes",
  "aes-kw",
  "base16ct",
+ "build",
  "ccm",
  "cmac",
+ "files",
  "hkdf",
  "hmac",
+ "ipc",
  "p256",
  "pbkdf2",
  "proto",
+ "runtime",
  "sha1",
  "sha2",
  "subtle",
- "zeroize",
-]
-
-[[package]]
-name = "wland"
-version = "0.2.0"
-dependencies = [
- "abi",
- "build",
- "files",
- "ipc",
- "proto",
- "runtime",
- "wlan",
  "zeroize",
 ]
 

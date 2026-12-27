@@ -11,7 +11,8 @@ use alloc::vec::Vec;
 
 use ipc::Bytes;
 use proto::wlan::{
-    BssInfo, ConnectRequest, NetworkInfo, SavedNetwork, WlanDiagnostics, WlanError, WlanStatus, ssid_display, wlan,
+    BssInfo, ConnectRequest, NetworkInfo, SavedNetwork, WlanDiagnostics, WlanError, WlanStatus, ssid_display,
+    wlan as protocol,
 };
 use runtime::object::Channel;
 
@@ -45,7 +46,7 @@ impl Session<'_> {
     }
 }
 
-impl wlan::Server for Session<'_> {
+impl protocol::Server for Session<'_> {
     fn status(&mut self) -> WlanStatus {
         let s = self.w.status(self.now);
         if self.rights.inspect { s } else { without_addresses(s) }

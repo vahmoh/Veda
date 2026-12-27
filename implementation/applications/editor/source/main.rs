@@ -4,11 +4,11 @@
 //! Text Editor: a tabbed editor for plain text and source code with syntax
 //! highlighting, find and replace, word wrap and unlimited undo.
 //!
-//! The editing model (buffer, selection, undo, layout, highlighting) is the
-//! host-tested `text` crate; [`view`] draws it and maps input to edits.
-//! This module is the application around it: tabs, menus, files, dialogs,
-//! the find bar and the status bar; [`agent`] lets the voice agent read and
-//! write documents.
+//! The editing model (buffer, selection, undo, layout, highlighting) is its
+//! library's (`lib.rs`), tested on the host; [`view`] draws it and maps
+//! input to edits. This module is the application around it: tabs, menus,
+//! files, dialogs, the find bar and the status bar; [`agent`] lets the voice
+//! agent read and write documents.
 //!
 //! Saving over a file never loses without a question what the user does not
 //! see here: what could not be read as text, and what another program wrote
@@ -19,6 +19,8 @@ mod view;
 
 use core::fmt;
 
+use editor::highlight::Language;
+use editor::{Document, Search};
 use files::Stamp;
 use files::format::human_size;
 use files::path::{file_name, parent};
@@ -28,8 +30,6 @@ use proto::fs::FsError;
 use proto::input::keys;
 use proto::vfs;
 use runtime::object::Vmo;
-use text::highlight::Language;
-use text::{Document, Search};
 use ui::{App, FileDialog, FileDialogResult, Font, Icon, Menu, MenuItem, Ui, WindowSpec};
 
 use view::{Command, TextView, ViewOptions};
@@ -277,7 +277,7 @@ struct Editor {
     first_frame: bool,
     /// The selection's length in characters, and what it was counted for
     /// (tab, revision, selection).
-    selected_chars: Option<((TabId, u64, text::Selection), usize)>,
+    selected_chars: Option<((TabId, u64, editor::Selection), usize)>,
 }
 
 const SHORTCUTS: [(&str, &str); 18] = [
@@ -878,7 +878,7 @@ impl Editor {
         let tab = &self.tabs[self.active];
         let doc = &tab.doc;
         let c = doc.cursor();
-        let col = text::display_col(doc.buffer().line(c.line), c.col, doc.tab_width) + 1;
+        let col = editor::display_col(doc.buffer().line(c.line), c.col, doc.tab_width) + 1;
         let mut left = format!("Ln {}, Col {}", c.line + 1, col);
         let sel = doc.selection();
         if !sel.is_empty() {

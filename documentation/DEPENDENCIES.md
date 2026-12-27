@@ -121,7 +121,7 @@ libpsl and libidn2 ([curl on Veda](CURL.md)).
 | XTS, the mode that a home's blocks are encrypted in (`encryption`) | xts-mode: one more crate for some 50 lines over `aes`, which IEEE 1619's examples and OpenSSL check |
 | `acpi`, the AML interpreter | acpi 6.1: panics on GPIO and serial-bus resources, which Veda's devices need, and sets no step or depth limits, so firmware could stop the device manager |
 | The hypervisor's ACPI tables (`hv`, `acpi::asm`) | acpi_tables 0.2: no GPIO, I2C or SPI descriptors, which the guest's DSDT uses |
-| `iommu`, `gpio`, `hv`'s devices, `initrd`, `bootinfo`, `abi` | No crate drives VT-d, AMD-Vi or Intel's GPIO pads; linux-loader: needs `std`; cpio, tar: the initrd's files are page-aligned for mapping in place; the rest is Veda's ABI |
+| `iommu`, `device_manager::gpio`, `hv`'s devices, `initrd`, `bootinfo`, `abi` | No crate drives VT-d, AMD-Vi or Intel's GPIO pads; linux-loader: needs `std`; cpio, tar: the initrd's files are page-aligned for mapping in place; the rest is Veda's ABI |
 | The kernel's heap (`kernel::memory::slabs`), frame allocator, locks and x86 structures | buddy_system_allocator, bitmap-allocator: the frame allocator works before the heap and keeps DMA's address limits; lru, for the order in which discardable pages go: keeps its entries on the heap, whose own need for memory may be what takes them back; slabmalloc 0.11: blocks over 256 bytes come from 2 MiB of contiguous memory, which memory fragmented by use may not have, and empty pages go back only when asked; spin 0.12: the locks detect recursion per processor and serve TLB shootdowns while spinning; x86_64 0.15: no EPT, VT-d or VMX |
 | Calendar arithmetic (`runtime::time`, the kernel's own) | time 0.3: two short functions (Howard Hinnant's) do |
 | The reader of NVIDIA's CUDA archives (`models::archive`): the xz container around `lzma-rust2`'s LZMA2 blocks, and tar's headers | lzma-rust2's own `XzReader` (its `xz` feature): brings a second `sha2` (0.10, where Veda has 0.11) for block checks this reader passes over, each library being checked against the SHA-256 Veda pins; takes whatever dictionary a block's header names, where this reader refuses more than 128 MiB; and takes filters these archives do not have. tar 0.4: as for the driver installer's reader |
@@ -132,7 +132,7 @@ libpsl and libidn2 ([curl on Veda](CURL.md)).
 | Code | Weighed, and why not |
 |------|----------------------|
 | The HTTP and WebSocket clients (`web`) | reqwless, edge-http: asynchronous; embedded-websocket: on older RustCrypto and `rand_core` generations; hyper, tungstenite: need `std` |
-| The DNS resolver (`netstack`) | smoltcp's DNS socket: no TTLs and fixed limits, so it cannot back a cache (its messages are used); hickory-proto: brings ICU, `url` and `tracing` |
+| The DNS resolver (`network::stack`) | smoltcp's DNS socket: no TTLs and fixed limits, so it cannot back a cache (its messages are used); hickory-proto: brings ICU, `url` and `tracing` |
 | `tls`'s `CryptoProvider` and RSA verification | rustls-rustcrypto: an alpha on the older RustCrypto generation; rsa 0.10: a release candidate, 0.9 the older generation |
 | The IPC codec (`ipc`) | postcard, serde: a message's kernel handles move out of it into a side table, which `Serialize(&self)` cannot do |
 | The 802.11 stack (`wlan`) | ieee80211 0.5: no SAE, CCMP or handshakes; the older RustCrypto generation |
@@ -153,7 +153,7 @@ libpsl and libidn2 ([curl on Veda](CURL.md)).
 | `raster` | tiny-skia 0.12: only RGBA buffers whose stride is their width, and supersampling, not exact coverage; zeno 0.3: a private rasteriser; kurbo 0.13: works in `f64` |
 | `gfx` (blending, canvas, shadows, blur), `splash` | None: they are Veda's pixel format and look, whose shadows and splash the compositor's shaders reproduce exactly |
 | `font`'s rendering, caches and layout | lru: bounds entries, not bytes; harfrust: shaping comes with fonts beyond the Latin script |
-| `text`'s buffer, undo, search and highlighting | ropey: needs `std`; crop: young; syntect: no `no_std` build |
+| The Text Editor's buffer, undo, search and highlighting (`editor`) | ropey: needs `std`; crop: young; syntect: no `no_std` build |
 | `glsl` | naga 30 (`glsl-in`): its GLSL front end needs `std` and reads only GLSL 4.40 and later, not OpenGL ES's; glsl, glsl-lang: no TGSI or CPU back end either |
 | Half-precision floats (`glsl::ops`) | half 2.7: quiets signalling NaNs that Veda's TGSI lowering keeps, so the GPU and the interpreter would disagree; core's `f16` takes over once stable |
 | `gl`'s renderer, ETC2/EAC, sRGB and packed floats, virgl encoder | rayon: needs `std`; texture2ddecoder: truncates EAC to 8 bits, which OpenGL ES keeps at 11; fast-srgb8: approximate |

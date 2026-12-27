@@ -41,7 +41,7 @@ what both architectures share has to work on both.
 3. **Iterate** on what you changed:
 
    ```bash
-   cargo test -p netstack                                         # one crate's unit tests, on the host
+   cargo test -p network                                          # one crate's unit tests, on the host
    cargo automation script verification/ui/firewall-question.vts  # one GUI script, headless
    cargo automation run --cmdline run=settings                    # boot with an application started
    ```

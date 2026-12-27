@@ -9,10 +9,11 @@
 //!   service's commands. A radio that only moves raw 802.11 frames and
 //!   tunes itself ("soft MAC") the service drives too, though no driver
 //!   offers one now.
-//! * The service decides the rest with `wlan`: what to join, SAE, the
-//!   4-way and group key handshakes (the radio gets the session keys
-//!   only), management frame protection; for a soft MAC radio, scanning,
-//!   authentication, association and CCMP encryption too.
+//! * The service decides the rest with its library (`lib.rs`), tested on the
+//!   host: what to join, SAE, the 4-way and group key handshakes (the radio
+//!   gets the session keys only), management frame protection; for a soft
+//!   MAC radio, scanning, authentication, association and CCMP encryption
+//!   too.
 //! * Each connected radio appears to `network` as the Ethernet-like
 //!   interface `wlan0` (`netdev` protocol); the link goes up when a network
 //!   is joined, and `network` takes care of DHCP, DNS and routing as for
@@ -51,9 +52,6 @@ use alloc::collections::{BTreeMap, VecDeque};
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use ::wlan::policy::Backoff;
-use ::wlan::profile::Profile;
-use ::wlan::station::{Passage, Station};
 use abi::signals;
 use files::fs::Fs;
 use ipc::Decode;
@@ -63,10 +61,13 @@ use proto::net::{DeviceAttachment, DeviceInfo, InterfaceKind, format_mac};
 use proto::netring::{Link, LinkEndpoints, RxInfo, SlotMeta, kind};
 use proto::wlan::{
     ConnState, FailReason, LogEntry, MLME_EVENT, MlmeEvent, PhyError, PhyInfo, RADIO_STATE_EVENT, RadioState,
-    WLAN_EVENT, WlanCounters, WlanEvent, WlanStatus, wlan, wlanphy,
+    WLAN_EVENT, WlanCounters, WlanEvent, WlanStatus, wlan as protocol, wlanphy,
 };
 use runtime::object::Channel;
 use runtime::println;
+use wlan::policy::Backoff;
+use wlan::profile::Profile;
+use wlan::station::{Passage, Station};
 
 use conn::{Current, Request};
 use radio::Radio;
@@ -115,7 +116,7 @@ pub fn now_ms() -> u64 {
 /// The kernel's random number generator, for nonces and SAE.
 pub struct KernelRandom;
 
-impl ::wlan::crypto::Random for KernelRandom {
+impl wlan::crypto::Random for KernelRandom {
     fn fill(&mut self, buf: &mut [u8]) {
         runtime::object::random_bytes(buf);
     }
@@ -203,14 +204,14 @@ pub struct Wlan {
     /// The network being joined or joined.
     pub current: Option<Current>,
     /// Join this access point once the current connection is left.
-    pub roam_to: Option<(Request, ::wlan::scan::Bss)>,
+    pub roam_to: Option<(Request, wlan::scan::Bss)>,
     /// Look around (scan) before joining anything automatically: set when
     /// a connection is lost, as the access point may be gone and others
     /// of the network may be on other channels.
     pub rescan_first: bool,
     /// Access points that stopped answering, and when: they are not joined
     /// again until heard after that.
-    pub unresponsive: BTreeMap<::wlan::frame::Mac, u64>,
+    pub unresponsive: BTreeMap<wlan::frame::Mac, u64>,
     /// The Wi-Fi switch.
     pub radio_on: bool,
     /// The user disconnected: do not join anything automatically.
@@ -542,7 +543,7 @@ impl Wlan {
             // the access point.
             self.sta = self.new_station();
             self.connection_ended(
-                if connected { ::wlan::station::Failure::SignalLost } else { ::wlan::station::Failure::NoResponse },
+                if connected { wlan::station::Failure::SignalLost } else { wlan::station::Failure::NoResponse },
                 connected,
                 now,
             );
@@ -688,7 +689,7 @@ impl Wlan {
                 }
             };
             let mut s = api::Session { w: self, now, owner, rights };
-            match wlan::dispatch(&mut s, msg) {
+            match protocol::dispatch(&mut s, msg) {
                 Ok(reply) => {
                     if let Some(c) = self.clients.get(&key) {
                         let _ = reply.send(&c.channel);
@@ -793,7 +794,7 @@ pub fn without_addresses(mut s: WlanStatus) -> WlanStatus {
 }
 
 fn main() -> i32 {
-    let (Ok(phy_listener), Ok(api_listener)) = (proto::register(wlanphy::NAME), proto::register(wlan::NAME)) else {
+    let (Ok(phy_listener), Ok(api_listener)) = (proto::register(wlanphy::NAME), proto::register(protocol::NAME)) else {
         println!("cannot register the Wi-Fi services");
         return 1;
     };

@@ -5,11 +5,11 @@
 //! search matches, selection, cursor) and turns keyboard and mouse input
 //! into edits and cursor movement.
 
+use editor::highlight::{self, Language, Span, State, Token};
+use editor::{Document, Layout, Motion, Pos, Search, Selection, char_width};
 use gfx::{Align, Color, Rect};
 use proto::display::modifiers;
 use proto::input::keys;
-use text::highlight::{self, Language, Span, State, Token};
-use text::{Document, Layout, Motion, Pos, Search, Selection, char_width};
 use ui::{Cursor, Font, MenuItem, Ui};
 
 /// View settings shared by all tabs.
