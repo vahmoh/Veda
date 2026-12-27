@@ -333,14 +333,42 @@ pub fn invalidate_device_entry(sid: u16) -> Command {
     command(2, [sid as u32, 0, 0, 0])
 }
 
+// Flags of `INVALIDATE_IOMMU_PAGES`, beside the address.
+/// The address says how much: more than one page.
+const SIZE: u32 = 1 << 0;
+/// The page directory entries cached go too.
+const DIRECTORIES: u32 = 1 << 1;
+
 /// Has the unit forget every translation of domain `domain`, at every
 /// level.
 pub fn invalidate_domain(domain: u16) -> Command {
     // The size bit with every address bit set up to 62: the whole space.
     const EVERY_ADDRESS: u64 = 0x7FFF_FFFF_FFFF_F000;
-    const SIZE: u32 = 1 << 0;
-    const DIRECTORIES: u32 = 1 << 1;
     command(3, [0, domain as u32, EVERY_ADDRESS as u32 | SIZE | DIRECTORIES, (EVERY_ADDRESS >> 32) as u32])
+}
+
+/// Has the unit forget what it cached of domain `domain` for the addresses
+/// in `[start, end)` (`start < end`): one page, or else the smallest
+/// naturally aligned power of two of bytes that holds them all. The page
+/// directory entries cached go too, even for one page: a unit that caches
+/// absent entries may hold one of a directory. A unit
+/// takes such a size from the lowest clear bit of the address, from bit 12
+/// up (chapter 2 of the specification, "INVALIDATE_IOMMU_PAGES").
+pub fn invalidate_pages(domain: u16, start: u64, end: u64) -> Command {
+    let (first, last) = (start & !0xFFF, (end - 1) & !0xFFF);
+    if first == last {
+        return command(3, [0, domain as u32, first as u32 | DIRECTORIES, (first >> 32) as u32]);
+    }
+    // The window is of 2^shift bytes (at least two pages).
+    let shift = u64::BITS - (first ^ last).leading_zeros();
+    // A lowest clear bit of 51 or more means everything.
+    if shift >= 52 {
+        return invalidate_domain(domain);
+    }
+    let size = 1u64 << shift;
+    // The window's address, with every bit set below bit `shift - 1`.
+    let address = first & !(size - 1) | (size / 2 - 4096);
+    command(3, [0, domain as u32, address as u32 | SIZE | DIRECTORIES, (address >> 32) as u32])
 }
 
 /// Has the unit forget what it cached of device `sid`'s remapping table.

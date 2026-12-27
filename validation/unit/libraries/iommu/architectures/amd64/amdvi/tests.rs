@@ -288,6 +288,62 @@ fn commands() {
     assert_eq!(invalidate_all(), [0, 0x8000_0000, 0, 0]);
 }
 
+/// The bytes a command to invalidate pages names, as a unit decodes them
+/// (and QEMU's does): `(base, size)`, `None` for the whole space.
+fn invalidated([_, _, low, high]: Command) -> Option<(u64, u64)> {
+    let word = u64::from(low) | u64::from(high) << 32;
+    let address = word & !0xFFF;
+    if word & u64::from(SIZE) == 0 {
+        return Some((address, 4096));
+    }
+    let clear = (address | 0xFFF).trailing_ones();
+    (clear < 51).then(|| (address & !((2 << clear) - 1), 2 << clear))
+}
+
+#[test]
+fn page_invalidations() {
+    // One page: no size bit, and no more than the page (its directory
+    // entries go too).
+    assert_eq!(invalidate_pages(7, 0x1234_5000, 0x1234_6000), [0, 0x3000_0007, 0x1234_5002, 0]);
+    assert_eq!(invalidate_pages(7, 0x5010, 0x5020), [0, 0x3000_0007, 0x5002, 0]);
+    assert_eq!(invalidate_pages(7, 0x3_0000_1000, 0x3_0000_2000), [0, 0x3000_0007, 0x1002, 3]);
+    // 8 KiB, aligned: bit 12 is the lowest clear one.
+    let pair = invalidate_pages(7, 0x2000, 0x4000);
+    assert_eq!(pair, [0, 0x3000_0007, 0x2003, 0]);
+    assert_eq!(invalidated(pair), Some((0x2000, 0x2000)));
+    // 64 KiB, aligned: bit 15.
+    let block = invalidate_pages(7, 0x1_0000, 0x2_0000);
+    assert_eq!(block, [0, 0x3000_0007, 0x1_7003, 0]);
+    assert_eq!(invalidated(block), Some((0x1_0000, 0x1_0000)));
+    // Two pages across a boundary: the window that holds both.
+    let across = invalidate_pages(7, 0x1_F000, 0x2_1000);
+    assert_eq!(across, [0, 0x3000_0007, 0x1_F003, 0]);
+    assert_eq!(invalidated(across), Some((0, 0x4_0000)));
+    // Above 4 GiB.
+    assert_eq!(invalidated(invalidate_pages(7, 0x4_0000_0000, 0x4_4000_0000)), Some((0x4_0000_0000, 0x4000_0000)));
+    // The largest window that is not everything, and past it.
+    assert_eq!(invalidated(invalidate_pages(7, 0, 1 << 51)), Some((0, 1 << 51)));
+    assert_eq!(invalidate_pages(7, 0, 1 << 52), invalidate_domain(7));
+    assert_eq!(invalidate_pages(7, (1 << 51) - 4096, (1 << 51) + 4096), invalidate_domain(7));
+    assert_eq!(invalidate_pages(7, 0, u64::MAX), invalidate_domain(7));
+    assert_eq!(invalidated(invalidate_domain(7)), None);
+}
+
+#[test]
+fn page_invalidations_hold_their_range_and_no_more_than_needed() {
+    let pages = [0u64, 1, 2, 3, 7, 8, 15, 16, 31, 32, 511, 512, 513, 0x3_FFFF, 0x4_0000, 0x10_0000, 0x3F_FFFF];
+    for &a in &pages {
+        for &b in pages.iter().filter(|&&b| b >= a) {
+            let (start, end) = (a * 4096, (b + 1) * 4096);
+            let (base, size) = invalidated(invalidate_pages(1, start, end)).unwrap();
+            assert!(size.is_power_of_two() && base.is_multiple_of(size), "{start:#x}-{end:#x}");
+            assert!(base <= start && end <= base + size, "{start:#x}-{end:#x}: {base:#x}, {size:#x}");
+            // Half of it would not hold them.
+            assert!(size == 4096 || start / (size / 2) != (end - 1) / (size / 2), "{start:#x}-{end:#x}");
+        }
+    }
+}
+
 #[test]
 fn interrupt_entries() {
     let irte = Irte { vector: 0x51, destination: 3, level: false };
