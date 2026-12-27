@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+// SPDX-FileCopyrightText: © 2026 Eavox
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! What the firmware's ACPI tables say of an AMD64 machine: its processors
 //! and interrupt controllers (MADT), its HPET, and where its IOMMU's table
-//! is (DMAR, which `iommu` reads).
+//! is (Intel's DMAR or AMD's IVRS, which `iommu` reads).
 
 use alloc::vec::Vec;
 
@@ -42,6 +43,8 @@ pub struct Platform {
     pub hpet_phys: Option<u64>,
     /// The DMAR table.
     pub dmar: Option<&'static [u8]>,
+    /// The IVRS table.
+    pub ivrs: Option<&'static [u8]>,
     /// The firmware asks the system not to use x2APIC mode (the DMAR
     /// table's flag, which holds with interrupt remapping).
     pub x2apic_opt_out: bool,
@@ -109,6 +112,7 @@ pub fn init() {
     // The HPET's registers: the address of the generic address at 40.
     p.hpet_phys = acpi::find_all(b"HPET").last().and_then(|hpet| u64_at(hpet.bytes, 44));
     p.dmar = acpi::find_all(b"DMAR").filter(|dmar| dmar.checksum_ok()).last().map(|dmar| dmar.bytes);
+    p.ivrs = acpi::find_all(b"IVRS").filter(|ivrs| ivrs.checksum_ok()).last().map(|ivrs| ivrs.bytes);
     let dmar_flags = p.dmar.and_then(|dmar| u8_at(dmar, 37)).unwrap_or(0);
     p.x2apic_opt_out = dmar_flags & dmar::INTR_REMAP != 0 && dmar_flags & dmar::X2APIC_OPT_OUT != 0;
     let info = acpi::ACPI.expect();

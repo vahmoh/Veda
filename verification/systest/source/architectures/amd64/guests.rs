@@ -4,8 +4,9 @@
 //! Guests of the hypervisor's, each with one virtual processor that runs a
 //! few instructions of 64-bit code: what a guest does to the processor it
 //! is run on ends with it, and none keeps a processor from the rest of the
-//! system, whatever it does with its timer. Where the processor has no VMX
-//! (a virtual machine without nested ones), there is nothing to test.
+//! system, whatever it does with its timer. Where the processor has neither
+//! VMX nor SVM (a virtual machine without nested ones), there is nothing to
+//! test.
 
 use alloc::format;
 use alloc::string::String;
@@ -52,12 +53,15 @@ core::arch::global_asm!(
     ".global systest_guest_cache, systest_guest_timer, systest_guest_tick, systest_guest_asked",
     ".balign 16",
     "systest_guests:",
-    // Turns its cache off, and calls with what it reads of CR0 then (rbx).
+    // Turns its cache off, and calls with what it reads then of CR0 (rbx),
+    // CR3 (rcx) and CR4 (rdx).
     "systest_guest_cache:",
     "    mov rax, cr0",
     "    or eax, {cache_off}",
     "    mov cr0, rax",
     "    mov rbx, cr0",
+    "    mov rcx, cr3",
+    "    mov rdx, cr4",
     "    mov eax, {turned_off}",
     "    vmcall",
     "    ud2",
@@ -217,6 +221,9 @@ pub fn test_processor_given_back() -> TestResult {
     let called = exit.reason == vcpu_exit::HYPERCALL && exit.data[0] == TURNED_OFF;
     check(called, &format!("the guest calls: {exit:?}"))?;
     check(exit.data[1] & CACHE_OFF == CACHE_OFF, "the guest reads what it wrote to CR0")?;
+    let state = vcpu.state().map_err(s)?;
+    let others = &exit.data[2..4];
+    check(others == [state.cr3, state.cr4], &format!("the guest reads its CR3 and CR4: {others:x?}"))?;
     check(
         found.is_empty(),
         &format!("user code finds {} descriptors after the kernel's, the first at {:x?}", found.len(), found.first()),

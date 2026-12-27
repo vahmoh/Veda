@@ -18,14 +18,14 @@
 //! The TSC is the host's own (no offset, no scaling): invariant, and the
 //! same on every processor.
 //!
-//! A hypercall is `vmcall` with the call's number in `rax` and its
-//! arguments in `rbx`, `rcx`, `rdx`, `rsi` and `rdi`, in that order; the
-//! result comes back in `rax`. A processor started with
-//! `start_cpu(cpu, entry)` starts at `entry` in 64-bit mode with interrupts
-//! off, on page tables that map the first 4 GiB of guest-physical memory as
-//! they are. The ACPI tables' RSDP is where the boot parameters say
-//! (`acpi_rsdp_addr`, see `linux`). The Linux guest's side of all this is
-//! `arch/x86/kernel/cpu/veda.c`, `arch/x86/pci/veda.c` and
+//! A hypercall is `vmcall` (`vmmcall` on AMD's processors) with the call's
+//! number in `rax` and its arguments in `rbx`, `rcx`, `rdx`, `rsi` and
+//! `rdi`, in that order; the result comes back in `rax`. A processor started
+//! with `start_cpu(cpu, entry)` starts at `entry` in 64-bit mode with
+//! interrupts off, on page tables that map the first 4 GiB of guest-physical
+//! memory as they are. The ACPI tables' RSDP is where the boot parameters
+//! say (`acpi_rsdp_addr`, see `linux`). The Linux guest's side of all this
+//! is `arch/x86/kernel/cpu/veda.c`, `arch/x86/pci/veda.c` and
 //! `arch/x86/include/asm/veda_para.h` in the Linux port
 //! (`implementation/ports/linux`).
 

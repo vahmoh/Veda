@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+// SPDX-FileCopyrightText: © 2026 Eavox
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! CPU identification, model-specific registers, control registers and
@@ -28,6 +29,10 @@ pub(in crate::architecture) const MSR_APERF: u32 = 0xE8;
 pub(in crate::architecture) const MSR_PM_ENABLE: u32 = 0x770;
 pub(in crate::architecture) const MSR_HWP_CAPABILITIES: u32 = 0x771;
 pub(in crate::architecture) const MSR_HWP_REQUEST: u32 = 0x774;
+/// AMD's decode configuration (`DE_CFG`), whose bit 1 makes `LFENCE`
+/// dispatch serialising: no later instruction starts before it completes.
+const MSR_AMD_DE_CFG: u32 = 0xC001_1029;
+const DE_CFG_LFENCE_SERIALISING: u64 = 1 << 1;
 
 #[inline]
 pub(in crate::architecture) fn rdmsr(msr: u32) -> u64 {
@@ -190,6 +195,9 @@ pub(in crate::architecture) struct Features {
     pub aperf_mperf: bool,
     pub hwp: bool,
     pub hwp_epp: bool,
+    /// An AMD processor, not under a hypervisor, on which the kernel makes
+    /// `LFENCE` serialising (`DE_CFG`).
+    pub amd_lfence_serializing: bool,
     /// Size of the XSAVE area for the features we enable.
     pub xsave_size: u32,
     /// XCR0 value we program.
@@ -215,6 +223,7 @@ static mut FEATURES: Features = Features {
     aperf_mperf: false,
     hwp: false,
     hwp_epp: false,
+    amd_lfence_serializing: false,
     xsave_size: 512,
     xcr0: 0,
 };
@@ -244,8 +253,14 @@ pub(in crate::architecture) fn features() -> Features {
 
 /// Probes CPUID once on the bootstrap processor.
 pub(in crate::architecture) fn detect_features() -> Features {
-    let max = cpuid(0, 0).eax;
+    let id = cpuid(0, 0);
+    let max = id.eax;
+    let amd = id.ebx == u32::from_le_bytes(*b"Auth")
+        && id.edx == u32::from_le_bytes(*b"enti")
+        && id.ecx == u32::from_le_bytes(*b"cAMD");
     let l1 = cpuid(1, 0);
+    let base_family = (l1.eax >> 8) & 0xF;
+    let family = if base_family == 0xF { base_family + ((l1.eax >> 20) & 0xFF) } else { base_family };
     let hypervisor = l1.ecx & (1 << 31) != 0;
     let l6 = if max >= 6 { cpuid(6, 0) } else { CpuidResult { eax: 0, ebx: 0, ecx: 0, edx: 0 } };
     let l7 = cpuid(7, 0);
@@ -271,6 +286,9 @@ pub(in crate::architecture) fn detect_features() -> Features {
         aperf_mperf: !hypervisor && l6.ecx & (1 << 0) != 0,
         hwp: !hypervisor && l6.eax & (1 << 7) != 0,
         hwp_epp: !hypervisor && l6.eax & (1 << 10) != 0,
+        // `DE_CFG` is there from family 10h on, but for family 11h, whose
+        // `LFENCE` is serialising as it is. A hypervisor may refuse it.
+        amd_lfence_serializing: !hypervisor && amd && family >= 0x10 && family != 0x11,
         xsave_size: 512,
         xcr0: 0,
     };
@@ -300,7 +318,8 @@ const CR0_CD: u64 = 1 << 30;
 
 /// Configures control registers and MSRs on the current CPU: caches on,
 /// SSE/XSAVE for user-space floating point, NX, SMEP/SMAP, write-combining
-/// PAT entry, the global-page bit, and hardware P-states.
+/// PAT entry, the global-page bit, hardware P-states, and on AMD's
+/// processors a serialising `LFENCE`.
 pub(in crate::architecture) fn init_cpu_features() {
     let f = features();
     // SAFETY: only enables features that CPUID reported as present.
@@ -355,6 +374,17 @@ pub(in crate::architecture) fn init_cpu_features() {
             wrmsr(MSR_PAT, 0x0407_0005_0007_0106);
         }
         asm!("fninit");
+    }
+    if f.amd_lfence_serializing {
+        let de_cfg = rdmsr(MSR_AMD_DE_CFG);
+        if de_cfg & DE_CFG_LFENCE_SERIALISING == 0 {
+            // SAFETY: an AMD processor that has DE_CFG, on no hypervisor
+            // that could refuse the write with #GP (`detect_features`). The
+            // bit only makes LFENCE wait for earlier instructions, which
+            // `rdtsc_ordered` and `apic::send_ipi` rely on, and which AMD's
+            // processors do not all do by themselves.
+            unsafe { wrmsr(MSR_AMD_DE_CFG, de_cfg | DE_CFG_LFENCE_SERIALISING) };
+        }
     }
     enable_hwp();
 }

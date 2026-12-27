@@ -114,7 +114,8 @@ sudo apt install qemu-system-x86 qemu-system-gui qemu-system-modules-opengl ovmf
 
 </details>
 
-The driver VM also needs KVM's nested virtualization (`kvm_intel nested=1`);
+The driver VM also needs KVM's nested virtualization (`kvm_intel nested=1`,
+or `kvm_amd nested=1` on AMD's processors);
 see [how to turn it on](documentation/DRIVERVM.md#building).
 
 Then build Veda and boot it:
@@ -146,9 +147,10 @@ still spoken, on the computer. See [The agent](documentation/AGENT.md)
 and [Language models](documentation/MODELS.md).
 
 **On a PC:** `cargo automation iso` writes a live system for a USB stick.
-Start it in UEFI mode, with VT-x and VT-d on and Secure Boot off, and choose
-**Try without installing** in its boot menu. It runs from memory and leaves
-the PC's disks alone; see [what it supports](documentation/DRIVERVM.md#status).
+Start it in UEFI mode, with VT-x and VT-d (AMD-V and AMD-Vi on AMD's
+processors) on and Secure Boot off, and choose **Try without installing** in
+its boot menu. It runs from memory and leaves the PC's disks alone; see
+[what it supports](documentation/DRIVERVM.md#status).
 **Install Veda** in the same menu puts it on the PC's disk, on its own or
 beside Windows and Linux, which it leaves as they are; its loader offers
 the other systems, and GRUB's menu can start it. See

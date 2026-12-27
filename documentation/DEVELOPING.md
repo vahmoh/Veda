@@ -101,7 +101,8 @@ million pixels the rate drops (56 Hz at 3840x2160).
 * **This computer's PCI devices.** `--pci-host BB:DD.F` gives the guest
   one of this computer's PCI functions, by its address as `lspci` shows
   it: a GPU QEMU emulates none of ([NVIDIA's](NVIDIA.md#testing)), for
-  Linux in a virtual machine of Veda's to drive as on a PC. Each device
+  Linux in a virtual machine of Veda's to drive as on a PC. This computer's
+  IOMMU must be VT-d (an AMD computer's is refused). Each device
   goes behind a root port of its own, its functions where they are on it.
   QEMU's IOMMU then follows this computer's: it has Veda tell it of every
   mapping (VT-d's caching mode) and translates addresses as wide as this
@@ -340,8 +341,8 @@ the run, with its number.
   `cargo automation test --net none --cmdline driver-virtual-machine=off`
   for every push and every pull request from a fork
   (`.github/workflows/ci.yml`, `architecture.yml`). They have KVM but cannot
-  run the driver VM, which on AMD64 needs VT-x nested in KVM and on ARM64
-  would take too long under QEMU's emulator: Veda boots without it and
+  run the driver VM, which on AMD64 needs VT-x or AMD-V nested in KVM and on
+  ARM64 would take too long under QEMU's emulator: Veda boots without it and
   without a network, so `systest` leaves out its checks of the network, as on any
   machine without one, and the GUI and agent scripts are left to
   `test --ui`. The heavy builds (the toolchain, the driver VM's Linux and

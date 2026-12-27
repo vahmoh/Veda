@@ -1,4 +1,5 @@
 <!-- SPDX-FileCopyrightText: © 2026 Vahid Mohammadi -->
+<!-- SPDX-FileCopyrightText: © 2026 Eavox -->
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 
 # The driver VM
@@ -42,8 +43,8 @@ memory and their devices.
    (no PIC, PIT, I/O APIC, RTC, serial port or firmware code): processor
    start-up, the console, power, the time of day, PCI configuration and
    interrupts are hypercalls, and ACPI tables describe the devices. The
-   hypervisor decodes no instruction (MMIO decoding is the largest source
-   of hypervisor bugs), and Linux boots in about 0.1 s. A small patch
+   hypervisor emulates no memory-mapped device (MMIO decoding is the largest
+   source of hypervisor bugs), and Linux boots in about 0.1 s. A small patch
    modelled on Linux's Jailhouse and ACRN guests adds the *Veda platform*.
 4. **The kernel keeps to mechanism.** It gives a monitor process
    `Guest` objects (guest-physical memory made of VMOs, and its devices'
@@ -75,10 +76,10 @@ memory and their devices.
 
 | Piece | Where | What it does |
 |-------|-------|--------------|
-| Hypervisor | `implementation/kernel/source/virtualization`, `implementation/kernel/source/architectures/<architecture>/virtualization` | `Guest` and `Vcpu` objects; on AMD64, VMX with EPT and the virtual x2APIC; on ARM64, EL2 with VHE, stage 2 and the GICv3's virtual interface |
-| IOMMU | `implementation/kernel/source/architectures/<architecture>/iommu` | On AMD64, Intel VT-d: DMA and interrupt remapping; on ARM64, the SMMUv3's stage 2 for DMA, the ITS keeping interrupts apart |
-| `hv` | `implementation/libraries/hv` | The platform's and the bridge's ABIs, the guest's ACPI tables, a given function's configuration space; on AMD64 the virtual local APIC, `cpuid` and Linux's boot protocol; on ARM64 the guest's distributor and redistributors, what it sees of the processor, its device tree and Linux's boot protocol |
-| `iommu` | `implementation/libraries/iommu` | On AMD64 the DMAR table, on ARM64 the IORT; the units' registers and structures |
+| Hypervisor | `implementation/kernel/source/virtualization`, `implementation/kernel/source/architectures/<architecture>/virtualization` | `Guest` and `Vcpu` objects; on AMD64, VMX with EPT or SVM with nested paging, and the virtual x2APIC; on ARM64, EL2 with VHE, stage 2 and the GICv3's virtual interface |
+| IOMMU | `implementation/kernel/source/architectures/<architecture>/iommu` | On AMD64, Intel VT-d or AMD-Vi: DMA and interrupt remapping; on ARM64, the SMMUv3's stage 2 for DMA, the ITS keeping interrupts apart |
+| `hv` | `implementation/libraries/hv` | The platform's and the bridge's ABIs, the guest's ACPI tables, a given function's configuration space; on AMD64 the virtual local APIC, `cpuid`, Linux's boot protocol and what SVM needs (nested page tables, the MSR permission map, the instructions it steps over); on ARM64 the guest's distributor and redistributors, what it sees of the processor, its device tree and Linux's boot protocol |
+| `iommu` | `implementation/libraries/iommu` | On AMD64 the DMAR and IVRS tables, on ARM64 the IORT; the units' registers and structures |
 | Device manager | `implementation/services/device-manager` | Picks the driver VM's devices, serves their `pcidev` channels, resets them, restarts the driver VM |
 | Monitor | `implementation/services/driver-virtual-machine` | The machine, its hypercalls and PCI functions, the bridge, the narrowed registry |
 | The monitor's library | `implementation/services/driver-virtual-machine/source/lib.rs` | The monitor's decisions that touch no object: the bridge's books, the guest's budget and window, where functions and BARs go, the keyboard controller's commands |
@@ -92,8 +93,8 @@ memory and their devices.
 A guest finds the platform with `cpuid`: leaf `0x40000000` returns
 `VedaVedaVeda`, `0x40000001` the number of processors (local APIC ids 0
 to n-1), `0x40000010` the TSC's and the APIC timer's frequencies. A
-hypercall is `vmcall` with its number in `rax` and its arguments in
-`rbx`, `rcx`, `rdx`, `rsi`, `rdi` (`hv::platform`):
+hypercall is `vmcall` (`vmmcall` on AMD's processors) with its number in
+`rax` and its arguments in `rbx`, `rcx`, `rdx`, `rsi`, `rdi` (`hv::platform`):
 
 | Hypercall | Does |
 |-----------|------|
@@ -171,6 +172,18 @@ CPU before the pages are reused. A guest that turns its processor's cache
 off reads that it did (`hv::amd64::control`), and nothing more: the
 processor's cache is the host's.
 
+Where the processor has SVM instead (AMD's), the same objects run on nested
+page tables and a VMCB. What differs: SVM has no preemption timer, so the
+CPU's local APIC timer is armed on a vector of its own for the guest's
+deadline, and set back once the guest exits; a virtual processor drops its
+stale translations as it enters (by its ASID); and on processors that do
+not say where the next instruction is (no `NRipSave`), the kernel decodes
+the instruction it traps (`hv::amd64::svm`). An exit gives the host's descriptor
+table its limit back by itself, and a guest reads that it turned its cache
+off because every access of it to `CR0` exits for as long. Such a PC's IOMMU
+is AMD-Vi (see [how a function is given](#how-a-function-is-given)). SVM and AMD-Vi have
+run only under QEMU, with KVM and with its emulator, not yet on an AMD PC.
+
 On ARM64 (`implementation/kernel/source/architectures/arm64/virtualization`)
 the kernel runs at EL2 with the Virtualization Host Extensions, so entering
 a guest is an `eret` to EL1 with stage 2 translation on, and `vcpu_run`
@@ -220,8 +233,9 @@ and speaker amplifiers, are Linux's.
 `driver-virtual-machine=off` gives nothing.
 
 The driver VM runs where the processors run virtual machines (VMX with
-EPT, or EL2 with VHE) and the image has its Linux, and gets PCI functions
-only where an IOMMU confines them (the kernel tells `device-manager` both,
+EPT, SVM with nested paging, or EL2 with VHE) and the image has its
+Linux, and gets PCI functions only where an IOMMU confines them (the
+kernel tells `device-manager` both,
 `abi::platform`). The IOMMU knows a function's DMA by its requester id, so
 a function below a bridge other than PCI Express's root ports and switch
 ports (one to or from conventional PCI or PCI-X), which puts another id on
@@ -249,6 +263,16 @@ invalidates the IOTLB before the pages are reused. Functions are attached
 before the guest runs; when it ends, their context entries go, so they
 reach nothing until another guest takes them.
 
+With AMD-Vi (the IVRS table's units) the same holds by other structures:
+one device table, with an entry for every requester id, which passes a
+device's requests through and aborts its interrupts until one is routed to
+it; a guest's domain is a v1 page table; and a function that left its guest
+has an entry that translates nothing. A guest may let its device ask not to
+snoop the processors' caches, so the page table has every request snoop: the
+device would otherwise read what a page held before it was cleared for the
+guest. System management interrupts pass the remapping by; the firmware's
+filter of which devices may raise them stays as it was.
+
 On ARM64 the domain is an SMMUv3's stage 2, over a linear stream table
 whose default is to pass requests through. A stream that leaves a guest
 aborts. A request that says its address is translated already (PCI
@@ -260,12 +284,17 @@ among a guest's addresses, so a domain has it at an address no guest has
 A device can ask without end for what it may not reach, and each refusal
 is recorded and interrupts the host. The kernel looks at 256 records of a
 unit a second at most (`iommu::allowance`); what comes beyond them stays
-in the unit, whose interrupt comes again once there is time for it.
+in the unit, whose interrupt comes again once there is time for it. An
+AMD-Vi unit would raise its interrupt for each record it logs, so the
+kernel turns that off until then.
 
-**Interrupts.** The IOMMU remaps every interrupt in Veda through one
-table (entry V raises vector V of the boot processor) and blocks the
-compatibility format; an MSI's entry names its function, so a function
-raises only its own interrupts, whatever the guest writes. A guest's MSI
+**Interrupts.** The IOMMU remaps every interrupt in Veda, entry V of a
+remapping table raising vector V of the boot processor. VT-d has one table
+and blocks the compatibility format, and an MSI's entry names its function;
+AMD-Vi gives each device a table of its own. Either way a function raises
+only its own interrupts, whatever the guest writes. AMD-Vi's entries say
+nothing of the trigger mode, so there the kernel ends a level-triggered line
+at the I/O APIC itself, once it has masked it. A guest's MSI
 is an `Interrupt` object bound to a virtual processor
 (`vcpu_bind_interrupt`) and raised at its local APIC without the monitor,
 on a vector from the pool all devices share (freed when the guest routes
@@ -592,6 +621,7 @@ The scripts are in `verification/ui`.
 | Linux runs in Veda: hypervisor, monitor, platform, its timers, console, SMP, power | Done (`architectures/amd64/drivervm.vts`) |
 | The bridge: Veda's IPC in the guest | Done (`drivervm-bridge.vts`) |
 | Devices: IOMMU (DMA and interrupt remapping), PCI functions given to the guest | Done (`architectures/amd64/iommu.vts`, `drivervm-pci.vts`) |
+| AMD's processors: SVM with nested paging, AMD-Vi | Done under QEMU (`architectures/amd64/drivervm.vts`, `architectures/amd64/iommu.vts`); not yet tried on a PC |
 | Audio: ALSA → `audiodev`, playback and recording; virtio's sound devices | Done (`drivervm-audio.vts`, `drivervm-mic.vts`, `music.vts`, `volume.vts`) |
 | Network and Wi-Fi: Linux's cards → `netdev`, nl80211 → `wlanphy` (managed radios) | Done (`drivervm-net.vts`, `e1000e.vts`, `network-cable.vts`); Wi-Fi tested on PCs |
 | Bluetooth: Linux's controllers → `bluetoothdev`, through `mgmt` and L2CAP sockets | Done under QEMU, which has no adapter (`settings-bluetooth.vts`); adapters not yet tried (`verification/real/bluetooth-headphones.vts`, on this computer's with `--usb-host`) |
@@ -659,8 +689,9 @@ carries in `/system/licences/firmware`. A device whose firmware is not
 listed does not work in the driver VM, so a driver and its firmware go in
 together.
 
-Under QEMU, Veda's hypervisor needs VMX from KVM, which takes nested
-virtualization on an Intel host (`kvm_intel nested=1`):
+Under QEMU, Veda's hypervisor needs VMX or SVM from KVM, which takes nested
+virtualization (`kvm_intel nested=1`, or `kvm_amd nested=1`, AMD's default).
+On an Intel host:
 
 ```bash
 cat /sys/module/kvm_intel/parameters/nested    # Y or 1: it is on
@@ -668,9 +699,18 @@ echo "options kvm_intel nested=1" | sudo tee /etc/modprobe.d/kvm-nested.conf
 sudo modprobe -r kvm_intel && sudo modprobe kvm_intel   # reload it, with no VM running
 ```
 
+Without KVM, QEMU emulates a processor with SVM, and the driver VM starts
+on it, but not reliably. QEMU 10.2 can leave nested paging on as the
+machine's first processor leaves a guest (`cpu_clear_ignne`, which every
+processor calls, changes the first one's flags without a lock), and can
+deliver an interrupt to a guest twice (`helper_vmrun` leaves it pending).
+Now and then the machine then resets, or Linux crashes, as the driver VM
+starts.
+
 ## Testing
 
-QEMU's machine has an Intel IOMMU that remaps interrupts, with the virtio
+QEMU's machine has an IOMMU that remaps interrupts, of the kind this
+computer's processor comes with (Intel's VT-d, or AMD-Vi), with the virtio
 functions behind it as a PC's are (`iommu_platform`, so modern ones
 only; Veda's virtio drivers accept `VIRTIO_F_ACCESS_PLATFORM`). Every
 script runs the driver VM, and the GUI scripts need it:

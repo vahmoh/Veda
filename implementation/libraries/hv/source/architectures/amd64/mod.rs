@@ -15,6 +15,8 @@
 //! * [`acpi`]: the PC's devices the ACPI tables describe (its keyboard
 //!   controller), and its boot architecture's flags.
 //! * [`memory`]: where a guest has what is below 1 MiB.
+//! * [`svm`]: what AMD's virtual machines need: nested page table entries,
+//!   the MSR permission map, exits and the instructions stepped over.
 
 pub mod acpi;
 pub mod control;
@@ -23,3 +25,4 @@ pub mod lapic;
 pub mod linux;
 pub mod memory;
 pub mod platform;
+pub mod svm;

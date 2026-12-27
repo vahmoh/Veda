@@ -72,14 +72,17 @@ pub const ARCHITECTURE: Architecture = Architecture {
 };
 
 /// Whether KVM lets Veda's hypervisor run in QEMU: it gives its guests VMX
-/// of their own (nested virtualization, on Intel's processors), which Veda's
-/// hypervisor runs on.
+/// (on Intel's processors) or SVM (on AMD's) of their own (nested
+/// virtualization), which Veda's hypervisor runs on.
 fn nested_virtualization() -> Result {
-    let nested = std::fs::read_to_string("/sys/module/kvm_intel/parameters/nested").unwrap_or_default();
-    if matches!(nested.trim(), "Y" | "1") {
+    let nested = |module: &str| {
+        let path = format!("/sys/module/{module}/parameters/nested");
+        matches!(std::fs::read_to_string(path).unwrap_or_default().trim(), "Y" | "1")
+    };
+    if nested("kvm_intel") || nested("kvm_amd") {
         Ok(())
     } else {
-        Err("KVM gives guests no VMX here (kvm_intel nested=1)".into())
+        Err("KVM gives guests no VMX or SVM here (kvm_intel or kvm_amd nested=1)".into())
     }
 }
 

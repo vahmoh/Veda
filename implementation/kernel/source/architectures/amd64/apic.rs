@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+// SPDX-FileCopyrightText: © 2026 Eavox
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! Local APIC (x2APIC or memory-mapped xAPIC), I/O APIC and legacy PIC.
@@ -144,15 +145,20 @@ pub fn calibrate_timer(wait_ms: &dyn Fn(u64)) {
 /// Arms the timer to fire once at TSC value `deadline_tsc` (TSC-deadline
 /// mode) or after `delta_ns` nanoseconds (one-shot mode).
 pub fn arm_timer(deadline_tsc: u64, delta_ns: u64) {
+    arm_timer_vector(TIMER_VECTOR, deadline_tsc, delta_ns);
+}
+
+/// As [`arm_timer`], the interrupt on `vector`.
+pub fn arm_timer_vector(vector: u8, deadline_tsc: u64, delta_ns: u64) {
     if TSC_DEADLINE_MODE.load(Ordering::Relaxed) {
-        write(REG_LVT_TIMER, TIMER_VECTOR as u32 | (0b10 << 17));
+        write(REG_LVT_TIMER, vector as u32 | (0b10 << 17));
         // SAFETY: TSC_DEADLINE is supported in this mode.
         unsafe { wrmsr(cpu::MSR_TSC_DEADLINE, deadline_tsc.max(1)) };
     } else {
         let ticks =
             (delta_ns.saturating_mul(TICKS_PER_MS.load(Ordering::Relaxed)) / 1_000_000).clamp(1, u32::MAX as u64);
         write(REG_TIMER_DIVIDE, 0b0011);
-        write(REG_LVT_TIMER, TIMER_VECTOR as u32);
+        write(REG_LVT_TIMER, vector as u32);
         write(REG_TIMER_INIT, ticks as u32);
     }
 }
@@ -205,6 +211,14 @@ impl IoApic {
             core::ptr::write_volatile(self.base as *mut u32, reg);
             core::ptr::write_volatile((self.base + 0x10) as *mut u32, value);
         }
+    }
+
+    /// Ends the level-triggered interrupt of `vector`: the inputs that raise
+    /// it may raise it again. (I/O APICs before version 0x20 lack the
+    /// register and ignore the write; no machine with an IOMMU has one.)
+    fn end_of_interrupt(&self, vector: u8) {
+        // SAFETY: the window is mapped uncached, and the register is in it.
+        unsafe { core::ptr::write_volatile((self.base + 0x40) as *mut u32, vector as u32) }
     }
 }
 
@@ -266,6 +280,11 @@ pub fn set_gsi_masked(gsi: u32, masked: bool) {
         let reg = 0x10 + 2 * (gsi - io.gsi_base);
         let v = io.read(reg);
         io.write(reg, if masked { v | (1 << 16) } else { v & !(1 << 16) });
+        // A line that fired is masked: end it now, and if its device still
+        // asserts it when unmasked, it comes again.
+        if masked && v & (1 << 15) != 0 && super::iommu::ends_lines() {
+            io.end_of_interrupt(v as u8);
+        }
     }
 }
 

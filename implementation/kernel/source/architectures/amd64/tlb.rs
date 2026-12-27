@@ -18,9 +18,10 @@
 //! those running others, idle ones or the driver VM's processors (each of
 //! which leaves its guest for an IPI).
 //!
-//! Guests' physical memory (EPT) is shot down the same way: a CPU that
-//! runs a guest leaves it for the IPI, and forgets every guest's
-//! translations (`invept`).
+//! Guests' physical memory (EPT, NPT) is shot down the same way: a CPU
+//! that runs a guest leaves it for the IPI, and forgets every guest's
+//! translations (`invept`) before it enters one again (SVM's nested tables
+//! are forgotten by `VMRUN`, `virtualization::svm`).
 //!
 //! A memory barrier for a user address space (`vm_barrier`) goes the same
 //! way, flushing nothing: taking the IPI is serialising, and acknowledging
@@ -37,15 +38,15 @@ use crate::scheduler::percpu::MAX_CPUS;
 pub fn service_pending() {
     let me = percpu::current();
     let tlb = me.tlb_flush_pending.swap(false, Ordering::AcqRel);
-    let ept = me.ept_flush_pending.swap(false, Ordering::AcqRel);
+    let guests = me.guest_mem_flush_pending.swap(false, Ordering::AcqRel);
     let barrier = me.barrier_pending.swap(false, Ordering::AcqRel);
     if tlb {
         cpu::flush_tlb();
     }
-    if ept && me.vmx_on.load(Ordering::Relaxed) {
-        super::virtualization::vmx::invept_all();
+    if guests {
+        super::virtualization::forget_guest_memory_here();
     }
-    if tlb || ept || barrier {
+    if tlb || guests || barrier {
         me.tlb_flush_done.fetch_add(1, Ordering::AcqRel);
     }
 }
@@ -94,10 +95,9 @@ pub fn barrier_space(root: u64) {
 /// Makes every CPU forget the translations of guests' physical memory it
 /// caches, before memory unmapped from a guest is reused.
 pub fn shootdown_guest_memory() {
-    if percpu::current().vmx_on.load(Ordering::Relaxed) {
-        super::virtualization::vmx::invept_all();
-    }
-    request(|_| true, |p| &p.ept_flush_pending);
+    super::virtualization::guest_memory_changed();
+    super::virtualization::forget_guest_memory_here();
+    request(|_| true, |p| &p.guest_mem_flush_pending);
 }
 
 /// Sets the flag `flag` picks on every other online CPU that `concerned`
