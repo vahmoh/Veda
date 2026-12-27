@@ -450,8 +450,8 @@ pub mod fault {
     pub const INTERRUPT: u16 = 1 << 3;
     pub const PRESENT: u16 = 1 << 4;
     pub const WRITE: u16 = 1 << 5;
+    pub const RESERVED_BIT: u16 = 1 << 7;
     pub const TRANSLATION_REQUEST: u16 = 1 << 8;
-    pub const RESERVED_BIT: u16 = 1 << 9;
 }
 
 impl Event {
@@ -924,7 +924,9 @@ mod tests {
         assert_eq!(e.reason(), "the page does not allow it");
         let flags = |f: u16| Event { flags: f, ..e };
         assert_eq!(flags(0).reason(), "an I/O page fault");
-        assert_eq!(flags(fault::RESERVED_BIT).reason(), "a reserved bit set in a table");
+        // Present, with a reserved bit set (bits 20 and 23 of the second word).
+        let reserved = Event::decode([0x0200, 0x2090_0003, 0x5000, 0x1]).unwrap();
+        assert_eq!(reserved.reason(), "a reserved bit set in a table");
         assert!(!flags(fault::TRANSLATION_REQUEST).is_write());
         // Flagged an interrupt: one only where interrupts are raised.
         assert!(!flags(fault::INTERRUPT).is_interrupt());
