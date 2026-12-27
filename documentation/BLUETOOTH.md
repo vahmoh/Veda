@@ -25,7 +25,8 @@ Bluetooth's specifications are the protocols' sources: the Core
 Specification (HCI, L2CAP, SDP, pairing), AVDTP 1.3 and A2DP 1.4.1, whose
 Appendix B the SBC encoder is written from. No code of BlueZ's is in
 Veda: its reference SBC library made the test vectors the decoder in the
-tests checks itself against (`testdata/sbc/make.py`).
+tests checks itself against
+(`verification/unit/libraries/bluetooth/testdata/sbc/make.py`).
 
 ## The layers
 
@@ -237,7 +238,7 @@ says how to let QEMU open it.
 
 | Tests | Cover |
 |-------|-------|
-| `bluetooth` (host) | SBC: frames decoded by a decoder written from the specification, which decodes BlueZ's reference encoder's frames (`testdata/sbc`), every configuration, bitpools and signal-to-noise ratios; SDP's server and client against each other, continuation, damaged and hostile records; AVDTP's messages and fragments; the A2DP source against a scripted sink: discovery, configuration, suspending and closing, a stream asked for while the one before ends, a sink that sets the stream up itself, both sides starting at once, rejections, timeouts, the media packets; the paired devices' file, damaged too; the policies; inquiry responses and classes |
+| `bluetooth` (host) | SBC: frames decoded by a decoder written from the specification, which decodes BlueZ's reference encoder's frames (`verification/unit/libraries/bluetooth/testdata/sbc`), every configuration, bitpools and signal-to-noise ratios; SDP's server and client against each other, continuation, damaged and hostile records; AVDTP's messages and fragments; the A2DP source against a scripted sink: discovery, configuration, suspending and closing, a stream asked for while the one before ends, a sink that sets the stream up itself, both sides starting at once, rejections, timeouts, the media packets; the paired devices' file, damaged too; the policies; inquiry responses and classes |
 | `bluetoothd` (host) | Who may do what; the devices found, their bounds, names and ids; the media clock |
 | `guest-bluetooth` (host) | `mgmt`'s messages and Linux's structures, against their sizes and fields; the driver against a stand-in for Linux's end of `mgmt`: a pairing asked for here makes a key to keep, visibility and pairing do not end each other, a controller comes on unseen |
 | `systest` (in Veda) | A program may see the status and devices, without addresses, and nothing more; the paired devices' file is out of its reach |

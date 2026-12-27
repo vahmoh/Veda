@@ -165,6 +165,7 @@ mod left;
 mod most;
 mod suppress;
 #[cfg(test)]
+#[path = "../../../../../verification/unit/libraries/audio/aec/tests.rs"]
 mod tests;
 
 use alloc::vec;
@@ -770,15 +771,6 @@ impl EchoCanceller {
     /// [`process_split`](EchoCanceller::process_split)'s).
     pub fn latency_samples(&self) -> usize {
         2 * self.block - 1
-    }
-
-    /// Turns the residual echo suppressor on (the default) or off. Without
-    /// it the output is the linear filter's error signal: less echo
-    /// suppression, no spectral processing of the near end (the tests
-    /// compare the two).
-    #[cfg(test)]
-    fn set_suppression(&mut self, on: bool) {
-        self.suppression = on;
     }
 
     /// Forgets everything learnt: the echo path, the delay and the noise

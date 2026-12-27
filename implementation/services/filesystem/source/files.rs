@@ -935,4 +935,5 @@ fn vacant(at: &Walked) -> Result<(Node, &str), FsError> {
 }
 
 #[cfg(test)]
+#[path = "../../../../verification/unit/services/filesystem/files/tests.rs"]
 mod tests;

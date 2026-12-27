@@ -98,7 +98,7 @@ mod tests {
     fn what_cannot_carry_a_header_goes_without() {
         for path in [
             "documentation/images/a.png",
-            "implementation/libraries/bluetooth/testdata/sbc/a.sbc",
+            "verification/unit/libraries/bluetooth/testdata/sbc/a.sbc",
             "Cargo.lock",
             "LICENSE",
             "implementation/ports/gcc/veda.patch",

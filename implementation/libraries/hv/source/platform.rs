@@ -185,14 +185,5 @@ pub fn console_bytes(count: u64, words: [u64; 4]) -> ([u8; 32], usize) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn console_bytes_come_in_order() {
-        let words = [u64::from_le_bytes(*b"hello, w"), u64::from_le_bytes(*b"orld\n\0\0\0"), 0, 0];
-        let (bytes, n) = console_bytes(13, words);
-        assert_eq!(&bytes[..n], b"hello, world\n");
-        assert_eq!(console_bytes(99, words).1, 32);
-    }
-}
+#[path = "../../../../verification/unit/libraries/hv/platform/tests.rs"]
+mod tests;

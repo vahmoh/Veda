@@ -43,4 +43,5 @@ pub use stroke::{LineCap, LineJoin, StrokeStyle, Stroker, stroke};
 pub use transform::Transform;
 
 #[cfg(test)]
+#[path = "../../../../verification/unit/libraries/raster/visual_tests.rs"]
 mod visual_tests;

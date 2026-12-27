@@ -984,4 +984,5 @@ impl Volume {
 }
 
 #[cfg(test)]
+#[path = "../../../../verification/unit/services/filesystem/volume/tests/mod.rs"]
 mod tests;

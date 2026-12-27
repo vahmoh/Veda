@@ -65,4 +65,5 @@ pub mod workspace;
 pub use wm::Wm;
 
 #[cfg(test)]
+#[path = "../../../../verification/unit/services/compositor/tests.rs"]
 mod tests;

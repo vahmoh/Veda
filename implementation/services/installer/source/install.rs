@@ -496,4 +496,5 @@ pub fn install<D: Sectors>(
 }
 
 #[cfg(test)]
+#[path = "../../../../verification/unit/services/installer/install/tests.rs"]
 mod tests;

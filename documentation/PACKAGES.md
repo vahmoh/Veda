@@ -527,7 +527,7 @@ keeps `/home` in memory, it takes memory.
 
 | What | Where |
 |------|-------|
-| Versions, requirements, manifests, the package and index formats (damaged, false and endless input), keys, the configuration, the database, the resolver, plans | Unit tests in `implementation/libraries/packages` (`cargo test -p packages --features std`) |
+| Versions, requirements, manifests, the package and index formats (damaged, false and endless input), keys, the configuration, the database, the resolver, plans | `packages`' unit tests (`cargo test -p packages --features std`) |
 | Changes: install, upgrade, removal, conflicts, no room, checks of the files; every change cut short at every step, and every recovery at every step of its own; a change whose save the disk refuses | `packages`' `tests.rs`, on a file system in memory that loses its power or refuses to save on cue, and on the build machine's |
 | The image's repositories: valid, the same from build to build | `automation`'s tests (`packages.rs`) |
 | Applications' manifests: what they say, the ids and programs left out, the values cut short, the list of every application fitting a message | `init`'s unit tests (`cargo test -p init`) |

@@ -312,4 +312,5 @@ impl<M: Dma> Queue<M> {
 }
 
 #[cfg(test)]
+#[path = "../../../../verification/unit/drivers/nvme/queue/tests.rs"]
 mod tests;

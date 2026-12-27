@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+[package]
+name = "guest-efivartest"
+description = "Checks, inside the driver VM's Linux, the PC's firmware variables Veda gave it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "efivartest"
+path = "source/main.rs"
+test = false
+bench = false
+
+[dependencies]
+guest-checks = { workspace = true }
+rustix = { workspace = true }
+
+[lints]
+workspace = true

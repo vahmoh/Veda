@@ -63,6 +63,7 @@ mod image;
 mod ops;
 
 #[cfg(test)]
+#[path = "../../../../verification/unit/libraries/image/tests.rs"]
 mod tests;
 
 #[cfg(feature = "encode")]

@@ -53,18 +53,5 @@ pub fn kind_color(name: &str, is_dir: bool, program: bool) -> Color {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn icons_by_type() {
-        assert_eq!(kind_icon("Pictures", true, false), Icon::Folder);
-        assert_eq!(kind_icon("cat.PNG", false, false), Icon::Image);
-        assert_eq!(kind_icon("song.mp3", false, false), Icon::Music);
-        assert_eq!(kind_icon("notes.txt", false, false), Icon::Document);
-        assert_eq!(kind_icon("tool", false, true), Icon::Cube);
-        assert_eq!(kind_icon("font.ttf", false, false), Icon::Edit);
-        assert_eq!(kind_icon("data.bin", false, false), Icon::File);
-        assert_eq!(kind_color("x", true, false), FOLDER);
-    }
-}
+#[path = "../../../../verification/unit/applications/common/icons/tests.rs"]
+mod tests;

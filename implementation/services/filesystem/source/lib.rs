@@ -86,12 +86,5 @@ pub(crate) fn same(a: &[u8], b: &[u8]) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bytes_are_the_same_or_not() {
-        assert!(same(&[1, 2, 3], &[1, 2, 3]) && same(&[], &[]));
-        assert!(!same(&[1, 2, 3], &[1, 2, 4]) && !same(&[1, 2, 3], &[1, 2]) && !same(&[0], &[]));
-    }
-}
+#[path = "../../../../verification/unit/services/filesystem/tests.rs"]
+mod tests;

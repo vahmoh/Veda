@@ -3,7 +3,7 @@
 
 [package]
 name = "guest-sys"
-description = "What the driver VM's programs share: what they need of Linux beyond std and rustix (socket options, run-time ioctls, sysfs, processes), retries, network interfaces and their frames, their tests' checks"
+description = "What the driver VM's programs share: what they need of Linux beyond std and rustix (socket options, run-time ioctls, sysfs, processes), retries, network interfaces and their frames"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

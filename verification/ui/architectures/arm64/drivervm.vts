@@ -6,7 +6,7 @@
 # describes, starts its second processor over PSCI, runs its first program,
 # and powers the machine off when asked to, with no warning on the way. Its
 # timers run in high-resolution mode on the processors' virtual timers, which
-# are the guest's own (implementation/guests/linux/timertest).
+# are the guest's own (verification/guests/linux/timertest).
 boot-cmdline "driver-virtual-machine.run=timertest driver-virtual-machine.poweroff"
 fail-on "PANIC"
 fail-on "driver-virtual-machine: processor"

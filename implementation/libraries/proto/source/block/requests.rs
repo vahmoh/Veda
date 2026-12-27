@@ -443,4 +443,5 @@ impl<D: Disks + ?Sized> block::Server for Intake<'_, D> {
 }
 
 #[cfg(test)]
+#[path = "../../../../../verification/unit/libraries/proto/block/requests/tests.rs"]
 mod tests;

@@ -70,6 +70,7 @@ pub mod vehicle;
 pub mod world;
 
 #[cfg(test)]
+#[path = "../../../../verification/unit/applications/interceptor/tests/mod.rs"]
 mod tests;
 
 /// What most modules use: glam's vector types, their swizzles (`v.xz()`)

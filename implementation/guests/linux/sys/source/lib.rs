@@ -15,7 +15,7 @@
 //! ([`retry`]); staying when they cannot work ([`idle`]); and, in
 //! [`netif`], what the network drivers share: Linux's network interfaces,
 //! switched on and off, raw packet sockets on them, and their frames to
-//! and from Veda. And the guest's test programs' checks ([`checks`]).
+//! and from Veda.
 
 use std::ffi::c_void;
 use std::io;
@@ -25,7 +25,6 @@ use std::time::Duration;
 use rustix::event::Timespec;
 use rustix::ioctl::{Direction, Ioctl, IoctlOutput, Opcode, opcode};
 
-pub mod checks;
 pub mod netif;
 pub mod process;
 pub mod retry;

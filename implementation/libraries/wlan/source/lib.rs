@@ -30,6 +30,7 @@ extern crate alloc;
 extern crate std;
 
 #[cfg(test)]
+#[path = "../../../../verification/unit/libraries/wlan/ap.rs"]
 pub(crate) mod ap;
 pub mod ccmp;
 pub mod crypto;
@@ -44,4 +45,5 @@ pub mod sae;
 pub mod scan;
 pub mod station;
 #[cfg(test)]
+#[path = "../../../../verification/unit/libraries/wlan/tests.rs"]
 mod tests;

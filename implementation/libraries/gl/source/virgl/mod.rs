@@ -38,13 +38,19 @@
 pub mod caps;
 mod draw;
 #[cfg(test)]
+#[path = "../../../../../verification/unit/libraries/gl/virgl/fake.rs"]
 pub(crate) mod fake;
 mod feedback;
 pub mod formats;
 #[cfg(all(target_os = "linux", any(test, feature = "host-virgl")))]
+#[path = "../../../../../verification/unit/libraries/gl/virgl/gallium.rs"]
 pub mod gallium;
 #[cfg(all(target_os = "linux", any(test, feature = "host-virgl")))]
+#[path = "../../../../../verification/unit/libraries/gl/virgl/host.rs"]
 pub mod host;
+#[cfg(any(test, feature = "host-virgl"))]
+#[path = "../../../../../verification/unit/libraries/gl/virgl/host_memory.rs"]
+mod host_memory;
 mod ops;
 mod pool;
 pub(crate) mod protocol;

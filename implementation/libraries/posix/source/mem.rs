@@ -312,14 +312,5 @@ pub fn madvise(addr: usize, len: usize, advice: u32) -> SysResult {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn protections() {
-        assert_eq!(map_prot(0), 0);
-        assert_eq!(map_prot(PROT_READ), map_flags::READ);
-        assert_eq!(map_prot(PROT_WRITE), map_flags::READ | map_flags::WRITE);
-        assert_eq!(map_prot(PROT_EXEC), map_flags::READ | map_flags::EXECUTE);
-    }
-}
+#[path = "../../../../verification/unit/libraries/posix/mem/tests.rs"]
+mod tests;

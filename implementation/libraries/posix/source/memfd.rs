@@ -365,15 +365,5 @@ fn without(vmo: &Vmo, rights: Rights) -> Result<Vmo, isize> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn flags_are_checked() {
-        // HUGETLB, both exec choices, and unknown bits are refused.
-        for flags in [mfd::HUGETLB, mfd::NOEXEC_SEAL | mfd::EXEC, 1 << 20] {
-            assert_eq!(Memfd::create(b"x", flags).err(), Some(EINVAL), "{flags:#x}");
-        }
-        assert_eq!(Memfd::create(&[b'n'; MAX_NAME + 1], 0).err(), Some(EINVAL));
-    }
-}
+#[path = "../../../../verification/unit/libraries/posix/memfd/tests.rs"]
+mod tests;

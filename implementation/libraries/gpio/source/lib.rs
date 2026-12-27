@@ -31,6 +31,7 @@ extern crate std;
 
 pub mod sim;
 #[cfg(test)]
+#[path = "../../../../verification/unit/libraries/gpio/tests.rs"]
 mod tests;
 
 /// A community's registers.

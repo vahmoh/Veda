@@ -6,7 +6,7 @@
 # Veda's platform, starts its second processor on it, runs its first program,
 # and powers the machine off when asked to; no I/O port, MSR or warning on the
 # way. Its timers end on time, in high-resolution mode on the processors'
-# local APIC timers (implementation/guests/linux/timertest).
+# local APIC timers (verification/guests/linux/timertest).
 boot-cmdline "driver-virtual-machine.run=timertest driver-virtual-machine.poweroff"
 fail-on "PANIC"
 fail-on "driver-virtual-machine: processor"

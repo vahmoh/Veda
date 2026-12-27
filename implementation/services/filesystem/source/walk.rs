@@ -180,4 +180,5 @@ pub fn walk(files: &mut dyn Ground, path: &[&str], follows: bool) -> Attempt<Wal
 }
 
 #[cfg(test)]
+#[path = "../../../../verification/unit/services/filesystem/walk/tests.rs"]
 mod tests;

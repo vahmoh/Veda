@@ -1674,7 +1674,8 @@ the actions every `ui` application offers over the `agentapp` protocol
 | `cargo automation test --ui` | also every GUI and agent script |
 | `cargo automation script verification/real/...` | by hand: the scripts that need the Internet, real models or a service's key |
 
-- **Host unit tests** cover every library with platform-independent logic,
+- **Host unit tests** (`verification/unit/`, each crate's at its path in
+  `implementation/`) cover every library with platform-independent logic,
   in one Cargo run (`runtime`'s in one of its own, and in another as the
   driver VM's programs use it), and a test of the build
   tool's fails if a crate with tests is left out. The network's check
@@ -1791,16 +1792,16 @@ Libraries are crates named after their directory
 | `implementation/libraries/{netstack,net}` | the TCP/IP stack around smoltcp, with its firewall, and the networking API for applications |
 | `implementation/libraries/tls` | the TLS client for applications: rustls and its pure-Rust cryptography provider |
 | `implementation/libraries/web` | URLs, and HTTP/1.1 and WebSocket clients over TCP or TLS |
-| `implementation/libraries/wlan` | IEEE 802.11 (frames, RSN, handshakes, SAE, station and access point) |
+| `implementation/libraries/wlan` | IEEE 802.11 (frames, RSN, handshakes, SAE, the station) |
 | `implementation/libraries/bluetooth` | Bluetooth above L2CAP: SDP, AVDTP, the A2DP source, the SBC encoder, the paired devices' file, and the client API ([Bluetooth](BLUETOOTH.md)) |
 | `implementation/libraries/{disks,bootorder}` | what an installed Veda shares a computer by: GUID partition tables and where an installation goes on a disk, and the firmware's boot entries and Veda's loader's configuration, as the loader and the installer read and write them ([Installing Veda](INSTALLING.md)) |
 | `implementation/libraries/encryption` | the encryption of a home: its blocks, its key locked with a password, and the line the loader has it typed on ([Installing Veda](INSTALLING.md#encrypted-files)) |
 | `implementation/libraries/packages` | packages: versions and dependencies, the package and index formats and their signatures, the resolver, and the transactions that install and remove packages and recover ([Packages](PACKAGES.md)) |
 | `implementation/services/`, `implementation/drivers/`, `implementation/applications/` | system services (the accounts among them, [Accounts](ACCOUNTS.md)), drivers and applications (the applications with their manifests, `<name>.app`, and what they share in `common`) |
 | `implementation/shell/` | the shell ([The shell](#the-shell)): the splash's picture (`components/welcome`), the desktop shell (`components/desktop`), the lock screen (`components/lock`), the screensaver (`components/screensaver`) and what they share (`libraries`) |
-| `implementation/guests/linux/` | the driver VM's Linux programs: its `init`, Veda's drivers for Linux (`input`, `alsa`, `net`, `wifi`, `bluetooth`, `kms`), the renderer, `logkeeper` (the system's log on the live system's stick), and its tests (`bridgetest`, `pcitest`, `gpiotest`, `efivartest`, `timertest`, `kmspause`) |
+| `implementation/guests/linux/` | the driver VM's Linux programs: its `init`, Veda's drivers for Linux (`input`, `alsa`, `net`, `wifi`, `bluetooth`, `kms`), the renderer, and `logkeeper` (the system's log on the live system's stick) |
 | `implementation/ports/` | third-party software built from source, most of it with a small patch of Veda's (see its `README.md`): the C toolchain (GCC, binutils, GMP, MPFR, MPC, musl), Rust for Veda's target, FFmpeg and dav1d, curl (with OpenSSL, nghttp2, zlib, Brotli, Zstandard, libpsl and libidn2, built by `curl/build.sh`), the driver VM's Linux (with zlib and elfutils for its build), its own toolchain (the same GCC, binutils and musl, unpatched) and Mesa, the crates Veda changes (smoltcp, zune-jpeg, libc, getrandom, rustix, errno, socket2, mio, tokio), the web engine (WPE WebKit, the libraries it stands on, and the tools their builds run, built by `wpewebkit/build.sh`), and the fonts and certificate authorities, unmodified |
 | `implementation/generation/` | host programs that make the system image's media at build time: wallpapers and sample pictures, music and the startup sound, sample videos |
-| `verification/` | in-system tests, C and C++ test programs (`verification/c`), Rust's on its standard library (`verification/rust`, `verification/stdcrates`), Linux's (`verification/linux`), GUI and agent scripts |
+| `verification/` | the unit tests of `implementation/` (`verification/unit`), in-system tests, C and C++ test programs (`verification/c`), Rust's on its standard library (`verification/rust`, `verification/stdcrates`), Linux's (`verification/linux`), the driver VM's (`verification/guests/linux`), GUI and agent scripts |
 | `automation/` | build automation, disk image creation, driving QEMU |
 | `documentation/` | documentation |

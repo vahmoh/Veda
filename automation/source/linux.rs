@@ -13,7 +13,8 @@
 //!   this machine (`vgallium.so`, the renderer's decoder on softpipe, virgl
 //!   and iris, for the OpenGL ES tests).
 //! * Once it is built, every image build also builds the guest's programs
-//!   (`implementation/guests/linux/`: Rust for Linux on musl, static; the
+//!   (`implementation/guests/linux/`, and its test programs in
+//!   `verification/guests/linux/`: Rust for Linux on musl, static; the
 //!   renderer, Mesa's build around its Rust half) and packs them into the
 //!   initial RAM file system the kernel starts with, with the firmware its
 //!   drivers load (`implementation/ports/linux/firmware.txt`, and the
@@ -65,11 +66,11 @@ fn guest_target() -> &'static str {
     architecture::current().guest_target
 }
 
-/// Cargo, for the driver VM's programs (`implementation/guests/linux/`),
-/// running `args`: in their directory, so that their configuration is read
-/// (`implementation/guests/linux/.cargo/config.toml`: musl, and
-/// `veda_guest`), and into a target directory of their own, as their target
-/// is that of Veda's programs ([`guest_target_dir`]).
+/// Cargo, for the driver VM's programs (its test programs too), running
+/// `args`: in `implementation/guests/linux/`, so that their configuration is
+/// read (its `.cargo/config.toml`: musl, and `veda_guest`), and into a target
+/// directory of their own, as their target is that of Veda's programs
+/// ([`guest_target_dir`]).
 pub fn guest_cargo(args: &[&str]) -> Command {
     let mut cmd = util::cargo_for(guest_target());
     cmd.current_dir(util::workspace_root().join("implementation").join("guests").join("linux"));

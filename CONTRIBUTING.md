@@ -122,7 +122,7 @@ A change is finished when it is tested where it could break:
 
 | What changed | Test it with | Run it with |
 |--------------|--------------|-------------|
-| Logic: parsing, protocols, state, maths | Unit tests beside the code | `cargo test -p <crate>` |
+| Logic: parsing, protocols, state, maths | Unit tests in `verification/unit`, at the code's path ([Testing](documentation/CODING.md#formatting-and-testing)) | `cargo test -p <crate>` |
 | The kernel, services, the POSIX layer, the standard library | `systest`, and the C and Rust test programs | `cargo automation test` |
 | Applications, the shell, devices, recovery | A GUI script in `verification/ui` | `cargo automation script FILE` |
 | What the agent does | An agent script in `verification/agent` | `cargo automation script FILE` |

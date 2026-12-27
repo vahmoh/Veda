@@ -174,4 +174,5 @@ impl Source for DiskSource<'_> {
 }
 
 #[cfg(test)]
+#[path = "../../../../verification/unit/services/filesystem/slots/tests.rs"]
 pub mod tests;

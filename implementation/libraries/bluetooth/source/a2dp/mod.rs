@@ -9,6 +9,7 @@
 
 mod source;
 #[cfg(test)]
+#[path = "../../../../../verification/unit/libraries/bluetooth/a2dp/tests.rs"]
 mod tests;
 
 use alloc::vec::Vec;

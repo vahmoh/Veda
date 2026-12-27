@@ -1158,4 +1158,5 @@ pub fn initial_stack(top: u64, args: &[&[u8]], env: &[&[u8]], aux: &AuxInfo, out
 }
 
 #[cfg(test)]
+#[path = "../../../../verification/unit/libraries/elf/tests.rs"]
 mod tests;

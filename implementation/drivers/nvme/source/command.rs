@@ -132,4 +132,5 @@ pub fn limits(controller: &[u8], nvm: Option<&[u8]>, block_size: u32) -> Limits 
 }
 
 #[cfg(test)]
+#[path = "../../../../verification/unit/drivers/nvme/command/tests.rs"]
 mod tests;

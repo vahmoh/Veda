@@ -21,8 +21,10 @@ mod encoder;
 mod tables;
 
 #[cfg(test)]
+#[path = "../../../../../verification/unit/libraries/bluetooth/sbc/decoder.rs"]
 pub(crate) mod decoder;
 #[cfg(test)]
+#[path = "../../../../../verification/unit/libraries/bluetooth/sbc/tests.rs"]
 pub(crate) mod tests;
 
 pub use encoder::Encoder;
@@ -222,19 +224,6 @@ impl Config {
             self.bitpool,
         ]
     }
-
-    /// The configuration a frame's second and third header bytes say.
-    #[cfg(test)]
-    fn from_header(b1: u8, bitpool: u8) -> Config {
-        Config {
-            frequency: Frequency::from_code(b1 >> 6),
-            blocks: ((b1 >> 4) & 3) * 4 + 4,
-            mode: ChannelMode::from_code(b1 >> 2),
-            allocation: if b1 & 2 != 0 { Allocation::Snr } else { Allocation::Loudness },
-            subbands: if b1 & 1 != 0 { 8 } else { 4 },
-            bitpool,
-        }
-    }
 }
 
 /// CRC-8 of the first `bits` bits of `data`, most significant first: SBC's
@@ -379,30 +368,5 @@ impl<'a> BitWriter<'a> {
             *byte = (*byte & !(1 << shift)) | (bit << shift);
             self.pos += 1;
         }
-    }
-}
-
-/// Reads bits from a frame, most significant first.
-#[cfg(test)]
-struct BitReader<'a> {
-    data: &'a [u8],
-    pos: usize,
-}
-
-#[cfg(test)]
-impl<'a> BitReader<'a> {
-    fn new(data: &'a [u8]) -> BitReader<'a> {
-        BitReader { data, pos: 0 }
-    }
-
-    /// Reads `n` bits (up to 16); `None` past the end.
-    fn get(&mut self, n: u32) -> Option<u32> {
-        let mut v = 0;
-        for _ in 0..n {
-            let byte = *self.data.get(self.pos / 8)?;
-            v = (v << 1) | ((byte >> (7 - self.pos % 8)) & 1) as u32;
-            self.pos += 1;
-        }
-        Some(v)
     }
 }

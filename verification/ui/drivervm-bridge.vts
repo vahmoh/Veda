@@ -3,7 +3,7 @@
 
 # The driver VM's bridge: a Linux program in the guest uses Veda's IPC
 # through `runtime`, as a Veda program does
-# (implementation/guests/linux/bridgetest). It sees Veda's registry
+# (verification/guests/linux/bridgetest). It sees Veda's registry
 # narrowed to the services drivers attach to, sends a VMO and an event over
 # a channel, maps the VMO, and waits on events and channels (with
 # deadlines, and woken by another thread).

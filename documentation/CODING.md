@@ -250,9 +250,27 @@ needed. Always build the OS with optimisations (`--release`,
 * `cargo automation clippy`: Clippy over every crate as Veda builds it,
   warnings as errors (the programs on the standard library with the
   toolchain's Clippy, which knows Veda's target).
-* Unit tests live next to the code (`#[cfg(test)] mod tests`).
-  `cargo test -p <crate>` runs them; `cargo automation test` runs the
-  full suite, with the integration tests in QEMU.
+* **Tests are in `verification/`**; `implementation/` is logic alone, which
+  a test of `automation`'s checks (its own are beside its code). A crate's
+  unit tests are at its path in `verification/unit/`, without `source/`:
+  those of `implementation/libraries/image/source/exif.rs` are
+  `verification/unit/libraries/image/exif/tests.rs`, and those of a
+  `lib.rs` or a `mod.rs` are its directory's `tests.rs`. Their stand-ins
+  and their data are beside them.
+* **A unit test is a module of the code it tests**, so that it reaches what
+  is private there. The code names the file of its tests at its end:
+
+  ```rust
+  #[cfg(test)]
+  #[path = "../../../../verification/unit/libraries/image/exif/tests.rs"]
+  mod tests;
+  ```
+
+  Beyond such lines, what is for tests stays with the code only where it
+  has to be inside what they test (a field they read, a branch they take).
+* `cargo test -p <crate>` runs a crate's unit tests;
+  `cargo automation test` runs the full suite, with the integration tests
+  in QEMU.
 
 ## Licence headers
 

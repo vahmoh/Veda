@@ -30,6 +30,7 @@ mod firewall;
 mod route;
 mod sockets;
 #[cfg(test)]
+#[path = "../../../../verification/unit/libraries/netstack/tests.rs"]
 mod tests;
 
 use alloc::string::String;

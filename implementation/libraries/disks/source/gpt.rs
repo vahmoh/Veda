@@ -798,4 +798,5 @@ fn check_disk(disk: &impl Sectors) -> Result<(), GptError> {
 }
 
 #[cfg(test)]
+#[path = "../../../../verification/unit/libraries/disks/gpt/tests.rs"]
 mod tests;

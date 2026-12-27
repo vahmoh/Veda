@@ -514,19 +514,5 @@ fn open_bytes(path: &str, bytes: &[u8], flags: u32) -> Result<usize, isize> {
 const EIO: isize = linux_raw_sys::errno::EIO as isize;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn strips_whole_names() {
-        assert_eq!(strip("/proc/self/maps", "/proc"), Some("/self/maps"));
-        assert_eq!(strip("/proc", "/proc"), Some(""));
-        assert_eq!(strip("/processes", "/proc"), None);
-    }
-
-    #[test]
-    fn short_names_as_the_kernel_cuts_them() {
-        assert_eq!(comm("/usr/bin/a-very-long-program-name"), "a-very-long-pro");
-        assert_eq!(comm("/bin/ls"), "ls");
-    }
-}
+#[path = "../../../../verification/unit/compatibility/linux/proc/tests.rs"]
+mod tests;

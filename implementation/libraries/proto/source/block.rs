@@ -608,4 +608,5 @@ pub fn serve<D: Disks + ?Sized>(disks: &mut D, served: &[Served]) {
 }
 
 #[cfg(test)]
+#[path = "../../../../verification/unit/libraries/proto/block/tests.rs"]
 mod tests;

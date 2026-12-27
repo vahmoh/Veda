@@ -100,14 +100,16 @@ members = [
     "verification/testvoice",
     "verification/stdcrates",
     "verification/plugins",
+    "verification/guests/linux/checks",
+    "verification/guests/linux/bridgetest",
+    "verification/guests/linux/pcitest",
+    "verification/guests/linux/gpiotest",
+    "verification/guests/linux/efivartest",
+    "verification/guests/linux/timertest",
+    "verification/guests/linux/filestest",
+    "verification/guests/linux/kmspause",
     "implementation/guests/linux/init",
     "implementation/guests/linux/compute",
-    "implementation/guests/linux/bridgetest",
-    "implementation/guests/linux/pcitest",
-    "implementation/guests/linux/gpiotest",
-    "implementation/guests/linux/efivartest",
-    "implementation/guests/linux/timertest",
-    "implementation/guests/linux/kmspause",
     "implementation/guests/linux/logkeeper",
     "implementation/guests/linux/sys",
     "implementation/guests/linux/alsa",
@@ -119,7 +121,6 @@ members = [
     "implementation/guests/linux/input",
     "implementation/guests/linux/renderer",
     "implementation/guests/linux/files",
-    "implementation/guests/linux/filestest",
 ]
 # The crates in implementation/ports/, as `cargo automation` prepares them
 # for Cargo, are not members (their own tests and dev-dependencies stay out
@@ -183,6 +184,7 @@ bootorder = { path = "implementation/libraries/bootorder" }
 guest-sys = { path = "implementation/guests/linux/sys" }
 guest-files = { path = "implementation/guests/linux/files" }
 guest-netlink = { path = "implementation/guests/linux/netlink" }
+guest-checks = { path = "verification/guests/linux/checks" }
 # Cryptography for Wi-Fi security (RustCrypto, all no_std, pure Rust).
 sha1 = { version = "0.11", default-features = false }
 sha2 = { version = "0.11", default-features = false }

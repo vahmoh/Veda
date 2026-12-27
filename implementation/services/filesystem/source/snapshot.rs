@@ -180,4 +180,5 @@ pub fn read(src: &mut dyn Source, len: u64, to: &mut dyn Records) -> Result<(), 
 }
 
 #[cfg(test)]
+#[path = "../../../../verification/unit/services/filesystem/snapshot/tests.rs"]
 pub mod tests;

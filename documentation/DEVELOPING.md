@@ -383,7 +383,7 @@ without access to it they are skipped.
 
 Interceptor's game tests save pictures and sounds to the directory
 `INTERCEPTOR_SHOTS` or another variable of
-`implementation/applications/interceptor/source/tests/` names.
+`verification/unit/applications/interceptor/tests/` names.
 
 ## Reading the logs
 

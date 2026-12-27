@@ -1,9 +1,10 @@
 # SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 # SPDX-License-Identifier: GPL-3.0-only
 
-# The driver VM's programs (this directory's crates): Linux's, on musl. Cargo
-# reads this file on top of the checkout's (.cargo/config.toml) when it runs
-# here, as `cargo automation` runs it for them:
+# The driver VM's programs (this directory's crates, and its test programs in
+# verification/guests/linux): Linux's, on musl. Cargo reads this file on top
+# of the checkout's (.cargo/config.toml) when it runs here, as
+# `cargo automation` runs it for them:
 #
 #   cargo build --release --target x86_64-unknown-linux-musl --package guest-init
 #   cargo build --release --target aarch64-unknown-linux-musl --package guest-init

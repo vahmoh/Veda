@@ -55,6 +55,7 @@ pub fn gpu_renderer() -> Option<String> {
 }
 
 #[cfg(test)]
+#[path = "../../../../verification/unit/libraries/egl/tests.rs"]
 mod tests;
 
 use core::ffi::c_void;

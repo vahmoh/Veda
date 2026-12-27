@@ -807,15 +807,36 @@ mod tests {
             .collect()
     }
 
-    /// Whether a crate in `dir` has tests (`#[test]` functions), leaving out
-    /// the crates within it (`others`).
-    fn has_tests(dir: &Path, others: &[&Path]) -> bool {
-        util::files_under(dir).unwrap().iter().any(|f| {
+    /// Where the tests of a crate in `dir` are: of one in `implementation/`,
+    /// at its path in `verification/unit/`; of another, beside its code.
+    fn tests_of(dir: &Path) -> PathBuf {
+        let root = util::workspace_root();
+        match dir.strip_prefix(root.join("implementation")) {
+            Ok(path) => root.join("verification").join("unit").join(path),
+            Err(_) => dir.to_path_buf(),
+        }
+    }
+
+    /// The files in `dir` with tests (`#[test]` functions), leaving out
+    /// `others`, directories within it.
+    fn files_with_tests(dir: &Path, others: &[&Path]) -> Vec<PathBuf> {
+        let mut files = util::files_under(dir).unwrap();
+        files.retain(|f| {
             f.extension().is_some_and(|e| e == "rs")
                 && !others.iter().any(|o| f.starts_with(o))
                 && !f.components().any(|c| c.as_os_str() == "target")
                 && std::fs::read_to_string(f).is_ok_and(|t| t.lines().any(|l| l.trim_start().starts_with("#[test]")))
-        })
+        });
+        files
+    }
+
+    /// `implementation/` is logic alone: its tests are in `verification/`.
+    /// (The crates of others that `implementation/ports/` has bring theirs.)
+    #[test]
+    fn implementation_has_no_tests() {
+        let dir = util::workspace_root().join("implementation");
+        let found = files_with_tests(&dir, &[&dir.join("ports")]);
+        assert!(found.is_empty(), "tests outside `verification/unit/` (see documentation/CODING.md): {found:?}");
     }
 
     /// `cargo automation test` runs every crate's tests: none is left
@@ -823,14 +844,16 @@ mod tests {
     #[test]
     fn every_crate_with_tests_is_tested() {
         let members = members();
-        let dirs: Vec<&Path> = members.iter().map(|(_, d)| d.as_path()).collect();
+        let dirs: Vec<PathBuf> = members.iter().map(|(_, dir)| tests_of(dir)).collect();
         let with_tests: Vec<&str> = members
             .iter()
+            .zip(&dirs)
             .filter(|(_, dir)| {
-                let nested: Vec<&Path> = dirs.iter().copied().filter(|d| d != dir && d.starts_with(dir)).collect();
-                has_tests(dir, &nested)
+                let nested: Vec<&Path> =
+                    dirs.iter().filter(|d| d != dir && d.starts_with(dir)).map(PathBuf::as_path).collect();
+                !files_with_tests(dir, &nested).is_empty()
             })
-            .map(|(name, _)| name.as_str())
+            .map(|((name, _), _)| name.as_str())
             .collect();
         assert!(with_tests.contains(&"automation") && with_tests.contains(&"hv"), "{with_tests:?}");
         let listed: Vec<&str> = HOST_TESTED
@@ -849,9 +872,10 @@ mod tests {
         let without: Vec<&&str> = listed.iter().filter(|p| !with_tests.contains(p)).collect();
         assert!(without.is_empty(), "listed crates without tests (or not in the workspace): {without:?}");
         // The guest's crates run on Linux, the others on the host.
-        let guest_dir = util::workspace_root().join("implementation").join("guests").join("linux");
+        let guest_dirs = ["implementation", "verification"]
+            .map(|part| util::workspace_root().join(part).join("guests").join("linux"));
         for (name, dir) in &members {
-            let guest = dir.starts_with(&guest_dir);
+            let guest = guest_dirs.iter().any(|guests| dir.starts_with(guests));
             let host = HOST_TESTED.iter().any(|(p, _)| p == name) || HOST_TESTED_ALONE.contains(&name.as_str());
             assert!(!(guest && host), "{name} is the driver VM's");
             assert!(!(!guest && GUEST_TESTED.contains(&name.as_str())), "{name} is not the driver VM's");

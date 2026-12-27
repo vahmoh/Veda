@@ -1229,10 +1229,14 @@ name = "guest-bridgetest"
 version = "0.2.0"
 dependencies = [
  "abi",
- "guest-sys",
+ "guest-checks",
  "proto",
  "runtime",
 ]
+
+[[package]]
+name = "guest-checks"
+version = "0.2.0"
 
 [[package]]
 name = "guest-compute"
@@ -1253,7 +1257,7 @@ dependencies = [
 name = "guest-efivartest"
 version = "0.2.0"
 dependencies = [
- "guest-sys",
+ "guest-checks",
  "rustix",
 ]
 
@@ -1271,7 +1275,7 @@ dependencies = [
 name = "guest-filestest"
 version = "0.2.0"
 dependencies = [
- "guest-sys",
+ "guest-checks",
  "rustix",
  "sha2",
 ]
@@ -1280,6 +1284,7 @@ dependencies = [
 name = "guest-gpiotest"
 version = "0.2.0"
 dependencies = [
+ "guest-checks",
  "guest-sys",
  "rustix",
 ]
@@ -1352,7 +1357,7 @@ dependencies = [
 name = "guest-pcitest"
 version = "0.2.0"
 dependencies = [
- "guest-sys",
+ "guest-checks",
 ]
 
 [[package]]
@@ -1380,7 +1385,7 @@ dependencies = [
 name = "guest-timertest"
 version = "0.2.0"
 dependencies = [
- "guest-sys",
+ "guest-checks",
  "rustix",
 ]
 

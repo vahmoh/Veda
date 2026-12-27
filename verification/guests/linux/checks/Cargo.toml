@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+[package]
+name = "guest-checks"
+description = "The checks of the driver VM's test programs: each said as it is made, and at the end whether all went well"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "source/lib.rs"
+bench = false
+
+[lints]
+workspace = true
