@@ -174,6 +174,15 @@ the loader's are hard-float, and programs follow the AAPCS64:
   name is imported under another (`proto::lock::lock as protocol`), and
   another program depending on the library may rename it (Settings'
   `screensavers`).
+* **The kernel's library.** The kernel's package has one as well
+  (`implementation/kernel/source/lib.rs`): what the kernel decides that takes
+  neither the hardware nor its own state, such as the slabs of its heap,
+  rather than a crate that the kernel alone uses. The kernel reaches it by the
+  package's name (`kernel::memory::slabs`), and its own modules by `crate`.
+  Where both have part of a module, the library's is the directory's
+  `lib.rs`, beside the kernel's `mod.rs`. On the host the library alone is
+  checked and tested: the kernel has a panic handler of its own, as `std`
+  has.
 * **Floating point.** `sqrt`, `sin`, `floor`, `powf` and the like are
   **not** in `core` on stable: use `libm` (`libm::sinf(x)`) or num-traits'
   `Float`, whose methods are libm's (`use num_traits::Float;` gives

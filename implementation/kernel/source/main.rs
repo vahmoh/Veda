@@ -9,6 +9,9 @@
 //! interrupt delivery. Drivers, file systems, the window system and all
 //! applications are user-space processes that talk over channels.
 //!
+//! Parts of it that take neither the hardware nor its own state are its
+//! library's (`lib.rs`), tested on the host.
+//!
 //! See `documentation/ARCHITECTURE.md` for the overall design.
 
 #![no_std]

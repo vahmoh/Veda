@@ -11,7 +11,7 @@
 //! anything is refused or a process ended ([`phys`]), user space's
 //! allocations and the kernel's own alike. The kernel's own may be its
 //! heap's, so nothing here touches the heap: what is known of the pages is
-//! in frames as they are (`frames::discardable`).
+//! in frames as they are (`kernel::memory::frames::discardable`).
 //!
 //! No page is ever mapped. The calls that write and read one copy straight
 //! between it and the caller's memory, under the lock, so that it does not
@@ -22,7 +22,7 @@ use core::ops::Range;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use abi::Error;
-use frames::discardable::{Discardable, Object, Spare};
+use kernel::memory::frames::discardable::{Discardable, Object, Spare};
 
 use super::{PAGE_SIZE, freeing, phys, phys_to_virt};
 use crate::synchronization::SpinLock;

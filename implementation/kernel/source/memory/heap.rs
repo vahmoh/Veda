@@ -20,7 +20,7 @@
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::{NonNull, null_mut};
 
-use slabs::Slabs;
+use kernel::memory::slabs::{self, Slabs};
 
 use super::{PAGE_SIZE, phys, phys_to_virt, pieces, virt_to_phys};
 use crate::synchronization::SpinLock;

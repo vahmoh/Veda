@@ -128,6 +128,13 @@ computer's other systems, where it is the first the firmware starts.
 | `boot` | the first process, `init`, which the kernel starts from the initrd (`loader`) |
 | `diagnostics` | the kernel log, which user space reads and the serial console shows (`log`), and panics (`panic`) |
 
+Parts of it that take neither the hardware nor the kernel's own state are its
+library (`source/lib.rs`), tested on the host: `memory::frames`, the searches
+of the frame allocator's bitmap, a word at a time, and the record of
+discardable pages, which is kept in frames of theirs; and `memory::slabs`,
+the heap's small allocations. Those of the hypervisor and the IOMMUs are in
+`implementation/libraries/{hv,iommu}`, which other components use too.
+
 - **Concurrency.** Kernel code runs with interrupts disabled under a big
   kernel lock (BKL): the kernel is effectively single-threaded while user
   code runs on all CPUs, and its operations are short, which keeps
@@ -1777,7 +1784,6 @@ Libraries are crates named after their directory
 | `implementation/kernel/` | microkernel (`kernel`) |
 | `implementation/libraries/{abi,bootinfo,initrd,elf}` | shared formats and the kernel ABI |
 | `implementation/libraries/{runtime,heap,build}` | user runtime, allocator, build helper |
-| `implementation/libraries/frames` | the searches of the kernel's bitmap of physical memory frames, a word at a time, and its record of discardable pages, which is kept in frames of theirs |
 | `implementation/libraries/entropy` | the ChaCha20 random number generator and BLAKE2s entropy pool |
 | `implementation/libraries/posix` | the POSIX layer under the C library, and under Linux compatibility |
 | `implementation/compatibility/linux` | Linux compatibility (`linux-compatibility`): Linux programs, as they were built, run in foreign mode ([Linux programs on Veda](LINUX.md)) |

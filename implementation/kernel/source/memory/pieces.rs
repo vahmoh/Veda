@@ -15,6 +15,8 @@
 
 use core::ptr::NonNull;
 
+use kernel::memory::frames;
+
 use super::paging::{self, Flags};
 use super::{PAGE_SIZE, phys, phys_to_virt};
 use crate::architecture;

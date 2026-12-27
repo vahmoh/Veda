@@ -35,7 +35,7 @@ use alloc::collections::{BTreeMap, VecDeque, btree_map};
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use frames::discardable::Object;
+use kernel::memory::frames::discardable::Object;
 
 use super::{discardable, phys};
 use crate::synchronization::SpinLock;

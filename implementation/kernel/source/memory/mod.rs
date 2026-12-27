@@ -7,6 +7,10 @@
 //! be taken back, user address spaces and their copies (copy-on-write), the
 //! frames of large objects that wait to be freed, and what the system ends
 //! when memory runs out.
+//!
+//! What of it takes neither the hardware nor the kernel's own state is the
+//! library's (`lib.rs`, beside this): the searches of the bitmap of frames,
+//! the pages that can be taken back, and the slabs of the heap.
 
 pub mod aspace;
 pub mod cow;

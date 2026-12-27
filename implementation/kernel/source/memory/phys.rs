@@ -36,6 +36,7 @@
 //! whatever their age.
 
 use bootinfo::{MemoryKind, MemoryRegion};
+use kernel::memory::frames;
 
 use super::{PAGE_SIZE, discardable, freeing, phys_to_virt};
 use crate::synchronization::SpinLock;

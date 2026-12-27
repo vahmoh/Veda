@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! `frames` — what the kernel's allocator of physical memory frames (4 KiB
-//! each) is made of that does not depend on the kernel: searches of its
-//! bitmap, which has a bit for each frame, set while the frame is in use,
-//! and the pages it can take back when memory is short ([`discardable`]).
+//! What the allocator of physical memory frames (4 KiB each) is made of that
+//! does not depend on the rest of the kernel: searches of its bitmap, which
+//! has a bit for each frame, set while the frame is in use, and the pages it
+//! can take back when memory is short ([`discardable`]).
 //!
 //! In the bitmap, frame `f` is bit `f % 64` of word `f / 64`. The searches
 //! ask for each word they look at, so that the kernel may have them take
@@ -17,11 +17,6 @@
 //! first run can be most of memory. Looked at a frame at a time, as they
 //! were, hundreds of MiB in use made each search take most of a
 //! millisecond, with the kernel's lock held.
-
-#![no_std]
-
-#[cfg(test)]
-extern crate std;
 
 pub mod discardable;
 
@@ -83,5 +78,5 @@ pub fn find_run(word: impl Fn(usize) -> u64, count: u64, align: u64, limit: u64)
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/frames/tests.rs"]
+#[path = "../../../../../verification/unit/kernel/memory/frames/tests.rs"]
 mod tests;

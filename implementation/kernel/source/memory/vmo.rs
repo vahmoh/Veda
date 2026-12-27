@@ -23,7 +23,7 @@ use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use abi::Error;
-use frames::discardable::Object;
+use kernel::memory::frames::discardable::Object;
 
 use super::pager::{Absent, Memory};
 use super::paging::Cache;

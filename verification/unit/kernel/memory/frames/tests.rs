@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Tests of `frames`.
+//! Tests of `kernel::memory::frames`.
 
 use std::vec;
 use std::vec::Vec;

@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! `slabs` — the kernel heap's small allocations, of 2 KiB at most: blocks
-//! of eight sizes, each size carved out of pages of its own, its *slabs*.
+//! The kernel heap's small allocations, of 2 KiB at most: blocks of eight
+//! sizes, each size carved out of pages of its own, its *slabs*.
 //!
 //! A slab threads its free blocks into a list, each holding the offset of
 //! the next; a size class threads its slabs that have blocks both free and
@@ -32,11 +32,6 @@
 //!
 //! The slabs are not thread-safe by themselves (wrap them in a lock), and
 //! [`Slabs::check`] verifies what they keep, for tests.
-
-#![no_std]
-
-#[cfg(test)]
-extern crate std;
 
 use core::ptr::NonNull;
 
@@ -401,5 +396,5 @@ impl<'a> Slabs<'a> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/slabs/tests.rs"]
+#[path = "../../../../verification/unit/kernel/memory/slabs/tests.rs"]
 mod tests;

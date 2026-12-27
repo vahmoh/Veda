@@ -5,8 +5,8 @@
 //! builds it, its warnings errors:
 //!
 //! * the crates with host unit tests, for the host, their tests too (of a
-//!   program's package, the library alone: the program builds for its
-//!   target, below);
+//!   program's package, and of the kernel's, the library alone: the program
+//!   and the kernel build for their targets, below);
 //! * the loader, the kernel and the POSIX layer, for their freestanding
 //!   targets;
 //! * the programs on `runtime` alone, for the user target;
@@ -38,8 +38,11 @@ pub fn command(args: &[String]) -> Result {
     util::status("Checking", "the crates with host tests, and their tests");
     // A program's package among them (a service's or an application's, with
     // its library) has `runtime` on Veda's targets alone: its library and
-    // tests are checked here, its program below.
-    let program = |package: &str| PROGRAMS.iter().any(|p| p.package == package);
+    // tests are checked here, its program below. So are the kernel's: one
+    // Cargo run gives every crate in it the features any of them asks for,
+    // and with `std` (`initrd`'s, for its tests) the kernel would have two
+    // panic handlers, `std`'s and its own.
+    let program = |package: &str| package == "kernel" || PROGRAMS.iter().any(|p| p.package == package);
     util::run(runner::host_crates(&["clippy", "--quiet", "--all-targets"], |p| !program(p)).args(DENY_WARNINGS))?;
     util::run(runner::host_crates(&["clippy", "--quiet", "--lib", "--tests"], program).args(DENY_WARNINGS))?;
     for package in runner::HOST_TESTED_ALONE {
