@@ -49,6 +49,11 @@ pub mod control {
     pub const COMMAND_BUFFER_ENABLE: u64 = 1 << 12;
     /// Interrupt remapping entries of 128 bits.
     pub const GA_ENABLE: u64 = 1 << 17;
+    /// Only the devices the firmware named may raise a system management
+    /// interrupt, and what others raise is logged (see
+    /// [`super::control_off`]).
+    pub const SMI_FILTER_ENABLE: u64 = 1 << 22;
+    pub const SMI_FILTER_LOG_ENABLE: u64 = 1 << 24;
     /// Their destinations are x2APIC ids.
     pub const XT_ENABLE: u64 = 1 << 50;
     /// The unit's own interrupt is the x2APIC registers', not its MSI.
@@ -71,6 +76,14 @@ pub fn control_flags(ivhd_flags: u8) -> u64 {
         .enumerate()
         .filter(|&(i, _)| ivhd_flags & (1 << i) != 0)
         .fold(control::COHERENT, |all, (_, &bit)| all | bit)
+}
+
+/// The control register's value for a unit turned off, `on` being its value
+/// before: only the firmware's filter of system management interrupts stays.
+/// Interrupt remapping does not see those, and only the firmware knows which
+/// devices may raise one: without its filter, a guest's device could too.
+pub fn control_off(on: u64) -> u64 {
+    on & (control::SMI_FILTER_ENABLE | control::SMI_FILTER_LOG_ENABLE)
 }
 
 /// Bits of the status register. The first three and `EVENT_OVERFLOW` are
@@ -768,6 +781,15 @@ mod tests {
                 assert_eq!(control_flags(high << 4 | flags), expected, "{high:#x}{flags:x}");
             }
         }
+    }
+
+    #[test]
+    fn a_unit_turned_off_keeps_the_filter_of_the_firmware() {
+        assert_eq!(control_off(0), 0);
+        // SmiFEn and SmiFLogEn stay as they were, nothing else does.
+        assert_eq!(control_off(1 << 22), 1 << 22);
+        assert_eq!(control_off(1 << 24), 1 << 24);
+        assert_eq!(control_off(!0), 1 << 22 | 1 << 24);
     }
 
     #[test]

@@ -658,7 +658,8 @@ impl Unit {
     /// of the processor with APIC id `destination`), and has it forget what
     /// it cached before.
     fn enable(&self, device_table: u64, format: IrteFormat, destination: u32, vector: u8) -> Result<(), &'static str> {
-        // What the firmware left on goes off first.
+        // What the firmware left on goes off first, but for its filter of
+        // system management interrupts.
         self.disable();
         self.write64(reg::STATUS, status::CLEAR);
         self.write64(reg::EXCLUSION_BASE, 0);
@@ -685,7 +686,8 @@ impl Unit {
         };
         self.write64(
             reg::CONTROL,
-            control::IOMMU_ENABLE
+            self.read64(reg::CONTROL)
+                | control::IOMMU_ENABLE
                 | control::EVENT_LOG_ENABLE
                 | control::EVENT_INTERRUPT_ENABLE
                 | control::COMMAND_BUFFER_ENABLE
@@ -763,7 +765,7 @@ impl Unit {
             wait(|| self.read64(reg::STATUS) & (status::COMMAND_BUFFER_RUN | status::EVENT_LOG_RUN) == 0);
         }
         self.write64(reg::CONTROL, on & !(rings | control::IOMMU_ENABLE));
-        self.write64(reg::CONTROL, 0);
+        self.write64(reg::CONTROL, amdvi::control_off(on));
     }
 
     /// Has the unit do `commands` and waits until it has.

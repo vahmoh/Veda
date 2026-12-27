@@ -270,7 +270,8 @@ it; a guest's domain is a v1 page table; and a function that left its guest
 has an entry that translates nothing. A guest may let its device ask not to
 snoop the processors' caches, so the page table has every request snoop: the
 device would otherwise read what a page held before it was cleared for the
-guest.
+guest. System management interrupts pass the remapping by; the firmware's
+filter of which devices may raise them stays as it was.
 
 On ARM64 the domain is an SMMUv3's stage 2, over a linear stream table
 whose default is to pass requests through. A stream that leaves a guest
