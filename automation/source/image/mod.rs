@@ -80,9 +80,8 @@ pub fn write_disk_image(out: &Path, esp: &EspContents) -> Result<u64> {
 }
 
 /// Builds the live system's ISO image (see [`iso9660`]) and writes it to
-/// `out`: the partition's files in an ISO 9660 file system, and the
-/// partition itself as the UEFI boot image and a stick's EFI system
-/// partition.
+/// `out`: the partition, as the UEFI boot image and a stick's EFI system
+/// partition, and an ISO 9660 file system of the files in it.
 pub fn write_iso_image(out: &Path, esp: &EspContents) -> Result<u64> {
     let (fat, payload) = esp.fat()?;
     let sectors = esp_sectors(payload);
@@ -194,6 +193,19 @@ mod tests {
         assert!(esp_file(&image, LOGS).unwrap_err().contains("a directory"));
         assert!(image.length().unwrap() > LOGS_ROOM_MIB * 1024 * 1024);
         assert!(esp_file(&vec![0u8; 4096], "VEDA/BOOT.CFG").is_err());
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn the_live_image_holds_its_files_once() {
+        let path = std::env::temp_dir().join(format!("automation-once-{}.iso", std::process::id()));
+        let initrd = vec![9u8; 30 << 20];
+        let esp = EspContents { initrd: &initrd, ..esp_contents("cmdline=live") };
+        let size = write_iso_image(&path, &esp).unwrap();
+        // The partition, and the ISO 9660 file system's directories.
+        let partition = esp_sectors(initrd.len() as u64 + 100) as u64 * SECTOR as u64;
+        assert!((partition..partition + (64 << 10)).contains(&size), "{size} bytes, {partition} of them the partition");
+        assert_eq!(esp_file(&File::open(&path).unwrap(), "VEDA/INITRD.IMG").unwrap(), initrd);
         std::fs::remove_file(&path).unwrap();
     }
 

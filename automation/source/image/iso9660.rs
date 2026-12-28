@@ -3,16 +3,23 @@
 
 //! ISO 9660 images that boot with UEFI, from a disc or from a USB stick.
 //!
-//! An image holds its files twice. Once in an ISO 9660 file system (level 1:
+//! An image has its files in two file systems. One is ISO 9660 (level 1:
 //! upper-case 8.3 names), which is what tools such as Rufus copy onto a FAT32
-//! stick. And once in a FAT file system, which is two things at once: the El
-//! Torito boot image that UEFI firmware starts from a disc, and, through a
-//! partition table in the image's system area, the EFI system partition of a
-//! stick the image is written to as it is (a "hybrid" image). The FAT file
-//! system comes last: an El Torito size of 0, used when it is too large to
-//! record, means "up to the end of the disc".
+//! stick. The other is FAT, and two things at once: the El Torito boot image
+//! that UEFI firmware starts from a disc, and, through a partition table in
+//! the image's system area, the EFI system partition of a stick the image is
+//! written to as it is (a "hybrid" image). The FAT file system comes last: an
+//! El Torito size of 0, used when it is too large to record, means "up to the
+//! end of the disc".
+//!
+//! The files' data is in the image once, in the FAT file system, and the ISO
+//! 9660 file system's directories point at it there. To ISO 9660 a file is an
+//! extent, a run of blocks (ECMA-119 6.4.1), which may be anywhere in the
+//! volume after the system area (6.3) and need not be that file's alone
+//! (6.5.1). So the volume includes the FAT file system, and that has each file
+//! in one piece from the start of a block on. The logs a stick keeps go into
+//! the FAT file system's free clusters, where no file's data is.
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 #[cfg(test)]
 use std::ops::Range;
@@ -126,6 +133,16 @@ fn path_record(id: &[u8], extent: u32, parent: u16, big: bool) -> Vec<u8> {
     r
 }
 
+/// The first block of a file's `data`, which `image` has in its FAT file
+/// system (0 for an empty file: it has no extent).
+fn file_extent(image: &Pieces, data: &[u8]) -> Option<u32> {
+    if data.is_empty() {
+        return Some(0);
+    }
+    let at = image.find(data)?;
+    at.is_multiple_of(BLOCK as u64).then_some((at / BLOCK as u64) as u32)
+}
+
 /// Cylinder-head-sector address of a disk sector, for the partition table
 /// (255 heads, 63 sectors a track; the largest address beyond its reach).
 fn chs(lba: u64) -> [u8; 3] {
@@ -171,7 +188,8 @@ impl<'a> IsoBuilder<'a> {
 
     /// Lays the image out. `boot_image` lays out the FAT file system given
     /// the disk sector it starts at (its partition's start, which its boot
-    /// sector records); it goes last, padded to a whole block.
+    /// sector records); it goes last, padded to a whole block. It holds the
+    /// data of this image's files, each in one piece from a block on.
     pub fn build(&self, boot_image: impl FnOnce(u32) -> Result<Pieces<'a>, String>) -> Result<Pieces<'a>, String> {
         // Blocks 16-18: the primary volume descriptor, the El Torito boot
         // record and the terminator; then the boot catalog and the two path
@@ -193,15 +211,7 @@ impl<'a> IsoBuilder<'a> {
             }
             i += 1;
         }
-        // Then the files, in the same order (empty ones have no extent).
-        let mut file_block = BTreeMap::new();
-        for (d, p) in dirs.iter().enumerate() {
-            for (name, data) in &p.dir.files {
-                file_block.insert((d, name.as_str()), if data.is_empty() { 0 } else { next });
-                next += data.len().div_ceil(BLOCK) as u32;
-            }
-        }
-        // And the FAT file system.
+        // Then the FAT file system.
         let boot_block = next;
         let boot = boot_image(boot_block * (BLOCK / DISK_SECTOR) as u32)?;
         if boot.len() == 0 || boot.len() % DISK_SECTOR as u64 != 0 {
@@ -213,7 +223,7 @@ impl<'a> IsoBuilder<'a> {
         image.place(boot_block as u64 * BLOCK as u64, boot);
         let at = |block: u32| block as u64 * BLOCK as u64;
 
-        // Directory extents and file data.
+        // Directory extents.
         for (d, p) in dirs.iter().enumerate() {
             let mut records = dir_record(&[0], p.block, BLOCK as u32, true);
             records.extend(dir_record(&[1], dirs[p.parent as usize - 1].block, BLOCK as u32, true));
@@ -224,9 +234,9 @@ impl<'a> IsoBuilder<'a> {
                 }
             }
             for (name, data) in &p.dir.files {
-                let b = file_block[&(d, name.as_str())];
-                entries.push((name, dir_record(file_id(name).as_bytes(), b, data.len() as u32, false)));
-                image.put(at(b), Cow::Borrowed(*data));
+                let extent = file_extent(&image, data)
+                    .ok_or_else(|| format!("the boot image has no '{name}' that starts on a block"))?;
+                entries.push((name, dir_record(file_id(name).as_bytes(), extent, data.len() as u32, false)));
             }
             entries.sort_by_key(|(name, _)| sort_key(name));
             records.extend(entries.into_iter().flat_map(|(_, r)| r));
@@ -322,14 +332,15 @@ impl<'a> IsoBuilder<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::image::fat32::{self, Fat32Builder};
 
     fn u32le(b: &[u8]) -> u32 {
         u32::from_le_bytes(b[..4].try_into().unwrap())
     }
 
     /// Finds `path` by walking directory records from the root, as a reader
-    /// such as Rufus does; returns the file's bytes.
-    fn read(image: &[u8], path: &str) -> Option<Vec<u8>> {
+    /// such as Rufus does; returns the file's first block and its length.
+    fn find(image: &[u8], path: &str) -> Option<(u32, usize)> {
         let pvd = &image[blocks(16)];
         let mut extent = u32le(&pvd[156 + 2..]);
         let parts: Vec<&str> = path.split('/').collect();
@@ -348,32 +359,57 @@ mod tests {
             let (e, len, dir) = found?;
             assert_eq!(dir, !last);
             if last {
-                return Some(image[blocks(e).start..blocks(e).start + len].to_vec());
+                return Some((e, len));
             }
             extent = e;
         }
         None
     }
 
+    /// The bytes of the file at `path`.
+    fn read(image: &[u8], path: &str) -> Option<Vec<u8>> {
+        find(image, path).map(|(block, len)| image[blocks(block).start..][..len].to_vec())
+    }
+
     fn initrd() -> Vec<u8> {
         (0..5000u32).map(|i| i as u8).collect()
     }
 
-    /// An image with a boot image of `boot_bytes`, and the disk sector the
-    /// builder said that starts at.
+    /// The files of the tests' images.
+    fn files(initrd: &[u8]) -> [(&'static str, &[u8]); 4] {
+        [
+            ("EFI/BOOT/LOADER.EFI", b"loader"),
+            ("VEDA/INITRD.IMG", initrd),
+            ("VEDA/BOOT.CFG", b"cmdline=live\n"),
+            ("VEDA/EMPTY", b""),
+        ]
+    }
+
+    fn builder<'a>(files: &[(&str, &'a [u8])]) -> IsoBuilder<'a> {
+        let mut b = IsoBuilder::new("veda");
+        for (path, data) in files {
+            b.add_file(path, data).unwrap();
+        }
+        b
+    }
+
+    /// An image with a boot image of `boot_bytes`, which has the files from
+    /// its second block on, and the disk sector the builder said that starts
+    /// at.
     fn sample(boot_bytes: usize) -> (Vec<u8>, u32) {
         let initrd = initrd();
-        let mut b = IsoBuilder::new("veda");
-        b.add_file("EFI/BOOT/LOADER.EFI", b"loader").unwrap();
-        b.add_file("VEDA/INITRD.IMG", &initrd).unwrap();
-        b.add_file("VEDA/BOOT.CFG", b"cmdline=live\n").unwrap();
-        b.add_file("VEDA/EMPTY", b"").unwrap();
+        let files = files(&initrd);
         let mut start = 0;
-        let image = b
+        let image = builder(&files)
             .build(|s| {
                 start = s;
                 let mut boot = Pieces::new(boot_bytes as u64);
                 boot.put(0, vec![0xFA; boot_bytes]);
+                let mut block = 1;
+                for (_, data) in files {
+                    boot.put((block * BLOCK) as u64, data);
+                    block += data.len().div_ceil(BLOCK);
+                }
                 Ok(boot)
             })
             .unwrap()
@@ -383,7 +419,7 @@ mod tests {
 
     #[test]
     fn files_and_volume() {
-        let (image, _) = sample(5 * BLOCK);
+        let (image, _) = sample(6 * BLOCK);
         assert_eq!(image.len() % BLOCK, 0);
         let pvd = &image[blocks(16)];
         assert_eq!(&pvd[1..6], b"CD001");
@@ -408,23 +444,79 @@ mod tests {
     }
 
     #[test]
+    fn both_file_systems_have_the_same_data() {
+        let initrd = initrd();
+        let files = files(&initrd);
+        // With clusters of 1 KiB, smaller than a block, and of 4 KiB.
+        for mib in [68, 300] {
+            let mut fat = Fat32Builder::new("VEDA");
+            for (path, data) in files {
+                fat.add_file(path, data).unwrap();
+            }
+            let mut start = 0;
+            let image = builder(&files)
+                .build(|sector| {
+                    start = sector as usize * DISK_SECTOR;
+                    fat.build((mib << 20) / DISK_SECTOR as u32, sector)
+                })
+                .unwrap()
+                .to_vec();
+            // Only descriptors and directories are in front of it: the root,
+            // EFI, VEDA and BOOT.
+            assert_eq!(start, blocks(22 + 4).start);
+            assert_eq!(image.len() - start, (mib as usize) << 20);
+            let volume = &image[start..];
+            for (path, data) in files {
+                assert_eq!(read(&image, path).unwrap(), data, "{path}");
+                assert_eq!(fat32::read_file(volume, path).unwrap(), data, "{path}");
+                // The file's clusters, one after the other, are its blocks.
+                let (block, len) = find(&image, path).unwrap();
+                let located = fat32::locate(volume, path).unwrap();
+                assert_eq!((located.clusters.is_empty(), located.size), (len == 0, len));
+                for (i, cluster) in located.clusters.iter().enumerate() {
+                    assert_eq!(start + *cluster as usize, blocks(block).start + i * located.cluster_bytes, "{path}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn files_have_to_be_in_the_boot_image() {
+        let initrd = initrd();
+        let builder = builder(&[("VEDA/INITRD.IMG", &initrd)]);
+        let build = |at: Option<u64>| {
+            builder.build(|_| {
+                let mut boot = Pieces::new(8 * BLOCK as u64);
+                if let Some(at) = at {
+                    boot.put(at, &initrd[..]);
+                }
+                Ok(boot)
+            })
+        };
+        assert!(build(Some(BLOCK as u64)).is_ok());
+        for at in [None, Some(DISK_SECTOR as u64), Some(BLOCK as u64 + 1)] {
+            assert!(build(at).err().unwrap().contains("INITRD.IMG"));
+        }
+    }
+
+    #[test]
     fn el_torito_and_partition() {
-        let (image, start) = sample(5 * BLOCK);
+        let (image, start) = sample(8 * BLOCK);
         let record = &image[blocks(17)];
         assert_eq!(&record[7..30], b"EL TORITO SPECIFICATION");
         let cat = &image[blocks(u32le(&record[71..]))];
         let sum = cat[..32].chunks(2).fold(0u16, |s, w| s.wrapping_add(u16::from_le_bytes([w[0], w[1]])));
         assert_eq!((sum, cat[0], cat[1], cat[30], cat[31]), (0, 1, 0xEF, 0x55, 0xAA));
         assert_eq!((cat[32], cat[33]), (0x88, 0));
-        assert_eq!(u16::from_le_bytes([cat[38], cat[39]]), 20);
+        assert_eq!(u16::from_le_bytes([cat[38], cat[39]]), 32);
         let boot = u32le(&cat[40..]);
         assert_eq!(&image[blocks(boot)][..4], &[0xFA; 4]);
-        assert_eq!(boot as usize + 5, image.len() / BLOCK, "the boot image comes last");
+        assert_eq!(boot as usize + 8, image.len() / BLOCK, "the boot image comes last");
         // The partition starts where the boot image does, in disk sectors.
         assert_eq!((image[510], image[511], image[446 + 4]), (0x55, 0xAA, 0xEF));
         assert_eq!(u32le(&image[446 + 8..]), start);
         assert_eq!(start, boot * 4);
-        assert_eq!(u32le(&image[446 + 12..]), 20);
+        assert_eq!(u32le(&image[446 + 12..]), 32);
     }
 
     #[test]

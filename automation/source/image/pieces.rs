@@ -52,6 +52,12 @@ impl<'a> Pieces<'a> {
         self.pieces.extend(other.pieces.into_iter().map(|(start, data)| (at + start, data)));
     }
 
+    /// Where the image has `data`: the slice itself, borrowed, not bytes that
+    /// are like it.
+    pub fn find(&self, data: &[u8]) -> Option<u64> {
+        self.pieces.iter().find(|(_, piece)| std::ptr::eq(&**piece, data)).map(|&(at, _)| at)
+    }
+
     /// The image's bytes, for tests.
     #[cfg(test)]
     pub fn to_vec(&self) -> Vec<u8> {
@@ -171,6 +177,10 @@ mod tests {
         image.place(8, inner);
         image.put(15, &[9u8][..]);
         assert_eq!(image.to_vec(), [1, 2, 0, 0, 0, 0, 0, 0, 0, 7, 7, 7, 0, 0, 0, 9]);
+        // The file is found where it was placed; bytes like it are not it.
+        assert_eq!(image.find(&file), Some(9));
+        assert_eq!(image.find(&[7; 3]), None);
+        assert_eq!(image.find(&file[..2]), None);
         let path = std::env::temp_dir().join(format!("automation-pieces-{}.img", std::process::id()));
         assert_eq!(image.write(&path), Ok(16));
         assert_eq!(std::fs::read(&path).unwrap(), image.to_vec());

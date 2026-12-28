@@ -20,6 +20,10 @@ const RESERVED_SECTORS: u32 = 32;
 const NUM_FATS: u32 = 2;
 const MIN_FAT32_CLUSTERS: u32 = 65_525;
 const END_OF_CHAIN: u32 = 0x0FFF_FFFF;
+/// The clusters, and each file among them, start at a multiple of this many
+/// sectors: a block of ISO 9660, whose directories can then point at the
+/// files' data here (see `iso9660`).
+const ALIGNMENT: u32 = (super::iso9660::BLOCK / SECTOR) as u32;
 
 const ATTR_DIRECTORY: u8 = 0x10;
 const ATTR_ARCHIVE: u8 = 0x20;
@@ -109,8 +113,7 @@ impl<'a> Fat32Builder<'a> {
         let root_cluster = vol.write_dir(&self.root, None, Some(&self.label))?;
         assert_eq!(root_cluster, 2);
 
-        let used = vol.next_free - 2;
-        let free = vol.g.cluster_count - used;
+        let free = vol.fat.iter().filter(|&&entry| entry == 0).count() as u32;
         vol.write_boot_sectors(hidden_sectors, free, &self.label);
         vol.write_fats();
         Ok(vol.pieces)
@@ -128,12 +131,13 @@ struct Geometry {
 impl Geometry {
     /// Picks the largest cluster size (up to 4 KiB) that still yields a valid
     /// FAT32 cluster count, following the computation in Microsoft's FAT spec.
+    /// (A FAT may be longer than it has to be, for [`ALIGNMENT`].)
     fn choose(total_sectors: u32) -> Result<Self, String> {
         let too_small = || format!("volume of {total_sectors} sectors is too small for FAT32");
         let tmp1 = total_sectors.checked_sub(RESERVED_SECTORS).ok_or_else(too_small)?;
         for spc in [8u32, 4, 2, 1] {
             let tmp2 = (256 * spc + NUM_FATS) / 2;
-            let fat_sectors = tmp1.div_ceil(tmp2);
+            let fat_sectors = tmp1.div_ceil(tmp2).next_multiple_of(ALIGNMENT);
             let Some(data_sectors) = tmp1.checked_sub(NUM_FATS * fat_sectors) else { continue };
             let cluster_count = data_sectors / spc;
             if cluster_count >= MIN_FAT32_CLUSTERS + 16 {
@@ -161,17 +165,19 @@ struct Volume<'a> {
 
 impl<'a> Volume<'a> {
     /// Allocates a contiguous cluster chain big enough for `bytes` (at least
-    /// one cluster) and returns its first cluster.
+    /// one cluster) and returns its first cluster, which is on a multiple of
+    /// [`ALIGNMENT`] (smaller clusters may be left free before it).
     fn alloc_chain(&mut self, bytes: usize) -> Result<u32, String> {
         let n = bytes.div_ceil(self.g.cluster_bytes()).max(1) as u32;
-        let first = self.next_free;
+        let step = ALIGNMENT.div_ceil(self.g.sectors_per_cluster);
+        let first = 2 + (self.next_free - 2).next_multiple_of(step);
         if first + n > self.g.cluster_count + 2 {
             return Err("FAT32 volume is full; increase the ESP size".into());
         }
         for c in first..first + n {
             self.fat[c as usize] = if c == first + n - 1 { END_OF_CHAIN } else { c + 1 };
         }
-        self.next_free += n;
+        self.next_free = first + n;
         Ok(first)
     }
 
@@ -445,6 +451,38 @@ mod tests {
         assert_eq!(u32::from_le_bytes(img[entry + 28..entry + 32].try_into().unwrap()), 10);
         let at = located.clusters[0] as usize;
         assert_eq!(&img[at..at + 10], b"run=editor");
+    }
+
+    #[test]
+    fn files_start_on_blocks() {
+        let odd: Vec<u8> = (0..3000u32).map(|i| i as u8).collect();
+        // Clusters of one sector, two, four and eight.
+        for (mib, per_cluster) in [(40, 1), (68, 2), (140, 4), (300, 8)] {
+            let sectors = (mib << 20) / SECTOR as u32;
+            let g = Geometry::choose(sectors).unwrap();
+            assert_eq!(g.sectors_per_cluster, per_cluster);
+            let mut b = Fat32Builder::new("VEDA");
+            let paths = ["ONE.BIN", "VEDA/TWO.BIN", "VEDA/THREE.BIN", "VEDA/LOGS/FOUR.BIN"];
+            for path in paths {
+                b.add_file(path, &odd).unwrap();
+            }
+            let img = b.build(sectors, 0).unwrap().to_vec();
+            for path in paths {
+                let clusters = locate(&img, path).unwrap().clusters;
+                assert_eq!(clusters[0] % (ALIGNMENT as u64 * SECTOR as u64), 0, "{path}");
+                for (i, at) in clusters.iter().enumerate() {
+                    assert_eq!(*at, clusters[0] + (i * g.cluster_bytes()) as u64, "{path}");
+                }
+                assert_eq!(read_file(&img, path).unwrap(), odd);
+            }
+            // The clusters left out are free, and counted among the free ones.
+            let u32_at = |at: usize| u32::from_le_bytes(img[at..at + 4].try_into().unwrap());
+            let entry = |cluster: u32| u32_at(RESERVED_SECTORS as usize * SECTOR + cluster as usize * 4);
+            let free = (2..g.cluster_count + 2).filter(|&cluster| entry(cluster) == 0).count() as u32;
+            assert_eq!(u32_at(SECTOR + 488), free);
+            let next = u32_at(SECTOR + 492);
+            assert!((next..g.cluster_count + 2).all(|cluster| entry(cluster) == 0) && entry(next - 1) != 0);
+        }
     }
 
     #[test]

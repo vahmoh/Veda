@@ -151,7 +151,7 @@ key at every start, build an image that has it:
 key, so [use one made for this](documentation/AGENT.md#a-key-that-comes-with-the-system).
 
 **On a PC:** `cargo automation iso` writes a live system for a USB stick
-(about 3.8 GB with the voice and the listener, which the first one fetches
+(about 2 GB with the voice and the listener, which the first one fetches
 and builds the engines for; `--no-speech` leaves them out).
 Start it in UEFI mode, with VT-x and VT-d (AMD-V and AMD-Vi on AMD's
 processors) on and Secure Boot off, and choose **Try without installing** in
