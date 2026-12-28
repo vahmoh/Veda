@@ -83,7 +83,8 @@ pub fn command(args: &[String]) -> Result {
     util::run(cmd.args(DENY_WARNINGS))?;
     if !on_std.is_empty() {
         util::status("Checking", format!("{} programs on the standard library ({std_target})", on_std.len()));
-        let mut cmd = toolchain::std_rust_tools()?.cargo_clippy()?;
+        let (_lock, rust) = toolchain::std_rust_tools()?;
+        let mut cmd = rust.cargo_clippy()?;
         // Where the web engine is, for the programs linked with it.
         cmd.env("VEDA_WEB", crate::web::root());
         cmd.args(["--quiet", "--target", std_target]);

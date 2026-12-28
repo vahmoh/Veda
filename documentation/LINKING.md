@@ -195,8 +195,8 @@ The `libc` crate has the C functions themselves (`libc::dlopen`, ...).
 
 **Veda's own programs** are built by `cargo automation build`: one that
 loads libraries is a `Program::dynamic`, built in a target directory of
-its own (`target/std/dynamic`), as Cargo builds every crate again for
-other flags. `validation/plugins` is one.
+its own (`target/std/dynamic`, or `target/arm64/std/dynamic` for ARM64), as
+Cargo builds every crate again for other flags. `validation/plugins` is one.
 
 ## In Python
 

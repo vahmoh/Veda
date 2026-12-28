@@ -15,7 +15,7 @@ pub const ARCHITECTURE: Architecture = Architecture {
     name: "amd64",
     // Directly in `target`: the first architecture's place, as Cargo keeps
     // what it builds for its host at the top of `target`.
-    outputs: &["target"],
+    outputs: &[],
     // UEFI's target, freestanding and soft-float, whose programs are PE/COFF
     // images, the one format UEFI's firmware starts.
     uefi_target: "x86_64-unknown-uefi",

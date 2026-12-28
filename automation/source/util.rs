@@ -36,11 +36,12 @@ pub fn env_dir(var: &str, default: &[&str]) -> PathBuf {
 }
 
 /// The directory `$var` names, or else `name` among what is built for the
-/// architecture Veda is built for (`Architecture::outputs`), where nothing
-/// of another architecture's gets in its way.
+/// architecture Veda is built for (`Architecture::outputs`, in the
+/// repository's `target`), where nothing of another architecture's gets in
+/// its way.
 pub fn architecture_dir(var: &str, name: &str) -> PathBuf {
     let outputs = crate::architecture::current().outputs;
-    env_dir(var, &[outputs, &[name]].concat())
+    env_dir(var, &[&["target"], outputs, &[name]].concat())
 }
 
 /// Directory that receives the assembled image and QEMU state

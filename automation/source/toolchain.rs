@@ -42,7 +42,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::architecture;
+use crate::architecture::{self, Architecture};
 use crate::ports::{self, Port};
 use crate::util::{self, Recipe, Result};
 use crate::{curl, databases, notices};
@@ -157,9 +157,18 @@ impl StdRust {
 
 /// Where Veda's programs on the standard library are built: a target
 /// directory of their own, as what the toolchain's compiler builds for this
-/// machine (build scripts, procedural macros) is its own too.
+/// machine (build scripts, procedural macros) is its own too, and one for
+/// each architecture, as each has a toolchain of its own. They are inside
+/// Cargo's target directory, so that `$CARGO_TARGET_DIR` moves them,
+/// `cargo clean` removes them, and what is compiled there names them by a
+/// fixed name ([`util::path_remaps`]).
 pub fn std_target_dir() -> PathBuf {
-    util::target_dir().join("std")
+    std_target_dir_of(architecture::current(), &util::target_dir())
+}
+
+/// [`std_target_dir`] of `architecture`, in the target directory `target`.
+fn std_target_dir_of(architecture: &Architecture, target: &Path) -> PathBuf {
+    architecture.outputs.iter().fold(target.to_path_buf(), |dir, part| dir.join(part)).join("std")
 }
 
 /// Where Cargo builds Veda's dynamically linked programs on the standard
@@ -171,23 +180,24 @@ pub fn std_dynamic_target_dir() -> PathBuf {
     std_target_dir().join("dynamic")
 }
 
-/// Empties [`std_target_dir`] if the toolchain's Rust has been built again
-/// since it was filled: crates compiled against another build of the
-/// standard library do not link with this one, and Cargo, which knows a
-/// compiler by its version alone, would keep them.
-fn forget_other_builds(rust: &StdRust) -> Result {
-    let dir = std_target_dir();
+/// Empties `dir` ([`std_target_dir`]) if the toolchain's Rust, whose
+/// fingerprint is `now`, has been built again since it was filled: crates
+/// compiled against another build of the standard library do not link with
+/// this one, and Cargo, which knows a compiler by its version alone, would
+/// keep them. The caller holds the toolchain's lock, as every build that runs
+/// there does until it has done ([`std_rust_tools`]): none loses the
+/// directory it is building in.
+fn forget_other_builds(dir: &Path, now: &str) -> Result {
     let note = dir.join("toolchain-fingerprint");
-    let now = rust.fingerprint()?;
     if std::fs::read_to_string(&note).is_ok_and(|built| built == now) {
         return Ok(());
     }
     if dir.exists() {
         util::status("Removing", format!("{}: built with another build of the toolchain's Rust", dir.display()));
-        std::fs::remove_dir_all(&dir).map_err(|e| format!("removing {}: {e}", dir.display()))?;
+        std::fs::remove_dir_all(dir).map_err(|e| format!("removing {}: {e}", dir.display()))?;
     }
-    util::create_dir_all(&dir)?;
-    util::write_atomically(&note, &now)
+    util::create_dir_all(dir)?;
+    util::write_atomically(&note, now)
 }
 
 /// Removes `binaries`, programs on the standard library linked in
@@ -251,27 +261,29 @@ fn cargo_target_env(target: &str, setting: &str) -> String {
 }
 
 /// The toolchain's Rust, for Veda's programs on the standard library; without
-/// it, an error that says how to build it.
-pub fn std_rust_tools() -> Result<StdRust> {
-    match (rustc(), cross_gcc()) {
-        (Some(rustc), Some(linker)) => Ok(StdRust { rustc, linker }),
-        _ => Err(format!(
+/// it, an error that says how to build it. Nothing that another build of it
+/// compiled is left in [`std_target_dir`], and the toolchain's lock is held
+/// until the caller has done with both.
+pub fn std_rust_tools() -> Result<(util::Lock, StdRust)> {
+    let (Some(rustc), Some(linker)) = (rustc(), cross_gcc()) else {
+        return Err(format!(
             "Veda's programs on Rust's standard library are built with the toolchain's Rust, which is not built \
              ({}): build it once with `cargo automation toolchain` (about half an hour; documentation/RUST.md)",
             rust_root().display()
-        )),
-    }
+        ));
+    };
+    let rust = StdRust { rustc, linker };
+    let lock = lock()?;
+    forget_other_builds(&std_target_dir(), &rust.fingerprint()?)?;
+    Ok((lock, rust))
 }
 
-/// The toolchain's Rust for building Veda's programs on the standard
-/// library, with the C library's POSIX layer, which they link, up to date;
-/// the toolchain's lock is held until the build has done with it.
+/// The same for building the programs, with the C library's POSIX layer,
+/// which they link, up to date.
 pub fn std_rust() -> Result<(util::Lock, StdRust)> {
-    let rust = std_rust_tools()?;
-    let lock = lock()?;
+    let (lock, rust) = std_rust_tools()?;
     check_ports();
     refresh_posix_layer()?;
-    forget_other_builds(&rust)?;
     Ok((lock, rust))
 }
 
@@ -1234,6 +1246,42 @@ mod tests {
         for port in toolchain.chain(linux::built_ports()) {
             assert!(workflow.contains(&format!("'implementation/ports/{port}/**'")), "architecture.yml: no {port}");
         }
+    }
+
+    #[test]
+    fn each_architecture_builds_its_std_programs_in_a_directory_of_its_own() {
+        let target = Path::new("/home/a/target");
+        let dirs = architecture::ALL.map(|a| (a.name, std_target_dir_of(a, target)));
+        assert_eq!(dirs, [("amd64", target.join("std")), ("arm64", target.join("arm64").join("std"))]);
+        // None is inside another's, which would be emptied with it.
+        for (name, dir) in &dirs {
+            assert!(dirs.iter().all(|(other, theirs)| other == name || !theirs.starts_with(dir)), "{name}");
+        }
+        // Inside Cargo's own, which `cargo clean` removes and whose paths
+        // programs name by fixed names.
+        assert!(std_target_dir().starts_with(util::target_dir()));
+        assert!(std_dynamic_target_dir().starts_with(std_target_dir()));
+    }
+
+    #[test]
+    fn std_programs_stay_until_their_own_toolchain_is_built_again() {
+        let target = std::env::temp_dir().join(format!("automation-std-programs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&target);
+        let [amd64, arm64] = architecture::ALL.map(|a| std_target_dir_of(a, &target));
+        // Builds with the Rust of a toolchain: whether the last build's
+        // program was still there.
+        let build = |dir: &Path, toolchain: &str| {
+            forget_other_builds(dir, toolchain).unwrap();
+            let program = dir.join("program");
+            let kept = program.is_file();
+            util::write(&program, toolchain).unwrap();
+            kept
+        };
+        assert!(!build(&amd64, "AMD64's") && !build(&arm64, "ARM64's"), "there was no build before");
+        assert!(build(&amd64, "AMD64's") && build(&arm64, "ARM64's"), "one removed the other's");
+        assert!(!build(&amd64, "AMD64's, built again"), "crates of another build of the toolchain stayed");
+        assert!(build(&arm64, "ARM64's"), "AMD64's toolchain removed ARM64's");
+        std::fs::remove_dir_all(&target).unwrap();
     }
 
     #[test]

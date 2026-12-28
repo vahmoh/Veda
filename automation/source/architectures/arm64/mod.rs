@@ -11,7 +11,7 @@ use crate::util::Result;
 
 pub const ARCHITECTURE: Architecture = Architecture {
     name: "arm64",
-    outputs: &["target", "arm64"],
+    outputs: &["arm64"],
     // UEFI's target, whose programs are PE/COFF images, the one format
     // UEFI's firmware starts.
     uefi_target: "aarch64-unknown-uefi",

@@ -276,9 +276,11 @@ cargo automation --architecture arm64 run
 ```
 
 What is built for AMD64 goes directly into `target/`, and what is built for
-ARM64 into `target/arm64/`: `toolchain`, `linux`, `web`, `python` and `veda`,
-which holds the image. So each architecture's heavy builds are its own, and
-neither disturbs the other's.
+ARM64 into `target/arm64/`: `toolchain`, `linux`, `web`, `python`, `std` (the
+programs on the standard library, which the architecture's own toolchain
+compiles) and `veda`, which holds the image. So each architecture's builds are
+its own, and neither disturbs the other's: both can run at once, and going
+back to one builds nothing of it again.
 
 QEMU's ARM64 machine is `virt`, with a GICv3 and its ITS, ACPI tables, an
 SMMUv3 and AAVMF for its firmware (`qemu-system-arm` and `qemu-efi-aarch64`
@@ -480,9 +482,11 @@ fetches it.
   lists what it wrote in its `.manifest`, which the image is packed
   from, and removes anything else there.
 * **Builds side by side.** Give each its own `CARGO_TARGET_DIR` (Cargo's
-  output, generated media) and `VEDA_OUT` (image, serial log,
-  screenshots):
+  output, `std` and `arm64/std` among it, and the generated media) and
+  `VEDA_OUT` (image, serial log, screenshots):
   `export CARGO_TARGET_DIR=target/agent-x VEDA_OUT=target/agent-x/veda`.
+  One for AMD64 and one for ARM64 need neither: they are
+  [apart already](#architectures).
   A build waits, saying so, for what they share: the toolchain
   (`target/toolchain`, which image builds add to), the driver VM's Linux
   and Mesa (`target/linux`), and a target directory's generated media.

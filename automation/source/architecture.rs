@@ -26,8 +26,9 @@ mod amd64;
 #[path = "architectures/arm64/mod.rs"]
 mod arm64;
 
-/// The architectures Veda is built for.
-const ALL: [&Architecture; 2] = [&amd64::ARCHITECTURE, &arm64::ARCHITECTURE];
+/// The architectures Veda is built for: a command's is [`current`]; tests
+/// check of them all what must hold for each.
+pub const ALL: [&Architecture; 2] = [&amd64::ARCHITECTURE, &arm64::ARCHITECTURE];
 
 /// The environment variable that names the architecture to build for, as
 /// `--architecture` does. Commands that start others leave it set.
@@ -38,10 +39,11 @@ pub struct Architecture {
     /// The architecture's directories' name (`architectures/<name>`
     /// throughout the tree).
     pub name: &'static str,
-    /// Where what is built for it goes, from the repository: the
+    /// Where what is built for it goes, from the target directory: the
     /// toolchain, the driver VM's Linux, the web engine, Python and the
-    /// system's images each in a directory of their own there
-    /// ([`crate::util::architecture_dir`]).
+    /// system's images ([`crate::util::architecture_dir`]), and the programs
+    /// on Rust's standard library ([`crate::toolchain::std_target_dir`]),
+    /// each in a directory of their own there.
     pub outputs: &'static [&'static str],
     /// Rust's target of the loader.
     pub uefi_target: &'static str,

@@ -69,13 +69,16 @@ reports as a crash.
 
 `cargo automation build` builds every program that
 `automation/source/components.rs` lists as `Program::std` (those on
-`runtime` alone are `Program::native`) in `target/std`, with the
-toolchain's Rust and the C toolchain's driver, after bringing the C
-library's POSIX layer up to date. It empties `target/std` when the
-toolchain's Rust is built again (Cargo knows a compiler only by its
-version), and links the programs again when the POSIX layer changes, which
-Cargo does not see. `cargo automation clippy` uses the toolchain's Clippy:
-the development machine's does not know Veda's target.
+`runtime` alone are `Program::native`) in `target/std`, or in
+`target/arm64/std` for ARM64, with the toolchain's Rust and the C
+toolchain's driver, after bringing the C library's POSIX layer up to date.
+The directories are two because the toolchains are: a build empties its
+architecture's when that toolchain's Rust has been built again (Cargo knows
+a compiler only by its version), after waiting for any build that is
+running there. It links the programs again when the POSIX layer changes,
+which Cargo does not see. `cargo automation clippy` works in the same
+directory, with the toolchain's Clippy: the development machine's does not
+know Veda's target.
 
 By hand, the toolchain's compiler builds for Veda and the C toolchain's
 driver links:
