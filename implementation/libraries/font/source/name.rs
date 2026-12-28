@@ -104,5 +104,5 @@ fn lookup_in(names: Names<'_>, id: u16) -> Option<String> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/font/name/tests.rs"]
+#[path = "../../../../validation/unit/libraries/font/name/tests.rs"]
 mod tests;

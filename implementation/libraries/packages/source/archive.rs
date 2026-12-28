@@ -472,5 +472,5 @@ impl Builder {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/packages/archive/tests.rs"]
+#[path = "../../../../validation/unit/libraries/packages/archive/tests.rs"]
 mod tests;

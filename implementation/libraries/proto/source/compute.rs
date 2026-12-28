@@ -442,5 +442,5 @@ const _: () = assert!(STREAM_BYTES + 64 + ipc::HEADER_LEN < abi::CHANNEL_MAX_BYT
 const _: () = assert!(MAX_ARGUMENT_BYTES + 16 * MAX_ARGUMENTS + 8192 + ipc::HEADER_LEN < abi::CHANNEL_MAX_BYTES);
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/proto/compute/tests.rs"]
+#[path = "../../../../validation/unit/libraries/proto/compute/tests.rs"]
 mod tests;

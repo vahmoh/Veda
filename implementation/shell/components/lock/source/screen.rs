@@ -439,5 +439,5 @@ impl Screen {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/shell/components/lock/screen/tests.rs"]
+#[path = "../../../../../validation/unit/shell/components/lock/screen/tests.rs"]
 mod tests;

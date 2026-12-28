@@ -118,5 +118,5 @@ pub fn listed() -> String {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/guests/linux/alsa/cards/tests.rs"]
+#[path = "../../../../../validation/unit/guests/linux/alsa/cards/tests.rs"]
 mod tests;

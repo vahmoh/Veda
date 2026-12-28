@@ -59,5 +59,5 @@ pub const PROTO_8_80: [f32; 80] = [
 ];
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/libraries/bluetooth/sbc/tables/tests.rs"]
+#[path = "../../../../../validation/unit/libraries/bluetooth/sbc/tables/tests.rs"]
 mod tests;

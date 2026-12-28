@@ -188,5 +188,5 @@ impl fmt::Debug for SecretKey {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/packages/keys/tests.rs"]
+#[path = "../../../../validation/unit/libraries/packages/keys/tests.rs"]
 mod tests;

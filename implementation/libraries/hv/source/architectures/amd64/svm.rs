@@ -285,5 +285,5 @@ pub fn decode(bytes: &[u8], long: bool) -> Option<Instruction> {
 }
 
 #[cfg(test)]
-#[path = "../../../../../../verification/unit/libraries/hv/architectures/amd64/svm/tests.rs"]
+#[path = "../../../../../../validation/unit/libraries/hv/architectures/amd64/svm/tests.rs"]
 mod tests;

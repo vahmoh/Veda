@@ -305,5 +305,5 @@ pub fn find(list: &[Capability], category: u8) -> Option<&Capability> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/bluetooth/avdtp/tests.rs"]
+#[path = "../../../../validation/unit/libraries/bluetooth/avdtp/tests.rs"]
 mod tests;

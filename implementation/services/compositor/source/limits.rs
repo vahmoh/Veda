@@ -128,5 +128,5 @@ impl Limits {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/compositor/limits/tests.rs"]
+#[path = "../../../../validation/unit/services/compositor/limits/tests.rs"]
 mod tests;

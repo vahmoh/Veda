@@ -134,5 +134,5 @@ pub fn scale(name: &str) -> &'static [i32] {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/libraries/audio/synth/theory/tests.rs"]
+#[path = "../../../../../validation/unit/libraries/audio/synth/theory/tests.rs"]
 mod tests;

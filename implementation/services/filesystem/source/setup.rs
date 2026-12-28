@@ -223,5 +223,5 @@ pub struct Prepared {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/filesystem/setup/tests.rs"]
+#[path = "../../../../validation/unit/services/filesystem/setup/tests.rs"]
 mod tests;

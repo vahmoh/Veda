@@ -260,5 +260,5 @@ pub fn crackle(secs: f32, density: f32, seed: u32, sr: f32) -> Vec<f32> {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/libraries/audio/synth/drums/tests.rs"]
+#[path = "../../../../../validation/unit/libraries/audio/synth/drums/tests.rs"]
 mod tests;

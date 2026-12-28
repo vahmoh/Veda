@@ -876,5 +876,5 @@ impl Stack {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/services/network/stack/firewall/tests.rs"]
+#[path = "../../../../../validation/unit/services/network/stack/firewall/tests.rs"]
 mod tests;

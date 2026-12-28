@@ -112,5 +112,5 @@ pub fn show(name: &str, file: &[u8], side: u32) -> Result<Shown, String> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/agent/sight/tests.rs"]
+#[path = "../../../../validation/unit/services/agent/sight/tests.rs"]
 mod tests;

@@ -1315,5 +1315,5 @@ pub unsafe fn sigaltstack(old: usize) -> SysResult {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/posix/signal/tests.rs"]
+#[path = "../../../../validation/unit/libraries/posix/signal/tests.rs"]
 mod tests;

@@ -194,5 +194,5 @@ impl SharedText {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/ui/fonts/tests.rs"]
+#[path = "../../../../validation/unit/libraries/ui/fonts/tests.rs"]
 mod tests;

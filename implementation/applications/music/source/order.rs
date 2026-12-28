@@ -126,5 +126,5 @@ impl Order {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/music/order/tests.rs"]
+#[path = "../../../../validation/unit/applications/music/order/tests.rs"]
 mod tests;

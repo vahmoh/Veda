@@ -90,5 +90,5 @@ impl Stream {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/guests/linux/files/dir/tests.rs"]
+#[path = "../../../../../validation/unit/guests/linux/files/dir/tests.rs"]
 mod tests;

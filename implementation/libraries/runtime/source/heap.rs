@@ -321,5 +321,5 @@ unsafe impl GlobalAlloc for Heap {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/runtime/heap/tests.rs"]
+#[path = "../../../../validation/unit/libraries/runtime/heap/tests.rs"]
 mod tests;

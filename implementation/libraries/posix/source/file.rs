@@ -460,5 +460,5 @@ fn record_len(len: usize) -> usize {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/posix/file/tests.rs"]
+#[path = "../../../../validation/unit/libraries/posix/file/tests.rs"]
 mod tests;

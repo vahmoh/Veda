@@ -325,5 +325,5 @@ pub(crate) fn split_pdu(data: &[u8]) -> Result<(u8, u16, &[u8]), SdpError> {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/libraries/bluetooth/sdp/tests.rs"]
+#[path = "../../../../../validation/unit/libraries/bluetooth/sdp/tests.rs"]
 mod tests;

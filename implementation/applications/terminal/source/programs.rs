@@ -326,5 +326,5 @@ pub fn git_push(args: &[&str], config: Option<&str>) -> Option<String> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/terminal/programs/tests.rs"]
+#[path = "../../../../validation/unit/applications/terminal/programs/tests.rs"]
 mod tests;

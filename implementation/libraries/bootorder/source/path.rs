@@ -215,5 +215,5 @@ pub fn file_node(name: &str, out: &mut [u8]) -> Option<usize> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/bootorder/path/tests.rs"]
+#[path = "../../../../validation/unit/libraries/bootorder/path/tests.rs"]
 mod tests;

@@ -228,5 +228,5 @@ impl Thread {
 }
 
 #[cfg(test)]
-#[path = "../../../../../../verification/unit/shell/components/desktop/agentic/thread/tests.rs"]
+#[path = "../../../../../../validation/unit/shell/components/desktop/agentic/thread/tests.rs"]
 mod tests;

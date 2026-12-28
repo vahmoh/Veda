@@ -187,5 +187,5 @@ pub fn kind_name(name: &str, is_dir: bool, program: bool) -> String {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/files/kind/tests.rs"]
+#[path = "../../../../validation/unit/libraries/files/kind/tests.rs"]
 mod tests;

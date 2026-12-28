@@ -196,5 +196,5 @@ impl<M> Surface<M> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/compositor/buffers/tests.rs"]
+#[path = "../../../../validation/unit/services/compositor/buffers/tests.rs"]
 mod tests;

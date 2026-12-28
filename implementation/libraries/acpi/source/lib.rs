@@ -39,7 +39,7 @@ pub mod tables;
 pub mod value;
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/acpi/tests.rs"]
+#[path = "../../../../validation/unit/libraries/acpi/tests.rs"]
 mod tests;
 
 /// The machine as the caller can read it: physical memory (the tables, and

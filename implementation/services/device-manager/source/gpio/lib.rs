@@ -27,7 +27,7 @@
 
 pub mod sim;
 #[cfg(test)]
-#[path = "../../../../../verification/unit/services/device-manager/gpio/tests.rs"]
+#[path = "../../../../../validation/unit/services/device-manager/gpio/tests.rs"]
 mod tests;
 
 /// A community's registers.

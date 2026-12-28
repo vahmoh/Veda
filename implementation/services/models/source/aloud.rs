@@ -156,5 +156,5 @@ pub fn aloud(text: &str) -> String {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/models/aloud/tests.rs"]
+#[path = "../../../../validation/unit/services/models/aloud/tests.rs"]
 mod tests;

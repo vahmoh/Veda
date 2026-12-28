@@ -369,5 +369,5 @@ pub fn heard(line: &str) -> Heard {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/models/speech/tests.rs"]
+#[path = "../../../../validation/unit/services/models/speech/tests.rs"]
 mod tests;

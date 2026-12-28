@@ -933,5 +933,5 @@ pub unsafe fn getrusage(who: i32, buf: usize) -> SysResult {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/posix/process/tests.rs"]
+#[path = "../../../../validation/unit/libraries/posix/process/tests.rs"]
 mod tests;

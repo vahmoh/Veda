@@ -150,5 +150,5 @@ impl Maps {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/services/filesystem/home/maps/tests.rs"]
+#[path = "../../../../../validation/unit/services/filesystem/home/maps/tests.rs"]
 mod tests;

@@ -241,5 +241,5 @@ impl<D: AsRef<[u8]>> Source<D> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/audio/source/tests.rs"]
+#[path = "../../../../validation/unit/libraries/audio/source/tests.rs"]
 mod tests;

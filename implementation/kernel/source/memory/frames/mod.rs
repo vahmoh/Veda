@@ -78,5 +78,5 @@ pub fn find_run(word: impl Fn(usize) -> u64, count: u64, align: u64, limit: u64)
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/kernel/memory/frames/tests.rs"]
+#[path = "../../../../../validation/unit/kernel/memory/frames/tests.rs"]
 mod tests;

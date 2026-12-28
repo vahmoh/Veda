@@ -123,5 +123,5 @@ impl Instance {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/proto/instance/tests.rs"]
+#[path = "../../../../validation/unit/libraries/proto/instance/tests.rs"]
 mod tests;

@@ -61,5 +61,5 @@ impl Driver {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/interceptor/input/tests.rs"]
+#[path = "../../../../validation/unit/applications/interceptor/input/tests.rs"]
 mod tests;

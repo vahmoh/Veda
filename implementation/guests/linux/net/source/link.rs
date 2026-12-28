@@ -39,5 +39,5 @@ impl Reported {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/guests/linux/net/link/tests.rs"]
+#[path = "../../../../../validation/unit/guests/linux/net/link/tests.rs"]
 mod tests;

@@ -98,5 +98,5 @@ pub fn parse_all(texts: &[String], style: Style) -> Result<Vec<Path>, String> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/paint/strokes/tests.rs"]
+#[path = "../../../../validation/unit/applications/paint/strokes/tests.rs"]
 mod tests;

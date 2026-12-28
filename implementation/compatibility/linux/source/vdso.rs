@@ -647,5 +647,5 @@ pub(crate) fn build(code: &Code) -> Vec<u8> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/compatibility/linux/vdso/tests.rs"]
+#[path = "../../../../validation/unit/compatibility/linux/vdso/tests.rs"]
 mod tests;

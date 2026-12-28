@@ -230,5 +230,5 @@ impl DateTime {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/runtime/time/tests.rs"]
+#[path = "../../../../validation/unit/libraries/runtime/time/tests.rs"]
 mod tests;

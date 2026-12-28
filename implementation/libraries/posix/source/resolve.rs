@@ -172,5 +172,5 @@ pub unsafe extern "C" fn __veda_dns_servers(out: *mut Address, max: c_int) -> c_
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/posix/resolve/tests.rs"]
+#[path = "../../../../validation/unit/libraries/posix/resolve/tests.rs"]
 mod tests;

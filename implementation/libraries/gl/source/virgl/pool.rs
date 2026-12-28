@@ -108,5 +108,5 @@ impl Pool {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/libraries/gl/virgl/pool/tests.rs"]
+#[path = "../../../../../validation/unit/libraries/gl/virgl/pool/tests.rs"]
 mod tests;

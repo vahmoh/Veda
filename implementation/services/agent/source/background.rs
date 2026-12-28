@@ -167,5 +167,5 @@ impl Background {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/agent/background/tests.rs"]
+#[path = "../../../../validation/unit/services/agent/background/tests.rs"]
 mod tests;

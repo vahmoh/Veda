@@ -194,5 +194,5 @@ impl<O: Origin, T: FnMut(u64)> io::Read for Download<O, T> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/compute/download/tests.rs"]
+#[path = "../../../../validation/unit/services/compute/download/tests.rs"]
 mod tests;

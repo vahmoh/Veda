@@ -121,8 +121,8 @@ impl fmt::Display for FontError {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/font/tests.rs"]
+#[path = "../../../../validation/unit/libraries/font/tests.rs"]
 mod tests;
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/font/visual_tests.rs"]
+#[path = "../../../../validation/unit/libraries/font/visual_tests.rs"]
 mod visual_tests;

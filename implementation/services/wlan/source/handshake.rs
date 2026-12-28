@@ -301,8 +301,8 @@ impl Supplicant {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/wlan/handshake/authenticator.rs"]
+#[path = "../../../../validation/unit/services/wlan/handshake/authenticator.rs"]
 pub(crate) mod authenticator;
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/wlan/handshake/tests.rs"]
+#[path = "../../../../validation/unit/services/wlan/handshake/tests.rs"]
 pub(crate) mod tests;

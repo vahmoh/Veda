@@ -12,7 +12,7 @@
 //! `/system` (`/system/bin/curl`, `/system/lib/libcurl.so.4`,
 //! `/system/include/curl`), with the certificate authorities it trusts
 //! (`/system/etc/ssl/cert.pem`, `certificates`), and its checks
-//! (`verification/curl`, in `/system/tests/curl`), which `systest` runs.
+//! (`validation/curl`, in `/system/tests/curl`), which `systest` runs.
 //! The program and the library stand on the C library's shared object, as
 //! the image has it: a new POSIX layer needs no new build of curl.
 
@@ -137,14 +137,14 @@ pub fn image_files() -> Result<Vec<(String, Vec<u8>)>> {
 /// libcurl holds, and the names of their macros (`VEDA_CURL_VERSION`...).
 const CHECKED_VERSIONS: &[&str] = &["curl", "openssl", "nghttp2", "zlib", "brotli", "zstd", "libidn2", "libpsl"];
 
-/// The checks of curl and libcurl (`verification/curl/checks.c`), linked
+/// The checks of curl and libcurl (`validation/curl/checks.c`), linked
 /// dynamically with libcurl, as programs that use it are, and statically
 /// with the libraries its servers stand on (OpenSSL, nghttp2 and the
 /// compressors), which libcurl keeps to itself. Built again when any of it
 /// changed.
 fn checks() -> Result<Vec<u8>> {
     let gcc = toolchain::cross_gcc().ok_or("curl's checks need the cross toolchain: `cargo automation toolchain`")?;
-    let source = util::workspace_root().join("verification").join("curl").join("checks.c");
+    let source = util::workspace_root().join("validation").join("curl").join("checks.c");
     let out = root().join("tests");
     util::create_dir_all(&out)?;
     let exe = out.join("checks");

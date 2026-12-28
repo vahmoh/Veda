@@ -119,5 +119,5 @@ fn flatten_cubic_rec(
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/raster/flatten/tests.rs"]
+#[path = "../../../../validation/unit/libraries/raster/flatten/tests.rs"]
 mod tests;

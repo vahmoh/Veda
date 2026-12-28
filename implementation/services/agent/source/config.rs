@@ -155,5 +155,5 @@ pub fn key_hint(key: &str) -> String {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/agent/config/tests.rs"]
+#[path = "../../../../validation/unit/services/agent/config/tests.rs"]
 mod tests;

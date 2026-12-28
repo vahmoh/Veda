@@ -532,5 +532,5 @@ impl Session {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/interceptor/session/tests.rs"]
+#[path = "../../../../validation/unit/applications/interceptor/session/tests.rs"]
 mod tests;

@@ -97,5 +97,5 @@ pub fn msi_result(address: u64, data: u32) -> u64 {
 }
 
 #[cfg(test)]
-#[path = "../../../../../../verification/unit/libraries/hv/architectures/arm64/platform/tests.rs"]
+#[path = "../../../../../../validation/unit/libraries/hv/architectures/arm64/platform/tests.rs"]
 mod tests;

@@ -115,5 +115,5 @@ impl Progress {
 }
 
 #[cfg(test)]
-#[path = "../../../verification/unit/bootloader/progress/tests.rs"]
+#[path = "../../../validation/unit/bootloader/progress/tests.rs"]
 mod tests;

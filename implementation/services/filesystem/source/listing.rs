@@ -55,5 +55,5 @@ pub fn page(entries: impl Iterator<Item = DirEntry>, max: u32) -> DirPage {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/filesystem/listing/tests.rs"]
+#[path = "../../../../validation/unit/services/filesystem/listing/tests.rs"]
 mod tests;

@@ -35,5 +35,5 @@ pub mod syntax;
 pub mod text;
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/terminal/tests.rs"]
+#[path = "../../../../validation/unit/applications/terminal/tests.rs"]
 mod tests;

@@ -429,5 +429,5 @@ fn child(c: &Child, parent: &str, left_out: &mut Vec<String>) -> Option<Vec<u8>>
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/hv/acpi/tests.rs"]
+#[path = "../../../../validation/unit/libraries/hv/acpi/tests.rs"]
 mod tests;

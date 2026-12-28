@@ -176,5 +176,5 @@ pub fn paint(image: &mut Bitmap, history: &mut History, area: &Area, color: Colo
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/paint/fill/tests.rs"]
+#[path = "../../../../validation/unit/applications/paint/fill/tests.rs"]
 mod tests;

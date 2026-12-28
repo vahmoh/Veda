@@ -97,5 +97,5 @@ impl Drop for Typed {
 }
 
 #[cfg(test)]
-#[path = "../../../verification/unit/bootloader/password/tests.rs"]
+#[path = "../../../validation/unit/bootloader/password/tests.rs"]
 mod tests;

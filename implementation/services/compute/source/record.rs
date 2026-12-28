@@ -86,5 +86,5 @@ impl fmt::Display for Record {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/compute/record/tests.rs"]
+#[path = "../../../../validation/unit/services/compute/record/tests.rs"]
 mod tests;

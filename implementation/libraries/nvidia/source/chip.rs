@@ -221,5 +221,5 @@ impl Firmware {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/nvidia/chip/tests.rs"]
+#[path = "../../../../validation/unit/libraries/nvidia/chip/tests.rs"]
 mod tests;

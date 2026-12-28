@@ -721,5 +721,5 @@ impl DmaBuffer {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/proto/pci/tests.rs"]
+#[path = "../../../../validation/unit/libraries/proto/pci/tests.rs"]
 mod tests;

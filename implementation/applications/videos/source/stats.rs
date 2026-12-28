@@ -125,5 +125,5 @@ impl PlaybackStats {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/videos/stats/tests.rs"]
+#[path = "../../../../validation/unit/applications/videos/stats/tests.rs"]
 mod tests;

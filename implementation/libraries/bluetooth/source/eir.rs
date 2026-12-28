@@ -110,5 +110,5 @@ pub fn clean_name(raw: &[u8]) -> Option<String> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/bluetooth/eir/tests.rs"]
+#[path = "../../../../validation/unit/libraries/bluetooth/eir/tests.rs"]
 mod tests;

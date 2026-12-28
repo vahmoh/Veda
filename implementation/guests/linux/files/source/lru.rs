@@ -139,5 +139,5 @@ impl<T> Lru<T> {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/guests/linux/files/lru/tests.rs"]
+#[path = "../../../../../validation/unit/guests/linux/files/lru/tests.rs"]
 mod tests;

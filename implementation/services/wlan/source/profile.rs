@@ -207,5 +207,5 @@ impl Draft {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/wlan/profile/tests.rs"]
+#[path = "../../../../validation/unit/services/wlan/profile/tests.rs"]
 mod tests;

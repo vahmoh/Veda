@@ -157,5 +157,5 @@ pub fn sessions<S>(
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/guests/linux/sys/retry/tests.rs"]
+#[path = "../../../../../validation/unit/guests/linux/sys/retry/tests.rs"]
 mod tests;

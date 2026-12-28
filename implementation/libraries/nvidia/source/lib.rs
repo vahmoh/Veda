@@ -52,5 +52,5 @@ pub const fn is_gpu(vendor: u16, device: u16, class: u8, subclass: u8) -> bool {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/nvidia/tests.rs"]
+#[path = "../../../../validation/unit/libraries/nvidia/tests.rs"]
 mod tests;

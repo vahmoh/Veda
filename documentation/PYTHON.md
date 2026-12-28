@@ -284,7 +284,7 @@ and `build.sh` builds it. The patch:
 
 ## Tests
 
-- **`verification/python/stdlib.py`** checks the standard library inside
+- **`validation/python/stdlib.py`** checks the standard library inside
   Veda: the interpreter's paths and modules, `ctypes` (libraries found and
   loaded, the C library's functions, `errno`, callbacks into Python,
   structures, multiprocessing's shared values), an extension module that
@@ -301,7 +301,7 @@ and `build.sh` builds it. The patch:
   with pip; and that what Veda has not fails as this document says.
   `systest` runs it (`/system/tests/python/stdlib.py`), with the host's
   servers.
-- **`verification/ui/python.vts`** runs Python in the Terminal: a script
+- **`validation/ui/python.vts`** runs Python in the Terminal: a script
   and its exit status, a script that is a program of its own, the
   interactive interpreter, Ctrl+C, and a virtual environment's pip. It
   says `requires python`, and is skipped where Python is not built.

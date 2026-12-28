@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! The Linux programs that check Veda's Linux compatibility
-//! (`verification/linux`), built for Linux by Linux's own toolchains, for
+//! (`validation/linux`), built for Linux by Linux's own toolchains, for
 //! `systest` to run inside Veda (`/system/tests/linux`):
 //!
 //! | Program | Built by | Linked |
@@ -67,7 +67,7 @@ fn out() -> PathBuf {
 pub fn image_files() -> Result<Files> {
     let out = out();
     util::create_dir_all(&out)?;
-    let source = util::workspace_root().join("verification").join("linux");
+    let source = util::workspace_root().join("validation").join("linux");
     let mut files = Vec::new();
     match musl(&out, &source.join("checks.c"))? {
         Some(built) => files.extend(built),
@@ -100,17 +100,17 @@ pub fn image_files() -> Result<Files> {
 }
 
 /// The program that checks what a program finds in the GPU VM
-/// (`verification/linux/gpujob.rs`), built as `checks-rust` is.
+/// (`validation/linux/gpujob.rs`), built as `checks-rust` is.
 pub fn gpujob() -> Result<Vec<u8>> {
     let out = out();
     util::create_dir_all(&out)?;
-    let source = util::workspace_root().join("verification").join("linux").join("gpujob.rs");
+    let source = util::workspace_root().join("validation").join("linux").join("gpujob.rs");
     let mut files = rust(&out, &source, "gpujob")?;
     files.pop().map(|(_, data)| data).ok_or_else(|| "gpujob was not built".to_string())
 }
 
 /// The program that checks what a dynamically linked program finds in the
-/// GPU VM (`verification/linux/gpudynamic.cc`): built by the GPU VM's own
+/// GPU VM (`validation/linux/gpudynamic.cc`): built by the GPU VM's own
 /// toolchain, against the C library and GCC's libraries its image has.
 /// None where the architecture has no GPU VM, or that toolchain is not
 /// built.
@@ -122,7 +122,7 @@ fn gpudynamic() -> Result<Option<Vec<u8>>> {
     }
     let out = out();
     util::create_dir_all(&out)?;
-    let source = util::workspace_root().join("verification").join("linux").join("gpudynamic.cc");
+    let source = util::workspace_root().join("validation").join("linux").join("gpudynamic.cc");
     let mut cc = Command::new(&gxx);
     cc.args(["-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-g0", "-s", "-pthread", "-fopenmp"]);
     cc.arg(util::c_path_remap());

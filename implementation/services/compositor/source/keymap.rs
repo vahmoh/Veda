@@ -236,5 +236,5 @@ impl Keyboard {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/compositor/keymap/tests.rs"]
+#[path = "../../../../validation/unit/services/compositor/keymap/tests.rs"]
 mod tests;

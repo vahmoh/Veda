@@ -40,5 +40,5 @@ pub fn length(names: &[&str]) -> usize {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/filesystem/paths/tests.rs"]
+#[path = "../../../../validation/unit/services/filesystem/paths/tests.rs"]
 mod tests;

@@ -874,5 +874,5 @@ fn wheel(s: &Shape) -> Mesh {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/interceptor/carmodel/tests.rs"]
+#[path = "../../../../validation/unit/applications/interceptor/carmodel/tests.rs"]
 mod tests;

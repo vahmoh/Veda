@@ -410,5 +410,5 @@ impl Writer {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/files/zip/tests.rs"]
+#[path = "../../../../validation/unit/libraries/files/zip/tests.rs"]
 mod tests;

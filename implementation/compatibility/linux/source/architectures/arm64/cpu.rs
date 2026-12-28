@@ -45,5 +45,5 @@ fn features(hwcap: [u64; 2]) -> String {
 }
 
 #[cfg(test)]
-#[path = "../../../../../../verification/unit/compatibility/linux/architectures/arm64/cpu/tests.rs"]
+#[path = "../../../../../../validation/unit/compatibility/linux/architectures/arm64/cpu/tests.rs"]
 mod tests;

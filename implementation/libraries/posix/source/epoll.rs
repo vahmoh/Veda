@@ -478,5 +478,5 @@ pub fn deadline_ms(ms: i32) -> Option<u64> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/posix/epoll/tests.rs"]
+#[path = "../../../../validation/unit/libraries/posix/epoll/tests.rs"]
 mod tests;

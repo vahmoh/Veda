@@ -404,5 +404,5 @@ pub fn around(area: Rect, holes: &[Rect]) -> Vec<Rect> {
 }
 
 #[cfg(test)]
-#[path = "../../../../../../verification/unit/shell/components/desktop/agentic/layout/tests.rs"]
+#[path = "../../../../../../validation/unit/shell/components/desktop/agentic/layout/tests.rs"]
 mod tests;

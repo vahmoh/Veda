@@ -36,7 +36,7 @@ are in this repository.
 | `implementation/libraries/posix/source/inet.rs` | The POSIX layer's sockets, `network`'s too, for C programs and programs on Rust's standard library (see [C on Veda](C.md)) |
 | `implementation/shell/components/desktop/source/firewall.rs` | The firewall's question, as the desktop shows it |
 | `implementation/libraries/entropy`, `implementation/kernel/source/random` | The kernel's random number generator |
-| `verification/nettest` | In-system network checks |
+| `validation/nettest` | In-system network checks |
 
 Frames travel through shared-memory rings (`proto::netring`), a
 single-producer, single-consumer ring each way per link with wake-up
@@ -464,7 +464,7 @@ command line started it (the registry's `ClientIdentity::requested`),
 never when an application did.
 
 **GUI and recovery** scripts (`cargo automation test --ui`), in
-`verification/ui/`:
+`validation/ui/`:
 
 | Script | Checks |
 |--------|--------|

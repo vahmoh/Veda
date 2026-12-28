@@ -278,5 +278,5 @@ pub fn closed(file: &VfsFile) {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/posix/lock/tests.rs"]
+#[path = "../../../../validation/unit/libraries/posix/lock/tests.rs"]
 mod tests;

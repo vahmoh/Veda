@@ -1192,5 +1192,5 @@ impl VirglBackend {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/libraries/gl/virgl/draw/tests.rs"]
+#[path = "../../../../../validation/unit/libraries/gl/virgl/draw/tests.rs"]
 mod tests;

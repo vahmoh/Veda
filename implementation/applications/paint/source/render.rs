@@ -186,5 +186,5 @@ fn draw_grid(canvas: &mut Canvas, view: &View, viewport: Rect, area: Rect) {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/paint/render/tests.rs"]
+#[path = "../../../../validation/unit/applications/paint/render/tests.rs"]
 mod tests;

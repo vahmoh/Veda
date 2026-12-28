@@ -54,5 +54,5 @@ pub fn fits(file: &str, arguments: &[String], environment: &[(String, String)], 
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/compute/policy/tests.rs"]
+#[path = "../../../../validation/unit/services/compute/policy/tests.rs"]
 mod tests;

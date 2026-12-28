@@ -40,5 +40,5 @@ pub fn engine(id: &str) -> &'static Engine {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/browser/search/tests.rs"]
+#[path = "../../../../validation/unit/applications/browser/search/tests.rs"]
 mod tests;

@@ -153,5 +153,5 @@ pub fn roam_target<'a>(p: &Profile, current: &[u8; 6], current_dbm: i8, seen: &'
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/wlan/policy/tests.rs"]
+#[path = "../../../../validation/unit/services/wlan/policy/tests.rs"]
 mod tests;

@@ -629,5 +629,5 @@ pub fn across(place: &Rect, x0: i32, x1: i32) -> Option<(i32, i32)> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/compositor/subsurfaces/tests.rs"]
+#[path = "../../../../validation/unit/services/compositor/subsurfaces/tests.rs"]
 mod tests;

@@ -140,5 +140,5 @@ impl TextBox {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/paint/text/tests.rs"]
+#[path = "../../../../validation/unit/applications/paint/text/tests.rs"]
 mod tests;

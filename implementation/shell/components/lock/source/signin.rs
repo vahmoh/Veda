@@ -147,5 +147,5 @@ impl For {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/shell/components/lock/signin/tests.rs"]
+#[path = "../../../../../validation/unit/shell/components/lock/signin/tests.rs"]
 mod tests;

@@ -286,5 +286,5 @@ fn rotate(v: u64, count: u32, bits: u32, left: bool) -> u64 {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/calculator/eval/tests.rs"]
+#[path = "../../../../validation/unit/applications/calculator/eval/tests.rs"]
 mod tests;

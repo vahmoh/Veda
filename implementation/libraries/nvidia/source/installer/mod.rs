@@ -68,7 +68,7 @@ use std::vec::Vec;
 mod script;
 mod tar;
 #[cfg(test)]
-#[path = "../../../../../verification/unit/libraries/nvidia/installer/tests.rs"]
+#[path = "../../../../../validation/unit/libraries/nvidia/installer/tests.rs"]
 mod tests;
 mod zstd;
 

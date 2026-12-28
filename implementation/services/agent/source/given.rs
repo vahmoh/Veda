@@ -48,5 +48,5 @@ pub enum Kind {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/agent/given/tests.rs"]
+#[path = "../../../../validation/unit/services/agent/given/tests.rs"]
 mod tests;

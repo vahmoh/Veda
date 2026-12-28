@@ -559,5 +559,5 @@ fn main() {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/guests/linux/input/tests.rs"]
+#[path = "../../../../../validation/unit/guests/linux/input/tests.rs"]
 mod tests;

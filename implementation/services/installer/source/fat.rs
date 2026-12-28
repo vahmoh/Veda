@@ -53,7 +53,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use disks::{DiskError, Sectors, Span};
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/installer/fat/tests.rs"]
+#[path = "../../../../validation/unit/services/installer/fat/tests.rs"]
 pub(crate) mod tests;
 
 /// Why a file system was not written, or not read.

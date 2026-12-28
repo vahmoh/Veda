@@ -101,5 +101,5 @@ pub unsafe fn turn(
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/media-decoder/picture/tests.rs"]
+#[path = "../../../../validation/unit/services/media-decoder/picture/tests.rs"]
 mod tests;

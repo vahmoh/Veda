@@ -545,5 +545,5 @@ impl Vad {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/audio/vad/tests.rs"]
+#[path = "../../../../validation/unit/libraries/audio/vad/tests.rs"]
 mod tests;

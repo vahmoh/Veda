@@ -333,7 +333,7 @@ needs it is held, and runs only after you click Allow.
   there, inside your home folder (never the home folder itself), sixteen
   at most, and nothing the language model can call adds one. Of all
   applications only the system's Terminal is taken at its word for where
-  a call works (`agent::policy`). `verification/agent/trusted.vts`
+  a call works (`agent::policy`). `validation/agent/trusted.vts`
   checks what is asked about and what is not; `release.vts` builds,
   tests and packs a small project in a trusted folder, five applications
   at work at once, and nothing is asked.
@@ -407,7 +407,7 @@ needs it is held, and runs only after you click Allow.
   nothing the model calls and asks the model nothing, tells no reminder,
   and works with none of the applications of whoever is signed in then
   (`implementation/services/agent/source/lock.rs`).
-  `verification/agent/another-account.vts` checks it.
+  `validation/agent/another-account.vts` checks it.
 * **Talking counts as input; overhearing does not.** The screen locks
   after a while without input, and a conversation held hands-free gives
   none, so the agent tells the window system that you are there
@@ -822,7 +822,7 @@ A model is told what every application offers as a conversation begins,
 so that it can use one at once: as the application's manifest has it
 until the application has run, and as the application says itself from
 then on. The agent logs where the two differ, with what the manifest
-should list, and `verification/agent/applications.vts` fails on it.
+should list, and `validation/agent/applications.vts` fails on it.
 
 The built-in applications follow these conventions
 (`implementation/applications/editor/source/agent.rs` is a compact example):
@@ -917,23 +917,23 @@ Any program may register, so the agent bounds what one says about itself
 | Tests | What they check | Run by |
 |-------|-----------------|--------|
 | Host unit tests | The agent's library, its echo gate with it, and the `audio` library's echo canceller, reference and voice detector | `cargo automation test` |
-| `verification/agent/` | The agent in Veda, with the script as its language model, and by voice with stand-ins for the voice and the listener: offline, free, deterministic ([Agentic Mode](AGENTIC.md#testing)'s among them, `agentic.vts`) | `cargo automation test --ui` |
-| `verification/ui/models-agent.vts` | The agent with a model on this computer (a stand-in for the engine): in writing, with its tools ([Language models](MODELS.md#testing)) | `cargo automation test --ui` |
-| `verification/ui/agent-anthropic.vts`, `agent-openai.vts` | The agent with a service's model (stand-ins for the services): in writing, with its tools, a call that does not fit, an answer declined or cut short, a refusal by the service, a picture shown to the model | `cargo automation test --ui` |
-| `verification/ui/agent-log.vts` | What is said to the agent, and what it does with it, stays out of the system log: the user's words, a file's name and text, a command line, why an action failed, a reminder | `cargo automation test --ui` |
-| `verification/ui/agent-voice.vts` | A conversation by voice on this computer (stand-ins for the voice, the listener and the service): nothing by voice before speech is fetched, the greeting, a turn heard and answered aloud, talking over an answer, a nod, "wait" and "go on", a speaker waited for, a function called, a typed turn answered aloud, the model ending the conversation, the quiet end | `cargo automation test --ui` |
-| `verification/ui/agent-voice-name.vts` | Waking by name with the listener on this computer: talk that is not a call, the name alone, the name with a request | `cargo automation test --ui` |
-| `verification/ui/settings-agent-services.vts` | Settings → Agent → Language model: a service's key stored and removed, its models listed, one chosen and answering | `cargo automation test --ui` |
-| `verification/ui/agent-system-key.vts` | A key that came with the system: the agent answering with it from the first start, what Settings says of it, and that it stays removed after a restart | `cargo automation test --ui` |
-| `verification/real/agent-voice.vts` | The agent by voice with the computer's real voice and listener, which bill nobody: called by its name, a question heard and answered aloud, an answer talked over, the quiet end ([Language models](MODELS.md#testing)) | By hand |
-| `verification/real/agent-anthropic.vts` | The agent with a real model of Anthropic's, which bills it: four short turns in writing, one of them about a picture | By hand |
-| `verification/real/agent-conversation.vts` | A whole conversation by voice in which nothing is a stand-in: the computer's real voice and listener, and a real model of Anthropic's, which bills it. Called by its name, the agent plays a track, takes the screen, changes the wallpaper and changes it back when it is talked over, works out a sum, sets a reminder, remembers something, writes a program while it looks at the pictures, and rests when it is thanked | By hand |
+| `validation/agent/` | The agent in Veda, with the script as its language model, and by voice with stand-ins for the voice and the listener: offline, free, deterministic ([Agentic Mode](AGENTIC.md#testing)'s among them, `agentic.vts`) | `cargo automation test --ui` |
+| `validation/ui/models-agent.vts` | The agent with a model on this computer (a stand-in for the engine): in writing, with its tools ([Language models](MODELS.md#testing)) | `cargo automation test --ui` |
+| `validation/ui/agent-anthropic.vts`, `agent-openai.vts` | The agent with a service's model (stand-ins for the services): in writing, with its tools, a call that does not fit, an answer declined or cut short, a refusal by the service, a picture shown to the model | `cargo automation test --ui` |
+| `validation/ui/agent-log.vts` | What is said to the agent, and what it does with it, stays out of the system log: the user's words, a file's name and text, a command line, why an action failed, a reminder | `cargo automation test --ui` |
+| `validation/ui/agent-voice.vts` | A conversation by voice on this computer (stand-ins for the voice, the listener and the service): nothing by voice before speech is fetched, the greeting, a turn heard and answered aloud, talking over an answer, a nod, "wait" and "go on", a speaker waited for, a function called, a typed turn answered aloud, the model ending the conversation, the quiet end | `cargo automation test --ui` |
+| `validation/ui/agent-voice-name.vts` | Waking by name with the listener on this computer: talk that is not a call, the name alone, the name with a request | `cargo automation test --ui` |
+| `validation/ui/settings-agent-services.vts` | Settings → Agent → Language model: a service's key stored and removed, its models listed, one chosen and answering | `cargo automation test --ui` |
+| `validation/ui/agent-system-key.vts` | A key that came with the system: the agent answering with it from the first start, what Settings says of it, and that it stays removed after a restart | `cargo automation test --ui` |
+| `validation/real/agent-voice.vts` | The agent by voice with the computer's real voice and listener, which bill nobody: called by its name, a question heard and answered aloud, an answer talked over, the quiet end ([Language models](MODELS.md#testing)) | By hand |
+| `validation/real/agent-anthropic.vts` | The agent with a real model of Anthropic's, which bills it: four short turns in writing, one of them about a picture | By hand |
+| `validation/real/agent-conversation.vts` | A whole conversation by voice in which nothing is a stand-in: the computer's real voice and listener, and a real model of Anthropic's, which bills it. Called by its name, the agent plays a track, takes the screen, changes the wallpaper and changes it back when it is talked over, works out a sum, sets a reminder, remembers something, writes a program while it looks at the pictures, and rests when it is thanked | By hand |
 
 Scripts shorten how long applications in the background are kept with
 `agent.keep-background=SECONDS` on the kernel command line
-(`verification/agent/background.vts`).
+(`validation/agent/background.vts`).
 
-In `verification/agent/` the script plays the language model. The runner
+In `validation/agent/` the script plays the language model. The runner
 starts the agent with `agent.test=HOST:PORT` on the kernel command line:
 it then asks the stand-in for Anthropic on the tests' web server, and
 takes from it the turns a script writes to it (`agent-text user "…"`).
@@ -963,12 +963,12 @@ refuse: turns out of order, a call without what came of it right after, a
 thought given back in another conversation than its own, a picture that
 does not read as the kind it is said to be. They say the size of every
 picture they are shown (`[shown: NAME WIDTHxHEIGHT]`), which
-`verification/agent/look.vts` checks.
+`validation/agent/look.vts` checks.
 
 The stand-ins for the voice and the listener
-(`verification/modelstand`, started with `{speech}` on the kernel command
+(`validation/modelstand`, started with `{speech}` on the kernel command
 line) speak and hear by rule, both in the tests' own voice
-(`verification/testvoice`): sound a voice detector takes for speech, with
+(`validation/testvoice`): sound a voice detector takes for speech, with
 the text coded in it. A script says it into the microphone with `mic-say`,
 and the agent speaks so too. The listener writes the words as they are
 said, and takes the speaker to have finished when what was said ends a
@@ -990,7 +990,7 @@ file only you can read:
 
 ```bash
 ANTHROPIC_API_KEY="$(cat ~/.config/veda/anthropic-key)" \
-    cargo automation script verification/real/agent-anthropic.vts
+    cargo automation script validation/real/agent-anthropic.vts
 ```
 
 A real model does not say or do the same thing twice. So these tests

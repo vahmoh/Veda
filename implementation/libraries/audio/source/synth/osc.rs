@@ -177,5 +177,5 @@ impl ChipNoise {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/libraries/audio/synth/osc/tests.rs"]
+#[path = "../../../../../validation/unit/libraries/audio/synth/osc/tests.rs"]
 mod tests;

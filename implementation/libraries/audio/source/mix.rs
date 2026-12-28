@@ -158,5 +158,5 @@ impl Downmix {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/audio/mix/tests.rs"]
+#[path = "../../../../validation/unit/libraries/audio/mix/tests.rs"]
 mod tests;

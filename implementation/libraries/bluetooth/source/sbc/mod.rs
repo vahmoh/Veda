@@ -21,10 +21,10 @@ mod encoder;
 mod tables;
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/libraries/bluetooth/sbc/decoder.rs"]
+#[path = "../../../../../validation/unit/libraries/bluetooth/sbc/decoder.rs"]
 pub(crate) mod decoder;
 #[cfg(test)]
-#[path = "../../../../../verification/unit/libraries/bluetooth/sbc/tests.rs"]
+#[path = "../../../../../validation/unit/libraries/bluetooth/sbc/tests.rs"]
 pub(crate) mod tests;
 
 pub use encoder::Encoder;

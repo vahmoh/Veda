@@ -184,5 +184,5 @@ fn getsockopt<T: Copy + Default>(fd: impl AsFd, level: i32, name: i32) -> io::Re
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/guests/linux/bluetooth/l2cap/tests.rs"]
+#[path = "../../../../../validation/unit/guests/linux/bluetooth/l2cap/tests.rs"]
 mod tests;

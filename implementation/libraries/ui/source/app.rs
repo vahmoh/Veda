@@ -465,5 +465,5 @@ fn woke(item: &WaitItem) -> bool {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/ui/app/tests.rs"]
+#[path = "../../../../validation/unit/libraries/ui/app/tests.rs"]
 mod tests;

@@ -349,5 +349,5 @@ pub fn file_name(path: &str) -> &str {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/posix/path/tests.rs"]
+#[path = "../../../../validation/unit/libraries/posix/path/tests.rs"]
 mod tests;

@@ -14,7 +14,7 @@
 //!   and iris, for the OpenGL ES tests).
 //! * Once it is built, every image build also builds the guest's programs
 //!   (`implementation/guests/linux/`, and its test programs in
-//!   `verification/guests/linux/`: Rust for Linux on musl, static; the
+//!   `validation/guests/linux/`: Rust for Linux on musl, static; the
 //!   renderer, Mesa's build around its Rust half) and packs them into the
 //!   initial RAM file system the kernel starts with, with the firmware its
 //!   drivers load (`implementation/ports/linux/firmware.txt`, and the

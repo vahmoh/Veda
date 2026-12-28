@@ -53,5 +53,5 @@ pub fn kind_color(name: &str, is_dir: bool, program: bool) -> Color {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/common/icons/tests.rs"]
+#[path = "../../../../validation/unit/applications/common/icons/tests.rs"]
 mod tests;

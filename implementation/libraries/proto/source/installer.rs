@@ -315,5 +315,5 @@ protocol! {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/proto/installer/tests.rs"]
+#[path = "../../../../validation/unit/libraries/proto/installer/tests.rs"]
 mod tests;

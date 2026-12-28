@@ -35,5 +35,5 @@ pub fn talks(who: &ClientIdentity) -> bool {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/models/policy/tests.rs"]
+#[path = "../../../../validation/unit/services/models/policy/tests.rs"]
 mod tests;

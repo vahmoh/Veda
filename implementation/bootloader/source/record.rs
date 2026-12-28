@@ -37,5 +37,5 @@ pub fn with(list: &[u8], number: u64, out: &mut [u8; SIZE]) -> usize {
 }
 
 #[cfg(test)]
-#[path = "../../../verification/unit/bootloader/record/tests.rs"]
+#[path = "../../../validation/unit/bootloader/record/tests.rs"]
 mod tests;

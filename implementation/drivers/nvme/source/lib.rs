@@ -45,5 +45,5 @@ impl Dma for DmaBuffer {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/drivers/nvme/tests.rs"]
+#[path = "../../../../validation/unit/drivers/nvme/tests.rs"]
 mod tests;

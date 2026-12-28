@@ -492,5 +492,5 @@ impl Entry {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/calculator/entry/tests.rs"]
+#[path = "../../../../validation/unit/applications/calculator/entry/tests.rs"]
 mod tests;

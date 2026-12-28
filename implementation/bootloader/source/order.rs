@@ -60,5 +60,5 @@ pub fn free(used: impl Fn(u16) -> bool) -> Option<u16> {
 }
 
 #[cfg(test)]
-#[path = "../../../verification/unit/bootloader/order/tests.rs"]
+#[path = "../../../validation/unit/bootloader/order/tests.rs"]
 mod tests;

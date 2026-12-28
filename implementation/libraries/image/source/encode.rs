@@ -388,5 +388,5 @@ pub fn encode_bmp(image: &Image) -> Result<Vec<u8>, ImageError> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/image/encode/tests.rs"]
+#[path = "../../../../validation/unit/libraries/image/encode/tests.rs"]
 mod tests;

@@ -224,5 +224,5 @@ impl Saver for Ridges {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/shell/components/screensaver/ridges/tests.rs"]
+#[path = "../../../../../validation/unit/shell/components/screensaver/ridges/tests.rs"]
 mod tests;

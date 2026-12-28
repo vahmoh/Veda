@@ -306,5 +306,5 @@ impl Effects {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/interceptor/effects/tests.rs"]
+#[path = "../../../../validation/unit/applications/interceptor/effects/tests.rs"]
 mod tests;

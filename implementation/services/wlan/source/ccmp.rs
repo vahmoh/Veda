@@ -191,5 +191,5 @@ pub fn bip_verify<'a>(igtk: &[u8; 16], frame: &'a [u8]) -> Option<&'a [u8]> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/wlan/ccmp/tests.rs"]
+#[path = "../../../../validation/unit/services/wlan/ccmp/tests.rs"]
 mod tests;

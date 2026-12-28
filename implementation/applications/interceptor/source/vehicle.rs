@@ -755,5 +755,5 @@ impl Vehicle {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/interceptor/vehicle/tests.rs"]
+#[path = "../../../../validation/unit/applications/interceptor/vehicle/tests.rs"]
 mod tests;

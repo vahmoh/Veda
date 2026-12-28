@@ -963,5 +963,5 @@ pub fn process_open(resource: &Resource, koid: u64) -> Result<Process, Error> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/runtime/object/tests.rs"]
+#[path = "../../../../validation/unit/libraries/runtime/object/tests.rs"]
 mod tests;

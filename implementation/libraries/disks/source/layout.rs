@@ -281,5 +281,5 @@ pub fn present(table: &Table) -> Option<Present> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/disks/layout/tests.rs"]
+#[path = "../../../../validation/unit/libraries/disks/layout/tests.rs"]
 mod tests;

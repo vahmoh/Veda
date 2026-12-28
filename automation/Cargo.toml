@@ -23,7 +23,7 @@ image = { workspace = true }
 acpi = { workspace = true }
 audio = { workspace = true }
 # The voice a script speaks into the test microphone with (`mic-say`).
-testvoice = { path = "../verification/testvoice" }
+testvoice = { path = "../validation/testvoice" }
 serde_json = { workspace = true }
 # The pictures the stand-ins for the language model services are sent,
 # which they read as the services would (`thinktest`).

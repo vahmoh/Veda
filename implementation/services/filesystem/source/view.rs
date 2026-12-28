@@ -236,5 +236,5 @@ fn strs(comps: &[String]) -> Vec<&str> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/filesystem/view/tests.rs"]
+#[path = "../../../../validation/unit/services/filesystem/view/tests.rs"]
 mod tests;

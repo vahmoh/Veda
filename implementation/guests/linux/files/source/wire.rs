@@ -566,5 +566,5 @@ pub fn invalidate_attributes(nodeid: u64) -> Vec<u8> {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/guests/linux/files/wire/tests.rs"]
+#[path = "../../../../../validation/unit/guests/linux/files/wire/tests.rs"]
 mod tests;

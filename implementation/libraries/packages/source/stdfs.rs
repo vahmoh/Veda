@@ -107,5 +107,5 @@ impl Files for StdFiles {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/packages/stdfs/tests.rs"]
+#[path = "../../../../validation/unit/libraries/packages/stdfs/tests.rs"]
 mod tests;

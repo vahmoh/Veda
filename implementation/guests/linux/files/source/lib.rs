@@ -422,5 +422,5 @@ impl<V: Vfs> Drop for Session<V> {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/guests/linux/files/tests.rs"]
+#[path = "../../../../../validation/unit/guests/linux/files/tests.rs"]
 mod tests;

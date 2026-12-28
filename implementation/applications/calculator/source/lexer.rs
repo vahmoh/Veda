@@ -370,5 +370,5 @@ fn parse_radix(word: &str, radix: u32, start: usize) -> Result<Number, CalcError
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/calculator/lexer/tests.rs"]
+#[path = "../../../../validation/unit/applications/calculator/lexer/tests.rs"]
 mod tests;

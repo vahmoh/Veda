@@ -25,7 +25,7 @@ extern crate std;
 use gfx::color::{keep_scalar, lerp_px};
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/shell/components/welcome/tests.rs"]
+#[path = "../../../../../validation/unit/shell/components/welcome/tests.rs"]
 mod tests;
 
 /// The gradient's colours at the top and the bottom of the screen.

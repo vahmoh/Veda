@@ -569,5 +569,5 @@ fn markdown(line: &str, mut st: State, s: &mut Spans) -> State {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/editor/highlight/tests.rs"]
+#[path = "../../../../validation/unit/applications/editor/highlight/tests.rs"]
 mod tests;

@@ -202,5 +202,5 @@ pub mod vcpu_exit {
 }
 
 #[cfg(test)]
-#[path = "../../../../../../verification/unit/libraries/abi/architectures/amd64/tests.rs"]
+#[path = "../../../../../../validation/unit/libraries/abi/architectures/amd64/tests.rs"]
 mod tests;

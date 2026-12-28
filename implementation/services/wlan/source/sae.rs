@@ -371,5 +371,5 @@ impl Sae {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/wlan/sae/tests.rs"]
+#[path = "../../../../validation/unit/services/wlan/sae/tests.rs"]
 mod tests;

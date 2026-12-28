@@ -292,5 +292,5 @@ fn decimal(digits: &[u8]) -> Option<u64> {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/libraries/nvidia/installer/tar/tests.rs"]
+#[path = "../../../../../validation/unit/libraries/nvidia/installer/tar/tests.rs"]
 mod tests;

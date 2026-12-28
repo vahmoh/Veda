@@ -155,5 +155,5 @@ pub fn silhouette_shadow(src: &Bitmap, blur: i32) -> Bitmap {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/gfx/shadow/tests.rs"]
+#[path = "../../../../validation/unit/libraries/gfx/shadow/tests.rs"]
 mod tests;

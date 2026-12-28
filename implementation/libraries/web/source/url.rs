@@ -182,5 +182,5 @@ pub fn encode_component(s: &str) -> String {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/web/url/tests.rs"]
+#[path = "../../../../validation/unit/libraries/web/url/tests.rs"]
 mod tests;

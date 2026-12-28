@@ -1230,5 +1230,5 @@ fn repeatable(n: &Node, env: Option<&Env>) -> Option<(BinOp, Number)> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/calculator/calculator/tests.rs"]
+#[path = "../../../../validation/unit/applications/calculator/calculator/tests.rs"]
 mod tests;

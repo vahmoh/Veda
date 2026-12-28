@@ -132,5 +132,5 @@ impl Saver for Nebula {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/shell/components/screensaver/nebula/tests.rs"]
+#[path = "../../../../../validation/unit/shell/components/screensaver/nebula/tests.rs"]
 mod tests;

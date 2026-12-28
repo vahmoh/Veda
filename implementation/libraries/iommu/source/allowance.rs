@@ -43,5 +43,5 @@ impl Allowance {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/iommu/allowance/tests.rs"]
+#[path = "../../../../validation/unit/libraries/iommu/allowance/tests.rs"]
 mod tests;

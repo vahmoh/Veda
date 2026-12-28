@@ -130,5 +130,5 @@ pub fn date(unix: u64) -> String {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/browser/text/tests.rs"]
+#[path = "../../../../validation/unit/applications/browser/text/tests.rs"]
 mod tests;

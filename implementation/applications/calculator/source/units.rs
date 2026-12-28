@@ -309,5 +309,5 @@ pub fn find_unit(name: &str) -> Option<(usize, usize)> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/calculator/units/tests.rs"]
+#[path = "../../../../validation/unit/applications/calculator/units/tests.rs"]
 mod tests;

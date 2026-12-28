@@ -86,5 +86,5 @@ impl Bookmarks {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/browser/bookmarks/tests.rs"]
+#[path = "../../../../validation/unit/applications/browser/bookmarks/tests.rs"]
 mod tests;

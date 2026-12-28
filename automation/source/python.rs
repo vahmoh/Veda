@@ -127,7 +127,7 @@ fn tree(dir: &std::path::Path, prefix: &str) -> Result<Vec<(String, Vec<u8>)>> {
 /// built: the interpreter, its standard library and its C API (as
 /// `/system` has them), the standard library's tests and their extension
 /// modules if `tests` (images built for testing), the checks of Python on
-/// Veda (`verification/python`, in `/system/tests/python`), and the
+/// Veda (`validation/python`, in `/system/tests/python`), and the
 /// licence texts of Python and of the libraries built into it
 /// (`licences/python/<port>`), each with where its source is. The
 /// interpreter stands on the C library's shared object, which the image
@@ -156,7 +156,7 @@ pub fn image_files(tests: bool) -> Result<Vec<(String, Vec<u8>)>> {
     if tests {
         files.extend(tree(&root().join("tests").join("system"), "")?);
     }
-    files.extend(tree(&util::workspace_root().join("verification").join("python"), "tests/python/")?);
+    files.extend(tree(&util::workspace_root().join("validation").join("python"), "tests/python/")?);
     let licences = root().join("licences");
     for port in std::iter::once("python").chain(LIBRARIES.iter().copied()) {
         let dir = licences.join(port);

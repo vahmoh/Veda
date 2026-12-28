@@ -98,5 +98,5 @@ fn apply(masks: &[u128], units: &mut [Unit]) {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/encryption/cipher/tests.rs"]
+#[path = "../../../../validation/unit/libraries/encryption/cipher/tests.rs"]
 mod tests;

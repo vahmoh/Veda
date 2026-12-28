@@ -310,5 +310,5 @@ fn work(shared: &Shared, ready: &Event) {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/shell/libraries/wallpaper/tests.rs"]
+#[path = "../../../../validation/unit/shell/libraries/wallpaper/tests.rs"]
 mod tests;

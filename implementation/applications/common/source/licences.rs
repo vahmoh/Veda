@@ -102,5 +102,5 @@ pub fn ordered(mut files: Vec<String>) -> Vec<String> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/common/licences/tests.rs"]
+#[path = "../../../../validation/unit/applications/common/licences/tests.rs"]
 mod tests;

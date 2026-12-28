@@ -102,5 +102,5 @@ pub fn build(out: &mut [u8], description: &str, hard_drive: &[u8; HARD_DRIVE_SIZ
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/bootorder/option/tests.rs"]
+#[path = "../../../../validation/unit/libraries/bootorder/option/tests.rs"]
 mod tests;

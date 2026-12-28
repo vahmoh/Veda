@@ -251,5 +251,5 @@ impl Turn {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/agent/turn/tests.rs"]
+#[path = "../../../../validation/unit/services/agent/turn/tests.rs"]
 mod tests;

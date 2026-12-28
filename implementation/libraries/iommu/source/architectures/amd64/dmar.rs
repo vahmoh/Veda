@@ -229,5 +229,5 @@ impl Dmar {
 }
 
 #[cfg(test)]
-#[path = "../../../../../../verification/unit/libraries/iommu/architectures/amd64/dmar/tests.rs"]
+#[path = "../../../../../../validation/unit/libraries/iommu/architectures/amd64/dmar/tests.rs"]
 mod tests;

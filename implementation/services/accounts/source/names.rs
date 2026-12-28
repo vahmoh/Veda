@@ -193,5 +193,5 @@ fn push_ascii(c: char, out: &mut String) {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/accounts/names/tests.rs"]
+#[path = "../../../../validation/unit/services/accounts/names/tests.rs"]
 mod tests;

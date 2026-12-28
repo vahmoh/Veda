@@ -390,5 +390,5 @@ impl AsFd for Mgmt {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/guests/linux/bluetooth/mgmt/tests.rs"]
+#[path = "../../../../../validation/unit/guests/linux/bluetooth/mgmt/tests.rs"]
 mod tests;

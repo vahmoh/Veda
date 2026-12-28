@@ -1416,5 +1416,5 @@ pub struct Received {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/posix/inet/tests.rs"]
+#[path = "../../../../validation/unit/libraries/posix/inet/tests.rs"]
 mod tests;

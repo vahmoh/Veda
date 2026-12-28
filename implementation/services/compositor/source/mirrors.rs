@@ -307,5 +307,5 @@ fn over(src: u32, dst: u32) -> u32 {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/compositor/mirrors/tests.rs"]
+#[path = "../../../../validation/unit/services/compositor/mirrors/tests.rs"]
 mod tests;

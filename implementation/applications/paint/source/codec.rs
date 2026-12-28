@@ -130,5 +130,5 @@ pub fn file_name(current: Option<&str>, format: Format) -> String {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/paint/codec/tests.rs"]
+#[path = "../../../../validation/unit/applications/paint/codec/tests.rs"]
 mod tests;

@@ -68,7 +68,7 @@ pub mod source;
 pub mod synth;
 pub mod tags;
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/audio/testsig.rs"]
+#[path = "../../../../validation/unit/libraries/audio/testsig.rs"]
 mod testsig;
 pub mod vad;
 pub mod wav;

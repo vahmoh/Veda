@@ -67,5 +67,5 @@ pub fn scale_rows(
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/gl/present/tests.rs"]
+#[path = "../../../../validation/unit/libraries/gl/present/tests.rs"]
 mod tests;

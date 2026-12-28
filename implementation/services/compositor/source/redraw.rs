@@ -41,5 +41,5 @@ impl Redraw {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/compositor/redraw/tests.rs"]
+#[path = "../../../../validation/unit/services/compositor/redraw/tests.rs"]
 mod tests;

@@ -317,5 +317,5 @@ pub fn coil(c: &mut Canvas, cx: f32, cy: f32, scale: f32, spin: f32, turn: f32, 
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/shell/libraries/presence/tests.rs"]
+#[path = "../../../../validation/unit/shell/libraries/presence/tests.rs"]
 mod tests;

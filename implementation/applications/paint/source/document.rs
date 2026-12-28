@@ -736,5 +736,5 @@ fn clear_rect(b: &mut Bitmap, r: Rect, px: u32) {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/paint/document/tests.rs"]
+#[path = "../../../../validation/unit/applications/paint/document/tests.rs"]
 mod tests;

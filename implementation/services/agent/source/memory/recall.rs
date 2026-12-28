@@ -558,5 +558,5 @@ impl Memory {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/services/agent/memory/recall/tests.rs"]
+#[path = "../../../../../validation/unit/services/agent/memory/recall/tests.rs"]
 mod tests;

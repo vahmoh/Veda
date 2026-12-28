@@ -63,5 +63,5 @@ pub fn alpha(s: f32) -> f32 {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/shell/components/screensaver/clock/tests.rs"]
+#[path = "../../../../../validation/unit/shell/components/screensaver/clock/tests.rs"]
 mod tests;

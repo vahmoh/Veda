@@ -328,14 +328,14 @@ impl Drop for Killed {
     }
 }
 
-/// The GUI scripts `test --ui` runs: verification/ui's, then the agent's
-/// (with the script as the agent's language model; verification/real,
+/// The GUI scripts `test --ui` runs: validation/ui's, then the agent's
+/// (with the script as the agent's language model; validation/real,
 /// which asks real models, is left out), each group's own and those that hold only on
 /// the architecture's machine (`architectures/<architecture>/`).
 fn ui_scripts() -> Result<Vec<PathBuf>> {
     let mut scripts = Vec::new();
     for group in ["ui", "agent"] {
-        let dir = util::workspace_root().join("verification").join(group);
+        let dir = util::workspace_root().join("validation").join(group);
         for dir in [dir.clone(), dir.join("architectures").join(architecture::current().name)] {
             let Ok(entries) = std::fs::read_dir(&dir) else { continue };
             let mut found: Vec<PathBuf> =
@@ -437,8 +437,8 @@ fn deadline(last: Option<f32>) -> Duration {
 
 /// What the script at `path` is called where its runs are told, logged and
 /// timed: its path in the repository, as scripts of different directories
-/// share file names (`verification/ui/lock.vts` and
-/// `verification/agent/lock.vts`). One from elsewhere has its whole path,
+/// share file names (`validation/ui/lock.vts` and
+/// `validation/agent/lock.vts`). One from elsewhere has its whole path,
 /// without the root, so that its log is among the others' too.
 fn name_of(path: &Path) -> String {
     let whole = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
@@ -828,11 +828,11 @@ mod tests {
     }
 
     /// Where the tests of a crate in `dir` are: of one in `implementation/`,
-    /// at its path in `verification/unit/`; of another, beside its code.
+    /// at its path in `validation/unit/`; of another, beside its code.
     fn tests_of(dir: &Path) -> PathBuf {
         let root = util::workspace_root();
         match dir.strip_prefix(root.join("implementation")) {
-            Ok(path) => root.join("verification").join("unit").join(path),
+            Ok(path) => root.join("validation").join("unit").join(path),
             Err(_) => dir.to_path_buf(),
         }
     }
@@ -850,13 +850,13 @@ mod tests {
         files
     }
 
-    /// `implementation/` is logic alone: its tests are in `verification/`.
+    /// `implementation/` is logic alone: its tests are in `validation/`.
     /// (The crates of others that `implementation/ports/` has bring theirs.)
     #[test]
     fn implementation_has_no_tests() {
         let dir = util::workspace_root().join("implementation");
         let found = files_with_tests(&dir, &[&dir.join("ports")]);
-        assert!(found.is_empty(), "tests outside `verification/unit/` (see documentation/CODING.md): {found:?}");
+        assert!(found.is_empty(), "tests outside `validation/unit/` (see documentation/CODING.md): {found:?}");
     }
 
     /// `cargo automation test` runs every crate's tests: none is left
@@ -892,8 +892,8 @@ mod tests {
         let without: Vec<&&str> = listed.iter().filter(|p| !with_tests.contains(p)).collect();
         assert!(without.is_empty(), "listed crates without tests (or not in the workspace): {without:?}");
         // The guest's crates run on Linux, the others on the host.
-        let guest_dirs = ["implementation", "verification"]
-            .map(|part| util::workspace_root().join(part).join("guests").join("linux"));
+        let guest_dirs =
+            ["implementation", "validation"].map(|part| util::workspace_root().join(part).join("guests").join("linux"));
         for (name, dir) in &members {
             let guest = guest_dirs.iter().any(|guests| dir.starts_with(guests));
             let host = HOST_TESTED.iter().any(|(p, _)| p == name) || HOST_TESTED_ALONE.contains(&name.as_str());
@@ -923,14 +923,14 @@ mod tests {
     #[test]
     fn scripts_of_one_file_name_are_told_apart() {
         let root = util::workspace_root();
-        let mut scripts = util::files_under(&root.join("verification")).unwrap();
+        let mut scripts = util::files_under(&root.join("validation")).unwrap();
         scripts.extend(util::files_under(&root.join("documentation")).unwrap());
         scripts.retain(|f| f.extension().is_some_and(|e| e == "vts"));
         let names: HashSet<String> = scripts.iter().map(|f| name_of(f)).collect();
         assert_eq!(names.len(), scripts.len(), "scripts share a name");
-        assert!(names.contains("verification/ui/lock.vts") && names.contains("verification/agent/lock.vts"));
+        assert!(names.contains("validation/ui/lock.vts") && names.contains("validation/agent/lock.vts"));
         // However its path is given (the tests run in `automation/`).
-        assert_eq!(name_of(Path::new("../verification/agent/../ui/lock.vts")), "verification/ui/lock.vts");
+        assert_eq!(name_of(Path::new("../validation/agent/../ui/lock.vts")), "validation/ui/lock.vts");
         // One from elsewhere has its log among the others', not beside it.
         assert_eq!(name_of(Path::new("/elsewhere/lock.vts")), "elsewhere/lock.vts");
     }

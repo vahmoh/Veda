@@ -411,5 +411,5 @@ pub fn dmabuf(vmo: RawHandle, offset: u64, len: u64, writable: bool) -> Result<s
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/runtime/guest/tests.rs"]
+#[path = "../../../../validation/unit/libraries/runtime/guest/tests.rs"]
 mod tests;

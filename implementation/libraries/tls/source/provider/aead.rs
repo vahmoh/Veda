@@ -297,5 +297,5 @@ impl MessageDecrypter for Tls12Decrypter {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/libraries/tls/provider/aead/tests.rs"]
+#[path = "../../../../../validation/unit/libraries/tls/provider/aead/tests.rs"]
 mod tests;

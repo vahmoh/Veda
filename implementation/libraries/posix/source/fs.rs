@@ -760,5 +760,5 @@ pub unsafe fn getdents64(fd: i32, buf: usize, len: usize) -> SysResult {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/posix/fs/tests.rs"]
+#[path = "../../../../validation/unit/libraries/posix/fs/tests.rs"]
 mod tests;

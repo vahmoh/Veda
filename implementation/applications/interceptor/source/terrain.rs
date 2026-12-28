@@ -653,5 +653,5 @@ fn inside_loop(road: &Road, w: usize, h: usize) -> Vec<bool> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/interceptor/terrain/tests.rs"]
+#[path = "../../../../validation/unit/applications/interceptor/terrain/tests.rs"]
 mod tests;

@@ -178,5 +178,5 @@ impl Transform {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/raster/transform/tests.rs"]
+#[path = "../../../../validation/unit/libraries/raster/transform/tests.rs"]
 mod tests;

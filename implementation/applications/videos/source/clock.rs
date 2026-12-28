@@ -229,5 +229,5 @@ impl ClockModel {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/videos/clock/tests.rs"]
+#[path = "../../../../validation/unit/applications/videos/clock/tests.rs"]
 mod tests;

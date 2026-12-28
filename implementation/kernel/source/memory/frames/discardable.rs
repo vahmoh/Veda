@@ -425,5 +425,5 @@ impl<'a> Discardable<'a> {
 unsafe impl Send for Discardable<'_> {}
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/kernel/memory/frames/discardable/tests.rs"]
+#[path = "../../../../../validation/unit/kernel/memory/frames/discardable/tests.rs"]
 mod tests;

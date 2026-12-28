@@ -287,5 +287,5 @@ pub fn repeat<'a>(chords: &[&'a str], times: usize) -> Vec<&'a str> {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/generation/components/music/dsl/tests.rs"]
+#[path = "../../../../../validation/unit/generation/components/music/dsl/tests.rs"]
 mod tests;

@@ -483,5 +483,5 @@ pub struct Sync {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/libraries/gl/context/objects/tests.rs"]
+#[path = "../../../../../validation/unit/libraries/gl/context/objects/tests.rs"]
 mod tests;

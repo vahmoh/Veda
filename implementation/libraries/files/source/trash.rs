@@ -499,5 +499,5 @@ fn parse_date(s: &str) -> Option<u64> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/files/trash/tests.rs"]
+#[path = "../../../../validation/unit/libraries/files/trash/tests.rs"]
 mod tests;

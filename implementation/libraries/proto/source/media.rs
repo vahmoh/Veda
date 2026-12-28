@@ -1625,5 +1625,5 @@ impl PcmRing {
 extern crate std;
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/proto/media/tests.rs"]
+#[path = "../../../../validation/unit/libraries/proto/media/tests.rs"]
 mod tests;

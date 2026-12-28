@@ -385,5 +385,5 @@ pub fn palette() -> impl Iterator<Item = Color> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/paint/settings/tests.rs"]
+#[path = "../../../../validation/unit/applications/paint/settings/tests.rs"]
 mod tests;

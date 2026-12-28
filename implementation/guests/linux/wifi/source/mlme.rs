@@ -584,5 +584,5 @@ impl wlanmlme_ctl::Server for Radio {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/guests/linux/wifi/mlme/tests.rs"]
+#[path = "../../../../../validation/unit/guests/linux/wifi/mlme/tests.rs"]
 mod tests;

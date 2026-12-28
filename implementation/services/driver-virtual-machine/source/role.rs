@@ -76,5 +76,5 @@ impl Role {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/driver-virtual-machine/role/tests.rs"]
+#[path = "../../../../validation/unit/services/driver-virtual-machine/role/tests.rs"]
 mod tests;

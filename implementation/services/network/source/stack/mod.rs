@@ -24,7 +24,7 @@ mod firewall;
 mod route;
 mod sockets;
 #[cfg(test)]
-#[path = "../../../../../verification/unit/services/network/stack/tests.rs"]
+#[path = "../../../../../validation/unit/services/network/stack/tests.rs"]
 mod tests;
 
 use alloc::string::String;

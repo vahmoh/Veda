@@ -30,5 +30,5 @@ pub fn uptime(ns: u64) -> String {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/common/format/tests.rs"]
+#[path = "../../../../validation/unit/applications/common/format/tests.rs"]
 mod tests;

@@ -104,7 +104,7 @@ million pixels the rate drops (56 Hz at 3840x2160).
   of `SUBSYSTEM=="usb", ATTR{idVendor}=="8087", ATTR{idProduct}=="0033",
   TAG+="uaccess"`, then `sudo udevadm control --reload` and
   `sudo udevadm trigger`. `run`, `script` and `scripts` take it (`scripts`
-  then runs one at a time): `verification/real/bluetooth-headphones.vts`
+  then runs one at a time): `validation/real/bluetooth-headphones.vts`
   runs with it.
 * **This computer's PCI devices.** `--pci-host BB:DD.F` gives the guest
   one of this computer's PCI functions, by its address as `lspci` shows
@@ -206,7 +206,7 @@ memory), at 1920x1080 or the screen's largest mode below it, and with no
 time zone, as a PC's clock keeps local time under Windows. `run --live`
 boots it in QEMU from a virtual USB stick (`target/veda/stick.iso`), and so
 do scripts with a `live` line, on a machine with a disk for it to leave
-alone (`verification/ui/live-usb.vts`).
+alone (`validation/ui/live-usb.vts`).
 
 The agent hears and speaks in it from the start: the image has the models
 of speech ([Language models](MODELS.md#speech)), which the first `iso`
@@ -214,7 +214,7 @@ fetches (964 MiB) and builds the engines for. The ISO is then about 2 GB, so
 take a stick of 4 GB or more; `--no-speech` makes one of about 0.9 GB. The
 loader reads the whole image into memory before the system starts, which
 takes a slow stick a while: a thin line on the black screen then shows how
-far it is (`verification/ui/startup-slow.vts`). The image stays in memory:
+far it is (`validation/ui/startup-slow.vts`). The image stays in memory:
 of a computer's 4 GB, one with speech leaves some 2.4 GB for everything
 else, so 8 GB or more are better. `run --live --speech` tries it in QEMU.
 
@@ -224,7 +224,7 @@ passed without a key, and **Install Veda** starts it to be installed
 ([Installing Veda](INSTALLING.md)). So a script's
 `live` boot takes those 10 seconds. The menu's keys are the firmware's, so
 a script sends them with `qmp send-key`, as `key` waits for Veda's
-keyboard (`verification/ui/live-menu.vts`), and types what the loader asks
+keyboard (`validation/ui/live-menu.vts`), and types what the loader asks
 for with `loader-type`.
 
 **Installing in QEMU.** A script's `target-disk MIB [linux]` gives the
@@ -233,7 +233,7 @@ empty, or as a Linux leaves one, with an EFI system partition, a
 partition of Linux's with data in it, free space, and a GRUB the host's
 `grub-mkstandalone` builds, on the partition and in the firmware's order
 (`automation/source/target.rs`). The scripts
-(`verification/ui/install-*.vts`) choose *Install Veda* in the stick's
+(`validation/ui/install-*.vts`) choose *Install Veda* in the stick's
 menu and work the installer's window from the keyboard; `restarted N`
 waits for the restart the installer asks for, and
 `qmp device_del '{"id":"stick"}'` takes the stick out, so that the next
@@ -247,7 +247,7 @@ Ubuntu's `gdisk`, `fdisk`, `dosfstools`, `grub2-common` and
 (`requires disk-tools`):
 
 ```sh
-cargo automation scripts verification/ui/install-*.vts
+cargo automation scripts validation/ui/install-*.vts
 ```
 
 OVMF keeps, of the firmware's boot entries, those on the devices QEMU
@@ -263,7 +263,7 @@ they hold what happened even when the screen showed nothing:
 `LINUX.TXT` (the driver VM's Linux's whole log, its display drivers'
 debugging messages too). Its EFI system partition mounts as `VEDA` on any
 computer. Scripts boot from a writable stick with `live writable` and
-check its logs with `expect-stick` (`verification/ui/live-logs.vts`).
+check its logs with `expect-stick` (`validation/ui/live-logs.vts`).
 
 ## Architectures
 
@@ -298,11 +298,11 @@ differs from QEMU's PC in two ways:
 ## Scripts and tests
 
 `cargo automation test` runs the unit tests on the host, then `systest`
-inside Veda; `--ui` adds the scripts of `verification/ui/` (the desktop,
+inside Veda; `--ui` adds the scripts of `validation/ui/` (the desktop,
 the applications and the devices; `architectures/<architecture>/`: that
-machine's only) and `verification/agent/` (the script plays the agent's language model,
+machine's only) and `validation/agent/` (the script plays the agent's language model,
 with a microphone fed from the host by `testmic`). Those in
-`verification/real/`, run by hand, use the real Internet, real models on
+`validation/real/`, run by hand, use the real Internet, real models on
 the computer, or a service's model with its key in `ANTHROPIC_API_KEY`
 ([The agent](AGENT.md#testing)).
 
@@ -329,7 +329,7 @@ the run, with its number.
   (`target/veda/system/veda.img`), and each machine boots a qcow2 overlay
   of it (`boot.qcow2` in its `$VEDA_OUT`). What a script's run says goes to
   `target/veda/test-logs/`, at the script's path in the repository
-  (`verification/ui/lock.vts.log`), as scripts of different directories
+  (`validation/ui/lock.vts.log`), as scripts of different directories
   share file names; the serial console of one that fails is kept beside it
   (`lock.vts.serial.log`).
 * **Deadlines.** A script of `test --ui` is killed, with its QEMU, past
@@ -407,7 +407,7 @@ without access to it they are skipped.
 
 Interceptor's game tests save pictures and sounds to the directory
 `INTERCEPTOR_SHOTS` or another variable of
-`verification/unit/applications/interceptor/tests/` names.
+`validation/unit/applications/interceptor/tests/` names.
 
 ## Reading the logs
 
@@ -507,7 +507,7 @@ fetches it.
 | Source | Installed as |
 |--------|--------------|
 | The programs in `PROGRAMS` (`automation/source/components.rs`), without the symbols that `target/x86_64-unknown-linux-musl/` (on `runtime` alone), `target/x86_64-unknown-none/` (on it, soft-float: Linux compatibility, which leaves the vector registers to the Linux program it runs), `target/std/x86_64-unknown-veda/` (on the standard library) and `target/std/dynamic/x86_64-unknown-veda/` (on it, linked dynamically) keep | `/system/bin/<name>` |
-| `verification/linux`'s Linux programs, by Linux's toolchains, and the Linux roots of those linked dynamically: the dynamic linkers and C libraries they load ([Linux programs on Veda](LINUX.md#tests)) | `/system/tests/linux/` |
+| `validation/linux`'s Linux programs, by Linux's toolchains, and the Linux roots of those linked dynamically: the dynamic linkers and C libraries they load ([Linux programs on Veda](LINUX.md#tests)) | `/system/tests/linux/` |
 | The name of the build, a digest of the kernel and of the image's files, which the loader compares with its own | `/system/etc/build` |
 | The loader, with the kernel in it, for the installer to put on a disk | `/system/installer/loader.efi` |
 | `LICENSE` (the GPL, version 3) | `/system/LICENSE.txt` |
@@ -515,20 +515,20 @@ fetches it.
 | The fonts and their licence, `implementation/ports/fonts/` | `/system/fonts/` |
 | The manifests, `implementation/applications/<name>/<name>.app` | `/system/apps/<name>.app` |
 | What the generators' manifests list | `/system/<same relative path>` |
-| `verification/c/*.c` and `*.cc`, by the cross toolchain (also as `<name>-pie` and `<name>-dynamic`), for `systest` and the scripts; the shared libraries they load, `verification/c/shared` | `/system/tests/c/<name>`; `/system/tests/c/lib/lib<name>.so` |
-| `verification/rust/*.rs`, by the toolchain's Rust (also as `<name>-fixed` and `<name>-dynamic`), the same; the libraries they load, `verification/rust/shared` | `/system/tests/rust/<name>`; `/system/tests/rust/lib/lib<name>.so` |
+| `validation/c/*.c` and `*.cc`, by the cross toolchain (also as `<name>-pie` and `<name>-dynamic`), for `systest` and the scripts; the shared libraries they load, `validation/c/shared` | `/system/tests/c/<name>`; `/system/tests/c/lib/lib<name>.so` |
+| `validation/rust/*.rs`, by the toolchain's Rust (also as `<name>-fixed` and `<name>-dynamic`), the same; the libraries they load, `validation/rust/shared` | `/system/tests/rust/<name>`; `/system/tests/rust/lib/lib<name>.so` |
 | The system's shared libraries ([Linking and loading](LINKING.md)), without the symbols linking does not read: the C library's shared object, which is the dynamic linker, and GCC's runtime's | `/system/lib/libc.so`; `/system/lib/libgcc_s.so.1`, `libstdc++.so.6`, `libatomic.so.1` |
 | The native C toolchain, `target/toolchain/native/system` | `/system/bin/gcc` ..., `/system/include`, `/system/lib`, `/system/libexec` |
-| Python, once built (`target/python`): the interpreter (also as `python3.15` and `python`) and its standard library; its tests in an image built with `--python-tests`; `verification/python`, for `systest` and the scripts | `/system/bin/python3`, `/system/lib/python3.15/`; `/system/lib/python3.15/test/`; `/system/tests/python/` |
+| Python, once built (`target/python`): the interpreter (also as `python3.15` and `python`) and its standard library; its tests in an image built with `--python-tests`; `validation/python`, for `systest` and the scripts | `/system/bin/python3`, `/system/lib/python3.15/`; `/system/lib/python3.15/test/`; `/system/tests/python/` |
 | The engines that run models, once built (`target/models`) ([Language models](MODELS.md#the-engine)); with `--speech`, the models of the voice and the listener; the file that stands for them, for the scripts | `/system/models/llama-server`, `/system/models/transcribe-stdio`, `/system/models/gpu/`; `/system/models/speech/`; `/system/tests/speech/` |
 | With `--anthropic-key` and `--openai-key`, the keys, which the agent alone reads; and one that was made up, for the scripts | `/system/.private/agent/`; `/system/.private/agent/tests/` |
 | The databases Linux keeps in `/etc`: `passwd` and `group` (the first account) and `services` (IANA's registry, from the `iana-etc` port) | `/system/etc/` |
 | The system's repository (`automation/source/packages.rs`): its index, signed and offering nothing yet; its configuration, with the public key the index is checked against; what the system provides (`veda` at its version) | `/system/packages/index.vidx`, `/system/etc/packages/repositories/system.repo`, `/system/etc/packages/provides` |
 | The tests' repositories, signed by a key whose secret is no secret, with their public key; their packages hold the C test program `hello`, and the Calculator's program as an application's (`apps`) | `/system/tests/packages/` |
 | The certificate authorities OpenSSL trusts (Mozilla's list, from the `ca-certificates` port), once curl, the web engine or Python is built | `/system/etc/ssl/cert.pem` |
-| curl, once built (`target/toolchain/curl`): the program, libcurl (by its soname, and the linker script `-lcurl` links) and its interface; `verification/curl/checks.c`, linked with libcurl, for `systest` ([curl on Veda](CURL.md)) | `/system/bin/curl`, `/system/lib/libcurl.so.4`, `/system/lib/libcurl.so`, `/system/include/curl/`; `/system/tests/curl/checks` |
+| curl, once built (`target/toolchain/curl`): the program, libcurl (by its soname, and the linker script `-lcurl` links) and its interface; `validation/curl/checks.c`, linked with libcurl, for `systest` ([curl on Veda](CURL.md)) | `/system/bin/curl`, `/system/lib/libcurl.so.4`, `/system/lib/libcurl.so`, `/system/include/curl/`; `/system/tests/curl/checks` |
 | `media-decoder`, the video decoder (its Rust half, the C shim, FFmpeg, dav1d), and the libraries' `checkasm` programs | `/system/bin/media-decoder`, `/system/tests/media/` |
-| `verification/fakedec/clips/*`, for the stand-in decoder | `/system/tests/videos/fake/` |
+| `validation/fakedec/clips/*`, for the stand-in decoder | `/system/tests/videos/fake/` |
 | The driver VM's Linux, once built: its kernel (a bzImage on AMD64) and the programs of `implementation/guests/linux/` | `/system/linux/kernel`, `/system/linux/initramfs.cpio` |
 
 As a new home starts, the image's `samples/` is copied into the first
@@ -735,11 +735,11 @@ half, built for the bare target (`x86_64-unknown-none` on AMD64), is
 linked with its C shim, FFmpeg and dav1d by the cross compiler
 (`media_decoder()` in `automation/source/toolchain.rs`), once `toolchain` has
 built the media libraries (`doctor` says whether it has). Scripts that
-need it say `requires media`. Without it, `verification/fakedec` stands
+need it say `requires media`. Without it, `validation/fakedec` stands
 in: `videos --decoder /system/bin/fakedec FILE` plays a text file of
-`/system/tests/videos/fake` (`verification/fakedec/source/clip.rs`) as a
+`/system/tests/videos/fake` (`validation/fakedec/source/clip.rs`) as a
 timecode and a tone, crashing, hanging or falling behind when the clip
-asks (`verification/ui/videos-fake.vts`).
+asks (`validation/ui/videos-fake.vts`).
 
 `implementation/generation/components/videos` makes the sample videos
 (`samples/Videos`, copied to `~/Videos`) with rav1e (AV1, on the build

@@ -113,5 +113,5 @@ where
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/libraries/tls/provider/hash/tests.rs"]
+#[path = "../../../../../validation/unit/libraries/tls/provider/hash/tests.rs"]
 mod tests;

@@ -165,7 +165,7 @@ mod left;
 mod most;
 mod suppress;
 #[cfg(test)]
-#[path = "../../../../../verification/unit/libraries/audio/aec/tests.rs"]
+#[path = "../../../../../validation/unit/libraries/audio/aec/tests.rs"]
 mod tests;
 
 use alloc::vec;

@@ -57,5 +57,5 @@ pub fn line(app: &str, detail: &str, beyond: bool) -> String {
 }
 
 #[cfg(test)]
-#[path = "../../../../../../verification/unit/shell/components/desktop/agentic/consent/tests.rs"]
+#[path = "../../../../../../validation/unit/shell/components/desktop/agentic/consent/tests.rs"]
 mod tests;

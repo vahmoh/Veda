@@ -273,5 +273,5 @@ pub fn describe(machine: &Machine<'_>) -> Vec<u8> {
 }
 
 #[cfg(test)]
-#[path = "../../../../../../verification/unit/libraries/hv/architectures/arm64/fdt/tests.rs"]
+#[path = "../../../../../../validation/unit/libraries/hv/architectures/arm64/fdt/tests.rs"]
 mod tests;

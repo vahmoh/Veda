@@ -800,5 +800,5 @@ pub fn valid_pin(pin: &str, secure: bool) -> bool {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/proto/bluetooth/tests.rs"]
+#[path = "../../../../validation/unit/libraries/proto/bluetooth/tests.rs"]
 mod tests;

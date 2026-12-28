@@ -80,5 +80,5 @@ impl fmt::Debug for Guid {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/disks/guid/tests.rs"]
+#[path = "../../../../validation/unit/libraries/disks/guid/tests.rs"]
 mod tests;

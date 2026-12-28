@@ -67,5 +67,5 @@ pub fn line(sum: &[u8; 32], name: &str) -> String {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/files/sums/tests.rs"]
+#[path = "../../../../validation/unit/libraries/files/sums/tests.rs"]
 mod tests;

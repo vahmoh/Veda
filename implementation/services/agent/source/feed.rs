@@ -319,5 +319,5 @@ impl Feed {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/agent/feed/tests.rs"]
+#[path = "../../../../validation/unit/services/agent/feed/tests.rs"]
 mod tests;

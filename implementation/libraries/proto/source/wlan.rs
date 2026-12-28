@@ -662,5 +662,5 @@ pub fn signal_bars(dbm: i8) -> u8 {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/proto/wlan/tests.rs"]
+#[path = "../../../../validation/unit/libraries/proto/wlan/tests.rs"]
 mod tests;

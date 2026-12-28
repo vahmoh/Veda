@@ -64,5 +64,5 @@ const fn digest(hex: &str) -> [u8; 32] {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/nvidia/release/tests.rs"]
+#[path = "../../../../validation/unit/libraries/nvidia/release/tests.rs"]
 mod tests;

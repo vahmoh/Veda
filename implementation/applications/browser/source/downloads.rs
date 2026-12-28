@@ -89,5 +89,5 @@ pub fn size(bytes: u64) -> String {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/browser/downloads/tests.rs"]
+#[path = "../../../../validation/unit/applications/browser/downloads/tests.rs"]
 mod tests;

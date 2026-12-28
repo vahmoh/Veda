@@ -210,5 +210,5 @@ pub fn is_valid(page: &Page, wanted_level: u8, wanted_generation: u64, block: u6
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/services/filesystem/home/node/tests.rs"]
+#[path = "../../../../../validation/unit/services/filesystem/home/node/tests.rs"]
 mod tests;

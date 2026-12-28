@@ -257,5 +257,5 @@ core::arch::global_asm!(
 );
 
 #[cfg(test)]
-#[path = "../../../../../../verification/unit/libraries/posix/architectures/arm64/signal/tests.rs"]
+#[path = "../../../../../../validation/unit/libraries/posix/architectures/arm64/signal/tests.rs"]
 pub mod tests;

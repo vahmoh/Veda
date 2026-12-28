@@ -60,5 +60,5 @@ pub fn follow(next_us: Option<i64>, pts_us: i64, frames: u32, rate: u32) -> Foll
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/media-decoder/sound/tests.rs"]
+#[path = "../../../../validation/unit/services/media-decoder/sound/tests.rs"]
 mod tests;

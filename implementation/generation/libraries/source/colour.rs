@@ -50,5 +50,5 @@ pub fn gradient(stops: &[(f32, Rgb)], t: f32) -> Rgb {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/generation/libraries/colour/tests.rs"]
+#[path = "../../../../validation/unit/generation/libraries/colour/tests.rs"]
 mod tests;

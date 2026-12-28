@@ -184,5 +184,5 @@ impl Pursuit {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/interceptor/pursuit/tests.rs"]
+#[path = "../../../../validation/unit/applications/interceptor/pursuit/tests.rs"]
 mod tests;

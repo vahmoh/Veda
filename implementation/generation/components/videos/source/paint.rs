@@ -152,5 +152,5 @@ pub fn text_at(font: &Font<'_>, size: f32, text: &str, x: f32, baseline: f32, an
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/generation/components/videos/paint/tests.rs"]
+#[path = "../../../../../validation/unit/generation/components/videos/paint/tests.rs"]
 mod tests;

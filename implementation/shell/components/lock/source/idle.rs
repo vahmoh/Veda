@@ -47,5 +47,5 @@ pub fn parse(text: &str) -> Option<u32> {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/shell/components/lock/idle/tests.rs"]
+#[path = "../../../../../validation/unit/shell/components/lock/idle/tests.rs"]
 mod tests;

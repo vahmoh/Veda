@@ -140,5 +140,5 @@ impl Ledger {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/driver-virtual-machine/ledger/tests.rs"]
+#[path = "../../../../validation/unit/services/driver-virtual-machine/ledger/tests.rs"]
 mod tests;

@@ -83,5 +83,5 @@ pub struct Part {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/driver-virtual-machine/ram/tests.rs"]
+#[path = "../../../../validation/unit/services/driver-virtual-machine/ram/tests.rs"]
 mod tests;

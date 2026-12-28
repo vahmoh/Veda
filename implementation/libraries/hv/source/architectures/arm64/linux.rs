@@ -60,5 +60,5 @@ pub fn secondary(entry: u64, context: u64) -> VcpuState {
 }
 
 #[cfg(test)]
-#[path = "../../../../../../verification/unit/libraries/hv/architectures/arm64/linux/tests.rs"]
+#[path = "../../../../../../validation/unit/libraries/hv/architectures/arm64/linux/tests.rs"]
 mod tests;

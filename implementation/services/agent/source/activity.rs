@@ -351,5 +351,5 @@ fn duration(seconds: u64) -> String {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/agent/activity/tests.rs"]
+#[path = "../../../../validation/unit/services/agent/activity/tests.rs"]
 mod tests;

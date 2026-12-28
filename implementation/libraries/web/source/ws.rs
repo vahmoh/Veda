@@ -476,5 +476,5 @@ impl<C: Connection> WebSocket<C> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/web/ws/tests.rs"]
+#[path = "../../../../validation/unit/libraries/web/ws/tests.rs"]
 mod tests;

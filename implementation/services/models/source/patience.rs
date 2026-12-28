@@ -69,5 +69,5 @@ impl Patience {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/models/patience/tests.rs"]
+#[path = "../../../../validation/unit/services/models/patience/tests.rs"]
 mod tests;

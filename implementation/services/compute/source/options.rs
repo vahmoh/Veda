@@ -115,5 +115,5 @@ impl Default for Options {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/compute/options/tests.rs"]
+#[path = "../../../../validation/unit/services/compute/options/tests.rs"]
 mod tests;

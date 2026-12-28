@@ -258,5 +258,5 @@ fn part(whole: Vec<u8>, offset: usize, limit: usize, room: usize) -> Result<Vec<
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/libraries/bluetooth/sdp/server/tests.rs"]
+#[path = "../../../../../validation/unit/libraries/bluetooth/sdp/server/tests.rs"]
 mod tests;

@@ -944,5 +944,5 @@ pub fn present_by_reading<B: Backend + ?Sized>(
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/gl/backend/tests.rs"]
+#[path = "../../../../validation/unit/libraries/gl/backend/tests.rs"]
 mod tests;

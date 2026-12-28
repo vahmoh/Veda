@@ -172,5 +172,5 @@ impl ServiceRecord {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/libraries/bluetooth/sdp/client/tests.rs"]
+#[path = "../../../../../validation/unit/libraries/bluetooth/sdp/client/tests.rs"]
 mod tests;

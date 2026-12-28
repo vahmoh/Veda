@@ -86,5 +86,5 @@ pub fn choose(
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/videos/select/tests.rs"]
+#[path = "../../../../validation/unit/applications/videos/select/tests.rs"]
 mod tests;

@@ -373,5 +373,5 @@ fn hex(digest: &[u8; 16]) -> String {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/generation/components/videos/tests.rs"]
+#[path = "../../../../../validation/unit/generation/components/videos/tests.rs"]
 mod tests;

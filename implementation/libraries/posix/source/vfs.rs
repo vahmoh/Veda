@@ -375,5 +375,5 @@ pub fn to_linux(st: &Stat, offset: i64) -> linux::Stat {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/posix/vfs/tests.rs"]
+#[path = "../../../../validation/unit/libraries/posix/vfs/tests.rs"]
 mod tests;

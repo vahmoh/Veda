@@ -174,5 +174,5 @@ pub fn layout(text: &str, size: f32) -> Vec<(Vec2, Vec2)> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/interceptor/font/tests.rs"]
+#[path = "../../../../validation/unit/applications/interceptor/font/tests.rs"]
 mod tests;

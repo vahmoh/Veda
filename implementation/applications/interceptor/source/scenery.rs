@@ -385,5 +385,5 @@ pub fn bridge(road: &Road) -> (Mesh, Vec<Vec3>, Vec<Vec3>) {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/interceptor/scenery/tests.rs"]
+#[path = "../../../../validation/unit/applications/interceptor/scenery/tests.rs"]
 mod tests;

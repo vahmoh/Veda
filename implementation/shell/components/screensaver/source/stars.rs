@@ -180,5 +180,5 @@ pub fn splat(pixels: &mut [u32], stride: usize, w: i32, h: i32, x: f32, y: f32, 
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/shell/components/screensaver/stars/tests.rs"]
+#[path = "../../../../../validation/unit/shell/components/screensaver/stars/tests.rs"]
 mod tests;

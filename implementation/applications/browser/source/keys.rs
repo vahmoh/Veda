@@ -159,5 +159,5 @@ fn us_layout(code: u16, shift: bool) -> Option<char> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/browser/keys/tests.rs"]
+#[path = "../../../../validation/unit/applications/browser/keys/tests.rs"]
 mod tests;

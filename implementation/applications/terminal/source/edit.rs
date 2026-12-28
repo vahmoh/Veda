@@ -194,5 +194,5 @@ impl LineEditor {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/terminal/edit/tests.rs"]
+#[path = "../../../../validation/unit/applications/terminal/edit/tests.rs"]
 mod tests;

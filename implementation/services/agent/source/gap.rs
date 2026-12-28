@@ -35,5 +35,5 @@ pub fn last(said: &[i16], rate: u32) -> usize {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/agent/gap/tests.rs"]
+#[path = "../../../../validation/unit/services/agent/gap/tests.rs"]
 mod tests;

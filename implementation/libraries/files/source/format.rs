@@ -75,5 +75,5 @@ pub fn friendly_time_at(ns: u64, now_ns: u64) -> String {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/files/format/tests.rs"]
+#[path = "../../../../validation/unit/libraries/files/format/tests.rs"]
 mod tests;

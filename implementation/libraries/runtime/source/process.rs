@@ -709,5 +709,5 @@ impl<'a> Spawn<'a> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/runtime/process/tests.rs"]
+#[path = "../../../../validation/unit/libraries/runtime/process/tests.rs"]
 mod tests;

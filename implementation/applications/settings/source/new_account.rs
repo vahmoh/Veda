@@ -91,5 +91,5 @@ pub fn password_problem(new: &str, confirm: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/settings/new_account/tests.rs"]
+#[path = "../../../../validation/unit/applications/settings/new_account/tests.rs"]
 mod tests;

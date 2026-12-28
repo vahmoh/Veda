@@ -84,24 +84,24 @@ members = [
     "implementation/generation/components/videos",
     "implementation/generation/libraries",
     "implementation/drivers/nvme",
-    "verification/systest",
-    "verification/nettest",
-    "verification/testmic",
-    "verification/audiotest",
-    "verification/gputest",
-    "verification/fakedec",
-    "verification/modelstand",
-    "verification/testvoice",
-    "verification/stdcrates",
-    "verification/plugins",
-    "verification/guests/linux/checks",
-    "verification/guests/linux/bridgetest",
-    "verification/guests/linux/pcitest",
-    "verification/guests/linux/gpiotest",
-    "verification/guests/linux/efivartest",
-    "verification/guests/linux/timertest",
-    "verification/guests/linux/filestest",
-    "verification/guests/linux/kmspause",
+    "validation/systest",
+    "validation/nettest",
+    "validation/testmic",
+    "validation/audiotest",
+    "validation/gputest",
+    "validation/fakedec",
+    "validation/modelstand",
+    "validation/testvoice",
+    "validation/stdcrates",
+    "validation/plugins",
+    "validation/guests/linux/checks",
+    "validation/guests/linux/bridgetest",
+    "validation/guests/linux/pcitest",
+    "validation/guests/linux/gpiotest",
+    "validation/guests/linux/efivartest",
+    "validation/guests/linux/timertest",
+    "validation/guests/linux/filestest",
+    "validation/guests/linux/kmspause",
     "implementation/guests/linux/init",
     "implementation/guests/linux/compute",
     "implementation/guests/linux/logkeeper",
@@ -172,7 +172,7 @@ bootorder = { path = "implementation/libraries/bootorder" }
 guest-sys = { path = "implementation/guests/linux/sys" }
 guest-files = { path = "implementation/guests/linux/files" }
 guest-netlink = { path = "implementation/guests/linux/netlink" }
-guest-checks = { path = "verification/guests/linux/checks" }
+guest-checks = { path = "validation/guests/linux/checks" }
 # Cryptography for Wi-Fi security (RustCrypto, all no_std, pure Rust).
 sha1 = { version = "0.11", default-features = false }
 sha2 = { version = "0.11", default-features = false }
@@ -241,7 +241,7 @@ rustix = { version = "=1.1.5", default-features = false, features = ["std", "eve
 libc = { version = "=0.2.190", default-features = false }
 # Random bytes from the operating system, in the two releases crates use
 # (rand 0.10 the newer, rand 0.9 and others the older): what
-# verification/stdcrates checks of Veda's ports of them (implementation/
+# validation/stdcrates checks of Veda's ports of them (implementation/
 # ports/getrandom and getrandom-0.3), as of libc's and rustix's, and of
 # tempfile, which stands on them.
 getrandom = { version = "=0.4.3", default-features = false, features = ["std"] }
@@ -249,12 +249,12 @@ getrandom-0-3 = { package = "getrandom", version = "=0.3.4", default-features = 
 tempfile = { version = "3.27.0", default-features = false, features = ["getrandom"] }
 # The asynchronous runtime of Rust's ecosystem, on Veda's epoll, eventfd and
 # sockets (implementation/ports/tokio, and mio and socket2 under it): what
-# verification/stdcrates checks of them, and what crates built on it need.
+# validation/stdcrates checks of them, and what crates built on it need.
 tokio = { version = "=1.53.3", default-features = false, features = ["rt", "rt-multi-thread", "net", "time", "macros", "io-util", "sync", "process"] }
 # Loading shared libraries at run time, as Rust's crates load plug-ins and
 # drivers: the C library's dynamic linker behind a safer interface, in
 # dynamically linked programs on the standard library (implementation/
-# ports/libloading). What verification/plugins checks of it.
+# ports/libloading). What validation/plugins checks of it.
 libloading = { version = "=0.9.0", default-features = false, features = ["std"] }
 # HTTP/1.x message parsing (no_std).
 httparse = { version = "1.10", default-features = false }

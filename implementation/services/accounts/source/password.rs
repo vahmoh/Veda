@@ -164,5 +164,5 @@ pub fn acceptable(password: &str) -> Result<(), AccountError> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/accounts/password/tests.rs"]
+#[path = "../../../../validation/unit/services/accounts/password/tests.rs"]
 mod tests;

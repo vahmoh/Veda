@@ -196,7 +196,7 @@ The `libc` crate has the C functions themselves (`libc::dlopen`, ...).
 **Veda's own programs** are built by `cargo automation build`: one that
 loads libraries is a `Program::dynamic`, built in a target directory of
 its own (`target/std/dynamic`), as Cargo builds every crate again for
-other flags. `verification/plugins` is one.
+other flags. `validation/plugins` is one.
 
 ## In Python
 
@@ -329,7 +329,7 @@ constructors.
 
 ## Tests
 
-- **`verification/c/libraries.c`**, built statically (at a fixed address
+- **`validation/c/libraries.c`**, built statically (at a fixed address
   and position-independent) and dynamically, as the other C test programs
   are: statically, that loading fails as it says; dynamically, the dynamic
   linker and the C library where the program says, loading by path, a
@@ -339,21 +339,21 @@ constructors.
   before and after it was loaded, a library that uses the program's
   symbols, the errors, destructors at the program's end, `LD_LIBRARY_PATH`,
   a sandboxed program that loads nothing, and a Rust library from C. Its
-  libraries are `verification/c/shared` (`/system/tests/c/lib`).
-- **`verification/c/posix.c`** and **`cxx.cc`** run dynamically linked
+  libraries are `validation/c/shared` (`/system/tests/c/lib`).
+- **`validation/c/posix.c`** and **`cxx.cc`** run dynamically linked
   too; `cxx.cc` throws exceptions between itself and a C++ library
-  (`verification/c/shared/thrower.cc`), each way and through each other's
+  (`validation/c/shared/thrower.cc`), each way and through each other's
   frames, in threads too, with the C++ library they share
   (`/system/lib/libstdc++.so.6`) counting each once. `libraries.c` loads
   that library from C, which brings the C++ library in, and has it throw
   and catch in a thread that began before.
-- **`verification/rust/loading.rs`**, built in the three ways the Rust
-  test programs are: a Rust library (`verification/rust/shared`, a
+- **`validation/rust/loading.rs`**, built in the three ways the Rust
+  test programs are: a Rust library (`validation/rust/shared`, a
   `cdylib`) and a C one, the library's thread-locals, panics and
   backtraces beside them; **`stdlib.rs`** runs dynamically linked too.
-- **`verification/plugins`**, a `Program::dynamic`: libloading, as Veda's
+- **`validation/plugins`**, a `Program::dynamic`: libloading, as Veda's
   port has it.
-- **`verification/python/stdlib.py`**: `ctypes` (finding and loading
+- **`validation/python/stdlib.py`**: `ctypes` (finding and loading
   libraries, callbacks into Python, multiprocessing's shared values) and an
   extension module that Veda's GCC compiles and Python imports.
 - **`systest`** runs them all ([Testing](ARCHITECTURE.md#testing)), and

@@ -136,5 +136,5 @@ impl Namespace {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/libraries/acpi/aml/init/tests.rs"]
+#[path = "../../../../../validation/unit/libraries/acpi/aml/init/tests.rs"]
 mod tests;

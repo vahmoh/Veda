@@ -234,5 +234,5 @@ pub fn sphere(r: f32, rings: usize, sides: usize, params: Params) -> Mesh {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/interceptor/mesh/tests.rs"]
+#[path = "../../../../validation/unit/applications/interceptor/mesh/tests.rs"]
 mod tests;

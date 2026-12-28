@@ -791,5 +791,5 @@ impl Registry {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/ipc/tests.rs"]
+#[path = "../../../../validation/unit/libraries/ipc/tests.rs"]
 mod tests;

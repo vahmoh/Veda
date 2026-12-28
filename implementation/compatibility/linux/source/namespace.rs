@@ -101,5 +101,5 @@ fn map_to_program(root: &str, path: &str) -> String {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/compatibility/linux/namespace/tests.rs"]
+#[path = "../../../../validation/unit/compatibility/linux/namespace/tests.rs"]
 mod tests;

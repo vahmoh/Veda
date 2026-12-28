@@ -355,5 +355,5 @@ pub fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/shell/components/screensaver/field/tests.rs"]
+#[path = "../../../../../validation/unit/shell/components/screensaver/field/tests.rs"]
 mod tests;

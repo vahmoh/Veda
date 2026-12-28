@@ -224,5 +224,5 @@ impl Sentences {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/agent/sentences/tests.rs"]
+#[path = "../../../../validation/unit/services/agent/sentences/tests.rs"]
 mod tests;

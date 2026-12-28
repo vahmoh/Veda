@@ -60,5 +60,5 @@ pub fn home(cmdline: &str) -> Option<Guid> {
 }
 
 #[cfg(test)]
-#[path = "../../../verification/unit/bootloader/tests.rs"]
+#[path = "../../../validation/unit/bootloader/tests.rs"]
 mod tests;

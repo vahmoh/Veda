@@ -74,5 +74,5 @@ pub fn countdown(seconds: u64) -> String {
 }
 
 #[cfg(test)]
-#[path = "../../../../../../verification/unit/shell/components/desktop/agentic/greeting/tests.rs"]
+#[path = "../../../../../../validation/unit/shell/components/desktop/agentic/greeting/tests.rs"]
 mod tests;

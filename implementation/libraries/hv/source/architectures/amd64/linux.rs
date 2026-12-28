@@ -263,5 +263,5 @@ pub fn entry(kernel_at: u64) -> u64 {
 }
 
 #[cfg(test)]
-#[path = "../../../../../../verification/unit/libraries/hv/architectures/amd64/linux/tests.rs"]
+#[path = "../../../../../../validation/unit/libraries/hv/architectures/amd64/linux/tests.rs"]
 mod tests;

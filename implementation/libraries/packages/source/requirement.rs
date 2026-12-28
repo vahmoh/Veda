@@ -245,5 +245,5 @@ as_string!(Requirement);
 as_string!(Provision);
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/packages/requirement/tests.rs"]
+#[path = "../../../../validation/unit/libraries/packages/requirement/tests.rs"]
 mod tests;

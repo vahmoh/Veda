@@ -522,5 +522,5 @@ impl<D: Disk> Store<D> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/models/store/tests.rs"]
+#[path = "../../../../validation/unit/services/models/store/tests.rs"]
 mod tests;

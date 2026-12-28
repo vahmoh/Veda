@@ -62,5 +62,5 @@ pub fn slots(w: u32, h: u32, fps_num: u32, fps_den: u32) -> u32 {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/videos/layout/tests.rs"]
+#[path = "../../../../validation/unit/applications/videos/layout/tests.rs"]
 mod tests;

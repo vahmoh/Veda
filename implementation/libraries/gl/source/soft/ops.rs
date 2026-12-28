@@ -335,5 +335,5 @@ pub fn write_feedback(b: &mut SoftBackend, p: &SoftProgram, ranges: &[BufferRang
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/libraries/gl/soft/ops/tests.rs"]
+#[path = "../../../../../validation/unit/libraries/gl/soft/ops/tests.rs"]
 mod tests;

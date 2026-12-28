@@ -104,5 +104,5 @@ fn files_under(dir: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/generation/libraries/output/tests.rs"]
+#[path = "../../../../validation/unit/generation/libraries/output/tests.rs"]
 mod tests;

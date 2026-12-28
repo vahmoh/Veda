@@ -105,5 +105,5 @@ impl Window {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/driver-virtual-machine/window/tests.rs"]
+#[path = "../../../../validation/unit/services/driver-virtual-machine/window/tests.rs"]
 mod tests;

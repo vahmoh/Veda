@@ -125,5 +125,5 @@ impl<C> Waiting<C> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/init/connections/tests.rs"]
+#[path = "../../../../validation/unit/services/init/connections/tests.rs"]
 mod tests;

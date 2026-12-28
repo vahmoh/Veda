@@ -242,5 +242,5 @@ impl Shape {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/paint/shapes/tests.rs"]
+#[path = "../../../../validation/unit/applications/paint/shapes/tests.rs"]
 mod tests;

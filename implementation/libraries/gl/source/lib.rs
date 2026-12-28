@@ -38,7 +38,7 @@ pub mod veda;
 pub mod virgl;
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/gl/tests/mod.rs"]
+#[path = "../../../../validation/unit/libraries/gl/tests/mod.rs"]
 mod tests;
 
 pub use context::{Config, Context, Local};

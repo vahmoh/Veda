@@ -117,5 +117,5 @@ fn floating_point(syndrome: u64) -> i32 {
 }
 
 #[cfg(test)]
-#[path = "../../../../../../verification/unit/compatibility/linux/architectures/arm64/fault/tests.rs"]
+#[path = "../../../../../../validation/unit/compatibility/linux/architectures/arm64/fault/tests.rs"]
 mod tests;

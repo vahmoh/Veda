@@ -398,5 +398,5 @@ pub fn sea(t: &Terrain) -> Mesh {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/interceptor/groundmesh/tests.rs"]
+#[path = "../../../../validation/unit/applications/interceptor/groundmesh/tests.rs"]
 mod tests;

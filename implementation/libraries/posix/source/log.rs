@@ -73,5 +73,5 @@ fn write_lines(mut text: &[u8], mut write: impl FnMut(&[u8])) {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/posix/log/tests.rs"]
+#[path = "../../../../validation/unit/libraries/posix/log/tests.rs"]
 mod tests;

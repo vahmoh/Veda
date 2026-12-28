@@ -1574,5 +1574,5 @@ pub mod platform {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/abi/tests.rs"]
+#[path = "../../../../validation/unit/libraries/abi/tests.rs"]
 mod tests;

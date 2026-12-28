@@ -255,5 +255,5 @@ fn disc(
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/shell/components/screensaver/drift/tests.rs"]
+#[path = "../../../../../validation/unit/shell/components/screensaver/drift/tests.rs"]
 mod tests;

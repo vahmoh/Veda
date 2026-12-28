@@ -132,5 +132,5 @@ impl Pacer {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/videos/pacing/tests.rs"]
+#[path = "../../../../validation/unit/applications/videos/pacing/tests.rs"]
 mod tests;

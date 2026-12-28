@@ -339,5 +339,5 @@ fn design(phases: usize, taps: usize, ratio: f64) -> Vec<i16> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/audio/resample/tests.rs"]
+#[path = "../../../../validation/unit/libraries/audio/resample/tests.rs"]
 mod tests;

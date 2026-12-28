@@ -289,5 +289,5 @@ pub mod builder {
 }
 
 #[cfg(all(test, feature = "std"))]
-#[path = "../../../../verification/unit/libraries/initrd/tests.rs"]
+#[path = "../../../../validation/unit/libraries/initrd/tests.rs"]
 mod tests;

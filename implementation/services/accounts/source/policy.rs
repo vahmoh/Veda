@@ -130,5 +130,5 @@ pub fn needs_password(change: Change) -> bool {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/accounts/policy/tests.rs"]
+#[path = "../../../../validation/unit/services/accounts/policy/tests.rs"]
 mod tests;

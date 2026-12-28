@@ -108,5 +108,5 @@ pub fn major(devices: &str, name: &str) -> Option<u32> {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/guests/linux/compute/cards/tests.rs"]
+#[path = "../../../../../validation/unit/guests/linux/compute/cards/tests.rs"]
 mod tests;

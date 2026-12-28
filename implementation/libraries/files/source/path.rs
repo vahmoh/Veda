@@ -281,5 +281,5 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/files/path/tests.rs"]
+#[path = "../../../../validation/unit/libraries/files/path/tests.rs"]
 mod tests;

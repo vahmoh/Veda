@@ -326,9 +326,9 @@ the vDSO, at the cost of a few dozen instructions: no system call.
   (x86-64's and ARM64's, its signal return a signal frame's), and its
   code run as a program runs it, its data page set as the tests choose
   and its system calls the host's.
-- **`systest`** runs foreign code itself (`verification/systest/source/foreign.rs`:
+- **`systest`** runs foreign code itself (`validation/systest/source/foreign.rs`:
   a system call, faults, the thread pointer, interruptions), then the
-  Linux programs of `verification/linux`, which Linux's own toolchains
+  Linux programs of `validation/linux`, which Linux's own toolchains
   build for the architecture (`automation/source/compatibility.rs`) into
   `/system/tests/linux`:
 
@@ -374,4 +374,4 @@ the vDSO, at the cost of a few dozen instructions: no system call.
   monotonic clock across threads, a panic unwound, memory, TCP on the
   loopback interface, `Command`).
   Each passes on Linux too, as it does on Veda.
-- **`verification/ui/linux-programs.vts`** runs them in the Terminal.
+- **`validation/ui/linux-programs.vts`** runs them in the Terminal.

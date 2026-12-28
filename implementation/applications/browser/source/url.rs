@@ -217,5 +217,5 @@ pub fn encode_query(text: &str) -> String {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/browser/url/tests.rs"]
+#[path = "../../../../validation/unit/applications/browser/url/tests.rs"]
 mod tests;

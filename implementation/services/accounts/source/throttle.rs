@@ -184,5 +184,5 @@ impl Throttles {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/accounts/throttle/tests.rs"]
+#[path = "../../../../validation/unit/services/accounts/throttle/tests.rs"]
 mod tests;

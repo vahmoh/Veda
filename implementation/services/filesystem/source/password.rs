@@ -36,5 +36,5 @@ fn refused(why: Refused) -> PasswordError {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/filesystem/password/tests.rs"]
+#[path = "../../../../validation/unit/services/filesystem/password/tests.rs"]
 mod tests;

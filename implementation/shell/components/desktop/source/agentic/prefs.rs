@@ -57,5 +57,5 @@ impl Prefs {
 }
 
 #[cfg(test)]
-#[path = "../../../../../../verification/unit/shell/components/desktop/agentic/prefs/tests.rs"]
+#[path = "../../../../../../validation/unit/shell/components/desktop/agentic/prefs/tests.rs"]
 mod tests;

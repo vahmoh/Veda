@@ -381,5 +381,5 @@ pub fn shows_zero(n: Number) -> bool {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/calculator/format/tests.rs"]
+#[path = "../../../../validation/unit/applications/calculator/format/tests.rs"]
 mod tests;

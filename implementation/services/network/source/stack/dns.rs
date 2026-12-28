@@ -709,5 +709,5 @@ impl Stack {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/services/network/stack/dns/tests.rs"]
+#[path = "../../../../../validation/unit/services/network/stack/dns/tests.rs"]
 pub(crate) mod tests;

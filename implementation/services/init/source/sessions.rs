@@ -121,5 +121,5 @@ impl Sessions {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/init/sessions/tests.rs"]
+#[path = "../../../../validation/unit/services/init/sessions/tests.rs"]
 mod tests;

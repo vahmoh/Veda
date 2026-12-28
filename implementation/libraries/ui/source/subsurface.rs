@@ -165,5 +165,5 @@ impl Kept {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/ui/subsurface/tests.rs"]
+#[path = "../../../../validation/unit/libraries/ui/subsurface/tests.rs"]
 mod tests;

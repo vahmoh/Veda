@@ -54,10 +54,10 @@ pub mod transaction;
 pub mod version;
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/packages/memfs.rs"]
+#[path = "../../../../validation/unit/libraries/packages/memfs.rs"]
 mod memfs;
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/packages/tests.rs"]
+#[path = "../../../../validation/unit/libraries/packages/tests.rs"]
 mod tests;
 
 use alloc::string::String;

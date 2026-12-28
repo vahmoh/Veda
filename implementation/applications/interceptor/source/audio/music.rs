@@ -172,5 +172,5 @@ impl<D: AsRef<[u8]>> Default for Music<D> {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/applications/interceptor/audio/music/tests.rs"]
+#[path = "../../../../../validation/unit/applications/interceptor/audio/music/tests.rs"]
 mod tests;

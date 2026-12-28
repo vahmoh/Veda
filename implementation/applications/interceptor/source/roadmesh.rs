@@ -338,5 +338,5 @@ fn chunk(road: &Road, depth: &[f32], start: usize, end: usize) -> Chunk {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/interceptor/roadmesh/tests.rs"]
+#[path = "../../../../validation/unit/applications/interceptor/roadmesh/tests.rs"]
 mod tests;

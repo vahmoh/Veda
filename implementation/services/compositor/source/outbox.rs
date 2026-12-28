@@ -190,5 +190,5 @@ impl Outbox {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/compositor/outbox/tests.rs"]
+#[path = "../../../../validation/unit/services/compositor/outbox/tests.rs"]
 mod tests;

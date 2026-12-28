@@ -1081,5 +1081,5 @@ impl DeviceAttachment {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/proto/net/tests.rs"]
+#[path = "../../../../validation/unit/libraries/proto/net/tests.rs"]
 mod tests;

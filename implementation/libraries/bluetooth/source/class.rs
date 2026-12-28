@@ -100,5 +100,5 @@ impl Class {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/bluetooth/class/tests.rs"]
+#[path = "../../../../validation/unit/libraries/bluetooth/class/tests.rs"]
 mod tests;

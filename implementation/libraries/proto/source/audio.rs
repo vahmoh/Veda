@@ -1007,5 +1007,5 @@ impl InputStream {
 extern crate std;
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/proto/audio/tests.rs"]
+#[path = "../../../../validation/unit/libraries/proto/audio/tests.rs"]
 mod tests;

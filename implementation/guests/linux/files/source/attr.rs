@@ -128,5 +128,5 @@ pub fn stat_of_entry(entry: &DirEntry, of: &Stat) -> Stat {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/guests/linux/files/attr/tests.rs"]
+#[path = "../../../../../validation/unit/guests/linux/files/attr/tests.rs"]
 mod tests;

@@ -385,5 +385,5 @@ impl Nodes {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/guests/linux/files/nodes/tests.rs"]
+#[path = "../../../../../validation/unit/guests/linux/files/nodes/tests.rs"]
 mod tests;

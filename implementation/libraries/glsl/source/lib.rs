@@ -57,7 +57,7 @@ pub mod tgsi;
 pub mod types;
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/glsl/tests/mod.rs"]
+#[path = "../../../../validation/unit/libraries/glsl/tests/mod.rs"]
 mod tests;
 
 use alloc::string::String;

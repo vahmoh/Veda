@@ -216,5 +216,5 @@ pub fn rates_for(channel: u8) -> &'static [u8] {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/wlan/ie/tests.rs"]
+#[path = "../../../../validation/unit/services/wlan/ie/tests.rs"]
 mod tests;

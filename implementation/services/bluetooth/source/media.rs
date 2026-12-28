@@ -96,5 +96,5 @@ impl MediaClock {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/bluetooth/media/tests.rs"]
+#[path = "../../../../validation/unit/services/bluetooth/media/tests.rs"]
 mod tests;

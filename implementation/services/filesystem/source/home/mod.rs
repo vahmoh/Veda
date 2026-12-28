@@ -56,7 +56,7 @@ mod start;
 mod superblock;
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/services/filesystem/home/tests/mod.rs"]
+#[path = "../../../../../validation/unit/services/filesystem/home/tests/mod.rs"]
 pub(crate) mod tests;
 
 pub use cache::{Left, Wanted};

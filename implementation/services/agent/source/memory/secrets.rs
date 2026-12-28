@@ -389,5 +389,5 @@ fn value_at(words: &[String], at: usize) -> Option<usize> {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/services/agent/memory/secrets/tests.rs"]
+#[path = "../../../../../validation/unit/services/agent/memory/secrets/tests.rs"]
 mod tests;

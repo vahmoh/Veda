@@ -366,5 +366,5 @@ pub fn decode_raw(f: Format, b: &[u8]) -> Texel {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/gl/pixels/tests.rs"]
+#[path = "../../../../validation/unit/libraries/gl/pixels/tests.rs"]
 mod tests;

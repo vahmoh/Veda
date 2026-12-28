@@ -135,5 +135,5 @@ pub fn here<'a>(names: impl IntoIterator<Item = &'a str> + Clone) -> bool {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/models/cuda/tests.rs"]
+#[path = "../../../../validation/unit/services/models/cuda/tests.rs"]
 mod tests;

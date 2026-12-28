@@ -174,5 +174,5 @@ pub fn load(text: &str) -> Calculator {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/calculator/store/tests.rs"]
+#[path = "../../../../validation/unit/applications/calculator/store/tests.rs"]
 mod tests;

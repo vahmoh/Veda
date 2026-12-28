@@ -110,5 +110,5 @@ impl Staging {
 }
 
 #[cfg(test)]
-#[path = "../../../../../../verification/unit/shell/components/desktop/agentic/staging/tests.rs"]
+#[path = "../../../../../../validation/unit/shell/components/desktop/agentic/staging/tests.rs"]
 mod tests;

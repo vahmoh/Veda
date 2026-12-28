@@ -342,5 +342,5 @@ impl Player {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/guests/linux/alsa/player/tests.rs"]
+#[path = "../../../../../validation/unit/guests/linux/alsa/player/tests.rs"]
 mod tests;

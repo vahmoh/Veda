@@ -77,5 +77,5 @@ pub fn hint(password: &str, again: &str) -> Option<Hint> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/encryption/password/tests.rs"]
+#[path = "../../../../validation/unit/libraries/encryption/password/tests.rs"]
 mod tests;

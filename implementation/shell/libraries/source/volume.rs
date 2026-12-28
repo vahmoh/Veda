@@ -134,5 +134,5 @@ pub fn draw(ui: &mut Ui, r: Rect, level: Option<Level>, unit: f32, color: Color,
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/shell/libraries/volume/tests.rs"]
+#[path = "../../../../validation/unit/shell/libraries/volume/tests.rs"]
 mod tests;

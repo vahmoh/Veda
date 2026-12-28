@@ -750,5 +750,5 @@ impl Tlsf {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/heap/tests.rs"]
+#[path = "../../../../validation/unit/libraries/heap/tests.rs"]
 mod tests;

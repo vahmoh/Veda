@@ -86,5 +86,5 @@ pub(crate) fn same(a: &[u8], b: &[u8]) -> bool {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/filesystem/tests.rs"]
+#[path = "../../../../validation/unit/services/filesystem/tests.rs"]
 mod tests;

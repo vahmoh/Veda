@@ -151,5 +151,5 @@ impl Locks {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/encryption/tests.rs"]
+#[path = "../../../../validation/unit/libraries/encryption/tests.rs"]
 mod tests;

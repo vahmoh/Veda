@@ -567,5 +567,5 @@ impl Iterator for PathIter<'_> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/raster/path/tests.rs"]
+#[path = "../../../../validation/unit/libraries/raster/path/tests.rs"]
 mod tests;

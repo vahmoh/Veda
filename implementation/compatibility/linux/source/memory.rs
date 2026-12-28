@@ -582,5 +582,5 @@ pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u32, new_addr: u64) -
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/compatibility/linux/memory/tests.rs"]
+#[path = "../../../../validation/unit/compatibility/linux/memory/tests.rs"]
 mod tests;

@@ -178,5 +178,5 @@ pub fn resize(b: &Bitmap, w: i32, h: i32, how: Resample) -> Bitmap {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/paint/transform/tests.rs"]
+#[path = "../../../../validation/unit/applications/paint/transform/tests.rs"]
 mod tests;

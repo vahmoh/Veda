@@ -136,5 +136,5 @@ pub fn untrusted_line(text: &str, max: usize) -> String {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/agent/notice/tests.rs"]
+#[path = "../../../../validation/unit/services/agent/notice/tests.rs"]
 mod tests;

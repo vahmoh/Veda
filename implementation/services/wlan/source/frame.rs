@@ -513,5 +513,5 @@ pub fn null_to_ds(bssid: &Mac, sa: &Mac, seq: u16, power_save: bool) -> Vec<u8> 
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/wlan/frame/tests.rs"]
+#[path = "../../../../validation/unit/services/wlan/frame/tests.rs"]
 mod tests;

@@ -186,5 +186,5 @@ pub fn unresolved(libraries: &[(String, Dynamic)], system: &[String]) -> Vec<(St
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/guests/linux/compute/links/tests.rs"]
+#[path = "../../../../../validation/unit/guests/linux/compute/links/tests.rs"]
 mod tests;

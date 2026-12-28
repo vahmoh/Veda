@@ -303,5 +303,5 @@ impl<M> Window<M> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/compositor/window/tests.rs"]
+#[path = "../../../../validation/unit/services/compositor/window/tests.rs"]
 mod tests;

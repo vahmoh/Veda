@@ -213,5 +213,5 @@ pub fn take_back(b: &[u8; SIZE]) -> Option<TakenBack> {
 }
 
 #[cfg(test)]
-#[path = "../../../../../../verification/unit/compatibility/linux/architectures/arm64/frame/tests.rs"]
+#[path = "../../../../../../validation/unit/compatibility/linux/architectures/arm64/frame/tests.rs"]
 mod tests;

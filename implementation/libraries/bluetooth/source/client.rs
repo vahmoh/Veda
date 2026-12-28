@@ -225,5 +225,5 @@ impl Watcher {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/bluetooth/client/tests.rs"]
+#[path = "../../../../validation/unit/libraries/bluetooth/client/tests.rs"]
 mod tests;

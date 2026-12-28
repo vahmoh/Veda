@@ -445,5 +445,5 @@ pub fn select(ap: &Rsne, allow_sae: bool) -> Result<Selection, SelectError> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/wlan/rsn/tests.rs"]
+#[path = "../../../../validation/unit/services/wlan/rsn/tests.rs"]
 mod tests;

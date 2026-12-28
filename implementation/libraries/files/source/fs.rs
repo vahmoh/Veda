@@ -1096,5 +1096,5 @@ fn sum_tree(c: &impl Calls, items: &[String], list: &str, hook: Hook) -> Result<
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/files/fs/tests.rs"]
+#[path = "../../../../validation/unit/libraries/files/fs/tests.rs"]
 mod tests;

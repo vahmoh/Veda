@@ -369,5 +369,5 @@ pub fn verify(bytes: &[u8], policy: &Policy) -> Result<Verified, Error> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/packages/index/tests.rs"]
+#[path = "../../../../validation/unit/libraries/packages/index/tests.rs"]
 mod tests;

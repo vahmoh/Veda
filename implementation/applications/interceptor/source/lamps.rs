@@ -171,5 +171,5 @@ pub fn mesh(kind: Kind) -> crate::mesh::Mesh {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/interceptor/lamps/tests.rs"]
+#[path = "../../../../validation/unit/applications/interceptor/lamps/tests.rs"]
 mod tests;

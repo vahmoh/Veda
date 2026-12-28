@@ -568,5 +568,5 @@ pub fn visual(line: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/browser/scripts/tests.rs"]
+#[path = "../../../../validation/unit/applications/browser/scripts/tests.rs"]
 mod tests;

@@ -404,7 +404,7 @@ licences ([Licensing](LICENSING.md)), whose texts the image carries in
 
 ## Tests
 
-- **`verification/c/posix.c`** checks the C library and the POSIX layer:
+- **`validation/c/posix.c`** checks the C library and the POSIX layer:
   startup, standard I/O, memory, the system image's files mapped in place,
   other files' mappings showing what is written into them, mappings that
   take others' place, the C library's databases, memory files, shared
@@ -424,21 +424,21 @@ licences ([Licensing](LICENSING.md)), whose texts the image carries in
   that wait for the same), `eventfd`, `posix_fallocate`, Unix domain
   sockets, sockets shut while others wait on them, and sockets shared with
   child processes.
-- **`verification/c/cxx.cc`** checks the C++ library: exceptions (across
+- **`validation/c/cxx.cc`** checks the C++ library: exceptions (across
   threads too), run-time types, static constructors, containers, streams,
   threads, and, linked dynamically, exceptions between it and a C++
   library it loads, with the C++ library they share.
-- **`verification/c/libraries.c`** checks shared libraries and loading
-  them at run time, with the libraries of `verification/c/shared`
+- **`validation/c/libraries.c`** checks shared libraries and loading
+  them at run time, with the libraries of `validation/c/shared`
   ([Linking and loading](LINKING.md#tests)).
-- **`systest`** runs them inside Veda with `verification/c/hello.c`, each
+- **`systest`** runs them inside Veda with `validation/c/hello.c`, each
   linked statically, at a fixed address and position-independent, and
   dynamically (`<name>-dynamic`), and tests the kernel's sockets, memory
   protection, private memory, copies of processes (copy-on-write, shared
   memory, the handles that move to the copy), memory barriers, exit
   futexes and futexes in shared memory, and the VFS's open files and
   shared memory objects.
-- **`verification/ui/c-programs.vts`** runs programs in the Terminal
+- **`validation/ui/c-programs.vts`** runs programs in the Terminal
   (exit statuses, an interactive program, Ctrl+C and Ctrl+D, pipes and
   files), and **`c-compile.vts`** compiles one with GCC inside Veda.
 - **Unit tests** of `implementation/libraries/elf` and

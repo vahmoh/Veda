@@ -141,5 +141,5 @@ pub mod driver_virtual_machine {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/proto/startup/tests.rs"]
+#[path = "../../../../validation/unit/libraries/proto/startup/tests.rs"]
 mod tests;

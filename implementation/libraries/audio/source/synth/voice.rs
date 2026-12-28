@@ -503,5 +503,5 @@ impl Instrument for Bed {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/libraries/audio/synth/voice/tests.rs"]
+#[path = "../../../../../validation/unit/libraries/audio/synth/voice/tests.rs"]
 mod tests;

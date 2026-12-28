@@ -252,5 +252,5 @@ impl Capture {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/terminal/text/tests.rs"]
+#[path = "../../../../validation/unit/applications/terminal/text/tests.rs"]
 mod tests;

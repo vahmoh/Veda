@@ -45,5 +45,5 @@ pub(crate) fn orientation(tiff: &[u8]) -> Option<Orientation> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/image/exif/tests.rs"]
+#[path = "../../../../validation/unit/libraries/image/exif/tests.rs"]
 mod tests;

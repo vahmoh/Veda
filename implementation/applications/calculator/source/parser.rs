@@ -287,5 +287,5 @@ pub fn open_parens(tokens: &[Token]) -> usize {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/calculator/parser/tests.rs"]
+#[path = "../../../../validation/unit/applications/calculator/parser/tests.rs"]
 mod tests;

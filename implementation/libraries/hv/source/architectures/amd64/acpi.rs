@@ -47,5 +47,5 @@ pub fn platform(i8042: bool) -> Platform {
 }
 
 #[cfg(test)]
-#[path = "../../../../../../verification/unit/libraries/hv/architectures/amd64/acpi/tests.rs"]
+#[path = "../../../../../../validation/unit/libraries/hv/architectures/amd64/acpi/tests.rs"]
 mod tests;

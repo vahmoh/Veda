@@ -98,5 +98,5 @@ pub fn sound(a: &AudioStream) -> String {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/videos/text/tests.rs"]
+#[path = "../../../../validation/unit/applications/videos/text/tests.rs"]
 mod tests;

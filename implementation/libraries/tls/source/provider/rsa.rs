@@ -223,5 +223,5 @@ fn positive_integer(contents: &[u8]) -> Option<&[u8]> {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/libraries/tls/provider/rsa/tests.rs"]
+#[path = "../../../../../validation/unit/libraries/tls/provider/rsa/tests.rs"]
 mod tests;

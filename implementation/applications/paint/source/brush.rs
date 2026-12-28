@@ -665,5 +665,5 @@ pub fn filled(w: i32, h: i32, px: u32) -> Bitmap {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/paint/brush/tests.rs"]
+#[path = "../../../../validation/unit/applications/paint/brush/tests.rs"]
 mod tests;

@@ -167,5 +167,5 @@ impl Pending {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/driver-virtual-machine/waits/tests.rs"]
+#[path = "../../../../validation/unit/services/driver-virtual-machine/waits/tests.rs"]
 mod tests;

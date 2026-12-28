@@ -423,9 +423,9 @@ fn crc16(data: &[u8]) -> u16 {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/generation/components/videos/flac/decode.rs"]
+#[path = "../../../../../validation/unit/generation/components/videos/flac/decode.rs"]
 pub mod decode;
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/generation/components/videos/flac/tests.rs"]
+#[path = "../../../../../validation/unit/generation/components/videos/flac/tests.rs"]
 mod tests;

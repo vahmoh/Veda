@@ -184,5 +184,5 @@ impl Rng {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/shell/components/screensaver/noise/tests.rs"]
+#[path = "../../../../../validation/unit/shell/components/screensaver/noise/tests.rs"]
 mod tests;

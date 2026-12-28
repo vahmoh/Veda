@@ -181,5 +181,5 @@ impl Raw {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/posix/sockaddr/tests.rs"]
+#[path = "../../../../validation/unit/libraries/posix/sockaddr/tests.rs"]
 mod tests;

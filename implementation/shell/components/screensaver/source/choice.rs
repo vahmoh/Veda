@@ -90,5 +90,5 @@ pub fn pick(chosen: &str, last: Option<&str>, rng: &mut Rng) -> &'static Kind {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/shell/components/screensaver/choice/tests.rs"]
+#[path = "../../../../../validation/unit/shell/components/screensaver/choice/tests.rs"]
 mod tests;

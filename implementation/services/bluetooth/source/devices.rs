@@ -195,5 +195,5 @@ impl Devices {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/bluetooth/devices/tests.rs"]
+#[path = "../../../../validation/unit/services/bluetooth/devices/tests.rs"]
 mod tests;

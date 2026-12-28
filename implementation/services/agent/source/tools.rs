@@ -947,5 +947,5 @@ pub fn ok(result: Value) -> String {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/agent/tools/tests.rs"]
+#[path = "../../../../validation/unit/services/agent/tools/tests.rs"]
 mod tests;

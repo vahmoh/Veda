@@ -202,7 +202,7 @@ pub fn build(o: &Options) -> Result<System> {
         add_all(&mut initrd, &mut licensed, crate::certificates::image_files(&build.join("downloads"))?);
     }
     // Videos for the stand-in decoder, fakedec (the GUI scripts').
-    let clips = util::workspace_root().join("verification/fakedec/clips");
+    let clips = util::workspace_root().join("validation/fakedec/clips");
     for path in util::files_under(&clips)? {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         if name != "README.md" {

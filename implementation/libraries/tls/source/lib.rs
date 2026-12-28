@@ -91,5 +91,5 @@ pub fn connect_over(
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/tls/tests/mod.rs"]
+#[path = "../../../../validation/unit/libraries/tls/tests/mod.rs"]
 mod tests;

@@ -423,5 +423,5 @@ fn builtin_effect(name: &str, args: &[Option<&str>], words: &[Word], reading: &R
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/terminal/classify/tests.rs"]
+#[path = "../../../../validation/unit/applications/terminal/classify/tests.rs"]
 mod tests;

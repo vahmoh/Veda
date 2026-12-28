@@ -312,5 +312,5 @@ pub fn madvise(addr: usize, len: usize, advice: u32) -> SysResult {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/posix/mem/tests.rs"]
+#[path = "../../../../validation/unit/libraries/posix/mem/tests.rs"]
 mod tests;

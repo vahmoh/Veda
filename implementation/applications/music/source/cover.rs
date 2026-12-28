@@ -133,5 +133,5 @@ impl<K: PartialEq, V> Recent<K, V> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/music/cover/tests.rs"]
+#[path = "../../../../validation/unit/applications/music/cover/tests.rs"]
 mod tests;

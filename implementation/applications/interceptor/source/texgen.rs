@@ -444,5 +444,5 @@ pub fn billboards(w: usize) -> Vec<Image> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/interceptor/texgen/tests.rs"]
+#[path = "../../../../validation/unit/applications/interceptor/texgen/tests.rs"]
 mod tests;

@@ -208,5 +208,5 @@ pub unsafe fn sched_setaffinity(tid: i32, size: usize, mask: usize) -> SysResult
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/posix/sched/tests.rs"]
+#[path = "../../../../validation/unit/libraries/posix/sched/tests.rs"]
 mod tests;

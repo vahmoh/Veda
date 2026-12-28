@@ -649,5 +649,5 @@ impl Link {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/proto/netring/tests.rs"]
+#[path = "../../../../validation/unit/libraries/proto/netring/tests.rs"]
 mod tests;

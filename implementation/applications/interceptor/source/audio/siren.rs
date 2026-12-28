@@ -173,5 +173,5 @@ impl Voiced for Voice {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/applications/interceptor/audio/siren/tests.rs"]
+#[path = "../../../../../validation/unit/applications/interceptor/audio/siren/tests.rs"]
 mod tests;

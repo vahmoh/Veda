@@ -358,5 +358,5 @@ impl<M: Memory> Shm<M> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/filesystem/shared_memory/tests.rs"]
+#[path = "../../../../validation/unit/services/filesystem/shared_memory/tests.rs"]
 mod tests;

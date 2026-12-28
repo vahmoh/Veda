@@ -1064,5 +1064,5 @@ pub fn skip_name(l: SkipLevel) -> &'static str {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/videos/playback/tests.rs"]
+#[path = "../../../../validation/unit/applications/videos/playback/tests.rs"]
 mod tests;

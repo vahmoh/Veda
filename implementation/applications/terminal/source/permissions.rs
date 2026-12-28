@@ -155,5 +155,5 @@ pub fn letters(mode: u32) -> String {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/terminal/permissions/tests.rs"]
+#[path = "../../../../validation/unit/applications/terminal/permissions/tests.rs"]
 mod tests;

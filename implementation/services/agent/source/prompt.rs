@@ -371,5 +371,5 @@ pub fn catalog(
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/agent/prompt/tests.rs"]
+#[path = "../../../../validation/unit/services/agent/prompt/tests.rs"]
 mod tests;

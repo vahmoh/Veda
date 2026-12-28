@@ -119,5 +119,5 @@ pub fn playable(info: &MediaInfo) -> Result<(), media::MediaError> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/media-decoder/info/tests.rs"]
+#[path = "../../../../validation/unit/services/media-decoder/info/tests.rs"]
 mod tests;

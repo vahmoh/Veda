@@ -138,5 +138,5 @@ impl fmt::Display for Unusable {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/guests/linux/files/options/tests.rs"]
+#[path = "../../../../../validation/unit/guests/linux/files/options/tests.rs"]
 mod tests;

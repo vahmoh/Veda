@@ -652,5 +652,5 @@ impl Events {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/agent/think/tests.rs"]
+#[path = "../../../../validation/unit/services/agent/think/tests.rs"]
 mod tests;

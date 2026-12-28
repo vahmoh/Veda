@@ -19,7 +19,7 @@
 //! of it, so its echo canceller knows nothing of it.
 //!
 //! Scripts queue speech with `mic-say "..."`, in the tests' own voice
-//! (verification/testvoice), which the stand-in for the listener reads;
+//! (validation/testvoice), which the stand-in for the listener reads;
 //! with `mic-wav`, a recording; and with `mic-kept`, what the machine
 //! itself said before.
 

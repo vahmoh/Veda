@@ -522,5 +522,5 @@ impl Nl80211 {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/guests/linux/wifi/nl80211/linux.rs"]
+#[path = "../../../../../validation/unit/guests/linux/wifi/nl80211/linux.rs"]
 pub mod linux;

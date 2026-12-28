@@ -755,5 +755,5 @@ impl Sampled {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/libraries/gl/soft/texture/tests.rs"]
+#[path = "../../../../../validation/unit/libraries/gl/soft/texture/tests.rs"]
 mod tests;

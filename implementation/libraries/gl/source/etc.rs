@@ -423,5 +423,5 @@ fn eac11(e: &Eac, i: usize, signed: bool) -> f32 {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/gl/etc/tests.rs"]
+#[path = "../../../../validation/unit/libraries/gl/etc/tests.rs"]
 mod tests;

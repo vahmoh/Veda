@@ -245,5 +245,5 @@ from another system, and Veda's entry from the firmware's boot menu.
 ";
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/installer/boot/tests.rs"]
+#[path = "../../../../validation/unit/services/installer/boot/tests.rs"]
 mod tests;

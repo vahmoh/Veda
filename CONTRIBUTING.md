@@ -42,7 +42,7 @@ what both architectures share has to work on both.
 
    ```bash
    cargo test -p network                                          # one crate's unit tests, on the host
-   cargo automation script verification/ui/firewall-question.vts  # one GUI script, headless
+   cargo automation script validation/ui/firewall-question.vts    # one GUI script, headless
    cargo automation run --cmdline run=settings                    # boot with an application started
    ```
 
@@ -122,17 +122,17 @@ A change is finished when it is tested where it could break:
 
 | What changed | Test it with | Run it with |
 |--------------|--------------|-------------|
-| Logic: parsing, protocols, state, maths | Unit tests in `verification/unit`, at the code's path ([Testing](documentation/CODING.md#formatting-and-testing)) | `cargo test -p <crate>` |
+| Logic: parsing, protocols, state, maths | Unit tests in `validation/unit`, at the code's path ([Testing](documentation/CODING.md#formatting-and-testing)) | `cargo test -p <crate>` |
 | The kernel, services, the POSIX layer, the standard library | `systest`, and the C and Rust test programs | `cargo automation test` |
-| Applications, the shell, devices, recovery | A GUI script in `verification/ui` | `cargo automation script FILE` |
-| What the agent does | An agent script in `verification/agent` | `cargo automation script FILE` |
+| Applications, the shell, devices, recovery | A GUI script in `validation/ui` | `cargo automation script FILE` |
+| What the agent does | An agent script in `validation/agent` | `cargo automation script FILE` |
 
 - **A fix comes with the test that catches it,** checked to fail without
   the fix.
 - **Deterministic and offline.** Tests talk to stand-ins (a server on the
   host, a language model, a video decoder, a microphone) and wait on log
   lines rather than fixed delays. What needs the real Internet, real
-  models or a service's key goes in `verification/real/`, run by hand.
+  models or a service's key goes in `validation/real/`, run by hand.
 - **No flaky tests.** A test that fails now and then has a bug, in it or
   in the code: find it rather than retrying.
 - **Break things on purpose.** Crashes, restarts and pulled cables have

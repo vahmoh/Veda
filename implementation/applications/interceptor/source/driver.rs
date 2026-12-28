@@ -623,5 +623,5 @@ impl Police {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/interceptor/driver/tests.rs"]
+#[path = "../../../../validation/unit/applications/interceptor/driver/tests.rs"]
 mod tests;

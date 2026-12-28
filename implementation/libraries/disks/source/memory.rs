@@ -247,5 +247,5 @@ impl Sectors for Sparse {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/disks/memory/tests.rs"]
+#[path = "../../../../validation/unit/libraries/disks/memory/tests.rs"]
 mod tests;

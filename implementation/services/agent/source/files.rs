@@ -113,5 +113,5 @@ pub fn text_of(start: &[u8], is_whole: bool) -> Option<&str> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/agent/files/tests.rs"]
+#[path = "../../../../validation/unit/services/agent/files/tests.rs"]
 mod tests;

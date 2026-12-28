@@ -267,5 +267,5 @@ pub(crate) static SUPPORTED_ALGORITHMS: WebPkiSupportedAlgorithms = WebPkiSuppor
 };
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/libraries/tls/provider/sign_verify/tests.rs"]
+#[path = "../../../../../validation/unit/libraries/tls/provider/sign_verify/tests.rs"]
 mod tests;

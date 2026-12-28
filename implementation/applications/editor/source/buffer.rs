@@ -442,5 +442,5 @@ impl Buffer {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/editor/buffer/tests.rs"]
+#[path = "../../../../validation/unit/applications/editor/buffer/tests.rs"]
 mod tests;

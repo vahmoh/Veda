@@ -240,5 +240,5 @@ fn operation<'a>(opcode: u32, r: &mut Reader<'a>) -> Option<Operation<'a>> {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/guests/linux/files/request/tests.rs"]
+#[path = "../../../../../validation/unit/guests/linux/files/request/tests.rs"]
 pub(crate) mod tests;

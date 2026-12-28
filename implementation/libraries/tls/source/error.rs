@@ -164,5 +164,5 @@ fn incompatibility(e: &PeerIncompatible) -> String {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/tls/error/tests.rs"]
+#[path = "../../../../validation/unit/libraries/tls/error/tests.rs"]
 mod tests;

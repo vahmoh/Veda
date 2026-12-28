@@ -710,5 +710,5 @@ pub fn choose<'a>(set: &'a str, loaded: &'a str, here: &[&'a str]) -> Option<&'a
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/agent/local/tests.rs"]
+#[path = "../../../../validation/unit/services/agent/local/tests.rs"]
 mod tests;

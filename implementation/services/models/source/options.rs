@@ -256,5 +256,5 @@ impl Options {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/models/options/tests.rs"]
+#[path = "../../../../validation/unit/services/models/options/tests.rs"]
 mod tests;

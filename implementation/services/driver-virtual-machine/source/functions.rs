@@ -100,5 +100,5 @@ pub fn in_guest(bars: impl Iterator<Item = (u8, u64, u64)>, placed: &[(u8, u64)]
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/driver-virtual-machine/functions/tests.rs"]
+#[path = "../../../../validation/unit/services/driver-virtual-machine/functions/tests.rs"]
 mod tests;

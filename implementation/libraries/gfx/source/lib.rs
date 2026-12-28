@@ -41,5 +41,5 @@ pub use shadow::ShadowTemplate;
 pub use text::{Align, LineMetrics, Scripts, Text};
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/gfx/tests.rs"]
+#[path = "../../../../validation/unit/libraries/gfx/tests.rs"]
 mod tests;

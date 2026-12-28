@@ -362,5 +362,5 @@ impl Limiter {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/libraries/audio/synth/fx/tests.rs"]
+#[path = "../../../../../validation/unit/libraries/audio/synth/fx/tests.rs"]
 mod tests;

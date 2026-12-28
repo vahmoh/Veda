@@ -347,5 +347,5 @@ fn changed_columns(old: &[u32], new: &[u32]) -> Option<(usize, usize)> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/gfx/geom/tests.rs"]
+#[path = "../../../../validation/unit/libraries/gfx/geom/tests.rs"]
 mod tests;

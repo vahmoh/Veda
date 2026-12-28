@@ -610,7 +610,7 @@ build fails if they are missing.
   that no computer could pay; what a password can be.
 * **`install`**: what the window proposes, says and asks for
   every kind of disk.
-* **In QEMU** (`verification/ui/install-*.vts`, with OVMF, a USB stick
+* **In QEMU** (`validation/ui/install-*.vts`, with OVMF, a USB stick
   and an NVMe disk; `requires disk-tools`): a whole disk
   (`install-whole`); beside a Linux with **a real GRUB** built by the
   host's `grub-mkstandalone`, Veda first (`install-beside`: Veda's menu

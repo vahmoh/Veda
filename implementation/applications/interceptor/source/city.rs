@@ -227,5 +227,5 @@ fn tint_of(style: u8, rng: &mut Pcg32) -> Vec3 {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/interceptor/city/tests.rs"]
+#[path = "../../../../validation/unit/applications/interceptor/city/tests.rs"]
 mod tests;

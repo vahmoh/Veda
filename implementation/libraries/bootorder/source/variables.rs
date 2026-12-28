@@ -214,5 +214,5 @@ fn record_at(records: &[u8], at: usize) -> Option<(Variable<'_>, usize)> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/bootorder/variables/tests.rs"]
+#[path = "../../../../validation/unit/libraries/bootorder/variables/tests.rs"]
 mod tests;

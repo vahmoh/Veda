@@ -207,5 +207,5 @@ pub fn lerp_px(a: u32, b: u32, t: u32) -> u32 {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/gfx/color/tests.rs"]
+#[path = "../../../../validation/unit/libraries/gfx/color/tests.rs"]
 mod tests;

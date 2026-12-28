@@ -93,5 +93,5 @@ pub fn for_guest(opregion: &[u8], vbt: Option<&[u8]>, at: u64) -> Option<Vec<u8>
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/hv/igd/tests.rs"]
+#[path = "../../../../validation/unit/libraries/hv/igd/tests.rs"]
 mod tests;

@@ -551,25 +551,25 @@ fn refresh_posix_layer() -> Result {
 const C_TEST_VARIANTS: &[(&str, &[&str])] =
     &[("", &[]), ("-pie", &["-fPIE", "-static-pie"]), ("-dynamic", &["-fPIE", "-pie", "-rdynamic"])];
 
-/// The shared libraries the C test programs load (`verification/c/shared`,
+/// The shared libraries the C test programs load (`validation/c/shared`,
 /// built as `lib<stem>.so`): each one's stem, and the libraries it needs,
 /// which it finds beside itself (its RUNPATH is `$ORIGIN`). Each comes
 /// after those it needs.
 const C_TEST_LIBRARIES: &[(&str, &[&str])] = &[("base", &[]), ("plugin", &["base"]), ("host", &[]), ("thrower", &[])];
 
-/// Compiles the test programs in C and C++ (`verification/c/*.c` and
+/// Compiles the test programs in C and C++ (`validation/c/*.c` and
 /// `*.cc`, each in every one of [`C_TEST_VARIANTS`]) and the shared
 /// libraries they load ([`C_TEST_LIBRARIES`], in `lib/`) for the system
 /// image: `(name, file)`. None without a cross compiler. What they expect
 /// of the architecture is in the headers of
-/// `verification/c/architectures/<architecture>/`.
+/// `validation/c/architectures/<architecture>/`.
 fn c_tests() -> Result<Vec<(String, Vec<u8>)>> {
     let Some(gcc) = cross_gcc() else { return Ok(Vec::new()) };
     let gxx = cross_tool("g++");
     let libc = c_library();
     let libc_so = shared_c_library();
     let runtimes = SHARED_RUNTIMES.map(shared_runtime);
-    let src = util::workspace_root().join("verification").join("c");
+    let src = util::workspace_root().join("validation").join("c");
     let arch_headers = src.join("architectures").join(architecture::current().name);
     let headers = util::files_under(&arch_headers)?;
     let out = root().join("tests");
@@ -658,16 +658,16 @@ fn c_test_libraries(src: &Path, out: &Path, gcc: &Path, gxx: &Path) -> Result<Ve
 const RUST_TEST_VARIANTS: &[(&str, &[&str])] =
     &[("", &[]), ("-fixed", &["-C", "relocation-model=static"]), ("-dynamic", &["-C", "target-feature=-crt-static"])];
 
-/// Compiles the test programs in Rust (`verification/rust/*.rs`, each in
+/// Compiles the test programs in Rust (`validation/rust/*.rs`, each in
 /// every one of [`RUST_TEST_VARIANTS`]), and the libraries they load
-/// (`verification/rust/shared/*.rs`, each a `cdylib`, `lib/lib<stem>.so`),
+/// (`validation/rust/shared/*.rs`, each a `cdylib`, `lib/lib<stem>.so`),
 /// for the system image: `(name, file)`. None without Rust. They keep
 /// their symbols and line tables, which their backtraces show.
 fn rust_tests() -> Result<Vec<(String, Vec<u8>)>> {
     let (Some(rustc), Some(gcc)) = (rustc(), cross_gcc()) else { return Ok(Vec::new()) };
     let (libc, libc_so) = (c_library(), shared_c_library());
     let unwinder = shared_runtime("libgcc_s.so.1");
-    let src = util::workspace_root().join("verification").join("rust");
+    let src = util::workspace_root().join("validation").join("rust");
     let out = root().join("tests").join("rust");
     util::create_dir_all(&out.join("lib"))?;
     let compile = |source: &Path, file: &Path, flags: &[&str]| -> Result {

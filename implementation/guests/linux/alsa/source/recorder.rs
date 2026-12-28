@@ -156,5 +156,5 @@ fn stereo(samples: &[i16], channels: usize, out: &mut Vec<i16>) {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/guests/linux/alsa/recorder/tests.rs"]
+#[path = "../../../../../validation/unit/guests/linux/alsa/recorder/tests.rs"]
 mod tests;

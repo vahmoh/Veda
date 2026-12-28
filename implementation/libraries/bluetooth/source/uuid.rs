@@ -122,5 +122,5 @@ pub mod service {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/bluetooth/uuid/tests.rs"]
+#[path = "../../../../validation/unit/libraries/bluetooth/uuid/tests.rs"]
 mod tests;

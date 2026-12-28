@@ -386,5 +386,5 @@ fn without(vmo: &Vmo, rights: Rights) -> Result<Vmo, isize> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/posix/memfd/tests.rs"]
+#[path = "../../../../validation/unit/libraries/posix/memfd/tests.rs"]
 mod tests;

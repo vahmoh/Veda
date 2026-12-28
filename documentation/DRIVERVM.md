@@ -86,7 +86,7 @@ memory and their devices.
 | Guest kernel | `implementation/ports/linux` | Linux with `veda.patch` (`hvc_veda.c`, `drivers/virt/veda/bridge.c` and `efi.c`, `gpio-veda.c`, an i915 change) and the architecture's: `architectures/amd64/veda.patch` (`arch/x86/kernel/cpu/veda.c`, `arch/x86/pci/veda.c`) or `architectures/arm64/veda.patch` (`arch/arm64/kernel/veda.c`, `drivers/pci/controller/pci-veda.c`) |
 | Guest runtime | `implementation/libraries/runtime/source/guest.rs` | `runtime`'s system calls through `/dev/veda`; watches |
 | Guest programs | `implementation/guests/linux` | `init`; the drivers `input`, `alsa`, `net`, `wifi`, `bluetooth`, `kms` and `renderer`; `logkeeper`; shared code (`sys`, `netlink`) |
-| Guest test programs | `verification/guests/linux` | `bridgetest`, `pcitest`, `gpiotest`, `efivartest`, `timertest`, `filestest`, `kmspause`; what they share (`checks`) |
+| Guest test programs | `validation/guests/linux` | `bridgetest`, `pcitest`, `gpiotest`, `efivartest`, `timertest`, `filestest`, `kmspause`; what they share (`checks`) |
 | Build | `automation/source/linux.rs`, `implementation/ports/linux/build.sh` | [`cargo automation linux`](#building) |
 
 ## The platform
@@ -615,7 +615,7 @@ are the boundary.
 ## Status
 
 Veda's only driver of its own is for disks (NVMe).
-The scripts are in `verification/ui`.
+The scripts are in `validation/ui`.
 
 | Phase | State |
 |-------|-------|
@@ -625,7 +625,7 @@ The scripts are in `verification/ui`.
 | AMD's processors: SVM with nested paging, AMD-Vi | Done under QEMU (`architectures/amd64/drivervm.vts`, `architectures/amd64/iommu.vts`); not yet tried on a PC |
 | Audio: ALSA → `audiodev`, playback and recording; virtio's sound devices | Done (`drivervm-audio.vts`, `drivervm-mic.vts`, `music.vts`, `volume.vts`) |
 | Network and Wi-Fi: Linux's cards → `netdev`, nl80211 → `wlanphy` (managed radios) | Done (`drivervm-net.vts`, `e1000e.vts`, `network-cable.vts`); Wi-Fi tested on PCs |
-| Bluetooth: Linux's controllers → `bluetoothdev`, through `mgmt` and L2CAP sockets | Done under QEMU, which has no adapter (`settings-bluetooth.vts`); adapters not yet tried (`verification/real/bluetooth-headphones.vts`, on this computer's with `--usb-host`) |
+| Bluetooth: Linux's controllers → `bluetoothdev`, through `mgmt` and L2CAP sockets | Done under QEMU, which has no adapter (`settings-bluetooth.vts`); adapters not yet tried (`validation/real/bluetooth-headphones.vts`, on this computer's with `--usb-host`) |
 | Display: KMS → `displaydev`, the compositor's pictures shown as they are | Done (`drivervm-display.vts`, `drivervm-display-restart.vts`, `drivervm-display-crash.vts`) |
 | GPU: the renderer on Mesa's Gallium drivers (virgl under QEMU, iris, softpipe) | Done (`architectures/amd64/drivervm-gpu.vts`, `drivervm-gpu-contexts.vts`, `drivervm-renderer.vts`, `drivervm-compose.vts`); Intel's integrated GPUs below |
 | Input and USB: event devices → `input`; USB controllers whole (keyboards, mice, network and Bluetooth adapters) | Done (`usb-input.vts`, `drivervm-usb.vts`, `live-usb.vts`); touchpads too (`architectures/amd64/drivervm-described.vts`) |
@@ -718,7 +718,7 @@ script runs the driver VM, and the GUI scripts need it:
 `cargo automation test --ui` says why when it cannot run.
 
 ```bash
-cargo automation script verification/ui/drivervm-restart.vts   # Linux crashes, then its monitor is killed; the wired card comes back
+cargo automation script validation/ui/drivervm-restart.vts     # Linux crashes, then its monitor is killed; the wired card comes back
 cargo automation run --no-iommu                                # no IOMMU in QEMU: no PCI function goes to the driver VM
 cargo automation run --cmdline "driver-virtual-machine=off"    # no driver VM at all
 ```

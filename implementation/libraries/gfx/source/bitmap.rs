@@ -279,5 +279,5 @@ pub fn downscale(picture: Picture<'_>, w: i32, h: i32) -> Bitmap {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/gfx/bitmap/tests.rs"]
+#[path = "../../../../validation/unit/libraries/gfx/bitmap/tests.rs"]
 mod tests;

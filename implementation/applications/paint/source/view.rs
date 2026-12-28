@@ -118,5 +118,5 @@ impl View {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/paint/view/tests.rs"]
+#[path = "../../../../validation/unit/applications/paint/view/tests.rs"]
 mod tests;

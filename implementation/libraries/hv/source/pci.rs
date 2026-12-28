@@ -418,5 +418,5 @@ fn without(offset: u16, value: u32, bits: u32) -> u32 {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/hv/pci/tests.rs"]
+#[path = "../../../../validation/unit/libraries/hv/pci/tests.rs"]
 mod tests;

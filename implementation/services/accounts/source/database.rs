@@ -589,5 +589,5 @@ impl StoredAccount {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/accounts/database/tests.rs"]
+#[path = "../../../../validation/unit/services/accounts/database/tests.rs"]
 mod tests;

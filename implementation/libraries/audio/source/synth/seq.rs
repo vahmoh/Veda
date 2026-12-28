@@ -434,5 +434,5 @@ pub fn render(song: &Song) -> (Vec<f32>, MixStats) {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/libraries/audio/synth/seq/tests.rs"]
+#[path = "../../../../../validation/unit/libraries/audio/synth/seq/tests.rs"]
 mod tests;

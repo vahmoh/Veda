@@ -123,5 +123,5 @@ pub unsafe extern "C" fn interrupted(opaque: *mut c_void) -> i32 {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/media-decoder/source/tests.rs"]
+#[path = "../../../../validation/unit/services/media-decoder/source/tests.rs"]
 mod tests;

@@ -287,5 +287,5 @@ pub fn is_id(id: &str) -> bool {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/models/catalogue/tests.rs"]
+#[path = "../../../../validation/unit/services/models/catalogue/tests.rs"]
 mod tests;

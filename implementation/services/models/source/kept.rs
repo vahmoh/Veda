@@ -405,5 +405,5 @@ impl Folder {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/models/kept/tests.rs"]
+#[path = "../../../../validation/unit/services/models/kept/tests.rs"]
 mod tests;

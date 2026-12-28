@@ -434,5 +434,5 @@ impl Default for Mixer {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/applications/interceptor/audio/tests.rs"]
+#[path = "../../../../../validation/unit/applications/interceptor/audio/tests.rs"]
 mod tests;

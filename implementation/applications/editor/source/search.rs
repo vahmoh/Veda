@@ -42,5 +42,5 @@ impl Search {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/editor/search/tests.rs"]
+#[path = "../../../../validation/unit/applications/editor/search/tests.rs"]
 mod tests;

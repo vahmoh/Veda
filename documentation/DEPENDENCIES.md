@@ -49,7 +49,7 @@ In Veda's terms:
 | Numbers | `libm`, `num-traits`, `num-rational`, `num-integer`, `glam`, `rand`, `rand_pcg`, `rand_distr`, `fastnoise-lite` | Float functions; the Calculator's exact fractions; 3D maths; seeded random numbers, the same everywhere; noise |
 | Images | `zune-jpeg` (a port), `zune-png`, `zune-bmp`, `zune-inflate`, `qoi`, `fast_image_resize`, `bytemuck`, `jpeg-encoder`, `miniz_oxide` | Decoding and scaling pictures; encoding them (JPEG, and PNG's deflate); packages' and indexes' deflate |
 | Linux | `linux-raw-sys`; `rustix`, `libc` | The Linux ABI the POSIX layer gives musl; the driver VM's programs' system calls |
-| Under `std` in Veda | `libc`, `getrandom`, `rustix`, `errno`, `tokio`, `mio`, `socket2`, `libloading` (ports that know Veda's target), `tempfile` | The C library, random bytes, system calls, temporary files, tokio (on epoll, eventfd and sockets) and loading libraries at run time, for crates on `std`; `verification/stdcrates` and `verification/plugins` check them |
+| Under `std` in Veda | `libc`, `getrandom`, `rustix`, `errno`, `tokio`, `mio`, `socket2`, `libloading` (ports that know Veda's target), `tempfile` | The C library, random bytes, system calls, temporary files, tokio (on epoll, eventfd and sockets) and loading libraries at run time, for crates on `std`; `validation/stdcrates` and `validation/plugins` check them |
 | Build machine only | `png`, `rav1e`, `md-5`, `fatfs` | Test output, and a second decoder for the PNGs Veda writes; sample videos; in the installer's tests, the FAT file systems other systems leave on a disk, and a second reader of what the installer's own FAT code wrote |
 
 C and C++ come as ports too: GCC, binutils and musl (the toolchain),
@@ -143,7 +143,7 @@ libpsl and libidn2 ([curl on Veda](CURL.md)).
 | Code | Weighed, and why not |
 |------|----------------------|
 | The profiles above L2CAP (`bluetooth`: SDP, AVDTP, A2DP) | BlueZ: its daemon needs D-Bus and GLib, and would decide in the driver VM what Veda's service decides (pairing's answers, the keys); bluer, btleplug: bindings to BlueZ, or Bluetooth Low Energy only, on `std` and tokio; trouble (with bt-hci): `no_std`, but Low Energy only. No crate has SDP, AVDTP or A2DP |
-| The SBC encoder (`bluetooth::sbc`) | libsbc, BlueZ's: C, and the encoder runs in a Veda service; Veda's, from A2DP's Appendix B, is checked against libsbc's frames (`verification/unit/libraries/bluetooth/testdata/sbc`) and as good as its encoder |
+| The SBC encoder (`bluetooth::sbc`) | libsbc, BlueZ's: C, and the encoder runs in a Veda service; Veda's, from A2DP's Appendix B, is checked against libsbc's frames (`validation/unit/libraries/bluetooth/testdata/sbc`) and as good as its encoder |
 | The driver VM's Bluetooth (`guests/linux/bluetooth`) | bluer: its L2CAP sockets are asynchronous (tokio) and the rest is BlueZ's D-Bus API; nothing names Linux's management interface, whose messages the driver needs are a few dozen |
 
 ### Graphics and text

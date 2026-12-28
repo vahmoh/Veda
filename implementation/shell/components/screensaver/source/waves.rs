@@ -196,5 +196,5 @@ impl Saver for Waves {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/shell/components/screensaver/waves/tests.rs"]
+#[path = "../../../../../validation/unit/shell/components/screensaver/waves/tests.rs"]
 mod tests;

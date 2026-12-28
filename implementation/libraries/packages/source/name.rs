@@ -95,5 +95,5 @@ pub fn is_repository_name(text: &str) -> bool {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/packages/name/tests.rs"]
+#[path = "../../../../validation/unit/libraries/packages/name/tests.rs"]
 mod tests;

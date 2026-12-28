@@ -91,5 +91,5 @@ pub fn code(errno: Errno) -> i32 {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/guests/linux/files/errno/tests.rs"]
+#[path = "../../../../../validation/unit/guests/linux/files/errno/tests.rs"]
 mod tests;

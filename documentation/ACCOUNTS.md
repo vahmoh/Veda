@@ -283,9 +283,9 @@ A computer that ran Veda before accounts keeps everything:
 | Who the lock screen is for, choosing an account | `lock::signin`, `lock::screen` (`cargo test -p lock`) |
 | The protocol on the wire, refusals that say what to do | `proto::accounts` (`cargo test -p proto`) |
 | What a program may ask of the accounts service, and reach of `/home` | `systest`'s *accounts* and *homes* |
-| Adding an account, signing out, choosing an account and signing it in, a wrong password counted against it alone, what it reaches, the agent's settings not its to see, what its programs left in `/tmp` and the clipboard going with its session, removing it with its files kept | `verification/ui/accounts.vts` |
-| Passwords on the lock screen, the wait, startup with a password, restarts | `verification/ui/lock*.vts` |
-| The agent in another account's session: what its model calls waits, nothing is done there or with that account's applications, and a reminder due meanwhile is told once the first account is back | `verification/agent/another-account.vts` |
+| Adding an account, signing out, choosing an account and signing it in, a wrong password counted against it alone, what it reaches, the agent's settings not its to see, what its programs left in `/tmp` and the clipboard going with its session, removing it with its files kept | `validation/ui/accounts.vts` |
+| Passwords on the lock screen, the wait, startup with a password, restarts | `validation/ui/lock*.vts` |
+| The agent in another account's session: what its model calls waits, nothing is done there or with that account's applications, and a reminder due meanwhile is told once the first account is back | `validation/agent/another-account.vts` |
 
 ## Limitations and next steps
 

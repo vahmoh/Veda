@@ -844,5 +844,5 @@ pub fn choose(n: Number, k: Number, ordered: bool) -> Result<Number, CalcError> 
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/calculator/number/tests.rs"]
+#[path = "../../../../validation/unit/applications/calculator/number/tests.rs"]
 mod tests;

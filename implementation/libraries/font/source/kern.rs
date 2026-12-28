@@ -192,5 +192,5 @@ impl KernCache {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/font/kern/tests.rs"]
+#[path = "../../../../validation/unit/libraries/font/kern/tests.rs"]
 mod tests;

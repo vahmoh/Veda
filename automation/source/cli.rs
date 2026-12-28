@@ -41,8 +41,8 @@ COMMANDS:
                 each one's log goes to target/veda/test-logs, at the script's
                 path in the repository
     test        Run host unit tests, then the in-system integration tests
-                (--ui also runs the GUI automation scripts in verification/ui
-                and the agent's in verification/agent, several at once: --jobs N;
+                (--ui also runs the GUI automation scripts in validation/ui
+                and the agent's in validation/agent, several at once: --jobs N;
                 with --net none, systest leaves its checks of the network out)
     clippy      Check every crate with Clippy, warnings as errors, each for what it
                 is built for: the crates with host tests (their tests too), the
@@ -178,8 +178,8 @@ pub struct Options {
     pub wait: f64,
     pub until: Option<String>,
     pub out: Option<PathBuf>,
-    /// `test`: also run the GUI scripts in `verification/ui` and
-    /// `verification/agent`.
+    /// `test`: also run the GUI scripts in `validation/ui` and
+    /// `validation/agent`.
     pub ui: bool,
     /// Run the media generators (off: reuse what they made last).
     pub generate: bool,

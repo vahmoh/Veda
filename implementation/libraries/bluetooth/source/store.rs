@@ -253,5 +253,5 @@ pub fn serialize(settings: &Settings) -> String {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/bluetooth/store/tests.rs"]
+#[path = "../../../../validation/unit/libraries/bluetooth/store/tests.rs"]
 mod tests;

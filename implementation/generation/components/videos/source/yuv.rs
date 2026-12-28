@@ -126,5 +126,5 @@ pub fn to_rgb(p: &Yuv420) -> Vec<u32> {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/generation/components/videos/yuv/tests.rs"]
+#[path = "../../../../../validation/unit/generation/components/videos/yuv/tests.rs"]
 mod tests;

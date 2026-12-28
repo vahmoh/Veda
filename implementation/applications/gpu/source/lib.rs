@@ -154,5 +154,5 @@ pub fn bytes(bytes: u64) -> String {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/gpu/tests.rs"]
+#[path = "../../../../validation/unit/applications/gpu/tests.rs"]
 mod tests;

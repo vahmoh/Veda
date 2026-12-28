@@ -537,5 +537,5 @@ impl Owners {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/filesystem/locks/tests.rs"]
+#[path = "../../../../validation/unit/services/filesystem/locks/tests.rs"]
 mod tests;

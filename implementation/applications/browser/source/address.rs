@@ -145,5 +145,5 @@ fn is_ipv4(host: &str) -> bool {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/browser/address/tests.rs"]
+#[path = "../../../../validation/unit/applications/browser/address/tests.rs"]
 mod tests;

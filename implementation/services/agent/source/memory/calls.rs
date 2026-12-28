@@ -176,5 +176,5 @@ pub fn run(m: &mut Memory, args: &Value, at: &Moment) -> Result<Value, String> {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/services/agent/memory/calls/tests.rs"]
+#[path = "../../../../../validation/unit/services/agent/memory/calls/tests.rs"]
 mod tests;

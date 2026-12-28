@@ -177,5 +177,5 @@ fn read_item(v: &Value) -> Option<Item> {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/services/agent/memory/stored/tests.rs"]
+#[path = "../../../../../validation/unit/services/agent/memory/stored/tests.rs"]
 mod tests;

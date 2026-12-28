@@ -276,5 +276,5 @@ impl Reference {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/audio/reference/tests.rs"]
+#[path = "../../../../validation/unit/libraries/audio/reference/tests.rs"]
 mod tests;

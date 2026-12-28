@@ -37,5 +37,5 @@ pub fn room(service: bool, used: usize, max: usize, reserved: usize) -> bool {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/bluetooth/rights/tests.rs"]
+#[path = "../../../../validation/unit/services/bluetooth/rights/tests.rs"]
 mod tests;

@@ -232,5 +232,5 @@ impl Touchpad {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/guests/linux/input/touchpad/tests.rs"]
+#[path = "../../../../../validation/unit/guests/linux/input/touchpad/tests.rs"]
 mod tests;

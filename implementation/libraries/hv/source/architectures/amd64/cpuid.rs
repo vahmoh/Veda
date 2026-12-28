@@ -220,5 +220,5 @@ fn xsave(subleaf: u32, ctx: &Context, host: &impl Fn(u32, u32) -> [u32; 4]) -> [
 }
 
 #[cfg(test)]
-#[path = "../../../../../../verification/unit/libraries/hv/architectures/amd64/cpuid/tests.rs"]
+#[path = "../../../../../../validation/unit/libraries/hv/architectures/amd64/cpuid/tests.rs"]
 mod tests;

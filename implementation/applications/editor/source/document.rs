@@ -707,5 +707,5 @@ impl Document {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/editor/document/tests.rs"]
+#[path = "../../../../validation/unit/applications/editor/document/tests.rs"]
 mod tests;

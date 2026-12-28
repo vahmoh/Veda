@@ -309,5 +309,5 @@ impl Piece {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/model/tests.rs"]
+#[path = "../../../../validation/unit/applications/model/tests.rs"]
 mod tests;

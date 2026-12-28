@@ -243,5 +243,5 @@ impl Permissions {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/agent/policy/tests.rs"]
+#[path = "../../../../validation/unit/services/agent/policy/tests.rs"]
 mod tests;

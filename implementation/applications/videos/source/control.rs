@@ -54,5 +54,5 @@ pub fn seek_target(
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/videos/control/tests.rs"]
+#[path = "../../../../validation/unit/applications/videos/control/tests.rs"]
 mod tests;

@@ -924,5 +924,5 @@ impl Icon {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/ui/icons/tests.rs"]
+#[path = "../../../../validation/unit/libraries/ui/icons/tests.rs"]
 mod tests;

@@ -188,5 +188,5 @@ pub fn vertex_format(a: &crate::backend::Attrib) -> u32 {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/libraries/gl/virgl/formats/tests.rs"]
+#[path = "../../../../../validation/unit/libraries/gl/virgl/formats/tests.rs"]
 mod tests;

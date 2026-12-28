@@ -484,5 +484,5 @@ pub fn minutes(secs: f32) -> String {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/interceptor/career/tests.rs"]
+#[path = "../../../../validation/unit/applications/interceptor/career/tests.rs"]
 mod tests;

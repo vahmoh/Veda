@@ -116,5 +116,5 @@ impl Image {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/filesystem/image/tests.rs"]
+#[path = "../../../../validation/unit/services/filesystem/image/tests.rs"]
 mod tests;

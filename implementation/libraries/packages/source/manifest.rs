@@ -243,5 +243,5 @@ impl Manifest {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/packages/manifest/tests.rs"]
+#[path = "../../../../validation/unit/libraries/packages/manifest/tests.rs"]
 mod tests;

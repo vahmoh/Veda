@@ -252,12 +252,12 @@ a library tested on the host.
 | `cargo test -p shell` | The thread and where a conversation begins in it, the layout on screens from 1024×768 to 4K, staging, the greeting, a timer's countdown, the consent card's words, the choices kept | `cargo automation test` |
 | `cargo test -p agent` | Steps' wording and bounds, the feed (numbering, typed and spoken lines, lines that grow, are cut off or come to nothing), the words heard of what the voice says, the turns given, the instructions of each mode | `cargo automation test` |
 | `cargo test -p compositor` | The workspace: whose it is, its layer, the keyboard, the stage, the shell's keys | `cargo automation test` |
-| `verification/agent/agentic.vts` | The mode in Veda, with the script as the agent's language model: switching, windows set aside and returned, a typed turn, steps, the stage, consent in the thread, stopping, the agent switching, the mode kept across a shell restart | `cargo automation test --ui` |
-| `verification/agent/unattended.vts` | A conversation that a notice starts is not the user's until they write in it | `cargo automation test --ui` |
-| `verification/agent/results.vts` | What came of a step shown under it (the wallpapers, a sum, a memory), the system's parts named, a timer counting down on the shelf and leaving it | `cargo automation test --ui` |
-| `verification/agent/words.vts` | An answer shown as it is written, a word at a time; Escape cutting it off, and its line saying so | `cargo automation test --ui` |
-| `verification/agent/together.vts` | Several applications at work at once: a sum there while a command still runs, the Terminal drawing what the command prints, calls into one application in their order, a function of the system's waiting for the applications; the stage's pictures, and the tick on each when its work is done | `cargo automation test --ui` |
-| `verification/agent/stop-running.vts` | Escape while a function runs: it runs to its end, and the model has what came of it with the next turn | `cargo automation test --ui` |
+| `validation/agent/agentic.vts` | The mode in Veda, with the script as the agent's language model: switching, windows set aside and returned, a typed turn, steps, the stage, consent in the thread, stopping, the agent switching, the mode kept across a shell restart | `cargo automation test --ui` |
+| `validation/agent/unattended.vts` | A conversation that a notice starts is not the user's until they write in it | `cargo automation test --ui` |
+| `validation/agent/results.vts` | What came of a step shown under it (the wallpapers, a sum, a memory), the system's parts named, a timer counting down on the shelf and leaving it | `cargo automation test --ui` |
+| `validation/agent/words.vts` | An answer shown as it is written, a word at a time; Escape cutting it off, and its line saying so | `cargo automation test --ui` |
+| `validation/agent/together.vts` | Several applications at work at once: a sum there while a command still runs, the Terminal drawing what the command prints, calls into one application in their order, a function of the system's waiting for the applications; the stage's pictures, and the tick on each when its work is done | `cargo automation test --ui` |
+| `validation/agent/stop-running.vts` | Escape while a function runs: it runs to its end, and the model has what came of it with the next turn | `cargo automation test --ui` |
 
 The script plays the agent's language model, as in the agent's other
 tests ([Testing](AGENT.md#testing)): it writes the user's turns with

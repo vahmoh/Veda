@@ -243,5 +243,5 @@ pub fn text(bytes: &[u8]) -> alloc::string::String {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/media-decoder/ffi/tests.rs"]
+#[path = "../../../../validation/unit/services/media-decoder/ffi/tests.rs"]
 mod tests;

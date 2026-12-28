@@ -392,5 +392,5 @@ fn push_point(pts: &mut Vec<Point>, p: Point) {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/raster/stroke/tests.rs"]
+#[path = "../../../../validation/unit/libraries/raster/stroke/tests.rs"]
 mod tests;

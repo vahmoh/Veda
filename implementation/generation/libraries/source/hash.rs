@@ -21,5 +21,5 @@ pub fn hash01(x: i32, y: i32, seed: u32) -> f32 {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/generation/libraries/hash/tests.rs"]
+#[path = "../../../../validation/unit/generation/libraries/hash/tests.rs"]
 mod tests;

@@ -65,5 +65,5 @@ pub fn counts(service: Service, stored: Option<&str>, came: Option<&str>) -> Opt
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/agent/keys/tests.rs"]
+#[path = "../../../../validation/unit/services/agent/keys/tests.rs"]
 mod tests;

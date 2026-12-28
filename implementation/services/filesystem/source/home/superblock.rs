@@ -188,5 +188,5 @@ pub fn read_guard(page: &Page) -> Option<u64> {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/services/filesystem/home/superblock/tests.rs"]
+#[path = "../../../../../validation/unit/services/filesystem/home/superblock/tests.rs"]
 mod tests;

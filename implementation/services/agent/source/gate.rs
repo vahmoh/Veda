@@ -354,5 +354,5 @@ impl EchoGate {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/agent/gate/tests.rs"]
+#[path = "../../../../validation/unit/services/agent/gate/tests.rs"]
 mod tests;

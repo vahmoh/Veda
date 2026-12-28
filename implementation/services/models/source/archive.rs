@@ -301,5 +301,5 @@ impl<R: Read> Tar<R> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/models/archive/tests.rs"]
+#[path = "../../../../validation/unit/services/models/archive/tests.rs"]
 mod tests;

@@ -60,5 +60,5 @@ pub fn move_private(home: &mut Setup) -> Vec<Moved> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/filesystem/renamed/tests.rs"]
+#[path = "../../../../validation/unit/services/filesystem/renamed/tests.rs"]
 mod tests;

@@ -418,5 +418,5 @@ pub fn merge(mut system: Vec<Repository>, user: &UserConfig) -> (Vec<Repository>
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/packages/config/tests.rs"]
+#[path = "../../../../validation/unit/libraries/packages/config/tests.rs"]
 mod tests;

@@ -90,5 +90,5 @@ impl<D: Sectors> Disk for Partition<'_, D> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/installer/home/tests.rs"]
+#[path = "../../../../validation/unit/services/installer/home/tests.rs"]
 mod tests;

@@ -257,5 +257,5 @@ pub fn distributor_on(shared: &Shared) -> bool {
 }
 
 #[cfg(test)]
-#[path = "../../../../../../verification/unit/libraries/hv/architectures/arm64/gic/tests.rs"]
+#[path = "../../../../../../validation/unit/libraries/hv/architectures/arm64/gic/tests.rs"]
 mod tests;

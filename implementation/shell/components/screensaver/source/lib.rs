@@ -126,5 +126,5 @@ fn wrap(x: f64, period: f64) -> f64 {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/shell/components/screensaver/tests.rs"]
+#[path = "../../../../../validation/unit/shell/components/screensaver/tests.rs"]
 mod tests;

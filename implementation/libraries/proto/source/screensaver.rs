@@ -269,5 +269,5 @@ fn worker(shared: Arc<Shared>, event: Event) {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/proto/screensaver/tests.rs"]
+#[path = "../../../../validation/unit/libraries/proto/screensaver/tests.rs"]
 mod tests;

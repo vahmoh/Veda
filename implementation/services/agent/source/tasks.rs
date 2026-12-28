@@ -38,5 +38,5 @@ pub fn to_end<'a>(tasks: &'a [TaskInfo], args: &Value) -> Result<&'a TaskInfo, S
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/agent/tasks/tests.rs"]
+#[path = "../../../../validation/unit/services/agent/tasks/tests.rs"]
 mod tests;

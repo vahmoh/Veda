@@ -86,5 +86,5 @@ macro_rules! eprintln {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/runtime/io/tests.rs"]
+#[path = "../../../../validation/unit/libraries/runtime/io/tests.rs"]
 mod tests;

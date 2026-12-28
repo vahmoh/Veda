@@ -267,5 +267,5 @@ pub fn code() -> Option<Code> {
 }
 
 #[cfg(test)]
-#[path = "../../../../../../verification/unit/compatibility/linux/architectures/amd64/vdso/tests.rs"]
+#[path = "../../../../../../validation/unit/compatibility/linux/architectures/amd64/vdso/tests.rs"]
 mod tests;

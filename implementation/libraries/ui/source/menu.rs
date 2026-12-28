@@ -468,5 +468,5 @@ impl<'a> Ui<'a> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/ui/menu/tests.rs"]
+#[path = "../../../../validation/unit/libraries/ui/menu/tests.rs"]
 mod tests;

@@ -217,5 +217,5 @@ impl Orientation {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/image/image/tests.rs"]
+#[path = "../../../../validation/unit/libraries/image/image/tests.rs"]
 mod tests;

@@ -344,5 +344,5 @@ pub fn write(samples: &[i16], channels: u16, rate: u32, tags: &Tags) -> Vec<u8> 
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/audio/wav/tests.rs"]
+#[path = "../../../../validation/unit/libraries/audio/wav/tests.rs"]
 mod tests;

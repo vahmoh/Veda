@@ -180,5 +180,5 @@ impl Loans {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/filesystem/loans/tests.rs"]
+#[path = "../../../../validation/unit/services/filesystem/loans/tests.rs"]
 mod tests;

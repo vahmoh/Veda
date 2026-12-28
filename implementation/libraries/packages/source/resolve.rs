@@ -507,5 +507,5 @@ impl<'p, 'a> Search<'p, 'a> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/packages/resolve/tests.rs"]
+#[path = "../../../../validation/unit/libraries/packages/resolve/tests.rs"]
 mod tests;

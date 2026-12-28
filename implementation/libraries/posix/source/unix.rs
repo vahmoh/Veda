@@ -1484,5 +1484,5 @@ fn busy_wait(backoff: &mut u64, deadline: u64) -> Result<bool, isize> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/posix/unix/tests.rs"]
+#[path = "../../../../validation/unit/libraries/posix/unix/tests.rs"]
 mod tests;

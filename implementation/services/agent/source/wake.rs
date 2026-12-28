@@ -261,5 +261,5 @@ fn after_words(transcript: &str, skip: usize) -> String {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/agent/wake/tests.rs"]
+#[path = "../../../../validation/unit/services/agent/wake/tests.rs"]
 mod tests;

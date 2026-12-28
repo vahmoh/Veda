@@ -308,5 +308,5 @@ fn leb128(data: &[u8]) -> Result<(u64, usize), String> {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/generation/components/videos/av1/tests.rs"]
+#[path = "../../../../../validation/unit/generation/components/videos/av1/tests.rs"]
 mod tests;

@@ -161,5 +161,5 @@ pub fn tab_width(n: usize, width: i32, narrowest: i32, widest: i32) -> i32 {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/browser/tabs/tests.rs"]
+#[path = "../../../../validation/unit/applications/browser/tabs/tests.rs"]
 mod tests;

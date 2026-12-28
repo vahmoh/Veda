@@ -71,5 +71,5 @@ pub fn best(query: &[String], names: &[&str]) -> Option<usize> {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/libraries/ui/agent/names/tests.rs"]
+#[path = "../../../../../validation/unit/libraries/ui/agent/names/tests.rs"]
 mod tests;

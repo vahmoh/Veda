@@ -206,5 +206,5 @@ pub fn distance(a: u32, b: u32) -> u32 {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/paint/color/tests.rs"]
+#[path = "../../../../validation/unit/applications/paint/color/tests.rs"]
 mod tests;

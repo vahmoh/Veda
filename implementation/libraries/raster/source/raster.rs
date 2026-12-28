@@ -819,5 +819,5 @@ impl<F: FnMut(Span<'_>)> Batcher<'_, F> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/raster/raster/tests.rs"]
+#[path = "../../../../validation/unit/libraries/raster/raster/tests.rs"]
 mod tests;

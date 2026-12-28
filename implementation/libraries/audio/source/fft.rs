@@ -333,5 +333,5 @@ impl Analyzer {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/audio/fft/tests.rs"]
+#[path = "../../../../validation/unit/libraries/audio/fft/tests.rs"]
 mod tests;

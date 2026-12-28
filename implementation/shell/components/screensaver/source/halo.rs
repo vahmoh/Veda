@@ -140,5 +140,5 @@ impl Saver for Halo {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/shell/components/screensaver/halo/tests.rs"]
+#[path = "../../../../../validation/unit/shell/components/screensaver/halo/tests.rs"]
 mod tests;

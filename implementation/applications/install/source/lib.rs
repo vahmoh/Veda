@@ -347,5 +347,5 @@ pub fn finished(outcome: &Outcome) -> Vec<String> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/install/tests.rs"]
+#[path = "../../../../validation/unit/applications/install/tests.rs"]
 mod tests;

@@ -373,21 +373,21 @@ The registry says who a caller is; `compute::policy` decides.
 
 **Without a card**, in QEMU, everything but the driver:
 
-* `verification/ui/gpu.vts`: the `gpu` command, start to end. The service
+* `validation/ui/gpu.vts`: the `gpu` command, start to end. The service
   is told to do without a card (`compute.without-card`) and to fetch a
   stand-in for NVIDIA's installer from the test's web server (`{driver}`,
   made by `automation/source/drivertest.rs` in NVIDIA's format: the same
   reader, the same checks). It covers the refusal without the agreement,
   fetching, a program as its person in their home with their files
-  (`verification/linux/gpujob.rs` checks its own surroundings), a C++
+  (`validation/linux/gpujob.rs` checks its own surroundings), a C++
   program linked dynamically against the GPU VM's glibc and GCC's
-  libraries (`verification/linux/gpudynamic.cc`: exceptions, threads,
+  libraries (`validation/linux/gpudynamic.cc`: exceptions, threads,
   OpenMP, its account by name, the locales, and the stand-ins for
   NVIDIA's libraries loaded by name), a program found by name, input and
   output,
   what a program leaves behind, Ctrl+C, the GPU VM stopping when idle and
   starting again, and removing.
-* `verification/ui/settings-graphics.vts`: Settings → Graphics cards, the
+* `validation/ui/settings-graphics.vts`: Settings → Graphics cards, the
   agreement (Enter alone agrees to nothing) and removal.
 
 The kernel command line's options, for tests:

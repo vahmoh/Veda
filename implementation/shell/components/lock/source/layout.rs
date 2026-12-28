@@ -136,5 +136,5 @@ impl Layout {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/shell/components/lock/layout/tests.rs"]
+#[path = "../../../../../validation/unit/shell/components/lock/layout/tests.rs"]
 mod tests;

@@ -95,5 +95,5 @@ impl Scale {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/interceptor/scale/tests.rs"]
+#[path = "../../../../validation/unit/applications/interceptor/scale/tests.rs"]
 mod tests;

@@ -72,5 +72,5 @@ pub fn of(id: &IdRegisters) -> [u64; 2] {
 }
 
 #[cfg(test)]
-#[path = "../../../../../../verification/unit/libraries/abi/architectures/arm64/hwcap/tests.rs"]
+#[path = "../../../../../../validation/unit/libraries/abi/architectures/arm64/hwcap/tests.rs"]
 mod tests;

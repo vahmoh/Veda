@@ -83,5 +83,5 @@ pub fn should_read(wanting: &[bool], empty: &[bool], full: &[bool]) -> bool {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/media-decoder/schedule/tests.rs"]
+#[path = "../../../../validation/unit/services/media-decoder/schedule/tests.rs"]
 mod tests;

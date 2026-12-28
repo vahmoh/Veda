@@ -85,5 +85,5 @@ impl Presence {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/agent/presence/tests.rs"]
+#[path = "../../../../validation/unit/services/agent/presence/tests.rs"]
 mod tests;

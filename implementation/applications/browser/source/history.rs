@@ -187,5 +187,5 @@ pub fn ago(then: u64, now: u64) -> String {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/browser/history/tests.rs"]
+#[path = "../../../../validation/unit/applications/browser/history/tests.rs"]
 mod tests;

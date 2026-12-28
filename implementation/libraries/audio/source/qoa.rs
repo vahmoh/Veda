@@ -459,5 +459,5 @@ fn encode_slice(
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/audio/qoa/tests.rs"]
+#[path = "../../../../validation/unit/libraries/audio/qoa/tests.rs"]
 mod tests;

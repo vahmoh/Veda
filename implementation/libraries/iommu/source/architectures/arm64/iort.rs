@@ -141,5 +141,5 @@ pub fn parse(table: &[u8]) -> Result<Iort, IortError> {
 }
 
 #[cfg(test)]
-#[path = "../../../../../../verification/unit/libraries/iommu/architectures/arm64/iort/tests.rs"]
+#[path = "../../../../../../validation/unit/libraries/iommu/architectures/arm64/iort/tests.rs"]
 mod tests;

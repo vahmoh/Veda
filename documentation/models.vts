@@ -10,7 +10,7 @@
 #
 # which writes documentation/images/settings-models.png. It needs the
 # engine (`cargo automation models`) and Qwen3.5 4B's file on the build
-# machine, as the scripts under verification/real do
+# machine, as the scripts under validation/real do
 # (documentation/MODELS.md): the model is fetched from that copy, in the
 # Terminal, and is the agent's from then on, since the agent thinks with
 # the model that is here unless it was set otherwise. The machine has

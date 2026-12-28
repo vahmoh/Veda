@@ -89,5 +89,5 @@ impl Classifier {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/common/process/tests.rs"]
+#[path = "../../../../validation/unit/applications/common/process/tests.rs"]
 mod tests;

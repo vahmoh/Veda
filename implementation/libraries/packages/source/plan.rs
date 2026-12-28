@@ -133,5 +133,5 @@ fn digest(generation: u64, problem: &Problem, steps: &[Step], world: &[Requireme
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/packages/plan/tests.rs"]
+#[path = "../../../../validation/unit/libraries/packages/plan/tests.rs"]
 mod tests;

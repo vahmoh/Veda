@@ -176,5 +176,5 @@ impl Tags {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/audio/tags/tests.rs"]
+#[path = "../../../../validation/unit/libraries/audio/tags/tests.rs"]
 mod tests;

@@ -472,5 +472,5 @@ fn highest(bits: &[u32; 8]) -> Option<u8> {
 }
 
 #[cfg(test)]
-#[path = "../../../../../../verification/unit/libraries/hv/architectures/amd64/lapic/tests.rs"]
+#[path = "../../../../../../validation/unit/libraries/hv/architectures/amd64/lapic/tests.rs"]
 mod tests;

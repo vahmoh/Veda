@@ -304,5 +304,5 @@ impl Output {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/videos/output/tests.rs"]
+#[path = "../../../../validation/unit/applications/videos/output/tests.rs"]
 mod tests;

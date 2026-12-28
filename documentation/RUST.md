@@ -50,7 +50,7 @@ It uses:
   `getrandom`, `rustix`, `errno`) are ports that take Linux's definitions
   on musl for Veda's target, which Cargo builds in place of the releases
   (`implementation/ports/README.md`): crates such as `rand` and `tempfile`
-  build and run (`verification/stdcrates` checks them). A crate that names operating
+  build and run (`validation/stdcrates` checks them). A crate that names operating
   systems itself may need a port too, as `tokio`, `mio`, `socket2` and
   `libloading` have; tokio's runtimes, of one thread or several, work.
 
@@ -233,7 +233,7 @@ CMake (for LLVM) and Python 3 (for `x.py`) are among the toolchain's
 
 ## Tests
 
-- **`verification/rust/stdlib.rs`** checks the standard library, from
+- **`validation/rust/stdlib.rs`** checks the standard library, from
   files, links, permissions, threads, processes and pipes to sockets
   (Unix domain, TCP and UDP, shared with child processes, and the host's
   servers through QEMU), names, file locks between processes, panics,
@@ -242,19 +242,19 @@ CMake (for LLVM) and Python 3 (for `x.py`) are among the toolchain's
   `/system/tests/rust`: position-independent (`stdlib`) and at a fixed
   address (`stdlib-fixed`), both linked statically, and linked
   dynamically (`stdlib-dynamic`).
-- **`verification/rust/loading.rs`**, built the same three ways, loads a
-  Rust library (`verification/rust/shared`, a `cdylib`) and a C one at
+- **`validation/rust/loading.rs`**, built the same three ways, loads a
+  Rust library (`validation/rust/shared`, a `cdylib`) and a C one at
   run time, dynamically linked, and fails to as it says, statically
   linked ([Linking and loading](LINKING.md#tests)).
-- **`verification/stdcrates`** (`/system/bin/stdcrates` in the image)
+- **`validation/stdcrates`** (`/system/bin/stdcrates` in the image)
   checks crates as Veda's ports have them: libc, both releases of
   getrandom, rand, rustix, tempfile, and tokio (both runtimes, with TCP,
   UDP and Unix domain sockets, timers and a child process).
-  **`verification/plugins`**, a dynamically linked program, checks
+  **`validation/plugins`**, a dynamically linked program, checks
   libloading.
-- **`verification/ui/rust-programs.vts`** runs `stdlib` in the Terminal.
-  Each application has its GUI scripts (`verification/ui`) and its
-  agent's (`verification/agent`).
+- **`validation/ui/rust-programs.vts`** runs `stdlib` in the Terminal.
+  Each application has its GUI scripts (`validation/ui`) and its
+  agent's (`validation/agent`).
 
 `systest` runs them all inside Veda;
 `cargo automation test` runs `systest`, and `--ui` adds the scripts.

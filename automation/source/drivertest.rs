@@ -3,7 +3,7 @@
 
 //! A stand-in for NVIDIA's installer, for the scripts that check the
 //! compute service on a machine with no card of NVIDIA's and without
-//! NVIDIA's files (`verification/ui/gpu.vts`; documentation/NVIDIA.md).
+//! NVIDIA's files (`validation/ui/gpu.vts`; documentation/NVIDIA.md).
 //!
 //! It is laid out as NVIDIA's is, so that the service reads it as it reads
 //! the real one: makeself's script with its variables in its first lines
@@ -20,7 +20,7 @@
 //! - `libcuda.so.RELEASE` and `libnvidia-ml.so.RELEASE`: shared libraries
 //!   with nothing in them but the names libraries have (`libcuda.so.1`),
 //!   linked by the driver VM's C compiler, the second needing the first;
-//! - `nvidia-smi`: the test program `gpujob` (`verification/linux`), which
+//! - `nvidia-smi`: the test program `gpujob` (`validation/linux`), which
 //!   says what a program in the GPU VM finds;
 //! - `LICENSE` and `nvidia.icd`, and a library, a directory and a link
 //!   that are not kept.

@@ -1319,5 +1319,5 @@ impl<V: Vfs> Server<V> {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/guests/linux/files/server/tests.rs"]
+#[path = "../../../../../validation/unit/guests/linux/files/server/tests.rs"]
 pub(crate) mod tests;

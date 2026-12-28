@@ -396,5 +396,5 @@ impl<'a> Slabs<'a> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/kernel/memory/slabs/tests.rs"]
+#[path = "../../../../validation/unit/kernel/memory/slabs/tests.rs"]
 mod tests;

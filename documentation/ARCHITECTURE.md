@@ -1601,7 +1601,7 @@ C shim is the only code that calls FFmpeg.
 - **Seeking** starts a new *generation* of the pool and the ring, so that
   what the decoder made for an older one is passed over.
 - **Playback** is a state machine in Videos' library, tested on the host.
-  `verification/fakedec` stands in for `media-decoder`, crashing, hanging or
+  `validation/fakedec` stands in for `media-decoder`, crashing, hanging or
   falling behind when asked; `systest` checks the real decoder (`checkasm`,
   and a sample video against its encoder's MD5s).
 
@@ -1717,9 +1717,9 @@ the actions every `ui` application offers over the `agentapp` protocol
 |---------|------|
 | `cargo automation test` | the host's unit tests, the driver VM programs' tests on Linux, the `gl` tests on the host's GPU through virglrenderer and through the renderer's decoder where the machine has them, then `systest` inside Veda |
 | `cargo automation test --ui` | also every GUI and agent script |
-| `cargo automation script verification/real/...` | by hand: the scripts that need the Internet, real models or a service's key |
+| `cargo automation script validation/real/...` | by hand: the scripts that need the Internet, real models or a service's key |
 
-- **Host unit tests** (`verification/unit/`, each crate's at its path in
+- **Host unit tests** (`validation/unit/`, each crate's at its path in
   `implementation/`) cover every library with platform-independent logic,
   in one Cargo run (`runtime`'s in one of its own, and in another as the
   driver VM's programs use it), and a test of the build
@@ -1746,19 +1746,19 @@ the actions every `ui` application offers over the `agentapp` protocol
   process ended before an application that holds more, then the
   application that holds the most, never the process whose access found
   no page), and the C, C++ and Rust test programs, linked statically and
-  dynamically, with the libraries they load (`verification/c`,
-  `verification/rust`, `verification/stdcrates`, `verification/plugins`),
+  dynamically, with the libraries they load (`validation/c`,
+  `validation/rust`, `validation/stdcrates`, `validation/plugins`),
   and curl's and Python's checks where the image has them
-  (`verification/curl`, `verification/python`).
+  (`validation/curl`, `validation/python`).
   `nettest` checks DNS,
   UDP, TCP, HTTP, HTTPS and ping, against a server on the host in the
   network cards' scripts (`nettest local`).
-- **GUI scripts** (`verification/ui/*.vts`, in the language of
+- **GUI scripts** (`validation/ui/*.vts`, in the language of
   `automation/source/script.rs`) drive QEMU through QMP (mouse, keyboard,
   waits on log lines, screenshots) and fail on panics. All are checked
   before the system is built, once, and each boots an overlay of the disk
   image within a deadline. QEMU's machine has an IOMMU, so the driver VM
-  runs in every script. The agent's scripts (`verification/agent/*.vts`)
+  runs in every script. The agent's scripts (`validation/agent/*.vts`)
   play the agent's language model themselves, with a test microphone
   fed from the host.
 - **Simulated hardware.** `device_manager::gpio::sim` is a GPIO controller
@@ -1786,7 +1786,7 @@ reached through its `architecture` module
 | `implementation/libraries/build` | the user programs' target |
 | `implementation/libraries/{hv,iommu}` | the guests' local APIC, CPUID, memory map, platform discovery, Linux's boot protocol and SVM's formats; the tables of VT-d and AMD-Vi (on every host, for the tests) |
 | `implementation/services/{device-manager,driver-virtual-machine,init}` | the PC's own devices (keyboard controller, DMAR or IVRS), the guest's memory map and boot, the I/O ports and IRQs `init` hands out |
-| `verification/{systest,c,ui}` | what the tests expect of the architecture, and the GUI scripts that hold only on QEMU's PC |
+| `validation/{systest,c,ui}` | what the tests expect of the architecture, and the GUI scripts that hold only on QEMU's PC |
 | `automation/` | the Rust and C targets, the loader's boot path, QEMU's PC (q35, OVMF), its ACPI test tables |
 | `.cargo/`, `implementation/ports/` | Cargo's settings of the targets; the ports' settings, patches (binutils, GCC, musl, Linux) and the driver VM kernel's options |
 
@@ -1846,6 +1846,6 @@ Libraries are crates named after their directory
 | `implementation/guests/linux/` | the driver VM's Linux programs: its `init`, Veda's drivers for Linux (`input`, `alsa`, `net`, `wifi`, `bluetooth`, `kms`), the renderer, and `logkeeper` (the system's log on the live system's stick) |
 | `implementation/ports/` | third-party software built from source, most of it with a small patch of Veda's (see its `README.md`): the C toolchain (GCC, binutils, GMP, MPFR, MPC, musl), Rust for Veda's target, FFmpeg and dav1d, curl (with OpenSSL, nghttp2, zlib, Brotli, Zstandard, libpsl and libidn2, built by `curl/build.sh`), the driver VM's Linux (with zlib and elfutils for its build), its own toolchain (the same GCC, binutils and musl, unpatched) and Mesa, the crates Veda changes (smoltcp, zune-jpeg, libc, getrandom, rustix, errno, socket2, mio, tokio), the web engine (WPE WebKit, the libraries it stands on, and the tools their builds run, built by `wpewebkit/build.sh`), and the fonts and certificate authorities, unmodified |
 | `implementation/generation/` | host programs that make the system image's media at build time: wallpapers and sample pictures, music and the startup sound, sample videos |
-| `verification/` | the unit tests of `implementation/` (`verification/unit`), in-system tests, C and C++ test programs (`verification/c`), Rust's on its standard library (`verification/rust`, `verification/stdcrates`), Linux's (`verification/linux`), the driver VM's (`verification/guests/linux`), GUI and agent scripts |
+| `validation/` | the unit tests of `implementation/` (`validation/unit`), in-system tests, C and C++ test programs (`validation/c`), Rust's on its standard library (`validation/rust`, `validation/stdcrates`), Linux's (`validation/linux`), the driver VM's (`validation/guests/linux`), GUI and agent scripts |
 | `automation/` | build automation, disk image creation, driving QEMU |
 | `documentation/` | documentation |

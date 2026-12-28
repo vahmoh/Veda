@@ -96,5 +96,5 @@ pub fn probe_request(own: &Mac, ssid: Option<&[u8]>, channel: u8, seq: u16) -> V
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/services/wlan/scan/tests.rs"]
+#[path = "../../../../../validation/unit/services/wlan/scan/tests.rs"]
 mod tests;

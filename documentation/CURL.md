@@ -232,7 +232,7 @@ released: Veda's C library is musl's, which curl knows.
 
 ## Tests
 
-- **`verification/curl/checks.c`** checks curl and libcurl inside Veda,
+- **`validation/curl/checks.c`** checks curl and libcurl inside Veda,
   against servers of its own, threads on the loopback interface (no
   Internet): HTTP/1.1 over IPv4, IPv6 and a Unix domain socket; redirects,
   authentication, uploads (in chunks too, and forms), responses in chunks,
@@ -250,11 +250,11 @@ released: Veda's C library is musl's, which curl knows.
   environment, `SIGINT`, and its manual. The versions it expects are the
   ports'. `systest` runs it (`/system/tests/curl/checks`), with the host's
   web server when there is one, and continuous integration too.
-- **`verification/ui/curl.vts`** runs curl in the Terminal: the host's web
+- **`validation/ui/curl.vts`** runs curl in the Terminal: the host's web
   server to the terminal, through a pipe and into a file, an HTTP error's
   status, a transfer's progress bar and Ctrl+C, and the manual. It says
   `requires curl`.
-- **`verification/real/curl.vts`** reaches the Internet, by hand: HTTPS to
+- **`validation/real/curl.vts`** reaches the Internet, by hand: HTTPS to
   public sites over HTTP/2, their certificates checked against the
   system's authorities, and one that has expired refused.
 - **Unit tests**: the Terminal's classifier (`cargo test -p terminal`),

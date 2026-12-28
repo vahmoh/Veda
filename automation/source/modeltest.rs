@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! A stand-in for a language model, for the scripts that check the models
-//! service without one (`verification/ui/models.vts`;
+//! service without one (`validation/ui/models.vts`;
 //! documentation/MODELS.md), and one for the models of speech
-//! (`verification/ui/models-speech.vts`).
+//! (`validation/ui/models-speech.vts`).
 //!
 //! It is bytes that are no model, which the service fetches, checks and
 //! keeps as it does a model, and which the stand-in for the engine
-//! (`verification/modelstand`) reads and says the sum of. The host's web
+//! (`validation/modelstand`) reads and says the sum of. The host's web
 //! server serves it under [`PATH`]; a script's `{models}` is the models
 //! service's options that name it ([`options`]): where models are fetched
 //! from, an entry of the catalogue for the stand-in (its size and its

@@ -214,5 +214,5 @@ pub fn takes_the_word(heard: &str, said: &str, person: bool) -> bool {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/agent/meant/tests.rs"]
+#[path = "../../../../validation/unit/services/agent/meant/tests.rs"]
 mod tests;

@@ -287,5 +287,5 @@ pub fn draw_volume(c: &mut Canvas, r: Rect, volume: f32, muted: bool, color: Col
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/ui/status/tests.rs"]
+#[path = "../../../../validation/unit/libraries/ui/status/tests.rs"]
 mod tests;

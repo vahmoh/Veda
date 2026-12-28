@@ -557,5 +557,5 @@ impl Active {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/applications/interceptor/audio/sfx/tests.rs"]
+#[path = "../../../../../validation/unit/applications/interceptor/audio/sfx/tests.rs"]
 mod tests;

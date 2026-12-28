@@ -579,5 +579,5 @@ pub fn sound() -> Vec<i16> {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/generation/components/videos/aurora/tests.rs"]
+#[path = "../../../../../validation/unit/generation/components/videos/aurora/tests.rs"]
 mod tests;

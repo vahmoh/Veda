@@ -977,5 +977,5 @@ protocol! {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/proto/fs/tests.rs"]
+#[path = "../../../../validation/unit/libraries/proto/fs/tests.rs"]
 mod tests;

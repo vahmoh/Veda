@@ -16,8 +16,8 @@ dependencies to its errors, tests and licence headers.
   that Veda builds (GCC, binutils, musl and Rust for Veda's target, ...)
   is a *port* in `implementation/ports/`: an upstream release pinned by its
   SHA-256, plus a small, explained patch, never copied into the source
-  tree. `verification/c` (C and C++) tests that environment, and
-  `verification/rust` the standard library on it. Veda's own code is C
+  tree. `validation/c` (C and C++) tests that environment, and
+  `validation/rust` the standard library on it. Veda's own code is C
   only inside a C library's world, where Rust would need bindings far
   larger than the code: the driver VM renderer's decoder, compiled in
   Mesa's build, and the browser's bridge to WebKit
@@ -112,8 +112,8 @@ added without touching code that is not its own.
 | Cargo's settings of the targets | `.cargo/architectures/<architecture>/config.toml`, which `.cargo/config.toml` includes |
 | The ports' settings | `implementation/ports/architectures/<architecture>/settings.sh` |
 | A port's changes for the architecture (a patch applied after the port's own; the driver VM's kernel options) | `implementation/ports/<port>/architectures/<architecture>/` |
-| What the C tests expect of the architecture | `verification/c/architectures/<architecture>/` |
-| The GUI scripts that hold only on its machine | `verification/ui/architectures/<architecture>/` |
+| What the C tests expect of the architecture | `validation/c/architectures/<architecture>/` |
+| The GUI scripts that hold only on its machine | `validation/ui/architectures/<architecture>/` |
 | Its Rust targets (rustup reads them nowhere else) | `rust-toolchain.toml` |
 
 ## Targets
@@ -129,7 +129,7 @@ On AMD64:
 | User space on the standard library (`implementation/applications/`, the services that use it) | `x86_64-unknown-veda` (the `rust` port's) | Static position-independent ELF executables on the C library, linked by `x86_64-veda-gcc`; Veda's libraries in them as they are, `no_std` |
 | `implementation/libraries/posix` (in the C library), `implementation/services/media-decoder`'s Rust half | `x86_64-unknown-none` | The System V ABI of C programs; linked into musl's `libc.a` |
 | C programs | `x86_64-veda` (GCC) | Static ELF executables on musl |
-| The standard library's tests (`verification/rust`) | `x86_64-unknown-veda` | As above, each also at a fixed address |
+| The standard library's tests (`validation/rust`) | `x86_64-unknown-veda` | As above, each also at a fixed address |
 | The driver VM's programs (`implementation/guests/linux/`) | `x86_64-unknown-linux-musl` | Static, on Linux; built from `implementation/guests/linux/` (its `.cargo/config.toml`) into `target/guest` |
 | `automation/`, host tools | The host's (`std`) | |
 
@@ -270,11 +270,11 @@ needed. Always build the OS with optimisations (`--release`,
 * `cargo automation clippy`: Clippy over every crate as Veda builds it,
   warnings as errors (the programs on the standard library with the
   toolchain's Clippy, which knows Veda's target).
-* **Tests are in `verification/`**; `implementation/` is logic alone, which
+* **Tests are in `validation/`**; `implementation/` is logic alone, which
   a test of `automation`'s checks (its own are beside its code). A crate's
-  unit tests are at its path in `verification/unit/`, without `source/`:
+  unit tests are at its path in `validation/unit/`, without `source/`:
   those of `implementation/libraries/image/source/exif.rs` are
-  `verification/unit/libraries/image/exif/tests.rs`, and those of a
+  `validation/unit/libraries/image/exif/tests.rs`, and those of a
   `lib.rs` or a `mod.rs` are its directory's `tests.rs`. Their stand-ins
   and their data are beside them.
 * **A unit test is a module of the code it tests**, so that it reaches what
@@ -282,7 +282,7 @@ needed. Always build the OS with optimisations (`--release`,
 
   ```rust
   #[cfg(test)]
-  #[path = "../../../../verification/unit/libraries/image/exif/tests.rs"]
+  #[path = "../../../../validation/unit/libraries/image/exif/tests.rs"]
   mod tests;
   ```
 

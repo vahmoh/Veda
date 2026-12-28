@@ -963,5 +963,5 @@ impl Hearing {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/proto/models/tests.rs"]
+#[path = "../../../../validation/unit/libraries/proto/models/tests.rs"]
 mod tests;

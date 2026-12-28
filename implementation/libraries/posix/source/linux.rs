@@ -852,5 +852,5 @@ pub mod prctl {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/posix/linux/tests.rs"]
+#[path = "../../../../validation/unit/libraries/posix/linux/tests.rs"]
 mod tests;

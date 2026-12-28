@@ -439,5 +439,5 @@ pub fn parse(table: &[u8]) -> Result<Ivrs, IvrsError> {
 }
 
 #[cfg(test)]
-#[path = "../../../../../../verification/unit/libraries/iommu/architectures/amd64/ivrs/tests.rs"]
+#[path = "../../../../../../validation/unit/libraries/iommu/architectures/amd64/ivrs/tests.rs"]
 mod tests;

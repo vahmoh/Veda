@@ -236,5 +236,5 @@ fn line_number(value: &[u8]) -> Option<u32> {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/libraries/nvidia/installer/script/tests.rs"]
+#[path = "../../../../../validation/unit/libraries/nvidia/installer/script/tests.rs"]
 mod tests;

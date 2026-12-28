@@ -327,5 +327,5 @@ pub fn event_name(kind: u8) -> &'static str {
 }
 
 #[cfg(test)]
-#[path = "../../../../../../verification/unit/libraries/iommu/architectures/arm64/smmu/tests.rs"]
+#[path = "../../../../../../validation/unit/libraries/iommu/architectures/arm64/smmu/tests.rs"]
 mod tests;

@@ -286,5 +286,5 @@ pub fn pad(data: &mut Vec<u8>) {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/wlan/eapol/tests.rs"]
+#[path = "../../../../validation/unit/services/wlan/eapol/tests.rs"]
 mod tests;

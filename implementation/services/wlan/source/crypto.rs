@@ -201,5 +201,5 @@ pub fn pmkid(algo: KeyAlgo, pmk: &[u8], aa: &[u8; 6], spa: &[u8; 6]) -> [u8; 16]
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/wlan/crypto/tests.rs"]
+#[path = "../../../../validation/unit/services/wlan/crypto/tests.rs"]
 pub(crate) mod tests;

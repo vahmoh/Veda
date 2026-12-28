@@ -169,5 +169,5 @@ fn stretch(password: &str, salt: &[u8], costs: Costs) -> Result<Zeroizing<[u8; 3
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/encryption/lock/tests.rs"]
+#[path = "../../../../validation/unit/libraries/encryption/lock/tests.rs"]
 pub(crate) mod tests;

@@ -32,7 +32,7 @@ once. No test repeats this: a test machine has no card. What the tests
 repeat is everything around the card: the engine for NVIDIA's cards runs
 in the GPU VM beside people's programs with NVIDIA's CUDA libraries
 beside it (fetched from NVIDIA and unpacked by Veda), and answers there
-on the GPU VM's processors (`verification/real/models-gpu-vm.vts`).
+on the GPU VM's processors (`validation/real/models-gpu-vm.vts`).
 
 With a model on this computer the agent holds the conversation itself:
 it answers what is typed in Agentic Mode, with its tools. With the
@@ -40,12 +40,12 @@ computer's own voice and listener, which the live system and what is
 installed from it come with, it listens and speaks
 too, and nothing of the conversation leaves the computer. By voice it
 has run in QEMU with Kokoro and Nemotron themselves and a stand-in for
-the language model (`verification/real/agent-voice.vts`): called by its
+the language model (`validation/real/agent-voice.vts`): called by its
 name, the agent woke four seconds after the first sound, two of them
 spent loading the listener; a question was written as it was asked, and
 taken as finished half a second after its last word. It has also held a
 whole conversation with a service's real language model beside the real
-voice and listener (`verification/real/agent-conversation.vts`). With a
+voice and listener (`validation/real/agent-conversation.vts`). With a
 language model on this computer beside them it has not been run
 ([Limits](#limits)).
 
@@ -63,7 +63,7 @@ processors in QEMU:
   functions it opened the Calculator, worked out a sum in it, read the
   time from the computer and played music, each with a call that did it
   and a sentence about what came of it. Opening the Calculator and
-  playing music are what `verification/real/models-agent-tools.vts`
+  playing music are what `validation/real/models-agent-tools.vts`
   checks; the rest was tried by hand. On four of QEMU's processors it
   loads in 9 to 12 seconds and writes 8 tokens a second: where one call
   does it, what is asked for is done 6 to 13 seconds after it is
@@ -90,7 +90,7 @@ catalogue's judgement from the 4B's showing, not a measurement.
 | `implementation/services/agent/source/{local,chat}.rs` | The agent's conversation with a model on this computer |
 | `implementation/services/compute/`, `implementation/guests/linux/compute/` | The GPU VM, where the engine for a card runs ([NVIDIA](NVIDIA.md)) |
 | `automation/source/models.rs`, `speech.rs`, `modeltest.rs` | Building the engines; putting the models of speech in an image; the tests' stand-ins for a model and for the models of speech |
-| `verification/modelstand/` | A stand-in for the engine, the voice and the listener, for the tests that need no model's arithmetic |
+| `validation/modelstand/` | A stand-in for the engine, the voice and the listener, for the tests that need no model's arithmetic |
 
 ## For a person
 
@@ -602,10 +602,10 @@ the person.
   is getting ready, and not how long it will be.
 * **By voice, the agent has not run with every model on this computer at
   once.** Its conversation by voice is tested with stand-ins for the
-  voice and the listener (`verification/ui/agent-voice.vts`), and by hand
+  voice and the listener (`validation/ui/agent-voice.vts`), and by hand
   with Kokoro and Nemotron themselves, beside a stand-in for the language
-  model (`verification/real/agent-voice.vts`) and beside a real one of
-  Anthropic's (`verification/real/agent-conversation.vts`). A language
+  model (`validation/real/agent-voice.vts`) and beside a real one of
+  Anthropic's (`validation/real/agent-conversation.vts`). A language
   model on this computer answering by the real voice has not been run.
 * **The voice and the listener share the processors.** Words said over
   an answer are written later while the voice still works on the
@@ -671,23 +671,23 @@ In QEMU (`cargo automation script FILE`):
 
 | Script | What it checks |
 |--------|----------------|
-| `verification/ui/models.vts` | `model` with the stand-in engine: listing, fetching and its resuming, asking, removing |
-| `verification/ui/models-speech.vts` | The voice and the listener with stand-ins: nothing said before they are fetched, a sentence said into a file and aloud, the recording heard word by word, a refusal, a voice that ends, the idle stop, removing |
-| `verification/ui/models-agent.vts` | The agent with a model on this computer: a typed turn answered in writing, a function called and its result used, the conversation going on, Esc |
-| `verification/ui/settings-models.vts` | Settings → Agent → Language model: the models offered, fetching one, "Use" and the agent answering with it, removing it after asking |
-| `verification/ui/settings-speech.vts` | Settings → Agent: the voice and the listener, fetching them, the agent finding them, removing them after asking, the agent writing again |
-| `verification/ui/models-speech-system.vts` | A live system that came with its voice and its listener (stand-ins), with no network and no model disk: the agent by voice from the start, a sentence said and heard, nothing to fetch, nothing removed |
-| `verification/real/models.vts` | The real engine and Qwen3.5 0.8B on the processors |
-| `verification/real/models-speech.vts` | The real voice and the real listener on the processors: Kokoro says a sentence, Nemotron hears it word by word, Smart Turn judges its end |
-| `verification/real/models-speech-system.vts` | The same in a live system that came with them (`--speech`), from the image's own memory, with no network and no model disk |
-| `verification/real/agent-voice.vts` | The agent by voice with the real voice and the real listener (and a stand-in for the language model): called by its name, a question heard and answered aloud, an answer talked over, the quiet end. What the user says is said by the computer's own voice first, kept by the script and played into the microphone |
-| `verification/real/agent-conversation.vts` | The same with a real model of Anthropic's: a whole conversation by voice in which nothing is a stand-in ([The agent](AGENT.md#testing)) |
-| `verification/real/models-agent.vts` | The agent with Qwen3.5 0.8B: a typed turn answered in writing by the real model, which only converses |
-| `verification/real/models-agent-tools.vts` | The agent with Qwen3.5 4B and its functions: the model reads the instructions ahead when Agentic Mode opens, a line written meanwhile waits and is answered, the Calculator is opened and music is played by the model's calls |
-| `verification/real/models-gpu-vm.vts` | The GPU VM's engine: NVIDIA's CUDA libraries refused without the agreement, then fetched and unpacked; a model answering in the GPU VM beside a person's program |
-| `verification/real/settings-models-cuda.vts` | Settings' question before NVIDIA's CUDA libraries are fetched, which the script does not answer for anyone |
+| `validation/ui/models.vts` | `model` with the stand-in engine: listing, fetching and its resuming, asking, removing |
+| `validation/ui/models-speech.vts` | The voice and the listener with stand-ins: nothing said before they are fetched, a sentence said into a file and aloud, the recording heard word by word, a refusal, a voice that ends, the idle stop, removing |
+| `validation/ui/models-agent.vts` | The agent with a model on this computer: a typed turn answered in writing, a function called and its result used, the conversation going on, Esc |
+| `validation/ui/settings-models.vts` | Settings → Agent → Language model: the models offered, fetching one, "Use" and the agent answering with it, removing it after asking |
+| `validation/ui/settings-speech.vts` | Settings → Agent: the voice and the listener, fetching them, the agent finding them, removing them after asking, the agent writing again |
+| `validation/ui/models-speech-system.vts` | A live system that came with its voice and its listener (stand-ins), with no network and no model disk: the agent by voice from the start, a sentence said and heard, nothing to fetch, nothing removed |
+| `validation/real/models.vts` | The real engine and Qwen3.5 0.8B on the processors |
+| `validation/real/models-speech.vts` | The real voice and the real listener on the processors: Kokoro says a sentence, Nemotron hears it word by word, Smart Turn judges its end |
+| `validation/real/models-speech-system.vts` | The same in a live system that came with them (`--speech`), from the image's own memory, with no network and no model disk |
+| `validation/real/agent-voice.vts` | The agent by voice with the real voice and the real listener (and a stand-in for the language model): called by its name, a question heard and answered aloud, an answer talked over, the quiet end. What the user says is said by the computer's own voice first, kept by the script and played into the microphone |
+| `validation/real/agent-conversation.vts` | The same with a real model of Anthropic's: a whole conversation by voice in which nothing is a stand-in ([The agent](AGENT.md#testing)) |
+| `validation/real/models-agent.vts` | The agent with Qwen3.5 0.8B: a typed turn answered in writing by the real model, which only converses |
+| `validation/real/models-agent-tools.vts` | The agent with Qwen3.5 4B and its functions: the model reads the instructions ahead when Agentic Mode opens, a line written meanwhile waits and is answered, the Calculator is opened and music is played by the model's calls |
+| `validation/real/models-gpu-vm.vts` | The GPU VM's engine: NVIDIA's CUDA libraries refused without the agreement, then fetched and unpacked; a model answering in the GPU VM beside a person's program |
+| `validation/real/settings-models-cuda.vts` | Settings' question before NVIDIA's CUDA libraries are fetched, which the script does not answer for anyone |
 
-The scripts under `verification/real/` need the engines built
+The scripts under `validation/real/` need the engines built
 (`cargo automation models`) and the files they fetch on the build
 machine (`target/models/downloads/`): the model, the four files of
 speech, and for the GPU VM

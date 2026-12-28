@@ -257,5 +257,5 @@ impl State {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/videos/store/tests.rs"]
+#[path = "../../../../validation/unit/applications/videos/store/tests.rs"]
 mod tests;

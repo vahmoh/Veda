@@ -172,5 +172,5 @@ impl Installed {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/bootorder/tests.rs"]
+#[path = "../../../../validation/unit/libraries/bootorder/tests.rs"]
 mod tests;

@@ -87,5 +87,5 @@ pub fn processors(count: u32) -> u32 {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/compute/sizing/tests.rs"]
+#[path = "../../../../validation/unit/services/compute/sizing/tests.rs"]
 mod tests;

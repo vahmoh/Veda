@@ -514,5 +514,5 @@ fn open_bytes(path: &str, bytes: &[u8], flags: u32) -> Result<usize, isize> {
 const EIO: isize = linux_raw_sys::errno::EIO as isize;
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/compatibility/linux/proc/tests.rs"]
+#[path = "../../../../validation/unit/compatibility/linux/proc/tests.rs"]
 mod tests;

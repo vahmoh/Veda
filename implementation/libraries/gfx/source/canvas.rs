@@ -860,5 +860,5 @@ impl<'a> Canvas<'a> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/gfx/canvas/tests.rs"]
+#[path = "../../../../validation/unit/libraries/gfx/canvas/tests.rs"]
 mod tests;

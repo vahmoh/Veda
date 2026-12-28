@@ -533,12 +533,12 @@ keeps `/home` in memory, it takes memory.
 | Applications' manifests: what they say, the ids and programs left out, the values cut short, the list of every application fitting a message | `init`'s unit tests (`cargo test -p init`) |
 | The protocol's messages, and that the largest answers fit one | `proto`'s tests |
 | Only the package manager changes `/home/packages` | `filesystem`'s tests |
-| In Veda: the system's repository at start; a repository added, a package installed with its dependency and run, the VFS refusing others' writes there, a conflict and a newer system refused, the files checked, the packages removed | `systest`'s `packages` (`verification/systest/source/packages.rs`), which `cargo automation test` runs, in the continuous integration too |
+| In Veda: the system's repository at start; a repository added, a package installed with its dependency and run, the VFS refusing others' writes there, a conflict and a newer system refused, the files checked, the packages removed | `systest`'s `packages` (`validation/systest/source/packages.rs`), which `cargo automation test` runs, in the continuous integration too |
 | In Veda: a package's application listed once installed, started from `/home/packages` as an application of its own, gone with its package; another package's applications that take the Terminal's id or run programs from elsewhere left out | `systest`'s `packages' applications`, from the image's repository `apps` |
-| `pkg` in the Terminal, through a restart and an upgrade | `verification/ui/packages.vts` |
-| A package's application installed with `pkg`, found and opened from the start menu, gone once removed | `verification/ui/packages-apps.vts` |
-| The live system from a USB stick: the image's repository found and used, a package installed into memory | `verification/ui/packages-live.vts` |
-| Repositories on a web server (the host's, `automation/source/hostweb.rs`): an index that never expires refused, one that does taken, a package downloaded, installed and run | `verification/ui/packages-web.vts` |
+| `pkg` in the Terminal, through a restart and an upgrade | `validation/ui/packages.vts` |
+| A package's application installed with `pkg`, found and opened from the start menu, gone once removed | `validation/ui/packages-apps.vts` |
+| The live system from a USB stick: the image's repository found and used, a package installed into memory | `validation/ui/packages-live.vts` |
+| Repositories on a web server (the host's, `automation/source/hostweb.rs`): an index that never expires refused, one that does taken, a package downloaded, installed and run | `validation/ui/packages-web.vts` |
 
 ## What comes next
 

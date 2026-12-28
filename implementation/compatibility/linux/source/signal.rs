@@ -294,5 +294,5 @@ pub fn fault(t: &mut Task) {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/compatibility/linux/signal/tests.rs"]
+#[path = "../../../../validation/unit/compatibility/linux/signal/tests.rs"]
 mod tests;

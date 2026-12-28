@@ -225,5 +225,5 @@ impl<'de> serde::Deserialize<'de> for Version {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/packages/version/tests.rs"]
+#[path = "../../../../validation/unit/libraries/packages/version/tests.rs"]
 mod tests;

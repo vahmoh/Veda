@@ -863,5 +863,5 @@ fn zeroize(buf: &mut [u8]) {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/guests/linux/bluetooth/controller/tests.rs"]
+#[path = "../../../../../validation/unit/guests/linux/bluetooth/controller/tests.rs"]
 mod tests;

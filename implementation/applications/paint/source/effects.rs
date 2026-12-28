@@ -144,5 +144,5 @@ fn copy_back(b: &mut Bitmap, part: &Bitmap, around: Rect, r: Rect) {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/paint/effects/tests.rs"]
+#[path = "../../../../validation/unit/applications/paint/effects/tests.rs"]
 mod tests;

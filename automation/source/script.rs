@@ -1340,7 +1340,7 @@ mod tests {
     fn every_script_in_the_repository_parses() {
         let root = util::workspace_root();
         let mut count = 0;
-        for dir in ["verification", "documentation"] {
+        for dir in ["validation", "documentation"] {
             for path in util::files_under(&root.join(dir)).unwrap() {
                 if path.extension().is_some_and(|e| e == "vts") {
                     let text = std::fs::read_to_string(&path).unwrap();

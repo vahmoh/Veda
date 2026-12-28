@@ -580,5 +580,5 @@ pub fn preview<D: Sectors>(
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/installer/survey/tests.rs"]
+#[path = "../../../../validation/unit/services/installer/survey/tests.rs"]
 pub(crate) mod tests;

@@ -384,5 +384,5 @@ pub fn threads(processors: u32) -> u32 {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/models/fit/tests.rs"]
+#[path = "../../../../validation/unit/services/models/fit/tests.rs"]
 mod tests;

@@ -788,5 +788,5 @@ impl Game {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/interceptor/game/tests.rs"]
+#[path = "../../../../validation/unit/applications/interceptor/game/tests.rs"]
 mod tests;

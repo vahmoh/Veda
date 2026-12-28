@@ -110,5 +110,5 @@ impl SkipControl {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/videos/skip/tests.rs"]
+#[path = "../../../../validation/unit/applications/videos/skip/tests.rs"]
 mod tests;

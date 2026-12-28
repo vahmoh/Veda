@@ -130,5 +130,5 @@ impl Controller {
 }
 
 #[cfg(test)]
-#[path = "../../../../../../verification/unit/services/driver-virtual-machine/architectures/amd64/i8042_commands/tests.rs"]
+#[path = "../../../../../../validation/unit/services/driver-virtual-machine/architectures/amd64/i8042_commands/tests.rs"]
 mod tests;

@@ -702,5 +702,5 @@ pub fn redact(line: &str) -> String {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/terminal/syntax/tests.rs"]
+#[path = "../../../../validation/unit/applications/terminal/syntax/tests.rs"]
 mod tests;

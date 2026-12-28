@@ -136,5 +136,5 @@ impl Decay {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/libraries/audio/synth/env/tests.rs"]
+#[path = "../../../../../validation/unit/libraries/audio/synth/env/tests.rs"]
 mod tests;

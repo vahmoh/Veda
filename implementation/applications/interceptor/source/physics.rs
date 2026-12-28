@@ -216,5 +216,5 @@ pub fn collide_cars(a: &mut Vehicle, b: &mut Vehicle) -> Option<Impact> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/interceptor/physics/tests.rs"]
+#[path = "../../../../validation/unit/applications/interceptor/physics/tests.rs"]
 mod tests;

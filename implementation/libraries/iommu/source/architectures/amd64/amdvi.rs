@@ -564,5 +564,5 @@ pub fn take_events(log: &impl EventLog, mut admits: impl FnMut() -> bool, mut re
 }
 
 #[cfg(test)]
-#[path = "../../../../../../verification/unit/libraries/iommu/architectures/amd64/amdvi/tests.rs"]
+#[path = "../../../../../../validation/unit/libraries/iommu/architectures/amd64/amdvi/tests.rs"]
 mod tests;

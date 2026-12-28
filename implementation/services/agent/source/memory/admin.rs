@@ -86,5 +86,5 @@ pub fn edit(m: &mut Memory, e: &MemoryEdit, at: &Moment) -> Result<u64, AgentErr
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/services/agent/memory/admin/tests.rs"]
+#[path = "../../../../../validation/unit/services/agent/memory/admin/tests.rs"]
 mod tests;

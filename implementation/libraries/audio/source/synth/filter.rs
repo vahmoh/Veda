@@ -200,5 +200,5 @@ impl DcBlock {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/libraries/audio/synth/filter/tests.rs"]
+#[path = "../../../../../validation/unit/libraries/audio/synth/filter/tests.rs"]
 mod tests;

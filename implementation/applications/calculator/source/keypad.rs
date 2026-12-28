@@ -274,5 +274,5 @@ pub fn place(layout: &Layout, area: Cell, gap: i32) -> Vec<Cell> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/calculator/keypad/tests.rs"]
+#[path = "../../../../validation/unit/applications/calculator/keypad/tests.rs"]
 mod tests;

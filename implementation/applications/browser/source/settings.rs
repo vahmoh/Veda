@@ -100,5 +100,5 @@ pub fn zoom_step(zoom: u32, up: bool) -> u32 {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/browser/settings/tests.rs"]
+#[path = "../../../../validation/unit/applications/browser/settings/tests.rs"]
 mod tests;

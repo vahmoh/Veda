@@ -184,5 +184,5 @@ impl LevelMeter {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/audio/level/tests.rs"]
+#[path = "../../../../validation/unit/libraries/audio/level/tests.rs"]
 mod tests;

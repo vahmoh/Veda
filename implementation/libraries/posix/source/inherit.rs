@@ -175,5 +175,5 @@ impl Inherited {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/posix/inherit/tests.rs"]
+#[path = "../../../../validation/unit/libraries/posix/inherit/tests.rs"]
 mod tests;

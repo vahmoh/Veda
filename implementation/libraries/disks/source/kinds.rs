@@ -113,5 +113,5 @@ impl Kind {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/disks/kinds/tests.rs"]
+#[path = "../../../../validation/unit/libraries/disks/kinds/tests.rs"]
 mod tests;

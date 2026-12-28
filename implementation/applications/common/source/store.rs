@@ -45,5 +45,5 @@ pub fn write(path: &Path, data: &[u8]) -> io::Result<()> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/applications/common/store/tests.rs"]
+#[path = "../../../../validation/unit/applications/common/store/tests.rs"]
 mod tests;

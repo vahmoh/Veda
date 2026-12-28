@@ -241,5 +241,5 @@ pub unsafe fn times(buf: usize) -> SysResult {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/posix/time/tests.rs"]
+#[path = "../../../../validation/unit/libraries/posix/time/tests.rs"]
 mod tests;

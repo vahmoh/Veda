@@ -227,5 +227,5 @@ pub fn merge(system: &[AppInfo], packaged: Vec<AppInfo>) -> Vec<AppInfo> {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/init/manifests/tests.rs"]
+#[path = "../../../../validation/unit/services/init/manifests/tests.rs"]
 mod tests;

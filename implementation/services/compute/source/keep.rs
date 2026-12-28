@@ -140,5 +140,5 @@ pub fn missing<'a>(kept: impl IntoIterator<Item = &'a str> + Clone, families: &[
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/compute/keep/tests.rs"]
+#[path = "../../../../validation/unit/services/compute/keep/tests.rs"]
 mod tests;

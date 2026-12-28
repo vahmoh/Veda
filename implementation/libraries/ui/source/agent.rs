@@ -546,5 +546,5 @@ fn register_in_background(shared: &RegistrationSlot, ready: &Event) {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/ui/agent/tests.rs"]
+#[path = "../../../../validation/unit/libraries/ui/agent/tests.rs"]
 mod tests;

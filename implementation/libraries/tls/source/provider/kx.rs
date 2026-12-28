@@ -205,5 +205,5 @@ impl ActiveKeyExchange for Secp384r1Exchange {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/libraries/tls/provider/kx/tests.rs"]
+#[path = "../../../../../validation/unit/libraries/tls/provider/kx/tests.rs"]
 mod tests;

@@ -185,5 +185,5 @@ pub fn console_bytes(count: u64, words: [u64; 4]) -> ([u8; 32], usize) {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/hv/platform/tests.rs"]
+#[path = "../../../../validation/unit/libraries/hv/platform/tests.rs"]
 mod tests;

@@ -205,5 +205,5 @@ fn kind_of(ty: u32, has_asked: bool) -> MemoryKind {
 }
 
 #[cfg(test)]
-#[path = "../../../verification/unit/bootloader/memory/tests.rs"]
+#[path = "../../../validation/unit/bootloader/memory/tests.rs"]
 mod tests;

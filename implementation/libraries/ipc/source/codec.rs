@@ -613,5 +613,5 @@ macro_rules! union {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/ipc/codec/tests.rs"]
+#[path = "../../../../validation/unit/libraries/ipc/codec/tests.rs"]
 mod tests;

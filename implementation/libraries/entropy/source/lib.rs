@@ -175,5 +175,5 @@ impl FastPool {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/entropy/tests.rs"]
+#[path = "../../../../validation/unit/libraries/entropy/tests.rs"]
 mod tests;

@@ -103,5 +103,5 @@ impl Bitrate {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/bluetooth/policy/tests.rs"]
+#[path = "../../../../validation/unit/libraries/bluetooth/policy/tests.rs"]
 mod tests;

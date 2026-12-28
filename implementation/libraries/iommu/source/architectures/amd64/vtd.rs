@@ -396,5 +396,5 @@ pub mod desc {
 }
 
 #[cfg(test)]
-#[path = "../../../../../../verification/unit/libraries/iommu/architectures/amd64/vtd/tests.rs"]
+#[path = "../../../../../../validation/unit/libraries/iommu/architectures/amd64/vtd/tests.rs"]
 mod tests;

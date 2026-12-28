@@ -284,9 +284,9 @@ pub(crate) fn random_bytes(buf: &mut [u8]) {
 extern crate std;
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/web/tests.rs"]
+#[path = "../../../../validation/unit/libraries/web/tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/libraries/web/testconn.rs"]
+#[path = "../../../../validation/unit/libraries/web/testconn.rs"]
 pub(crate) mod testconn;

@@ -119,5 +119,5 @@ impl Switcher {
 }
 
 #[cfg(test)]
-#[path = "../../../../verification/unit/services/compositor/switcher/tests.rs"]
+#[path = "../../../../validation/unit/services/compositor/switcher/tests.rs"]
 mod tests;

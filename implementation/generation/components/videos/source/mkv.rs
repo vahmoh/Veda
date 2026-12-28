@@ -322,9 +322,9 @@ pub fn mux(movie: &Movie<'_>) -> Result<Vec<u8>, Error> {
 }
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/generation/components/videos/mkv/read.rs"]
+#[path = "../../../../../validation/unit/generation/components/videos/mkv/read.rs"]
 pub mod read;
 
 #[cfg(test)]
-#[path = "../../../../../verification/unit/generation/components/videos/mkv/tests.rs"]
+#[path = "../../../../../validation/unit/generation/components/videos/mkv/tests.rs"]
 mod tests;
