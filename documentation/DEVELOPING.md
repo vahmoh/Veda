@@ -499,21 +499,24 @@ fetches it.
   ([Boot](ARCHITECTURE.md#boot)), which only `cargo automation` gives it.
   One that Cargo builds by itself has no kernel, and is there to be checked
   (`.cargo/config.toml`).
-* **No paths of the build machine.** Programs name the checkout, Cargo's
-  home and the target directory `/veda`, `/cargo` and `/veda/target`
-  (`--remap-path-prefix` through Cargo's configuration, so a build by hand
-  compiles again; `-ffile-prefix-map` for C). What the ports' builds make
-  names its sources from the build's own directory (`PREFIX_MAP` in
-  `implementation/ports/build.sh`, and in `libraries.sh` for the web
-  engine, Python, curl and the engines that run models; `linux/build.sh`
-  does the same for the driver VM's libraries and NVIDIA's modules). So
-  `strings target/veda/veda.img | grep -F "$HOME"` finds nothing.
+* **No paths or names of the build machine.** Programs name the checkout,
+  Cargo's home and the target directory `/veda`, `/cargo` and
+  `/veda/target` (`--remap-path-prefix` through Cargo's configuration, so a
+  build by hand compiles again; `-ffile-prefix-map` for C). What the ports'
+  builds make names its sources from the build's own directory
+  (`PREFIX_MAP` in `implementation/ports/build.sh`, and in `libraries.sh`
+  for the web engine, Python, curl and the engines that run models;
+  `linux/build.sh` does the same for the driver VM's libraries and
+  NVIDIA's modules). The driver VM's kernel and NVIDIA's modules, which say
+  who built them on which computer, say `veda@veda`. So this finds nothing:
+  `strings target/veda/veda.img | grep -F -e "$HOME" -e "$(whoami)@$(uname -n)"`.
   Every build of an image checks that (`automation/source/leaks.rs`): it
   fails if a file in the image names the home directory, the checkout,
-  Cargo's home or the target directory, and says which file, with a path
-  it names. A part built before its script kept them out has to be built
-  again; anything else is a leak to fix, where that path comes from.
-  Compressed files are not looked into, such as the driver VM's kernel.
+  Cargo's home, the target directory, or the user and the computer
+  (`USER@COMPUTER`), and says which file, with what it names. A part built
+  before its script kept them out has to be built again; anything else is a
+  leak to fix, where it comes from. Compressed data is not looked into: of
+  AMD64's kernel, the check sees the version alone.
 
 ## The system image
 

@@ -523,14 +523,17 @@ stage_licences() {
 stage licences "${LICENCE_SOURCES[@]}" @LICENCE_FILES @LICENCE_PORTS @ROOT
 
 # make knows what changed. Where modules are built against the kernel, its
-# build also lists what it exports to them (Module.symvers).
+# build also lists what it exports to them (Module.symvers). A kernel says
+# who built it, on which computer, in the first line of its log: Veda, not
+# whoever runs this, and where.
 LINUX_TARGETS=("$LINUX_IMAGE")
 if [ -n "$NVIDIA_MODULES" ]; then
 	LINUX_TARGETS+=(modules)
 fi
 log Building linux
 quiet "$BUILD/linux.log" make -C "$SRC/linux" O="$BUILD/linux" ARCH="$LINUX_ARCH" \
-	CROSS_COMPILE="$LINUX_CROSS_COMPILE" HOSTPKG_CONFIG="$DEPS/bin/pkg-config" -j"$JOBS" "${LINUX_TARGETS[@]}"
+	CROSS_COMPILE="$LINUX_CROSS_COMPILE" HOSTPKG_CONFIG="$DEPS/bin/pkg-config" \
+	KBUILD_BUILD_USER=veda KBUILD_BUILD_HOST=veda -j"$JOBS" "${LINUX_TARGETS[@]}"
 cp "$BUILD/linux/$LINUX_IMAGE_PATH" "$ROOT/kernel"
 
 # --- NVIDIA's kernel modules ---------------------------------------------------
@@ -542,13 +545,16 @@ cp "$BUILD/linux/$LINUX_IMAGE_PATH" "$ROOT/kernel"
 # by the same compiler, and kept without what only a debugger reads. The
 # kernel's build keeps where its source is out of its own objects alone:
 # the modules are told to name its headers as it does (include/linux/...),
-# not where they are on this machine (warnings' file names).
+# not where they are on this machine (warnings' file names). The driver's
+# own code says who built it as the kernel does; its build writes that line
+# (g_nvid_string.c) only when the code is new, so an older one goes first.
 stage_nvidia_modules() {
 	local src=$SRC/nvidia-modules out=$ROOT/nvidia module
 	local tools=(CC="${LINUX_CROSS_COMPILE}gcc" LD="${LINUX_CROSS_COMPILE}ld" AR="${LINUX_CROSS_COMPILE}ar"
 		OBJCOPY="${LINUX_CROSS_COMPILE}objcopy" OBJDUMP="${LINUX_CROSS_COMPILE}objdump")
+	rm -f "$src"/src/nvidia/_out/*/g_nvid_string.c
 	quiet "$BUILD/nvidia-core.log" make -C "$src" -j"$JOBS" TARGET_ARCH="$NVIDIA_ARCH" "${tools[@]}" \
-		kernel-open/nvidia/nv-kernel.o_binary
+		NV_BUILD_USER=veda NV_BUILD_HOST=veda kernel-open/nvidia/nv-kernel.o_binary
 	quiet "$BUILD/nvidia-modules.log" make -C "$src/kernel-open" -j"$JOBS" SYSSRC="$SRC/linux" \
 		SYSOUT="$BUILD/linux" ARCH="$LINUX_ARCH" TARGET_ARCH="$NVIDIA_ARCH" "${tools[@]}" \
 		KCPPFLAGS="-fmacro-prefix-map=$SRC/linux/=" NV_KERNEL_MODULES="$NVIDIA_MODULES" modules
