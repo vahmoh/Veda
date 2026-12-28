@@ -13,7 +13,6 @@ path = "source/library.rs"
 
 [dependencies]
 abi = { workspace = true }
-heap = { workspace = true }
 elf = { workspace = true }
 hv = { workspace = true }
 libm = { workspace = true }

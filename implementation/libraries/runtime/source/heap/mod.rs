@@ -3,9 +3,9 @@
 
 //! The global allocator.
 //!
-//! Small and medium allocations come from a TLSF allocator (`heap`) over a
-//! large reserved region of private memory (`vm::allocate`), whose pages the
-//! kernel provides on first touch; the TLSF region grows through it as
+//! Small and medium allocations come from a TLSF allocator ([`blocks`]) over
+//! a large reserved region of private memory (`vm::allocate`), whose pages
+//! the kernel provides on first touch; the TLSF region grows through it as
 //! needed. Allocations of 4 MiB and more get a private mapping each, so
 //! freeing them returns the memory to the system immediately; the heap
 //! keeps a record of them, and a free of one it has no record of (one
@@ -27,10 +27,13 @@ use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::null_mut;
 
 use abi::map_flags;
-use heap::Tlsf;
 
 use crate::sync::Mutex;
 use crate::vm;
+
+pub mod blocks;
+
+use blocks::Tlsf;
 
 /// Address space reserved for the heap (committed lazily).
 const HEAP_RESERVE: usize = 32 << 30;
@@ -321,5 +324,5 @@ unsafe impl GlobalAlloc for Heap {
 }
 
 #[cfg(test)]
-#[path = "../../../../validation/unit/libraries/runtime/heap/tests.rs"]
+#[path = "../../../../../validation/unit/libraries/runtime/heap/tests.rs"]
 mod tests;

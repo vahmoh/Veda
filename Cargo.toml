@@ -16,7 +16,6 @@ members = [
     "implementation/libraries/raster",
     "implementation/libraries/font",
     "implementation/libraries/image",
-    "implementation/libraries/heap",
     "implementation/libraries/build",
     "implementation/libraries/runtime",
     "implementation/libraries/ipc",
@@ -142,7 +141,6 @@ elf = { path = "implementation/libraries/elf" }
 raster = { path = "implementation/libraries/raster" }
 font = { path = "implementation/libraries/font" }
 image = { path = "implementation/libraries/image" }
-heap = { path = "implementation/libraries/heap" }
 build = { path = "implementation/libraries/build" }
 runtime = { path = "implementation/libraries/runtime" }
 ipc = { path = "implementation/libraries/ipc" }

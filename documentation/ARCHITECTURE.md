@@ -1823,7 +1823,7 @@ Libraries are crates named after their directory
 | `implementation/bootloader/` | UEFI loader (`bootloader`), which the kernel is built into |
 | `implementation/kernel/` | microkernel (`kernel`) |
 | `implementation/libraries/{abi,bootinfo,initrd,elf}` | shared formats and the kernel ABI |
-| `implementation/libraries/{runtime,heap,build}` | user runtime, allocator, build helper |
+| `implementation/libraries/{runtime,build}` | user runtime and its allocator, build helper |
 | `implementation/libraries/entropy` | the ChaCha20 random number generator and BLAKE2s entropy pool |
 | `implementation/libraries/posix` | the POSIX layer under the C library, and under Linux compatibility |
 | `implementation/compatibility/linux` | Linux compatibility (`linux-compatibility`): Linux programs, as they were built, run in foreign mode ([Linux programs on Veda](LINUX.md)) |

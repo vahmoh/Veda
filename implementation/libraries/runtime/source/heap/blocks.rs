@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! A TLSF (two-level segregated fit) allocator.
+//! The heap's small and medium allocations: blocks of one region of memory,
+//! which a TLSF (two-level segregated fit) allocator hands out.
 //!
 //! TLSF gives O(1) allocation and deallocation with low fragmentation:
 //! free blocks are kept in 2D-indexed segregated lists (first level = power
@@ -43,11 +44,6 @@
 //! [`Tlsf::free`] checks, cheaply, that what it is given is a block in use
 //! (catching double frees and most wild pointers) before it changes
 //! anything, and [`Tlsf::check`] verifies every invariant, for tests.
-
-#![no_std]
-
-#[cfg(test)]
-extern crate std;
 
 use core::ptr::{null_mut, write_bytes};
 
@@ -750,5 +746,5 @@ impl Tlsf {
 }
 
 #[cfg(test)]
-#[path = "../../../../validation/unit/libraries/heap/tests.rs"]
+#[path = "../../../../../validation/unit/libraries/runtime/heap/blocks/tests.rs"]
 mod tests;

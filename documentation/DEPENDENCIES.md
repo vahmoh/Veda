@@ -115,7 +115,7 @@ libpsl and libidn2 ([curl on Veda](CURL.md)).
 
 | Code | Weighed, and why not |
 |------|----------------------|
-| `heap`, every program's allocator | rlsf 0.2, talc 5: no better proven than `heap`, with its stress test and invariant checks; dlmalloc: takes its memory from the C library on the user target |
+| `runtime::heap`, every program's allocator | rlsf 0.2, talc 5: no better proven than `runtime::heap`, with its stress test and invariant checks; dlmalloc: takes its memory from the C library on the user target |
 | The loader's UEFI bindings | r-efi 7 (std's): declares the firmware's inputs as mutable pointers, so every GUID and string passed would be cast |
 | `elf` | object 0.40: would replace only about 400 lines of header decoding |
 | XTS, the mode that a home's blocks are encrypted in (`encryption`) | xts-mode: one more crate for some 50 lines over `aes`, which IEEE 1619's examples and OpenSSL check |
