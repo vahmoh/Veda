@@ -13,7 +13,7 @@ license.workspace = true
 # size, which windows wait and which take the stage, and what is kept of
 # the user's choices.
 [lib]
-path = "source/lib.rs"
+path = "source/library.rs"
 
 [[bin]]
 name = "shell"

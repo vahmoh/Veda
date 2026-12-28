@@ -13,7 +13,7 @@ build = "../../libraries/build/source/program.rs"
 # which pad of a GPIO controller a pin is, who may use it, and how it
 # interrupts.
 [lib]
-path = "source/lib.rs"
+path = "source/library.rs"
 
 [[bin]]
 name = "device-manager"

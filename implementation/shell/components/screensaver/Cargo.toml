@@ -12,7 +12,7 @@ license.workspace = true
 # what each draws as time passes, which one shows, the times it may start
 # after, and the record of the choice.
 [lib]
-path = "source/lib.rs"
+path = "source/library.rs"
 
 [[bin]]
 name = "screensaver"

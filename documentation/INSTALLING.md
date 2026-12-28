@@ -318,7 +318,7 @@ the disk itself.
   ([Security](#security)).
 * **The window** (`implementation/applications/install`) draws the disk
   as it is and as the installer says it would be, and asks. What it
-  proposes and says is in its library (`lib.rs`), tested on the host.
+  proposes and says is in its library (`library.rs`), tested on the host.
 
 The installer's protocol is `proto::installer`: `disks`, `preview` (what
 a disk would hold), `start`, `progress`, `cancel`, `restart`. A preview
@@ -463,12 +463,13 @@ its files are) is in the library `bootorder`, which the installer and the
 loader share, with the device paths and boot entries that the loader reads
 and writes. What the loader alone decides (Veda's place in `BootOrder`,
 which installations the firmware has been told of, the password as it is
-typed) is in a library of its own (`implementation/bootloader/source/lib.rs`).
-Both are `no_std` and allocate nothing, and are tested on the host, with
-entries as real firmware writes them. The loader's file carries the words
-*Veda's loader for UEFI* (`bootorder::MARK`), by which the installer knows a
-loader of Veda's at the removable-media path from another system's; the
-build fails if they are missing.
+typed) is in a library of its own
+(`implementation/bootloader/source/library.rs`). Both are `no_std` and
+allocate nothing, and are tested on the host, with entries as real firmware
+writes them. The loader's file carries the words *Veda's loader for UEFI*
+(`bootorder::MARK`), by which the installer knows a loader of Veda's at the
+removable-media path from another system's; the build fails if they are
+missing.
 
 ## Security
 

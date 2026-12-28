@@ -14,7 +14,7 @@
 //!   at the vertical blank (see `screen`).
 //!
 //! What it decides (windows, focus, input, who may do what) is its
-//! library's (`lib.rs`), tested on the host; this program serves the
+//! library's (`library.rs`), tested on the host; this program serves the
 //! protocols, maps clients' memory and draws.
 //!
 //! Rendering is damage driven: only regions that changed are recomposited,

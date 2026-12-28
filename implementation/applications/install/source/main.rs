@@ -7,7 +7,7 @@
 //!
 //! The window shows each disk as it is and as it would be, and the ways
 //! Veda can go on it, with the reason for each way it cannot. It proposes
-//! only what loses nothing (its library, `lib.rs`, tested on the host,
+//! only what loses nothing (its library, `library.rs`, tested on the host,
 //! decides that and what it says); a disk is changed after a question
 //! that says what happens to it, and one that is erased only after the
 //! person has said in so many words that they know. The installer

@@ -13,7 +13,7 @@ build = "../../libraries/build/source/program.rs"
 # host: the bridge's waits and window, the guest's budget, where its PCI
 # functions go, the keyboard controller's commands.
 [lib]
-path = "source/lib.rs"
+path = "source/library.rs"
 
 [[bin]]
 name = "driver-virtual-machine"

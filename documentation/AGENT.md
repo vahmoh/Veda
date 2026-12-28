@@ -46,7 +46,7 @@ conversation: what you said last, the step it took last, and its answer
 as it is said.
 
 The service is `implementation/services/agent`; what it decides without
-I/O is its library (`source/lib.rs`), tested on the host.
+I/O is its library (`source/library.rs`), tested on the host.
 
 * **Waking** begins a conversation: by voice where the computer's voice
   and listener are here, in writing otherwise. The agent keeps the

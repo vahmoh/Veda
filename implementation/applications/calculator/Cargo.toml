@@ -13,7 +13,7 @@ license.workspace = true
 # mode's words, units, the keys' edits, the display, history, memory and
 # what it remembers.
 [lib]
-path = "source/lib.rs"
+path = "source/library.rs"
 
 [[bin]]
 name = "calculator"

@@ -12,7 +12,7 @@ build = "../../libraries/build/source/program.rs"
 # What the window system decides, tested on the host: windows, focus and
 # input, who may do what, and the limits clients are held to.
 [lib]
-path = "source/lib.rs"
+path = "source/library.rs"
 
 [[bin]]
 name = "compositor"

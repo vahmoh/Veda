@@ -13,7 +13,7 @@ license.workspace = true
 # makes, what it adds to the partition the computer starts from, and the
 # order that leaves the disk whole whenever the power goes.
 [lib]
-path = "source/lib.rs"
+path = "source/library.rs"
 
 [[bin]]
 name = "installer"

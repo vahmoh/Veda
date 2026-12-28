@@ -10,7 +10,7 @@
 //! applications are user-space processes that talk over channels.
 //!
 //! Parts of it that take neither the hardware nor its own state are its
-//! library's (`lib.rs`), tested on the host.
+//! library's (`library.rs`), tested on the host.
 //!
 //! See `documentation/ARCHITECTURE.md` for the overall design.
 

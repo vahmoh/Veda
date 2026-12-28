@@ -3,8 +3,8 @@
 
 //! Scanning: visiting the channels in turn, probing where allowed, and the
 //! table of access points heard (from beacons and probe responses, during
-//! scans and in between). Those frames are the library's (`lib.rs`, beside
-//! this).
+//! scans and in between). Those frames are the library's (`library.rs`,
+//! beside this).
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;

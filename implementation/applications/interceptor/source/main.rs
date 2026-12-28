@@ -4,7 +4,7 @@
 //! Interceptor: police pursuits through Veda Bay, in OpenGL ES 3.0.
 //!
 //! The game itself (the world, the cars, the missions, the pictures, the
-//! sounds) is its library's (`lib.rs`), tested on the host; this program
+//! sounds) is its library's (`library.rs`), tested on the host; this program
 //! gives it a window, the keyboard and the mouse, a renderer (the GPU
 //! through Veda's renderer where there is one, the software renderer
 //! otherwise) and the speakers, and draws the menus and the dashboard over

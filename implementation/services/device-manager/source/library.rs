@@ -15,5 +15,5 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
-#[path = "gpio/lib.rs"]
+#[path = "gpio/library.rs"]
 pub mod gpio;

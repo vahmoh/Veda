@@ -13,7 +13,7 @@
 //!   `/home`, and `/tmp`, which every start empties.
 //!
 //! The file systems themselves and the rules of who may reach what are its
-//! library's (`lib.rs`), where the host tests them; this program serves
+//! library's (`library.rs`), where the host tests them; this program serves
 //! them.
 //!
 //! **Files** are on the home disk if there is one ([`start`], [`disk`]), read

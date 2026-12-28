@@ -10,7 +10,7 @@
 //!   interrupts and MSIs look, and how many it may have.
 //!
 //! What of it reaches no object of Veda's is the library's
-//! (`driver_virtual_machine::architecture`, `lib.rs` beside this), tested
+//! (`driver_virtual_machine::architecture`, `library.rs` beside this), tested
 //! on the host.
 
 pub mod boot;

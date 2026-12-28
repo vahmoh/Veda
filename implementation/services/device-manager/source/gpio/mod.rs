@@ -6,8 +6,8 @@
 //! device manager drives them on a driver's behalf — Veda's, or the driver
 //! VM's monitor for Linux — and only the pins that driver's devices are
 //! described with. The controllers are found and mapped here (their id and
-//! register windows come from ACPI); their pads are the library's (`lib.rs`,
-//! beside this).
+//! register windows come from ACPI); their pads are the library's
+//! (`library.rs`, beside this).
 //!
 //! A pin's interrupt is an interrupt the device manager raises
 //! (`irq_raise`): a controller has one line for all its pins, which the

@@ -179,7 +179,7 @@ says whether it is built.
 
 | Path | What it is |
 |------|------------|
-| `implementation/applications/browser/source` | The program (`main.rs`): the window (tabs, toolbar, page, dialogs, the browser's own pages), its files, the agent's actions, the engine's interface (`engine.rs`), and pages' sound (`sound.rs`); and its library (`lib.rs`), `no_std` and tested on the host: what the address bar's text means, search, history, bookmarks, the session, settings, downloads' names, tabs' order, and the keys pages get |
+| `implementation/applications/browser/source` | The program (`main.rs`): the window (tabs, toolbar, page, dialogs, the browser's own pages), its files, the agent's actions, the engine's interface (`engine.rs`), and pages' sound (`sound.rs`); and its library (`library.rs`), `no_std` and tested on the host: what the address bar's text means, search, history, bookmarks, the session, settings, downloads' names, tabs' order, and the keys pages get |
 | `implementation/applications/browser/source/engine` | The engine's C bridge: `engine.c` runs WebKit's API on a thread of its own; `platform.c` is WebKit's platform on Veda; `media.c` registers GStreamer's plugins and the sink that plays pages' sound |
 | `implementation/libraries/egl` | `egl`: EGL and OpenGL ES's C functions over Veda's OpenGL ES, for WebKit's compositor |
 | `implementation/ports/wpewebkit` | WebKit's release, Veda's patch, and `build.sh`, which builds the engine |

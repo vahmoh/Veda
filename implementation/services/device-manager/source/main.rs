@@ -13,7 +13,7 @@
 //! that describe its function's hardware (an Intel audio controller's
 //! NHLT), and the device manager drives the GPIO pins those devices are
 //! wired to on the driver's behalf. What it knows of the pads behind those
-//! pins is its library's (`lib.rs`), tested on the host.
+//! pins is its library's (`library.rs`), tested on the host.
 //!
 //! Every other device goes to the driver VM, whose Linux drives it: all
 //! but the disks Veda starts from, the platform's own functions, and the

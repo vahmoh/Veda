@@ -12,7 +12,7 @@ build = "../../libraries/build/source/program.rs"
 # The network stack apart from the service's clients and devices, tested on
 # the host: interfaces, DHCP, DNS, routing, sockets and the firewall.
 [lib]
-path = "source/lib.rs"
+path = "source/library.rs"
 
 [[bin]]
 name = "network"

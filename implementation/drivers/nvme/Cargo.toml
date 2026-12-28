@@ -12,7 +12,7 @@ build = "../../libraries/build/source/program.rs"
 # The driver's commands and queues apart from the controller, tested on the
 # host.
 [lib]
-path = "source/lib.rs"
+path = "source/library.rs"
 
 [[bin]]
 name = "nvme"

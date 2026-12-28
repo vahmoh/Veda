@@ -12,7 +12,7 @@ license.workspace = true
 # what, which of the installer's files are kept, the record of what is
 # kept, the GPU VM's size, and a download that goes on where it stopped.
 [lib]
-path = "source/lib.rs"
+path = "source/library.rs"
 
 [[bin]]
 name = "compute"

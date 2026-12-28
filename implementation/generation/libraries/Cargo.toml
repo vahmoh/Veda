@@ -10,7 +10,7 @@ license.workspace = true
 publish = false
 
 [lib]
-path = "source/lib.rs"
+path = "source/library.rs"
 
 [lints]
 workspace = true

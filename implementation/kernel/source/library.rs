@@ -13,5 +13,5 @@
 #[cfg(test)]
 extern crate std;
 
-#[path = "memory/lib.rs"]
+#[path = "memory/library.rs"]
 pub mod memory;

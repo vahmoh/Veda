@@ -10,7 +10,7 @@ license.workspace = true
 build = "../../libraries/build/source/program.rs"
 
 [lib]
-path = "source/lib.rs"
+path = "source/library.rs"
 
 [[bin]]
 name = "linux-compatibility"

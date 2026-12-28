@@ -11,7 +11,7 @@ license.workspace = true
 # What Settings decides without its window, tested on the host: what the
 # form that adds an account asks for.
 [lib]
-path = "source/lib.rs"
+path = "source/library.rs"
 
 [[bin]]
 name = "settings"

@@ -5,7 +5,7 @@
 //! arithmetic, a live result as the expression is typed, a history and a memory.
 //!
 //! What it works out and decides (numbers, expressions, the keys' edits, the keypads, what it
-//! remembers) is its library's (`lib.rs`), tested on the host; this is the window around it:
+//! remembers) is its library's (`library.rs`), tested on the host; this is the window around it:
 //! the display ([`display`]), the keypad's buttons ([`buttons`]), the history and memory
 //! panel, Programmer mode's bases and bits, the converter, the keyboard, and [`agent`], which
 //! lets the voice agent calculate and convert.

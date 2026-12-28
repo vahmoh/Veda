@@ -15,7 +15,7 @@ license.workspace = true
 # password as it is typed, and how far reading the system image is, on the
 # screen.
 [lib]
-path = "source/lib.rs"
+path = "source/library.rs"
 
 [[bin]]
 name = "bootloader"

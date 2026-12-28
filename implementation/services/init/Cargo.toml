@@ -14,7 +14,7 @@ build = "../../libraries/build/source/program.rs"
 # the launcher lists and starts, and the session at the computer's screen,
 # which they run as.
 [lib]
-path = "source/lib.rs"
+path = "source/library.rs"
 
 [[bin]]
 name = "init"

@@ -12,7 +12,7 @@
 //! chosen in a window of its own ([`view`]), which the window system fades
 //! in over everything (the lock screen too) and out as it ends. The
 //! screensavers themselves, and what is decided of them, are its
-//! library's (`lib.rs`).
+//! library's (`library.rs`).
 //!
 //! * **The choice** (which screensaver, a different one each time, how long
 //!   the screen waits without input before it starts, and whether the time

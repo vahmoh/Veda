@@ -25,7 +25,7 @@ are in this repository.
 |------|------------|
 | `implementation/guests/linux/net`, `implementation/guests/linux/wifi` | In [the driver VM](DRIVERVM.md): `net` offers Linux's network cards to `network` (`netdev`), `wifi` Linux's Wi-Fi radios to `wlan` as *managed* radios, which join access points on `wlan`'s commands |
 | `implementation/services/wlan` | `wlan`, the Wi-Fi service (`wlan` and `wlanphy` protocols): what to join and when, authentication, the key handshakes, saved networks |
-| `implementation/services/wlan/source/lib.rs` | Its library, tested on the host: 802.11 frames, RSN, CCMP/BIP, EAPOL, handshakes, SAE, the station's state machine, the saved-network format, the connection policy |
+| `implementation/services/wlan/source/library.rs` | Its library, tested on the host: 802.11 frames, RSN, CCMP/BIP, EAPOL, handshakes, SAE, the station's state machine, the saved-network format, the connection policy |
 | `implementation/services/network` | `network`, the network service (`net` and `netdev` protocols), and the firewall's settings store (`store.rs`) |
 | `implementation/services/network/source/stack` | Its library, the stack, tested on the host: interfaces, IPv4 and IPv6, DHCP, SLAAC, routing between interfaces, a caching DNS resolver, sockets on smoltcp, the firewall (`firewall.rs`) |
 | `implementation/ports/smoltcp` | [smoltcp](https://github.com/smoltcp-rs/smoltcp)'s release and Veda's patch (`implementation/ports/README.md` explains each change) |

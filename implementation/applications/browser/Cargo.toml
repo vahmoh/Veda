@@ -13,7 +13,7 @@ build = "source/engine/build.rs"
 # text means, the search engines, key symbols for web pages, tabs,
 # history, bookmarks, settings, the session and downloads' names.
 [lib]
-path = "source/lib.rs"
+path = "source/library.rs"
 
 [[bin]]
 name = "browser"

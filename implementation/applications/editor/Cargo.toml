@@ -11,7 +11,7 @@ license.workspace = true
 # What the Text Editor does to text, tested on the host: lines, selections,
 # undo, search, soft wrap and syntax highlighting.
 [lib]
-path = "source/lib.rs"
+path = "source/library.rs"
 
 [[bin]]
 name = "editor"

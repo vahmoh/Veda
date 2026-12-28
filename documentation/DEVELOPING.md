@@ -565,7 +565,7 @@ libraries ([Rust on Veda](RUST.md)).
    ```
 
    What it decides apart from its window, tested on the host, is its
-   library, `source/lib.rs` beside `source/main.rs` rather than a crate of
+   library, `source/library.rs` beside `source/main.rs` rather than a crate of
    its own, with `runtime` on Veda's targets alone
    ([Library crates](CODING.md#library-crates)).
 

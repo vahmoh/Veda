@@ -12,7 +12,7 @@ license.workspace = true
 # pictures it shows and when, its layout and what it remembers; and the
 # audio output it shares with Music.
 [lib]
-path = "source/lib.rs"
+path = "source/library.rs"
 
 [[bin]]
 name = "videos"

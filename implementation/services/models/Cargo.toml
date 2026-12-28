@@ -12,7 +12,7 @@ license.workspace = true
 # which models fit a computer, the model disk's format, who may do what,
 # what the engine is told and says, and the models of speech.
 [lib]
-path = "source/lib.rs"
+path = "source/library.rs"
 
 [[bin]]
 name = "models"

@@ -28,10 +28,10 @@ extern crate alloc;
 extern crate std;
 
 #[cfg(target_arch = "x86_64")]
-#[path = "architectures/amd64/lib.rs"]
+#[path = "architectures/amd64/library.rs"]
 pub mod architecture;
 #[cfg(target_arch = "aarch64")]
-#[path = "architectures/arm64/lib.rs"]
+#[path = "architectures/arm64/library.rs"]
 pub mod architecture;
 pub mod functions;
 pub mod ledger;

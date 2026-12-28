@@ -12,7 +12,7 @@ license.workspace = true
 # its arguments ask for, how it words what the service says, what it
 # reads in a model's answer, and the sound it writes and reads.
 [lib]
-path = "source/lib.rs"
+path = "source/library.rs"
 
 [[bin]]
 name = "model"

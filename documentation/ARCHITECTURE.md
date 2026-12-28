@@ -122,11 +122,11 @@ installed with it then does. A disk image's system has no menu; an
 installed Veda's loader has one of its own, of the computer's other
 systems, where it is the first the firmware starts.
 
-**The loader's library** (`implementation/bootloader/source/lib.rs`), tested
-on the host, is what the loader decides that takes neither the firmware nor
-the hardware: what the firmware's memory map says to the kernel (`memory`),
-whether the system image is of the loader's build (`check_image`), Veda's
-place in the order the firmware starts systems in (`order`), the
+**The loader's library** (`implementation/bootloader/source/library.rs`),
+tested on the host, is what the loader decides that takes neither the firmware
+nor the hardware: what the firmware's memory map says to the kernel
+(`memory`), whether the system image is of the loader's build (`check_image`),
+Veda's place in the order the firmware starts systems in (`order`), the
 installations it has told the firmware of (`record`), the partition a
 person's files are on (`home`), their password as it is typed (`password`),
 and the line that shows how far reading the system image is (`progress`).
@@ -156,8 +156,8 @@ What it reads that the installer or the file system service writes is in
 | `diagnostics` | the kernel log, which user space reads and the serial console shows (`log`), and panics (`panic`) |
 
 Parts of it that take neither the hardware nor the kernel's own state are its
-library (`source/lib.rs`), tested on the host: `memory::frames`, the searches
-of the frame allocator's bitmap, a word at a time, and the record of
+library (`source/library.rs`), tested on the host: `memory::frames`, the
+searches of the frame allocator's bitmap, a word at a time, and the record of
 discardable pages, which is kept in frames of theirs; and `memory::slabs`,
 the heap's small allocations. Those of the hypervisor and the IOMMUs are in
 `implementation/libraries/{hv,iommu}`, which other components use too.
@@ -536,7 +536,7 @@ each is:
   application's id, or the name of a program of the system image, by which
   services know a program), runs no program outside `/home/packages` and
   `/system`, and stays out of the start menu's pinned grid and off the
-  taskbar. `init`'s library (`implementation/services/init/source/lib.rs`)
+  taskbar. `init`'s library (`implementation/services/init/source/library.rs`)
   holds these rules, tested on the host.
 
 ## Accounts
@@ -686,7 +686,8 @@ gives every other device to Linux in [the driver VM](DRIVERVM.md).
   never leaves the VFS, so it is the VFS that changes their password too
   (`vfs::change_password`), for an administrator in Settings. The file
   systems and the access rules are the VFS's library
-  (`implementation/services/filesystem/source/lib.rs`), tested on the host.
+  (`implementation/services/filesystem/source/library.rs`), tested on the
+  host.
 - **Links, permission bits, owners and times** are kept as Linux's programs
   expect them ([The file
   system](FILESYSTEM.md#links-permissions-and-owners)). The bits decide what
@@ -841,7 +842,7 @@ the detail.
 
 What `wlan` and `network` do apart from radios, network cards and clients
 (802.11's frames, handshakes and station; the stack around smoltcp, with
-its firewall) is in their libraries (`source/lib.rs`), tested on the host.
+its firewall) is in their libraries (`source/library.rs`), tested on the host.
 
 - **Sockets.** Each `net` socket is a channel with credit-based flow
   control both ways, so a slow client holds back only its own sockets; the
@@ -923,7 +924,7 @@ tested on the host.
 The compositor (`implementation/services/compositor`) owns the screen and
 serves `display` to applications, `input` to input drivers and
 `displaydev` to a display driver. What it decides (windows, stacking,
-focus, input, who may do what, limits) is its library (`source/lib.rs`),
+focus, input, who may do what, limits) is its library (`source/library.rs`),
 tested on the host.
 
 - **Surfaces.** A client draws into the back one of two buffers in a
@@ -1608,7 +1609,7 @@ C shim is the only code that calls FFmpeg.
 ## Applications
 
 Applications keep their logic in `no_std` libraries tested on the host,
-their packages' (`source/lib.rs`, beside the program's `source/main.rs`:
+their packages' (`source/library.rs`, beside the program's `source/main.rs`:
 `editor`, `paint`, `calculator`, `videos`, `interceptor`...); the program
 around each has the window, the files and the agent's actions, which run
 the same code as the keyboard and mouse.
@@ -1703,7 +1704,7 @@ the actions every `ui` application offers over the `agentapp` protocol
   when it starts to how it ends. The shell may write to it for the user
   (`agent::say`), stop it, and turn its voice off; its instructions follow
   the mode the shell shows. [Agentic Mode](AGENTIC.md) is made of these.
-- **The agent's library** (`implementation/services/agent/source/lib.rs`)
+- **The agent's library** (`implementation/services/agent/source/library.rs`)
   holds the decisions that need no I/O (the protocol, the tools and their
   risks, the paths file actions may reach, the prompt, memory, the approval
   policy, the wake word, how each call reads as a step, the conversation

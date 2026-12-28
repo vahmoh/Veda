@@ -82,7 +82,7 @@ memory and their devices.
 | `iommu` | `implementation/libraries/iommu` | On AMD64 the DMAR and IVRS tables, on ARM64 the IORT; the units' registers and structures |
 | Device manager | `implementation/services/device-manager` | Picks the driver VM's devices, serves their `pcidev` channels, resets them, restarts the driver VM |
 | Monitor | `implementation/services/driver-virtual-machine` | The machine, its hypercalls and PCI functions, the bridge, the narrowed registry |
-| The monitor's library | `implementation/services/driver-virtual-machine/source/lib.rs` | The monitor's decisions that touch no object: the bridge's books, the guest's budget and window, where functions and BARs go, the keyboard controller's commands |
+| The monitor's library | `implementation/services/driver-virtual-machine/source/library.rs` | The monitor's decisions that touch no object: the bridge's books, the guest's budget and window, where functions and BARs go, the keyboard controller's commands |
 | Guest kernel | `implementation/ports/linux` | Linux with `veda.patch` (`hvc_veda.c`, `drivers/virt/veda/bridge.c` and `efi.c`, `gpio-veda.c`, an i915 change) and the architecture's: `architectures/amd64/veda.patch` (`arch/x86/kernel/cpu/veda.c`, `arch/x86/pci/veda.c`) or `architectures/arm64/veda.patch` (`arch/arm64/kernel/veda.c`, `drivers/pci/controller/pci-veda.c`) |
 | Guest runtime | `implementation/libraries/runtime/source/guest.rs` | `runtime`'s system calls through `/dev/veda`; watches |
 | Guest programs | `implementation/guests/linux` | `init`; the drivers `input`, `alsa`, `net`, `wifi`, `bluetooth`, `kms` and `renderer`; `logkeeper`; shared code (`sys`, `netlink`) |

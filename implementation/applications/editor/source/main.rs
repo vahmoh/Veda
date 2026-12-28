@@ -5,7 +5,7 @@
 //! highlighting, find and replace, word wrap and unlimited undo.
 //!
 //! The editing model (buffer, selection, undo, layout, highlighting) is its
-//! library's (`lib.rs`), tested on the host; [`view`] draws it and maps
+//! library's (`library.rs`), tested on the host; [`view`] draws it and maps
 //! input to edits. This module is the application around it: tabs, menus,
 //! files, dialogs, the find bar and the status bar; [`agent`] lets the voice
 //! agent read and write documents.

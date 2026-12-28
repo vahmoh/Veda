@@ -29,7 +29,7 @@
 //!   as Windows with BitLocker does, is as it always was.
 //!
 //! Everything read here is other systems' and their people's to write;
-//! `bootorder` and the loader's library (`lib.rs`) read it, tested on the
+//! `bootorder` and the loader's library (`library.rs`) read it, tested on the
 //! host.
 
 use core::ffi::c_void;

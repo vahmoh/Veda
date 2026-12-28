@@ -12,7 +12,7 @@ license.workspace = true
 # conversation as a language model is given it, tools, memory,
 # configuration and the approval policy.
 [lib]
-path = "source/lib.rs"
+path = "source/library.rs"
 
 [[bin]]
 name = "agent"

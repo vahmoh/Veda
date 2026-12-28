@@ -11,7 +11,7 @@ license.workspace = true
 # What it decides that touches neither Linux nor Veda, tested on the host:
 # what the driver says of its cards, and what a program is started with.
 [lib]
-path = "source/lib.rs"
+path = "source/library.rs"
 
 [[bin]]
 name = "compute"

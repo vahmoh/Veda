@@ -27,7 +27,7 @@
 //!   before the saved settings are read (they may answer it).
 //! * The protocol work itself — interfaces, DHCP, IPv6 autoconfiguration,
 //!   routing, DNS, TCP, UDP, ICMP — happens in the stack (smoltcp
-//!   underneath), which is its library's (`lib.rs`), tested on the host.
+//!   underneath), which is its library's (`library.rs`), tested on the host.
 //!
 //! Everything runs on one thread around a single wait: on device rings,
 //! device and client channels, socket channels, lookups' reply channels and

@@ -12,7 +12,7 @@ license.workspace = true
 # passwords' records, the waits after wrong passwords, the database of
 # accounts and its rules, and who may ask what.
 [lib]
-path = "source/lib.rs"
+path = "source/library.rs"
 
 [[bin]]
 name = "accounts"

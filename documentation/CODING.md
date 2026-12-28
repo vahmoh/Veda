@@ -54,14 +54,16 @@ dependencies to its errors, tests and licence headers.
   VM) and what must answer in time (the window system, the sound mixer)
   stays on `runtime` alone (`Program::native`; see
   [Rust on Veda](RUST.md)).
-* **`source/`.** Every crate keeps its code in `source/`, where Cargo would
-  look in `src/`, so its `Cargo.toml` names it: `path = "source/lib.rs"` in
-  `[lib]`, or `path = "source/main.rs"` in its `[[bin]]`. Nor is a build
-  script `build.rs` beside `Cargo.toml`, where Cargo would look for one:
-  `build` in `[package]` names it. The programs on `runtime` alone share
-  the `build` crate's (`implementation/libraries/build/source/program.rs`);
-  the kernel's is `source/link.rs`, the browser's `source/engine/build.rs`,
-  beside the C it compiles.
+* **`source/` and `library.rs`.** Every crate keeps its code in `source/`,
+  where Cargo would look in `src/`, and a library starts at `library.rs`,
+  where Cargo would look for `lib.rs`. So its `Cargo.toml` names the file:
+  `path = "source/library.rs"` in `[lib]`, or `path = "source/main.rs"` in
+  its `[[bin]]`. Nor is a build script `build.rs` beside `Cargo.toml`, where
+  Cargo would look for one: `build` in `[package]` names it. The programs on
+  `runtime` alone share the `build` crate's
+  (`implementation/libraries/build/source/program.rs`); the kernel's is
+  `source/link.rs`, the browser's `source/engine/build.rs`, beside the C it
+  compiles.
 
 ## Architectures
 
@@ -157,10 +159,10 @@ the loader's are hard-float, and programs follow the AAPCS64:
 * **A program's library.** What a system service or an application
   decides without its objects or its window (`init`'s manifests, the
   compositor's window manager, the VFS's file systems, the Calculator's
-  arithmetic, Interceptor's game) is its package's library, `source/lib.rs`
-  beside the program's `source/main.rs`, unit-tested on the host
-  (`cargo test -p <program>`), not a crate of its own in another directory:
-  a program's package is its `Cargo.toml` and `source/` (and an
+  arithmetic, Interceptor's game) is its package's library,
+  `source/library.rs` beside the program's `source/main.rs`, unit-tested on
+  the host (`cargo test -p <program>`), not a crate of its own in another
+  directory: a program's package is its `Cargo.toml` and `source/` (and an
   application's manifest, `<name>.app`). The package depends on `runtime`
   for Veda's targets alone, the user target and Veda's own
   (`[target.'cfg(any(target_os = "veda", target_env = "musl"))'.dependencies]`):
@@ -174,26 +176,26 @@ the loader's are hard-float, and programs follow the AAPCS64:
   name is imported under another (`proto::lock::lock as protocol`), and
   another program depending on the library may rename it (Settings'
   `screensavers`). Where both have part of a module, the library's is the
-  directory's `lib.rs`, beside the program's `mod.rs` (the device manager's
-  `gpio`).
+  directory's `library.rs`, beside the program's `mod.rs` (the device
+  manager's `gpio`).
 * **The kernel's library.** The kernel's package has one as well
-  (`implementation/kernel/source/lib.rs`): what the kernel decides that takes
-  neither the hardware nor its own state, such as the slabs of its heap,
+  (`implementation/kernel/source/library.rs`): what the kernel decides that
+  takes neither the hardware nor its own state, such as the slabs of its heap,
   rather than a crate that the kernel alone uses. The kernel reaches it by the
   package's name (`kernel::memory::slabs`), and its own modules by `crate`.
   Where both have part of a module, the library's is the directory's
-  `lib.rs`, beside the kernel's `mod.rs`. On the host the library alone is
+  `library.rs`, beside the kernel's `mod.rs`. On the host the library alone is
   checked and tested: the kernel has a panic handler of its own, as `std`
   has.
 * **The loader's library.** The loader's package has one too
-  (`implementation/bootloader/source/lib.rs`): what the loader decides that
-  takes neither the firmware nor the hardware, such as what the firmware's
-  memory map says to the kernel (`bootloader::memory`) or Veda's place in the
-  order the firmware starts systems in (`bootloader::order`). It is used,
-  checked and tested as the kernel's is. What another component writes for
-  the loader to read, such as `LOADER.CFG` or the lock of an encrypted home,
-  stays in a library they share (`bootorder`, `encryption`), so that the
-  tests of the one that writes it read it as the loader does.
+  (`implementation/bootloader/source/library.rs`): what the loader decides
+  that takes neither the firmware nor the hardware, such as what the
+  firmware's memory map says to the kernel (`bootloader::memory`) or Veda's
+  place in the order the firmware starts systems in (`bootloader::order`). It
+  is used, checked and tested as the kernel's is. What another component
+  writes for the loader to read, such as `LOADER.CFG` or the lock of an
+  encrypted home, stays in a library they share (`bootorder`, `encryption`),
+  so that the tests of the one that writes it read it as the loader does.
 * **Floating point.** `sqrt`, `sin`, `floor`, `powf` and the like are
   **not** in `core` on stable: use `libm` (`libm::sinf(x)`) or num-traits'
   `Float`, whose methods are libm's (`use num_traits::Float;` gives
@@ -275,7 +277,7 @@ needed. Always build the OS with optimisations (`--release`,
   unit tests are at its path in `validation/unit/`, without `source/`:
   those of `implementation/libraries/image/source/exif.rs` are
   `validation/unit/libraries/image/exif/tests.rs`, and those of a
-  `lib.rs` or a `mod.rs` are its directory's `tests.rs`. Their stand-ins
+  `library.rs` or a `mod.rs` are its directory's `tests.rs`. Their stand-ins
   and their data are beside them.
 * **A unit test is a module of the code it tests**, so that it reaches what
   is private there. The code names the file of its tests at its end:

@@ -13,7 +13,7 @@ build = "../../libraries/build/source/program.rs"
 # home on its disk, the move of older ones, where paths lead, who may reach
 # what, and /dev/shm's shared memory objects.
 [lib]
-path = "source/lib.rs"
+path = "source/library.rs"
 
 [[bin]]
 name = "filesystem"

@@ -11,7 +11,7 @@ license.workspace = true
 # What the command decides without the service, tested on the host: what
 # its arguments ask for, and what a program is started with.
 [lib]
-path = "source/lib.rs"
+path = "source/library.rs"
 
 [[bin]]
 name = "gpu"

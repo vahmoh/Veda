@@ -12,7 +12,7 @@ license.workspace = true
 # account signed in, or the accounts to sign in), how long the screen waits
 # without input, its states and its layout.
 [lib]
-path = "source/lib.rs"
+path = "source/library.rs"
 
 [[bin]]
 name = "lock"

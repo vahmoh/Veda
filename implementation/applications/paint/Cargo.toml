@@ -12,7 +12,7 @@ license.workspace = true
 # text, selections, transforms and effects, tiled undo, the view and its
 # rendering, files and what it remembers.
 [lib]
-path = "source/lib.rs"
+path = "source/library.rs"
 
 [[bin]]
 name = "paint"

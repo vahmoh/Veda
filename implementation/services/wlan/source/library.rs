@@ -41,7 +41,7 @@ pub mod policy;
 pub mod profile;
 pub mod rsn;
 pub mod sae;
-#[path = "scan/lib.rs"]
+#[path = "scan/library.rs"]
 pub mod scan;
 pub mod station;
 #[cfg(test)]

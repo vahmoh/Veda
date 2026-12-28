@@ -11,7 +11,7 @@ license.workspace = true
 # Interceptor's game, tested on the host: the world, the cars, the chases,
 # the pictures and the sounds.
 [lib]
-path = "source/lib.rs"
+path = "source/library.rs"
 
 [[bin]]
 name = "interceptor"

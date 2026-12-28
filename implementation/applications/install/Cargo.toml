@@ -12,7 +12,7 @@ license.workspace = true
 # the ways it offers for a disk and which it proposes, the room Veda takes,
 # the picture of a disk, and what it says before and after.
 [lib]
-path = "source/lib.rs"
+path = "source/library.rs"
 
 [[bin]]
 name = "install"

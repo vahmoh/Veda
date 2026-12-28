@@ -9,7 +9,7 @@
 //! processes are this program started again, which
 //! [`engine::auxiliary_process`] runs. What
 //! the browser decides (addresses, search, history, bookmarks, settings,
-//! the session, downloads' names, keys) is its library's (`lib.rs`),
+//! the session, downloads' names, keys) is its library's (`library.rs`),
 //! tested on the host. One browser runs at a time ([`instance`]).
 //!
 //! * [`browser`]: the tabs, the engine's events, the user's commands, and

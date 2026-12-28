@@ -12,7 +12,7 @@ license.workspace = true
 # sequences, the shell's command language, what a command line may do,
 # line editing and the bytes commands pass on.
 [lib]
-path = "source/lib.rs"
+path = "source/library.rs"
 
 [[bin]]
 name = "terminal"

@@ -13,7 +13,7 @@ build = "../../libraries/build/source/program.rs"
 # 802.11's frames, security, handshakes and station, the saved networks, and
 # which network to join.
 [lib]
-path = "source/lib.rs"
+path = "source/library.rs"
 
 [[bin]]
 name = "wlan"

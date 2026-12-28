@@ -36,7 +36,7 @@
 //! removed, does not keep a person from the other systems on the computer.
 //!
 //! Parts of it that take neither the firmware nor the hardware are its
-//! library's (`lib.rs`), tested on the host.
+//! library's (`library.rs`), tested on the host.
 
 #![no_std]
 #![no_main]

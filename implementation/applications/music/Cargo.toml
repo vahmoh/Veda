@@ -11,7 +11,7 @@ license.workspace = true
 # What Music decides, tested on the host: the order tracks play in, what
 # plays next, the covers it draws and keeps.
 [lib]
-path = "source/lib.rs"
+path = "source/library.rs"
 
 [[bin]]
 name = "music"

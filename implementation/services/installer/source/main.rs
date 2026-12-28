@@ -5,8 +5,8 @@
 //! of the computer, beside the systems already there or in their place
 //! ([Installing](../../../../documentation/INSTALLING.md)). `init` starts
 //! it only where the person chose to install, in the loader's menu; the
-//! `installer` library (`lib.rs`) holds what it decides and writes, tested
-//! on the host against disks in memory.
+//! `installer` library (`library.rs`) holds what it decides and writes,
+//! tested on the host against disks in memory.
 //!
 //! * **What it installs** is the system it runs from: the loader, with the
 //!   kernel in it, which the system image carries (`/system/installer`), and

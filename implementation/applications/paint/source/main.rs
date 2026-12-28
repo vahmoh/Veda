@@ -5,7 +5,7 @@
 //! and text, selections to move, stretch, turn and crop, resizing and effects, with unlimited
 //! undo (within memory) and PNG, JPEG, BMP and QOI files.
 //!
-//! What it does to pictures is its library's (`lib.rs`), tested on the host; this is the
+//! What it does to pictures is its library's (`library.rs`), tested on the host; this is the
 //! window around it: the menus, the toolbar and the tool's options ([`toolbar`]), the canvas
 //! ([`canvas`]), the dialogs ([`dialogs`], [`colors`]), files opened and saved on a thread of
 //! their own ([`files`]), and [`agent`], which lets the voice agent draw.

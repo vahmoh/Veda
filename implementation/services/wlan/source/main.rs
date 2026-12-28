@@ -9,11 +9,11 @@
 //!   service's commands. A radio that only moves raw 802.11 frames and
 //!   tunes itself ("soft MAC") the service drives too, though no driver
 //!   offers one now.
-//! * The service decides the rest with its library (`lib.rs`), tested on the
-//!   host: what to join, SAE, the 4-way and group key handshakes (the radio
-//!   gets the session keys only), management frame protection; for a soft
-//!   MAC radio, scanning, authentication, association and CCMP encryption
-//!   too.
+//! * The service decides the rest with its library (`library.rs`), tested on
+//!   the host: what to join, SAE, the 4-way and group key handshakes (the
+//!   radio gets the session keys only), management frame protection; for a
+//!   soft MAC radio, scanning, authentication, association and CCMP
+//!   encryption too.
 //! * Each connected radio appears to `network` as the Ethernet-like
 //!   interface `wlan0` (`netdev` protocol); the link goes up when a network
 //!   is joined, and `network` takes care of DHCP, DNS and routing as for

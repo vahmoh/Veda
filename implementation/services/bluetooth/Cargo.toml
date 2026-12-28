@@ -12,7 +12,7 @@ build = "../../libraries/build/source/program.rs"
 # What the service decides that reaches no object of Veda's, tested on the
 # host: who may do what, the devices it knows, the media's clock.
 [lib]
-path = "source/lib.rs"
+path = "source/library.rs"
 
 [[bin]]
 name = "bluetooth"

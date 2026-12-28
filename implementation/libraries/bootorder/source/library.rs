@@ -17,7 +17,7 @@
 //!
 //! What the loader alone decides, such as Veda's place in the order the
 //! firmware tries them in (`BootOrder`), is in the loader's own library
-//! (`implementation/bootloader/source/lib.rs`).
+//! (`implementation/bootloader/source/library.rs`).
 //!
 //! Everything here reads bytes that come from a computer's firmware and
 //! disks, which other systems and their people write: it takes none of

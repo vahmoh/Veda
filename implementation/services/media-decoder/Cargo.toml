@@ -12,7 +12,7 @@ license.workspace = true
 # with the C shim (source/*.c) and FFmpeg by Veda's GCC:
 # automation/source/toolchain.rs.
 [lib]
-path = "source/lib.rs"
+path = "source/library.rs"
 bench = false
 
 [features]
