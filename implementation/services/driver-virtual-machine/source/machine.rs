@@ -157,8 +157,9 @@ impl Machine {
             Devices::none()
         } else {
             // What is free for the memory the firmware keeps for functions:
-            // past each part of the RAM, and past the BARs above.
-            let above = ram.high().end.max(HIGH_RAM.start.max(4 << 30));
+            // past each part of the RAM (from 4 GiB if none is above), and
+            // past the BARs above.
+            let above = ram.high().end.max(4 << 30);
             let free = alloc::vec![ram.low_end()..PCI_LOW.start, above..bridge::WINDOW_BASE, PCI_HIGH.end..u64::MAX];
             Devices::attach(&guest, devices, &mut Windows { low: PCI_LOW, high: PCI_HIGH, free }, &mut lines)
         };

@@ -186,8 +186,10 @@ enum Admitted {
     Later,
 }
 
-/// What the processors can compute with, of what the engines use.
+/// What the processors can compute with, of what the engines use. (AVX2
+/// and SSE4.2 are AMD64's: on other architectures it is `None`.)
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 enum Vectors {
     Avx2,
     Sse42,
