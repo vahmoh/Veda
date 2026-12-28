@@ -369,9 +369,13 @@ the run, with its number.
   ARM64 would take too long under QEMU's emulator: Veda boots without it and
   without a network, so `systest` leaves out its checks of the network, as on any
   machine without one, and the GUI and agent scripts are left to
-  `test --ui`. The heavy builds (the toolchain, the driver VM's Linux and
-  Mesa) are made there once for their ports, which takes hours, and kept in
-  the workflow's cache.
+  `test --ui`. Beside the tests they run `cargo automation clippy`, without
+  the browser's program, as the web engine is not built there, and with the
+  release of Rust that the toolchain's port pins, not the newest, which
+  builds the tests: a new release's new lints would fail code that nobody
+  changed. The heavy builds (the toolchain, the driver VM's Linux and Mesa)
+  are made there once for their ports, which takes hours, and kept in the
+  workflow's cache.
 
 ```bash
 cargo automation script documentation/screenshots.vts                         # the README's screenshots

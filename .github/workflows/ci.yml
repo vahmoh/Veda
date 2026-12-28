@@ -1,9 +1,9 @@
 # SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 # SPDX-License-Identifier: GPL-3.0-only
 
-# Builds Veda and runs its tests on GitHub's runners, for every push and
-# every pull request from a fork (one from a branch of this repository is
-# tested by its push), for each architecture
+# Builds Veda, runs its tests and checks its code with Clippy on GitHub's
+# runners, for every push and every pull request from a fork (one from a
+# branch of this repository is tested by its push), for each architecture
 # (.github/workflows/architecture.yml).
 
 name: CI
