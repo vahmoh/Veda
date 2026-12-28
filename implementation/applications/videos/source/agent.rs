@@ -135,7 +135,7 @@ pub fn state(v: &Videos) -> Value {
 
 impl Videos {
     /// One video of the library as the agent sees it.
-    fn video(&self, e: &crate::library::Entry) -> Value {
+    fn video(&self, e: &crate::catalog::Entry) -> Value {
         let mut v = json!({ "title": e.title.as_str() });
         if let Some(d) = e.duration_ms() {
             v["duration"] = json!(time(d));

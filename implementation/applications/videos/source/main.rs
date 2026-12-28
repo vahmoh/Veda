@@ -37,9 +37,9 @@
 
 mod agent;
 mod audio;
+mod catalog;
 mod decoder;
 mod engine;
-mod library;
 mod player;
 mod thumbs;
 mod widgets;
@@ -57,7 +57,7 @@ use ui::{App, FileDialog, FileDialogResult, MediaKey, MediaState, Ui, WindowSpec
 use videos::playback::{EnginePhase, Phase};
 use videos::store;
 
-use library::{Card, Entry};
+use catalog::{Card, Entry};
 use player::{Player, Request};
 
 /// Where what Videos remembers is kept, in the home folder.
@@ -84,7 +84,7 @@ pub struct Videos {
     /// Counted up whenever `entries` are listed again.
     pub(crate) entries_version: u64,
     /// The library's rows as last worked out.
-    pub(crate) rows: library::Rows,
+    pub(crate) rows: catalog::Rows,
     pub(crate) list_error: Option<String>,
     /// The folder was listed at least once.
     pub(crate) listed: bool,
@@ -143,11 +143,11 @@ impl Videos {
             dir: match folder {
                 Some(f) if f.len() > 1 => f.trim_end_matches('/').into(),
                 Some(f) => f,
-                None => library::videos_dir(),
+                None => catalog::videos_dir(),
             },
             entries: Vec::new(),
             entries_version: 0,
-            rows: library::Rows::default(),
+            rows: catalog::Rows::default(),
             list_error: None,
             listed: false,
             current: 0,
@@ -192,7 +192,7 @@ impl Videos {
             self.list_error = Some("The file system is not available.".into());
             return;
         };
-        match library::list(vfs, &self.dir) {
+        match catalog::list(vfs, &self.dir) {
             Ok(mut fresh) => {
                 // Cards not made yet are asked for again when seen.
                 if let Some(t) = &self.thumbs {

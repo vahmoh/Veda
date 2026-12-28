@@ -3,7 +3,7 @@
 
 //! Photos: browse the pictures in a folder and look at them.
 //!
-//! * The library ([`library`]) shows a grid of thumbnails of `~/Pictures`, of a folder given
+//! * The library ([`grid`]) shows a grid of thumbnails of `~/Pictures`, of a folder given
 //!   on the command line, or of the folder of a picture given there (which then opens
 //!   directly).
 //! * The viewer ([`viewer`]) shows one picture: fitted to the window or zoomed (wheel, `+`/`-`,
@@ -19,7 +19,7 @@
 
 mod agent;
 mod catalog;
-mod library;
+mod grid;
 mod loader;
 mod render;
 mod viewer;

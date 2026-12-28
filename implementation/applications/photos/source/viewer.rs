@@ -13,7 +13,7 @@ use ui::{ButtonKind, Cursor, Font, Icon, Ui};
 
 #[allow(unused_imports)]
 use crate::catalog::{self, Thumb};
-use crate::library::empty_state;
+use crate::grid::empty_state;
 use crate::loader::{STRIP_H, STRIP_W};
 use crate::render::{Placement, Quality, draw_rounded, rotated};
 use crate::{Photos, Slot, WINDOW_SIZE};

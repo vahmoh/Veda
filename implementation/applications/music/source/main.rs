@@ -27,8 +27,8 @@
 
 mod agent;
 mod art;
+mod catalog;
 mod engine;
-mod library;
 mod widgets;
 
 use std::sync::Arc;
@@ -48,8 +48,8 @@ use runtime::object::Event;
 use runtime::sync::Mutex;
 use ui::{App, Font, Icon, MediaKey, MediaState, Ui, WindowSpec, media};
 
+use catalog::Track;
 use engine::{Command, PlayState, Shared, Status};
-use library::Track;
 use num_traits::Float;
 
 /// Spectrum bands drawn.

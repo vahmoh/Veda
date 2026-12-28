@@ -28,7 +28,7 @@ use runtime::sync::Mutex;
 use runtime::vm::Mapping;
 use videos::output::{Kept, Output};
 
-use crate::library::{self, Track};
+use crate::catalog::{self, Track};
 
 /// Frames decoded per write.
 const CHUNK: usize = 4096;
@@ -267,7 +267,7 @@ struct Engine {
     /// Title of the loaded track (for the log).
     title: String,
     /// The Music folder as of the last scan.
-    listing: Vec<library::Entry>,
+    listing: Vec<catalog::Entry>,
     /// Files added from outside the Music folder.
     extra: Vec<Track>,
 }
@@ -504,7 +504,7 @@ impl Engine {
             Command::AddFile { path, play } => {
                 let known = self.shared.library.lock().tracks.iter().any(|t| t.path == path);
                 if !known {
-                    match self.vfs.as_ref().and_then(|v| library::probe(v, &path)) {
+                    match self.vfs.as_ref().and_then(|v| catalog::probe(v, &path)) {
                         Some(t) => {
                             self.extra.retain(|x| x.path != t.path);
                             self.extra.push(t.clone());
@@ -530,7 +530,7 @@ impl Engine {
     /// Re-reads the Music folder; probes only new or changed files.
     fn rescan(&mut self, initial: bool) {
         let Some(vfs) = &self.vfs else { return };
-        let listing = library::listing(vfs);
+        let listing = catalog::listing(vfs);
         if !initial && listing == self.listing {
             return;
         }
@@ -542,13 +542,13 @@ impl Engine {
             match old.iter().find(|t| t.path == path) {
                 Some(t) if unchanged => tracks.push(t.clone()),
                 _ => {
-                    if let Some(t) = library::probe(vfs, &path) {
+                    if let Some(t) = catalog::probe(vfs, &path) {
                         tracks.push(t);
                     }
                 }
             }
         }
-        library::sort(&mut tracks);
+        catalog::sort(&mut tracks);
         // Files opened from elsewhere stay at the end.
         for t in &self.extra {
             if !tracks.iter().any(|x| x.path == t.path) {
@@ -556,7 +556,7 @@ impl Engine {
             }
         }
         if initial {
-            println!("library: {} track(s) in {}", tracks.len(), library::music_dir());
+            println!("library: {} track(s) in {}", tracks.len(), catalog::music_dir());
         } else {
             println!("library updated: {} track(s)", tracks.len());
         }

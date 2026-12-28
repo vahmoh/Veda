@@ -16,8 +16,8 @@ use ui::agent::{
 use videos::control::{self, SeekError};
 
 use crate::Player;
+use crate::catalog::Track;
 use crate::engine::PlayState;
-use crate::library::Track;
 
 /// The most songs the agent gets in one list.
 const MAX_SONGS: usize = 60;
