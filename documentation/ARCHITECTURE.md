@@ -43,13 +43,16 @@ who may call what, and links to each subsystem's own document.
    one, asks for the password of the person's files if they are
    [encrypted](INSTALLING.md#encrypted-files), picks a GOP mode near
    `BOOT.CFG`'s size in the display's own shape, and clears the screen
-   through a write-combining mapping. It loads the kernel, reads the
-   system image, `\VEDA\INITRD.IMG`, which has to be of its own build,
-   builds the kernel's page tables (identity map, direct map at
-   `0xFFFF800000000000`, kernel at `0xFFFFFFFF80000000`, each page with its
-   segment's permissions), reads the firmware variables an operating system
-   may read (`bootorder::variables`), exits boot services and enters the
-   kernel with a `bootinfo::BootInfo`.
+   through a write-combining mapping. It loads the kernel and reads the
+   system image, `\VEDA\INITRD.IMG`, which has to be of its own build. If
+   reading it takes two seconds or more, a thin line in the splash's
+   colours shows how far it is, from a second in until the image is read
+   (`bootloader::progress`). The loader then builds the kernel's page
+   tables (identity map, direct map at `0xFFFF800000000000`, kernel at
+   `0xFFFFFFFF80000000`, each page with its segment's permissions), reads
+   the firmware variables an operating system may read
+   (`bootorder::variables`), exits boot services and enters the kernel with
+   a `bootinfo::BootInfo`.
 3. The kernel initialises memory, ACPI, the interrupt controllers, timers
    and the other CPUs, then starts `bin/init` from the initrd, the only
    program it loads itself.
@@ -87,10 +90,11 @@ whose parts do not fit together.
 
 **The startup sequence**
 (`implementation/services/compositor/source/startup.rs`).
-The screen stays black until the screen the desktop will be on is ready:
-the driver VM's display driver has shown its first picture, or
-`device-manager` says no driver is coming (`displaydev::expect`). The splash
-(`splash`) then fades in, and the desktop dissolves in with the startup
+The screen stays black, but for the loader's line while it reads from a
+slow drive, until the screen the desktop will be on is ready: the driver
+VM's display driver has shown its first picture, or `device-manager` says
+no driver is coming (`displaydev::expect`). The splash (`splash`) then
+fades in, and the desktop dissolves in with the startup
 sound once the desktop and the taskbar have each presented a frame, the
 splash has been up for 2.1 s and the shell has the sound ready (3 s at
 most). Unless the computer's one account has no password (and is signed in
@@ -124,10 +128,10 @@ the hardware: what the firmware's memory map says to the kernel (`memory`),
 whether the system image is of the loader's build (`check_image`), Veda's
 place in the order the firmware starts systems in (`order`), the
 installations it has told the firmware of (`record`), the partition a
-person's files are on (`home`), and their password as it is typed
-(`password`). What it reads that the installer or the file system service
-writes is in `implementation/libraries/{bootorder,encryption}`, which they
-use too.
+person's files are on (`home`), their password as it is typed (`password`),
+and the line that shows how far reading the system image is (`progress`).
+What it reads that the installer or the file system service writes is in
+`implementation/libraries/{bootorder,encryption}`, which they use too.
 
 ## The kernel
 

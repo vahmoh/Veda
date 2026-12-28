@@ -211,11 +211,12 @@ of speech ([Language models](MODELS.md#speech)), which the first `iso`
 fetches (964 MiB) and builds the engines for. The ISO is then about 3.8 GB,
 as it holds the image twice, once for a disc or Rufus and once for a stick
 it is written to as it is, so take a stick of 8 GB; `--no-speech` makes one
-of about 1.5 GB. The loader reads the whole image into memory before
-anything is on the screen, which takes a slow stick a while, and there it
-stays: of a computer's 4 GB, an image with speech leaves some 2.4 GB for
-everything else, so 8 GB or more are better. `run --live --speech` tries
-it in QEMU.
+of about 1.5 GB. The loader reads the whole image into memory before the
+system starts, which takes a slow stick a while: a thin line on the black
+screen then shows how far it is (`verification/ui/startup-slow.vts`). The
+image stays in memory: of a computer's 4 GB, one with speech leaves some
+2.4 GB for everything else, so 8 GB or more are better.
+`run --live --speech` tries it in QEMU.
 
 It starts with the boot menu, which `menu=` in its `BOOT.CFG` asks for:
 **Try without installing** starts it, by itself once 10 seconds have

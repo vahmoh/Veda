@@ -16,6 +16,8 @@
 //!   and the kernel in it, were built with.
 //! * [`home`]: the partition an installed Veda keeps its files on.
 //! * [`password`]: the password of those files, as it is typed.
+//! * [`progress`]: how far reading the system image is, as the screen shows
+//!   it where the drive is slow.
 //!
 //! What is read here comes from a computer's firmware, disks and keyboard:
 //! none of it is taken on trust, and none of it makes this code panic.
@@ -29,6 +31,7 @@ extern crate std;
 pub mod memory;
 pub mod order;
 pub mod password;
+pub mod progress;
 pub mod record;
 
 use bootorder::Guid;

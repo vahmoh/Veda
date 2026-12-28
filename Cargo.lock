@@ -379,6 +379,7 @@ dependencies = [
  "elf",
  "encryption",
  "initrd",
+ "splash",
  "zeroize",
 ]
 

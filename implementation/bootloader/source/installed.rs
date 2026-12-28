@@ -247,7 +247,7 @@ impl Firmware {
         let (drive, partition) = (*path::hard_drive(device)?, path::partition(device)?);
         let root = self.volume(handle).ok()?;
         // A volume that cannot be read holds no Veda that can be started.
-        let file = self.read_file(root, "\\EFI\\veda\\LOADER.CFG", None).ok().flatten();
+        let file = self.read_file(root, "\\EFI\\veda\\LOADER.CFG", None, |_, _| ()).ok().flatten();
         // SAFETY: closing the directory opened above.
         unsafe { ((*root).close)(root) };
         let file = file?;

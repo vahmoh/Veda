@@ -21,7 +21,8 @@
 //!    the window system's splash fades in,
 //! 4. load the segments of the kernel, an ELF64 executable, into fresh
 //!    physical pages, and read the system image, `INITRD.IMG`, which has to
-//!    be of the same build,
+//!    be of the same build; where that takes a while, a thin line on the
+//!    blank screen shows how far it is ([`bootloader::progress`]),
 //! 5. build the initial page tables (identity map, direct map, kernel image),
 //! 6. read the firmware's variables that an operating system may read
 //!    ([`bootorder::variables`]),
@@ -73,6 +74,7 @@ use bootinfo::{
     MemoryRegion, PhysRegion, PixelFormat,
 };
 use bootloader::memory::{self, Allocations, FirmwareMap, memory_type as mt};
+use bootloader::progress::Progress;
 use bootorder::variables;
 use uefi::*;
 
@@ -306,7 +308,7 @@ impl Firmware {
     /// The boot configuration on the volume `root`, or the one of a
     /// volume without.
     fn config(&self, root: *mut FileProtocol) -> Result<config::Config> {
-        Ok(match self.read_file(root, "\\VEDA\\BOOT.CFG", None)? {
+        Ok(match self.read_file(root, "\\VEDA\\BOOT.CFG", None, |_, _| ())? {
             Some(r) => {
                 // SAFETY: the file was read into r.base with r.size bytes.
                 let bytes = unsafe { core::slice::from_raw_parts(r.base as *const u8, r.size as usize) };
@@ -316,9 +318,17 @@ impl Firmware {
         })
     }
 
-    /// Reads a whole file into newly allocated pages (recorded as `tag`).
-    /// Returns `None` if the file does not exist.
-    fn read_file(&self, root: *mut FileProtocol, path: &str, tag: Option<MemoryKind>) -> Result<Option<PhysRegion>> {
+    /// Reads a whole file into newly allocated pages (recorded as `tag`),
+    /// and calls `read` before its first piece and after each, with how many
+    /// of its bytes have been read, and how many it has. Returns `None` if
+    /// the file does not exist.
+    fn read_file(
+        &self,
+        root: *mut FileProtocol,
+        path: &str,
+        tag: Option<MemoryKind>,
+        mut read: impl FnMut(u64, u64),
+    ) -> Result<Option<PhysRegion>> {
         let mut name = [0u16; 64];
         for (i, c) in path.encode_utf16().enumerate().take(63) {
             name[i] = c;
@@ -345,6 +355,7 @@ impl Firmware {
         let size = unsafe { (*(info.0.as_ptr() as *const FileInfo)).file_size };
         let base = self.alloc_zeroed(size.max(1), tag)?;
         let mut done = 0u64;
+        read(done, size);
         while done < size {
             let mut chunk = (size - done).min(16 << 20) as usize;
             // SAFETY: reading into our freshly allocated buffer.
@@ -353,6 +364,7 @@ impl Firmware {
                 return Err("file read failed");
             }
             done += chunk as u64;
+            read(done, size);
         }
         // SAFETY: closing an open file handle.
         unsafe { ((*file).close)(file) };
@@ -460,6 +472,15 @@ impl Firmware {
             log!("variables: {} more the second time the firmware listed them, left out", more);
         }
         Ok(PhysRegion { base, size: size as u64 })
+    }
+
+    /// The clock counter's ticks (`architecture::ticks`) in a millisecond,
+    /// by the firmware's clock.
+    fn millisecond(&self) -> u64 {
+        let start = architecture::ticks();
+        // SAFETY: stalling is always safe during boot services.
+        unsafe { (self.bs.stall)(1000) };
+        (architecture::ticks() - start).max(1)
     }
 
     fn boot_time(&self) -> BootTime {
@@ -619,8 +640,9 @@ fn preferred_timing(edid: &[u8]) -> Option<(u32, u32)> {
 
 /// Clears the screen, write-combining where it can (see `blank`), and
 /// reports how: a real PC's framebuffer is often uncached, which shows as
-/// the screen being painted from the top down.
-fn clear_screen(fw: &Firmware, fb: &Framebuffer, report: &mut Report) {
+/// the screen being painted from the top down. The clock counter has
+/// `millisecond` ticks in a millisecond.
+fn clear_screen(fw: &Firmware, fb: &Framebuffer, millisecond: u64, report: &mut Report) {
     if fb.phys_base == 0 {
         return;
     }
@@ -642,11 +664,6 @@ fn clear_screen(fw: &Firmware, fb: &Framebuffer, report: &mut Report) {
     };
     let making = (architecture::ticks() - start).saturating_sub(painting);
 
-    // The counter's ticks in a millisecond, by the firmware's clock.
-    let start = architecture::ticks();
-    // SAFETY: stalling is always safe during boot services.
-    unsafe { (fw.bs.stall)(1000) };
-    let millisecond = (architecture::ticks() - start).max(1);
     let [painting, making] = [painting, making].map(|ticks| {
         let tenths = ticks * 10 / millisecond;
         (tenths / 10, tenths % 10)
@@ -756,6 +773,23 @@ fn load_kernel(fw: &Firmware) -> Result<(u64, KernelImage)> {
     Ok((elf.entry(), KernelImage { phys_base: phys, virt_base: lo, run_count: run_count as u64, runs }))
 }
 
+/// Reads the system image. Where that takes a while, `screen` shows how far
+/// it is ([`Progress`]), and is blank again after. The clock counter has
+/// `millisecond` ticks in a millisecond.
+fn read_image(fw: &Firmware, root: *mut FileProtocol, screen: &Framebuffer, millisecond: u64) -> Result<PhysRegion> {
+    let mut progress = Progress::new(screen, millisecond);
+    let mut paint = |at: usize, pixel: u32| {
+        // SAFETY: a pixel of the framebuffer, whose size `progress` was given.
+        unsafe { (screen.phys_base as *mut u32).add(at).write_volatile(pixel) };
+    };
+    let image = fw.read_file(root, "\\VEDA\\INITRD.IMG", Some(MemoryKind::Initrd), |done, size| {
+        progress.update(done, size, architecture::ticks(), &mut paint);
+    });
+    // Read or not: nothing stays for the splash, or for a message.
+    progress.clear(&mut paint);
+    image?.ok_or("\\VEDA\\INITRD.IMG not found")
+}
+
 /// Maps the kernel image's pages with the permissions of their runs (W^X).
 fn map_kernel<F: FrameSource>(space: &mut architecture::KernelSpace<F>, k: &KernelImage) -> Result<()> {
     for r in k.runs() {
@@ -841,6 +875,7 @@ fn boot(fw: &Firmware) -> Result<core::convert::Infallible> {
     };
     let home_key = unlock::home_key(fw, cfg.cmdline());
 
+    let millisecond = fw.millisecond();
     let mut report = Report::new();
     let framebuffer = setup_graphics(fw, cfg.resolution, &mut report)?;
     log!(
@@ -850,11 +885,10 @@ fn boot(fw: &Firmware) -> Result<core::convert::Infallible> {
         framebuffer.stride,
         framebuffer.phys_base
     );
-    clear_screen(fw, &framebuffer, &mut report);
+    clear_screen(fw, &framebuffer, millisecond, &mut report);
 
     let (entry, kernel) = load_kernel(fw)?;
-    let initrd =
-        fw.read_file(root, "\\VEDA\\INITRD.IMG", Some(MemoryKind::Initrd))?.ok_or("\\VEDA\\INITRD.IMG not found")?;
+    let initrd = read_image(fw, root, &framebuffer, millisecond)?;
     log!("initrd: {} KiB at {:#x}", initrd.size / 1024, initrd.base);
     // SAFETY: the file was read into initrd.base with initrd.size bytes.
     let image = unsafe { core::slice::from_raw_parts(initrd.base as *const u8, initrd.size as usize) };

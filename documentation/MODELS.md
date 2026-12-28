@@ -613,11 +613,11 @@ the person.
 * **Speech is English**, in one voice, on the processors: the listener's
   model hears English alone, and neither runs on a card, so a graphics
   card's driver changes nothing about it.
-* **An image with speech is read before anything is shown.** The loader
-  reads the whole image into memory first, and it is some 2.5 times as
-  large with the models of speech: from a slow USB stick the screen stays
-  black for as much longer. It has to fit in one free piece of the
-  computer's memory, too.
+* **An image with speech takes longer to start.** The loader reads the
+  whole image into memory first, and it is some 2.5 times as large with
+  the models of speech: from a slow USB stick, the screen shows only a
+  thin line that fills as the image is read, for as much longer. It has to
+  fit in one free piece of the computer's memory, too.
 * **A sentence sounds when it is whole.** The voice makes a sentence's
   sound in one piece, in about half the time it takes to play.
 * **The engine on a card has run on one card**, by hand (see

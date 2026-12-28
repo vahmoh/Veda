@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-License-Identifier: GPL-3.0-only
+
+# A start from a slow drive. The boot loader reads the whole system image
+# into memory before the system starts: where that takes a while, a thin
+# line on the black screen shows how far it is. QEMU has the drive give
+# 16 MB/s, as a slow USB stick does, until the line has been seen to grow;
+# the rest of the image then comes at once. The line is gone before the
+# system starts: the screen is black, as after any start, until the splash
+# fades in.
+fail-on "PANIC"
+qmp block_set_io_throttle '{"device":"disk0","bps":0,"bps_rd":16000000,"bps_wr":0,"iops":0,"iops_rd":0,"iops_wr":0}'
+wait-serial "bootloader] kernel:" 120
+wait 5
+shot target/veda/startup-slow-0-line.png now
+wait 5
+shot target/veda/startup-slow-1-longer.png now
+expect-different target/veda/startup-slow-0-line.png target/veda/startup-slow-1-longer.png
+qmp block_set_io_throttle '{"device":"disk0","bps":0,"bps_rd":0,"bps_wr":0,"iops":0,"iops_rd":0,"iops_wr":0}'
+wait-serial "bootloader] initrd:" 120
+shot target/veda/startup-slow-2-read.png now
+expect-black target/veda/startup-slow-2-read.png
+wait-serial "compositor: the splash fades in" 120

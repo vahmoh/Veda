@@ -8,6 +8,10 @@
 //! the one the desktop will be shown on. Where the architecture can, it
 //! paints it write-combining (`architecture::clear_write_combining`).
 //!
+//! A slow drive alone has something shown before the splash: a thin line,
+//! while the loader reads the system image (`bootloader::progress`), which
+//! is black again before the system starts.
+//!
 //! Each row is written out of memory in 8-byte stores. No string
 //! instruction is used: on uncached memory (where the loader cannot help
 //! it) a string store stores a byte at a time.
