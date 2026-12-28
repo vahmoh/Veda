@@ -154,6 +154,11 @@ later. The first sound of all since the computer has started takes longer.
 The canceller then has to find the echo first, in a second or two of sound,
 and what you say over it meanwhile is not heard.
 
+Music that holds its chords teaches the canceller little: it can remove a
+chord and still be wrong about the room, which only the next notes show. So
+until it has got enough new sounds right, it says that more of the echo may
+be left, and you have to speak a little louder over such music to be heard.
+
 ### Ducking and playback
 
 During a conversation, the audio service ducks every other sound by 20 dB

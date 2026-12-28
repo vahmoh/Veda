@@ -292,8 +292,9 @@ fn heard(aec: &mut EchoCanceller, scene: &Scene) -> (Vec<f32>, Vec<f64>) {
     let mut above: Vec<f64> = Vec::new();
     let (mut out, mut echo) = ([0i16; 160], [0i16; 160]);
     for ((c, r), h) in cap.chunks(160).zip(refr.chunks(160)).zip(heard.chunks_mut(160)) {
-        aec.process_split(c, r, &mut out, h, &mut echo);
-        let may = power(&to_f32(&echo));
+        let n = c.len();
+        aec.process_split(c, r, &mut out[..n], h, &mut echo[..n]);
+        let may = power(&to_f32(&echo[..n]));
         above.push(if may > 0.0 { db(power(&to_f32(h)) / may).clamp(-6.0, 15.0) } else { -6.0 });
     }
     let lat = aec.latency_samples();
@@ -645,6 +646,100 @@ fn notes(rate: u32, seconds: f32, (low, high): (f32, f32), seed: u64) -> Vec<f32
     out
 }
 
+/// How long [`held_chords`] holds each of them, in seconds.
+const CHORD_S: f32 = 2.4;
+
+/// Music that holds its notes: chords of three notes, each of three voices
+/// that are a little out of tune and beat; a soft hi-hat every 0.3 s; and
+/// after two chords a tune.
+fn held_chords(rate: u32, seconds: f32, seed: u64) -> Vec<f32> {
+    let mut rng = generator(seed);
+    let mut out = vec![0.0; (seconds * rate as f32) as usize];
+    let chord = (CHORD_S * rate as f32) as usize;
+    for start in (0..out.len()).step_by(chord) {
+        let root = 110.0 * 2.0f32.powf(rng.random::<f32>());
+        for note in [root, rng.random_range(1.19..1.26) * root, 1.5 * root] {
+            for voice in [-0.004, 0.0, 0.004] {
+                let hz = note * (1.0 + voice + rng.random_range(-0.001..0.001));
+                let phase = rng.random::<f32>();
+                // (It dies away while the next one begins.)
+                for (i, v) in out[start..].iter_mut().take(chord + rate as usize / 2).enumerate() {
+                    let t = i as f32 / rate as f32;
+                    let level = 0.02 * (10.0 * t).min(1.0) * (2.0 * (CHORD_S - t) + 1.0).min(1.0);
+                    let tone = |n: i32| (core::f32::consts::TAU * n as f32 * (hz * t + phase)).sin() / (n * n) as f32;
+                    *v += level * (1..=6).map(tone).sum::<f32>();
+                }
+            }
+        }
+    }
+    let hiss = white(out.len(), 0.004, seed + 1);
+    for (i, (v, hiss)) in out.iter_mut().zip(hiss).enumerate() {
+        *v += hiss * (-50.0 * (i as f32 / rate as f32 % 0.3)).exp();
+    }
+    let tune = notes(rate, seconds, (220.0, 900.0), seed + 2);
+    for (v, tone) in out.iter_mut().skip(2 * chord).zip(tune) {
+        *v += 0.2 * tone;
+    }
+    out
+}
+
+/// Held chords that come back from a loudspeaker `ms` later, half as loud,
+/// and nothing else: there is no room, and no noise.
+fn chord_scene(seconds: f32, ms: f32, seed: u64) -> Scene {
+    let rate = 16_000;
+    let far = held_chords(rate, seconds, seed);
+    let n = far.len();
+    let echo = delay(&far, (ms / 1000.0 * rate as f32) as usize).iter().map(|v| 0.5 * v).collect();
+    Scene { rate, far, echo, near: vec![0.0; n], noise: vec![0.0; n] }
+}
+
+#[test]
+fn the_echo_of_held_notes_is_found() {
+    // A note that is held begins only once, wherever the frames cut it: only
+    // the hi-hat shows how late its echo is.
+    let cases: Vec<(f32, u64)> =
+        (0..16).flat_map(|k| seeds(171).take(3).map(move |s| (270.0 + 3.7 * k as f32, s))).collect();
+    for_cases("held chords (delay ms, seed)", &cases, |&(ms, seed)| {
+        let scene = chord_scene(CHORD_S, ms, seed);
+        let mut aec = EchoCanceller::new(scene.rate, 250);
+        let block_ms = 1000.0 * aec.block as f32 / scene.rate as f32;
+        let (mut found, mut wrong) = (None, 0);
+        for step in 1..=(CHORD_S / 0.02) as usize {
+            heard(&mut aec, &scene.part(0.02 * (step - 1) as f32, 0.02 * step as f32));
+            if let Some(blocks) = aec.delay_est.estimate() {
+                found = found.or(Some(0.02 * step as f32));
+                wrong += usize::from((blocks * block_ms - ms).abs() > 2.0 * block_ms);
+            }
+        }
+        let mut t = Targets::new();
+        t.check(found.is_some_and(|s| s <= 1.0), || format!("found after {found:?} s"));
+        t.check(wrong == 0, || format!("somewhere else {wrong} times"));
+        (format!("found after {found:?} s, somewhere else {wrong} times"), t.0)
+    });
+}
+
+#[test]
+fn a_tune_after_held_chords_is_no_person() {
+    // A filter that removes a chord can be wrong all the same, which only the
+    // next notes show. Here the echo soon comes a little sooner, as when the
+    // audio service puts the reference in step: before what the filter covers.
+    let cases: Vec<(f32, u64)> = (0..8).flat_map(|k| seeds(171).map(move |s| (283.0 + 5.3 * k as f32, s))).collect();
+    for_cases("the echo comes 30 ms sooner (delay ms before, seed)", &cases, |&(ms, seed)| {
+        let seconds = 3.0 * CHORD_S;
+        let (before, mut scene) = (chord_scene(seconds, ms, seed), chord_scene(seconds, ms - 30.0, seed));
+        let sooner = 0.5 + ms / 1000.0;
+        let at = scene.secs(sooner);
+        scene.echo[..at].copy_from_slice(&before.echo[..at]);
+        let mut aec = EchoCanceller::new(scene.rate, 250);
+        heard(&mut aec, &scene.part(0.0, sooner));
+        aec.moved();
+        let above = most(&heard(&mut aec, &scene.part(sooner, seconds)).1);
+        let mut t = Targets::new();
+        t.check(above < 3.0, || format!("{above:.1} dB above the echo"));
+        (format!("heard at most {above:.1} dB above the echo"), t.0)
+    });
+}
+
 #[test]
 fn a_delay_with_nothing_to_compare_counts_for_nothing() {
     // Soon after a first sound, nothing had played yet at most of the delays:
@@ -857,6 +952,33 @@ fn a_new_instrument_is_no_person() {
     });
 }
 
+/// A voice whose echo comes `ms` later, `gain` times as loud; and someone who
+/// speaks along from 8 to 14 s, louder, `theirs` ms after what plays.
+fn speaks_along(gain: f32, ms: f32, theirs: f32, seed: u64) -> Scene {
+    let mut scene = far_only(16_000, 20.0, ms, 0.25, seed);
+    scene.echo.iter_mut().for_each(|v| *v *= gain);
+    let words = speech(scene.rate, 20.0, Voice { level: 0.3, ..MALE }, MONOLOGUE, seed).samples;
+    let words = delay(&words, scene.secs(theirs / 1000.0));
+    let talk = scene.span(8.0, 14.0);
+    scene.near[talk.clone()].copy_from_slice(&words[talk]);
+    scene
+}
+
+/// How often, of 60 times while they speak, a filter is elsewhere than before.
+fn away_while_they_speak(scene: &Scene) -> usize {
+    let mut aec = EchoCanceller::new(scene.rate, 250);
+    let (mut place, mut away) = (0, 0);
+    for tenth in 0..140 {
+        heard(&mut aec, &scene.part(0.1 * tenth as f32, 0.1 * (tenth + 1) as f32));
+        if tenth < 80 {
+            place = aec.delay;
+        } else if aec.delay.abs_diff(place).max(aec.sh_delay.abs_diff(place)) > 1 {
+            away += 1;
+        }
+    }
+    away
+}
+
 #[test]
 fn someone_who_talks_does_not_move_the_filter() {
     // They speak along with the voice, a quarter of a second later and louder
@@ -864,21 +986,8 @@ fn someone_who_talks_does_not_move_the_filter() {
     // is not taken for them.
     let cases: Vec<(f32, u64)> = [0.4, 1.0].into_iter().flat_map(|g| seeds(121).map(move |s| (g, s))).collect();
     for_cases("someone speaks along with the voice (gain of the echo, seed)", &cases, |&(gain, seed)| {
-        let mut scene = far_only(16_000, 20.0, 40.0, 0.25, seed);
-        scene.echo.iter_mut().for_each(|v| *v *= gain);
-        let words = speech(scene.rate, 20.0, Voice { level: 0.3, ..MALE }, MONOLOGUE, seed).samples;
-        let talk = scene.span(8.0, 14.0);
-        scene.near[talk.clone()].copy_from_slice(&delay(&words, 4_640)[talk]);
-        let mut aec = EchoCanceller::new(scene.rate, 250);
-        let (mut place, mut away) = (0, 0);
-        for tenth in 0..140 {
-            heard(&mut aec, &scene.part(0.1 * tenth as f32, 0.1 * (tenth + 1) as f32));
-            if tenth < 80 {
-                place = aec.delay;
-            } else if aec.delay.abs_diff(place).max(aec.sh_delay.abs_diff(place)) > 1 {
-                away += 1;
-            }
-        }
+        let scene = speaks_along(gain, 40.0, 290.0, seed);
+        let away = away_while_they_speak(&scene);
         let above = heard(&mut EchoCanceller::new(scene.rate, 250), &scene).1;
         let (talk, after) = (most(&above[850..1400]), most(&above[1450..]));
         let mut t = Targets::new();
@@ -887,6 +996,22 @@ fn someone_who_talks_does_not_move_the_filter() {
         t.check(after < 3.0, || format!("{after:.1} dB above the echo afterwards"));
         (format!("they stand out by {talk:.1} dB; {after:.1} dB afterwards; filters away {away} times of 60"), t.0)
     });
+}
+
+#[test]
+fn who_talks_just_ahead_of_the_echo_seldom_moves_the_filter() {
+    // Their words seem to be an echo that starts a little before what the
+    // filter covers. One that has met many sounds knows better.
+    let cases: Vec<(f32, u64)> = [1.0, 2.0].into_iter().flat_map(|g| seeds(121).map(move |s| (g, s))).collect();
+    let moved = AtomicUsize::new(0);
+    for_cases("someone speaks 24 ms ahead of the echo (gain of the echo, seed)", &cases, |&(gain, seed)| {
+        let away = away_while_they_speak(&speaks_along(gain, 120.0, 96.0, seed));
+        moved.fetch_add(usize::from(away > 0), Ordering::Relaxed);
+        (format!("filters away {away} times of 60"), Vec::new())
+    });
+    let moved = moved.into_inner();
+    println!("moved {moved} times of {}", cases.len());
+    assert!(moved * 4 <= cases.len(), "moved {moved} times of {}", cases.len());
 }
 
 #[test]

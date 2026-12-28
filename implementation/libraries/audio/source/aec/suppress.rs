@@ -25,7 +25,7 @@ const FADE: f32 = 0.25;
 /// The spectrum of a Hann-windowed frame from the spectrum `f` of the same
 /// unwindowed (rectangular) frame: `h[k] = f[k] / 2 - (f[k - 1] + f[k + 1]) / 4`,
 /// with the mirror images `f[-1] = conj f[1]` and `f[n/2 + 1] = conj f[n/2 - 1]`.
-fn hann_kernel(fr: &[f32], fi: &[f32], hr: &mut [f32], hi: &mut [f32]) {
+pub(super) fn hann_kernel(fr: &[f32], fi: &[f32], hr: &mut [f32], hi: &mut [f32]) {
     let last = fr.len() - 1;
     hr[0] = 0.5 * (fr[0] - fr[1]);
     hi[0] = 0.0;

@@ -20,7 +20,11 @@
 //! compares *onsets*: per block and per band (32 bands from 200 Hz to 4 kHz)
 //! the rise of the log energy since the previous block. A room smears the
 //! ends of sounds but not their beginnings, and onsets do not depend on the
-//! vowel or on the room's colouring. The capture's band energies are floored
+//! vowel or on the room's colouring. The energies are those of Hann-windowed
+//! frames: in frames that are cut off sharply, a note that is held leaks into
+//! all bands, more or less from block to block as its phase has it, and in
+//! music most rises would be of that, and not the same in an echo that is
+//! late by part of a block. The capture's band energies are floored
 //! at its noise, the reference's where their echo would meet that floor (so
 //! that an onset starts in both at the same moment). The capture's onsets
 //! are correlated (as covariances) with the reference's at every candidate
@@ -32,7 +36,10 @@
 //! reference is kept as a history of spectra, so a delay costs nothing: the
 //! filters read older spectra. Once the filter has converged, its largest
 //! tap gives the delay to the sample, and its energy profile keeps the echo
-//! at the front of the span.
+//! at the front of the span. Where the onsets show that the echo starts a
+//! little before the span, the filter starts again there, even one that
+//! works, unless new sounds have proven it right (below): it may know no more
+//! than the chord that is being held.
 //!
 //! **Linear filters.** Two partitioned-block frequency-domain adaptive
 //! filters (multi-delay filters, overlap-save) model the echo path after
@@ -40,15 +47,20 @@
 //! updates are normalised per frequency bin, so that all frequencies
 //! converge alike, and *proportionate*: half of each correction is shared by
 //! the partitions' shares of the filter, half by a prior that decays like a
-//! room from where the delay estimator expects the echo to start. The
-//! gradient constraint (each partition's impulse response stays causal)
-//! visits one partition per block in turn. The *shadow* filter adapts with a
-//! large fixed step: it converges and follows a changed echo path fast, and
-//! goes astray when the near end talks. The *main* filter, whose echo
-//! estimate is subtracted, adapts with a controlled step (below) and takes
-//! the shadow's coefficients when the shadow's error is smaller by more than
-//! chance explains, as in Speex's echo canceller (the variance of the
-//! difference of the two error energies grows with how much the two echo
+//! room from where the delay estimator expects the echo to start. (While a
+//! chord is held, many filters remove its echo, and the one that is right
+//! for the next notes too is no longer than the echo path. So the prior is
+//! that of a room that rings little: a longer one spreads what is learnt.
+//! And as what someone says over the echo can seem to come after it, a
+//! filter that new sounds have proven right expects the echo where it has
+//! it.) The gradient constraint (each partition's impulse response stays
+//! causal) visits one partition per block in turn. The *shadow* filter
+//! adapts with a large fixed step: it converges and follows a changed echo
+//! path fast, and goes astray when the near end talks. The *main* filter,
+//! whose echo estimate is subtracted, adapts with a controlled step (below)
+//! and takes the shadow's coefficients when the shadow's error is smaller by
+//! more than chance explains, as in Speex's echo canceller (the variance of
+//! the difference of the two error energies grows with how much the two echo
 //! estimates differ), and only if the shadow removes echo: its error must
 //! be well below the capture, since unrelated sounds can seem to correlate
 //! for a moment (while a far-end harmonic and a near-end one coincide). A
@@ -103,6 +115,11 @@
 //! that did not play before is learnt anew where it lies; and the room's
 //! noise. Where the filter removes less sound than it expects of echo, the
 //! echo is not where the filter has it, and may be there whole.
+//!
+//! How little that is depends on what has tried the filter. One that has only
+//! met a chord that is held removes it, right or wrong, and leaves much more
+//! of the next notes: until it has helped with enough new sounds, more of the
+//! echo may be left (up to -10 dB).
 //!
 //! Someone who talks makes the error louder than that, but does not change
 //! how much the filter removes. So once a filter has fitted for a while it is
@@ -193,8 +210,11 @@ const MAX_DELAY_MS: u32 = 500;
 /// Limits of the modelled echo tail.
 const MIN_TAIL_MS: u32 = 20;
 const MAX_TAIL_MS: u32 = 1000;
-/// Decay time constant (of the amplitude, in seconds) of the prior.
-const PRIOR_S: f32 = 0.08;
+/// Decay time constant (of the amplitude, in seconds) of the prior: that of a
+/// room with a reverberation time of 0.28 s. (With twice as much the filter
+/// learns a room of 0.6 s a little better, and music far worse: see the module
+/// documentation.)
+const PRIOR_S: f32 = 0.04;
 /// How long (seconds of far-end sound) a filter that has just replaced the
 /// old one is assumed to leave more echo than measured.
 const YOUNG_S: f32 = 0.5;
@@ -219,6 +239,10 @@ const REACH_BIN: f32 = 4.0;
 const REACH_MAX: f32 = 100.0;
 /// Both signals are high-passed above this (their DC and rumble).
 const DC_CUTOFF_HZ: f32 = 30.0;
+/// A sound is new where it holds this many times the power that the far end had
+/// there, in the same bin, on average over the last `NEW_S` seconds.
+const NEW: f32 = 6.0;
+const NEW_S: f32 = 0.25;
 /// Values below this are flushed to zero (avoids denormals).
 const TINY: f32 = 1e-15;
 /// Start (and ceiling) of the noise floor estimates, far above any block
@@ -368,8 +392,12 @@ pub struct EchoCanceller {
     x_re: Vec<f32>,
     x_im: Vec<f32>,
     x_pow: Vec<f32>,
-    /// Per history slot: the window was all zeros.
+    /// Per history slot: the window was all zeros; and the share of new sound
+    /// in it.
     x_silent: Vec<bool>,
+    x_new: Vec<f32>,
+    /// Smoothed reference power per bin.
+    x_mean: Vec<f32>,
     head: usize,
     /// Bulk delay applied to the reference, in blocks.
     delay: usize,
@@ -540,6 +568,7 @@ pub struct EchoCanceller {
     realign_wait: u32,
 
     // Per-block coefficients.
+    c_new: f32,
     c_mean: f32,
     c_corr: f32,
     c_div: f32,
@@ -633,6 +662,8 @@ impl EchoCanceller {
             x_im: vec![0.0; hist_len * bins],
             x_pow: vec![0.0; hist_len * bins],
             x_silent: vec![true; hist_len],
+            x_new: vec![0.0; hist_len],
+            x_mean: spec(),
             head: 0,
             delay: 0,
             w: Partitions::new(parts, bins),
@@ -733,6 +764,7 @@ impl EchoCanceller {
             div_d: 0.0,
             div_e: 0.0,
             realign_wait: 0,
+            c_new: smoothing(block, rate, NEW_S),
             c_mean: smoothing(block, rate, 0.06),
             c_corr: smoothing(block, rate, 0.1),
             c_div: smoothing(block, rate, 0.1),
@@ -794,6 +826,8 @@ impl EchoCanceller {
         self.x_im.fill(0.0);
         self.x_pow.fill(0.0);
         self.x_silent.fill(true);
+        self.x_new.fill(0.0);
+        self.x_mean.fill(0.0);
         self.head = 0;
         self.delay = 0;
         self.sh_delay = 0;
@@ -1026,6 +1060,23 @@ impl EchoCanceller {
         (self.head + 2 * self.hist_len - delay - p) % self.hist_len
     }
 
+    /// The share of the latest reference window's power that is new sound.
+    fn new_sound(&mut self) -> f32 {
+        let slot = self.head * self.bins;
+        let (mut new, mut all) = (0.0f32, TINY);
+        for (&x, mean) in self.x_pow[slot..slot + self.bins].iter().zip(&mut self.x_mean) {
+            all += x;
+            if x > NEW * *mean {
+                new += x;
+            }
+            *mean += self.c_new * (x - *mean);
+            if *mean < TINY {
+                *mean = 0.0;
+            }
+        }
+        new / all
+    }
+
     fn process_block(&mut self) {
         let (b, nk, np) = (self.block, self.bins, self.parts);
         self.blocks = self.blocks.wrapping_add(1);
@@ -1051,9 +1102,10 @@ impl EchoCanceller {
             }
         }
         self.x_silent[self.head] = silent;
+        self.x_new[self.head] = self.new_sound();
         self.ref_prev.copy_from_slice(&self.ref_in);
         self.ref_prev_zero = ref_zero;
-        self.delay_est.push_reference(&self.x_pow[slot..slot + nk], silent);
+        self.delay_est.push_reference(&self.x_re[slot..slot + nk], &self.x_im[slot..slot + nk], silent);
 
         // Reference power over the span the filter sees: the window that
         // enters as partition 0 is added and the one that leaves removed;
@@ -1251,8 +1303,14 @@ impl EchoCanceller {
             // normaliser, and the far-end power that the echo comes from.
             // Each filter's prior expects the echo where the delay estimator
             // found it last (at the front of the span before that is known).
+            // (What someone says over the echo can seem to come after it: a
+            // filter that has proven itself expects it where it has it.)
             self.expected = self.delay_est.estimate().map(|q| q as usize).or(self.expected);
-            let first = |delay: usize| self.expected.map_or(0, |q| q.saturating_sub(delay).min(np - 1));
+            let proven = self.left.proven().then(|| self.delay + self.w.strongest());
+            let first = |delay: usize| {
+                let expected = if delay == self.delay { proven.or(self.expected) } else { self.expected };
+                expected.map_or(0, |q| q.saturating_sub(delay).min(np - 1))
+            };
             let (f, g) = (first(self.delay), first(self.sh_delay));
             if f != self.prior_first {
                 prior(&mut self.prior, f, self.prior_r);
@@ -1299,7 +1357,8 @@ impl EchoCanceller {
         let echoed = filtering.then_some(&self.normw[..]);
         let zeros = self.zeros as f32 / b as f32;
         self.left.doubt(self.delay_est.elsewhere(self.delay, self.parts).is_some());
-        self.left.update([&self.pd, &self.pe, &self.py], &self.x_pow[slot..slot + nk], echoed, zeros);
+        let new = self.x_new[self.slot(self.w.strongest())];
+        self.left.update([&self.pd, &self.pe, &self.py], &self.x_pow[slot..slot + nk], echoed, new, zeros);
         let left: f32 = self.err.iter().map(|v| v * v).sum();
         self.level = Float::sqrt(self.left.share() * left / b as f32).min(1.0);
 
@@ -1329,10 +1388,10 @@ impl EchoCanceller {
         if self.delay_est.reference_active() {
             for k in 0..nk {
                 let s = if k & 1 == 0 { 1.0 } else { -1.0 };
-                let (r, i) = (self.d_re[k] + s * self.dp_re[k], self.d_im[k] + s * self.dp_im[k]);
-                self.s2_re[k] = r * r + i * i;
+                self.s2_re[k] = self.d_re[k] + s * self.dp_re[k];
+                self.s2_im[k] = self.d_im[k] + s * self.dp_im[k];
             }
-            self.delay_est.push_capture(&self.s2_re, !self.working);
+            self.delay_est.push_capture(&self.s2_re, &self.s2_im, !self.working);
         }
 
         self.add_nothing(sd, se);

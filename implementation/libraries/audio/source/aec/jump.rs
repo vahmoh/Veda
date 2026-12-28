@@ -193,8 +193,12 @@ impl EchoCanceller {
             j.agree = 0;
             return;
         }
-        // (Nothing to look for before a filter was kept, or in the noise.)
-        if j.left == 0 || j.known.scanned == 0 || cap < 4.0 * WINDOW as f32 * self.left.noise() / self.block as f32 {
+        // (Nothing to look for before a filter was kept, or in the noise: in a
+        // pause, a search finds what the last one did, which proves nothing.)
+        let last = |i: usize| j.energy[(j.at + WINDOW - 1 - i) % WINDOW][0];
+        let new = (0..PAUSE as usize).map(last).sum::<f32>();
+        let loud = 4.0 * self.left.noise() / self.block as f32;
+        if j.left == 0 || j.known.scanned == 0 || cap < WINDOW as f32 * loud || new < PAUSE as f32 * loud {
             return;
         }
         j.left -= 1;

@@ -9,7 +9,8 @@ use alloc::vec::Vec;
 
 use num_traits::Float;
 
-use super::{EchoCanceller, NOISE_MAX, smoothing};
+use super::suppress::hann_kernel;
+use super::{EchoCanceller, NOISE_MAX, energy, smoothing};
 
 /// Bands of the delay estimator.
 const BANDS: usize = 32;
@@ -189,11 +190,19 @@ impl Correlation {
     }
 }
 
+/// Band energies as log2, floored.
+fn logs(energies: &[f32; BANDS], floor: &[f32; BANDS]) -> [f32; BANDS] {
+    core::array::from_fn(|i| Float::log2(energies[i].max(1e-30)).max(floor[i]))
+}
+
 /// Finds the bulk delay between reference and capture by correlating their
 /// onsets (see the module documentation).
 pub(super) struct DelayEstimator {
     /// Bin range of every band.
     bands: [(usize, usize); BANDS],
+    /// The windowed spectrum of a frame (scratch).
+    re: Vec<f32>,
+    im: Vec<f32>,
     /// Log2 of each band's lowest energy (-70 dBFS).
     floor_log: [f32; BANDS],
     /// Last band log-energies of reference and capture.
@@ -218,6 +227,10 @@ pub(super) struct DelayEstimator {
     slow: Correlation,
     fast: Correlation,
     updates: u32,
+    /// For how many blocks the microphone has given nothing but zeros while
+    /// there was something to hear; and in how many more its own start shows.
+    unheard: usize,
+    starts: u32,
     /// Half width of a correlation peak in blocks (40 ms).
     peak_width: usize,
     /// Updates (blocks) in 0.25 s: how long a new delay must persist.
@@ -237,11 +250,13 @@ impl DelayEstimator {
             let a = ((lo + (hi - lo) * i as f32 / BANDS as f32) as usize).min(block);
             let b = ((lo + (hi - lo) * (i + 1) as f32 / BANDS as f32) as usize).clamp(a + 1, block + 1);
             bands[i] = (a, b);
-            // A -70 dBFS signal: 1e-7 x 2B per bin.
-            floor_log[i] = Float::log2(1e-7 * n as f32 * (b - a) as f32);
+            // A -70 dBFS signal: 1e-7 x 2B per bin, 3/8 of it windowed.
+            floor_log[i] = Float::log2(0.375e-7 * n as f32 * (b - a) as f32);
         }
         let mut d = DelayEstimator {
             bands,
+            re: vec![0.0; block + 1],
+            im: vec![0.0; block + 1],
             floor_log,
             ref_last: floor_log,
             cap_last: floor_log,
@@ -256,6 +271,8 @@ impl DelayEstimator {
             slow: Correlation::new(smoothing(block, rate, 1.0), candidates),
             fast: Correlation::new(smoothing(block, rate, 0.3), candidates),
             updates: 0,
+            unheard: 0,
+            starts: 0,
             peak_width: ((0.04 * rate as f32) as usize).div_ceil(block),
             change_updates: (0.25 * rate as f32 / block as f32) as u32,
             floor_rise: Float::powf(10.0, 0.3 * block as f32 / rate as f32),
@@ -275,19 +292,22 @@ impl DelayEstimator {
         self.slow.reset();
         self.fast.reset();
         self.updates = 0;
+        self.unheard = 0;
+        self.starts = 0;
     }
 
-    /// Band log-energies of a power spectrum, floored.
-    fn logs(&self, pow: &[f32], floor: &[f32; BANDS], out: &mut [f32; BANDS]) {
-        for (o, (&(a, b), &f)) in out.iter_mut().zip(self.bands.iter().zip(floor)) {
-            let e: f32 = pow[a..b].iter().sum();
-            *o = Float::log2(e.max(1e-30)).max(f);
-        }
+    /// Band energies of a frame, from its spectrum: Hann-windowed. (A frame
+    /// that is cut off at its ends has some of every note in all bands, more
+    /// or less of it as the note's phase is there: a sustained sound would
+    /// be full of onsets that are none, and that are others in its echo.)
+    fn energies(&mut self, re: &[f32], im: &[f32]) -> [f32; BANDS] {
+        hann_kernel(re, im, &mut self.re, &mut self.im);
+        self.bands.map(|(a, b)| energy(&self.re[a..b], &self.im[a..b]))
     }
 
-    /// Adds the next reference block (power spectrum of its 2B window;
-    /// `silent` when that window is all zeros).
-    pub(super) fn push_reference(&mut self, pow: &[f32], silent: bool) {
+    /// Adds the next reference block (the spectrum of its 2B window; `silent`
+    /// when that window is all zeros).
+    pub(super) fn push_reference(&mut self, re: &[f32], im: &[f32], silent: bool) {
         let mut flux = [0.0; BANDS];
         let mut energy = 0.0;
         if silent {
@@ -299,18 +319,16 @@ impl DelayEstimator {
             // by how much louder the reference is. (Floored at different
             // levels, the onsets of a syllable's attack would show in the
             // reference a block or two before they show in the capture.)
+            let energies = self.energies(re, im);
             let mut floor = self.floor_log;
             for (i, f) in floor.iter_mut().enumerate() {
-                let (a, b) = self.bands[i];
-                let e: f32 = pow[a..b].iter().sum();
-                self.ref_level[i] += self.c_level * (e - self.ref_level[i]);
+                self.ref_level[i] += self.c_level * (energies[i] - self.ref_level[i]);
                 if self.cap_level[i] > 0.0 && self.cap_noise[i] < NOISE_MAX {
                     let scaled = 2.0 * self.cap_noise[i] * self.ref_level[i] / self.cap_level[i];
                     *f = f.max(Float::log2(scaled + 1e-30));
                 }
             }
-            let mut logs = [0.0; BANDS];
-            self.logs(pow, &floor, &mut logs);
+            let logs = logs(&energies, &floor);
             for i in 0..BANDS {
                 // Onsets only (rises of the band energy, at most 24 dB): the
                 // room smears decays but keeps onsets in place.
@@ -329,22 +347,21 @@ impl DelayEstimator {
         self.ref_flux_energy.iter().any(|&e| e > 0.0)
     }
 
-    /// Correlates the capture block's onsets (from the power spectrum of its
-    /// 2B window) with the reference history. `searching`: the filters do not
+    /// Correlates the capture block's onsets (from the spectrum of its 2B
+    /// window) with the reference history. `searching`: the filters do not
     /// work, and a new delay is accepted sooner.
-    pub(super) fn push_capture(&mut self, pow: &[f32], searching: bool) {
+    pub(super) fn push_capture(&mut self, re: &[f32], im: &[f32], searching: bool) {
         // Background noise has no onsets: floor each band at twice its level.
+        let energies = self.energies(re, im);
         let mut floor = [0.0f32; BANDS];
         for (i, f) in floor.iter_mut().enumerate() {
-            let (a, b) = self.bands[i];
-            let e: f32 = pow[a..b].iter().sum();
+            let e = energies[i];
             let n = &mut self.cap_noise[i];
             *n = if e < *n { e } else { (*n * self.floor_rise).min(NOISE_MAX) };
             *f = Float::log2(2.0 * *n + 1e-30).max(self.floor_log[i]);
             self.cap_level[i] += self.c_level * (e - self.cap_level[i]);
         }
-        let mut logs = [0.0; BANDS];
-        self.logs(pow, &floor, &mut logs);
+        let logs = logs(&energies, &floor);
         let mut flux = [0.0; BANDS];
         let mut energy = 0.0;
         for i in 0..BANDS {
@@ -353,6 +370,17 @@ impl DelayEstimator {
         }
         self.cap_last = logs;
         let len = self.ref_flux.len();
+        // A microphone that has given only zeros for longer than an echo takes
+        // has just started: the two frames that this shows in have no onsets.
+        if re.iter().chain(im).all(|&v| v == 0.0) {
+            self.unheard += 1;
+        } else if core::mem::take(&mut self.unheard) > len {
+            self.starts = 2;
+        }
+        if self.starts > 0 {
+            self.starts -= 1;
+            (flux, energy) = ([0.0; BANDS], 0.0);
+        }
         for q in 0..len {
             let i = (self.head + len - q) % len;
             let mut x = 0.0;
@@ -437,7 +465,17 @@ impl EchoCanceller {
         }
         let wait = (0.5 * self.rate as f32 / self.block as f32) as u32;
         let profile = self.w.scanned >= self.parts;
-        if profile && self.adapted && self.w.strongest() == 0 && self.delay > 0 {
+        let (start, estimate) = (self.delay as f32, self.delay_est.estimate());
+        // The echo starts before the span by more than the estimate's
+        // precision; and by no more than a peak is wide.
+        let before = estimate.filter(|&q| q + 1.0 < start);
+        let just_before = before.filter(|&q| q + self.delay_est.peak_width as f32 >= start);
+        if let Some(q) = just_before.filter(|_| !self.left.proven()) {
+            // A filter that works all the same may only have learnt what is
+            // being held (a chord): it fails at the next note. (Further before,
+            // the onsets may be those of another beat: see `compare_delays`.)
+            self.learn_anew(q, wait);
+        } else if profile && self.adapted && self.w.strongest() == 0 && self.delay > 0 {
             // The response may start before the span: move it a block
             // earlier (the filters keep what they learnt).
             self.realign(self.delay - 1);
@@ -452,31 +490,35 @@ impl EchoCanceller {
                 self.realign(self.delay + p - 1);
                 self.realign_wait = wait;
             }
-        } else if let Some(q) = self.delay_est.estimate() {
+        } else if let Some(q) = estimate {
             // Else, while the filters do not work, the span starts a few
             // blocks before the estimated delay when the echo starts before
-            // it (by more than the estimate's precision: what the filters
-            // learnt then belongs to another echo path) or late in it (the
-            // filters learn an echo at the front of the span fastest, and
-            // the shift keeps what they learnt).
-            let (start, target) = (self.delay as f32, (q as usize).saturating_sub(ALIGN_MARGIN));
+            // it or late in it (the filters learn an echo at the front of the
+            // span fastest, and the shift keeps what they learnt).
             let late = q > start + (self.parts / 2) as f32;
             // (What someone says over the echo can seem to come after it: a
             // filter that is trusted has to agree.)
             if self.working || !(self.left.lost() || (late && self.w.late())) {
                 // (A young filter that works is left to settle.)
-            } else if q + 1.0 < start {
-                self.realign(target);
-                self.reset_filter();
-                self.realign_wait = wait;
+            } else if before.is_some() {
+                self.learn_anew(q, wait);
             } else if late {
-                self.realign(target);
+                self.realign((q as usize).saturating_sub(ALIGN_MARGIN));
                 self.realign_wait = wait;
                 // (What the filters achieved before they stopped working no
                 // longer tells how much echo they leave.)
                 self.forget_reduction();
             }
         }
+    }
+
+    /// The echo starts at `q`, before the span: that is moved there, and the
+    /// filters start again, as what they learnt belongs to another echo path.
+    /// The alignment then stays for `wait` blocks.
+    fn learn_anew(&mut self, q: f32, wait: u32) {
+        self.realign((q as usize).saturating_sub(ALIGN_MARGIN));
+        self.reset_filter();
+        self.realign_wait = wait;
     }
 
     /// While the main filter neither works nor is trusted, the shadow probes

@@ -6,9 +6,10 @@
 //! module documentation of [`super`]).
 //!
 //! It may be the share of what the far end plays that the filter usually
-//! leaves, and part of what the filter expects of echo now; all of that and
-//! more while the filter is not known to be right. It is never more than the
-//! microphone has shown that an echo can be ([`super::most`]).
+//! leaves, and part of what the filter expects of echo now (a larger part
+//! until new sounds have tried it); all of that and more while the filter is
+//! not known to be right. It is never more than the microphone has shown that
+//! an echo can be ([`super::most`]).
 
 use super::most::Most;
 use super::{FAR_FLOOR, TINY, smoothing};
@@ -59,6 +60,16 @@ const FITS_S: f32 = 0.15;
 const TRUST_S: f32 = 0.33;
 const LEAST: f32 = 2.5e-2;
 const HOLD_S: f32 = 0.2;
+/// Only new sounds try a filter: one that has learnt a chord while it was held
+/// removes it, however wrong it is, and fails at the next note. Up to
+/// `UNTRIED` times `LEAST` (-10 dB) may be left before it has been tried, and
+/// what that is too much halves with every `TRIED_S` of new sound that the
+/// filter helped with.
+const UNTRIED: f32 = 4.0;
+const TRIED_S: f32 = 0.05;
+/// After this much of it a filter knows better than the onsets where the echo
+/// is: someone who talks may have onsets like those of what plays.
+const PROVEN_S: f32 = 0.2;
 
 pub(super) struct Left {
     /// The bands' first bins, and the end of the last.
@@ -85,6 +96,8 @@ pub(super) struct Left {
     /// them the filter helped.
     learnt: u32,
     helped: u32,
+    /// How much new sound it helped with, in blocks.
+    tried: f32,
     /// The filter is taken to be in its place; and in how many more blocks it
     /// fitted than not, up to as many as show that (or, below zero, that it is
     /// not).
@@ -139,6 +152,7 @@ impl Left {
             echo: 0.0,
             learnt: 0,
             helped: 0,
+            tried: 0.0,
             placed: false,
             fits: 0,
             before: 0,
@@ -198,6 +212,7 @@ impl Left {
     pub(super) fn moved(&mut self, lasts: usize) {
         self.before = lasts.saturating_sub(self.most.quiet()) as u32;
         self.helped = 0;
+        self.tried = 0.0;
         self.placed = false;
         self.fits = 0;
     }
@@ -208,6 +223,11 @@ impl Left {
     /// they say.)
     pub(super) fn lost(&self) -> bool {
         self.fits <= 0 || !self.learnt()
+    }
+
+    /// The filter is trusted, and new sounds have shown it to be right.
+    pub(super) fn proven(&self) -> bool {
+        !self.lost() && self.tried >= PROVEN_S * self.per_second
     }
 
     /// The next block: whether the echo may as well come at another delay than
@@ -267,9 +287,16 @@ impl Left {
 
     /// Follows a block's powers per bin: capture, error, echo estimate, and the
     /// far end's, both the latest and where its echo comes from (`None` while
-    /// the filter has none to work on). `zeros`: for how many blocks the
-    /// microphone has given nothing else.
-    pub(super) fn update(&mut self, [pd, pe, py]: [&[f32]; 3], latest: &[f32], px: Option<&[f32]>, zeros: f32) {
+    /// the filter has none to work on). `new`: the share of new sound there.
+    /// `zeros`: for how many blocks the microphone has given nothing else.
+    pub(super) fn update(
+        &mut self,
+        [pd, pe, py]: [&[f32]; 3],
+        latest: &[f32],
+        px: Option<&[f32]>,
+        new: f32,
+        zeros: f32,
+    ) {
         let bands =
             |v: &[f32]| -> [f32; BANDS] { core::array::from_fn(|i| v[self.edges[i]..self.edges[i + 1]].iter().sum()) };
         let (d, e, y, x) = (bands(pd), bands(pe), bands(py), px.map_or([0.0; BANDS], bands));
@@ -302,8 +329,9 @@ impl Left {
             self.follow_place(usual + noise);
         }
         let mut may = if self.known() {
-            let halved = self.helped as f32 / (TRUST_S * self.per_second);
-            usual.max(LEAST.max(num_traits::Float::exp2(-halved)) * self.echo)
+            let halved = |blocks: f32, every: f32| num_traits::Float::exp2(-blocks / (every * self.per_second));
+            let least = LEAST * (1.0 + (UNTRIED - 1.0) * halved(self.tried, TRIED_S));
+            usual.max(least.max(halved(self.helped as f32, TRUST_S)) * self.echo)
         } else {
             f32::MAX
         };
@@ -315,7 +343,10 @@ impl Left {
         // Learn from it, more slowly while someone talks.
         if audible {
             self.learnt = self.learnt.saturating_add(1);
-            self.helped = self.helped.saturating_add(u32::from(self.helps() > HELPS));
+            if self.helps() > HELPS {
+                self.helped = self.helped.saturating_add(1);
+                self.tried += new;
+            }
             let seconds = (0.5 * self.learnt as f32 / self.per_second).clamp(USUAL_FIRST_S, USUAL_S);
             let mut c = 1.0 / (seconds * self.per_second);
             if self.share * NEAR < 1.0 {
