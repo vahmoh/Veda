@@ -22,7 +22,6 @@ abi = { workspace = true }
 elf = { workspace = true }
 runtime = { workspace = true, default-features = false }
 posix = { workspace = true, features = ["signal-entry"] }
-proto = { workspace = true }
 linux-raw-sys = { workspace = true }
 
 # The program's entry point, allocator and panic handler (`runtime`'s

@@ -92,20 +92,11 @@ fn read_to_close_bodies_need_a_proper_end() {
                 n => Ok(n),
             }
         }
-        fn try_read(&mut self, buf: &mut [u8]) -> Result<Option<usize>, WebError> {
-            self.0.try_read(buf)
-        }
         fn write_all(&mut self, data: &[u8]) -> Result<(), WebError> {
             self.0.write_all(data)
         }
-        fn try_write(&mut self, data: &[u8]) -> Result<usize, WebError> {
-            self.0.try_write(data)
-        }
         fn set_read_timeout(&mut self, _: Option<Duration>) {}
         fn set_write_timeout(&mut self, _: Option<Duration>) {}
-        fn handle(&self) -> abi::RawHandle {
-            0
-        }
     }
     let mut c = Cut(TestConn::new(b"HTTP/1.1 200 OK\r\n\r\nall of it?", 4));
     assert_eq!(read_response(&mut c, "GET", 100), Err(WebError::Truncated));

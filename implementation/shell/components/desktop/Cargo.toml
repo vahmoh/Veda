@@ -26,7 +26,6 @@ abi = { workspace = true }
 ipc = { workspace = true }
 proto = { workspace = true }
 gfx = { workspace = true }
-image = { workspace = true }
 files = { workspace = true, features = ["thumbnails"] }
 ui = { workspace = true }
 net = { workspace = true }

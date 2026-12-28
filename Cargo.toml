@@ -198,9 +198,8 @@ argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "pa
 # (.cargo/architectures/<architecture>/config.toml).
 chacha20 = { version = "0.10.2", default-features = false, features = ["cipher", "zeroize"] }
 blake2 = { version = "0.11.0", default-features = false, features = ["zeroize"] }
-# TLS (HTTPS, secure WebSockets): rustls, with a CryptoProvider built on the
-# RustCrypto crates (implementation/libraries/tls). Same RustCrypto
-# generation as above.
+# TLS (HTTPS): rustls, with a CryptoProvider built on the RustCrypto crates
+# (implementation/libraries/tls). Same RustCrypto generation as above.
 rustls = { version = "0.23.45", default-features = false, features = ["tls12", "custom-provider"] }
 webpki-roots = { version = "1.0.9", default-features = false }
 aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "zeroize"] }
@@ -261,9 +260,10 @@ httparse = { version = "1.10", default-features = false }
 # Percent-encoding of URL components: the `url` crate's own, without its
 # Unicode tables (Veda's URLs are its web clients' few schemes).
 percent-encoding = { version = "2.3.2", default-features = false, features = ["alloc"] }
-# Base64 (WebSocket keys) and hexadecimal (Wi-Fi keys typed as hex): the
-# RustCrypto crates', which work without data-dependent branches or tables,
-# so secrets they decode leave no trace in timing.
+# Base64 (repositories' keys, and models' pictures and sound) and
+# hexadecimal (Wi-Fi keys typed as hex): the RustCrypto crates', which work
+# without data-dependent branches or tables, so secrets they decode leave no
+# trace in timing.
 base64ct = { version = "1.8.3", default-features = false, features = ["alloc"] }
 base16ct = { version = "1.0.0", default-features = false, features = ["alloc"] }
 # Floating-point functions, which `core` lacks on stable Rust: libm, the Rust

@@ -306,9 +306,6 @@ pub fn get(url: &str, timeout: Duration, max_body: usize) -> Result<Response, We
     let mut url = Url::parse(url)?;
     let deadline = Deadline::after(timeout);
     for _ in 0..=MAX_REDIRECTS {
-        if !matches!(url.scheme.as_str(), "http" | "https") {
-            return Err(WebError::BadUrl);
-        }
         let response = request("GET", &url, &[("Accept", "*/*")], &[], deadline, max_body)?;
         match response.header("location") {
             Some(to) if matches!(response.status, 301 | 302 | 303 | 307 | 308) => url = url.join(to)?,
@@ -576,9 +573,6 @@ pub fn open(url: &str, from: u64, head: Duration, stall: Duration) -> Result<Str
         headers.push(("Range", range.as_str()));
     }
     for _ in 0..=MAX_REDIRECTS {
-        if !matches!(url.scheme.as_str(), "http" | "https") {
-            return Err(WebError::BadUrl);
-        }
         let conn = crate::connect(&url, deadline.left()?)?;
         let stream = Stream::start(conn, "GET", &url, &headers, &[], deadline, stall)?;
         match stream.header("location") {
@@ -606,9 +600,6 @@ pub fn send(
     stall: Duration,
 ) -> Result<Stream<crate::Conn>, WebError> {
     let url = Url::parse(url)?;
-    if !matches!(url.scheme.as_str(), "http" | "https") {
-        return Err(WebError::BadUrl);
-    }
     let deadline = Deadline::after(head);
     let conn = crate::connect(&url, deadline.left()?)?;
     Stream::start(conn, method, &url, headers, body, deadline, stall)

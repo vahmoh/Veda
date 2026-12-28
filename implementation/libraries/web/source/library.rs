@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! `web` — web clients for Veda applications.
+//! `web` — a web client for Veda applications.
 //!
-//! * [`Url`]: `http`, `https`, `ws` and `wss` URLs, the references
-//!   redirects give ([`Url::join`]), and percent-encoding for query strings
+//! * [`Url`]: `http` and `https` URLs, the references redirects give
+//!   ([`Url::join`]), and percent-encoding for query strings
 //!   ([`url::encode_component`]).
 //! * [`http`]: HTTP/1.1 requests and responses over any [`Connection`]
 //!   (`Content-Length`, chunked and read-to-close bodies), [`http::fetch`]
@@ -12,16 +12,12 @@
 //!   follows redirects, each within one time limit as a whole; and
 //!   [`http::open`], which reads a large download as it arrives, from any
 //!   byte on.
-//! * [`ws`]: a WebSocket client (RFC 6455): the opening handshake, masked
-//!   frames, fragmented messages, pings answered automatically, the
-//!   closing handshake, and a non-blocking [`ws::WebSocket::poll`] for
-//!   event loops.
 //! * [`Connection`]: the byte stream underneath — a plain
 //!   [`net::TcpStream`] or a TLS stream (`tls`, certificates checked
 //!   against the Mozilla roots); [`connect`] picks by scheme.
 //!
-//! Nothing here panics on what a server sends: malformed responses and
-//! frames become [`WebError`]s.
+//! Nothing here panics on what a server sends: malformed responses become
+//! [`WebError`]s.
 
 #![no_std]
 
@@ -29,13 +25,11 @@ extern crate alloc;
 
 pub mod http;
 pub mod url;
-pub mod ws;
 
 use alloc::boxed::Box;
 use alloc::string::{String, ToString};
 use core::fmt;
 
-use abi::RawHandle;
 use net::{NetError, TcpStream};
 use runtime::sync::Mutex;
 use runtime::time::Duration;
@@ -59,7 +53,7 @@ pub enum WebError {
         code: u16,
         body: String,
     },
-    /// A response or message exceeded the size limit.
+    /// A response exceeded the size limit.
     TooLarge,
     /// The server redirected more times than a client follows.
     TooManyRedirects,
@@ -115,21 +109,12 @@ pub trait Connection {
     /// stream (over TLS: once the server closed it, else
     /// [`WebError::Truncated`]).
     fn read(&mut self, buf: &mut [u8]) -> Result<usize, WebError>;
-    /// Non-blocking read: `Ok(None)` if nothing is available yet.
-    fn try_read(&mut self, buf: &mut [u8]) -> Result<Option<usize>, WebError>;
     /// Blocking write (up to the write timeout).
     fn write_all(&mut self, data: &[u8]) -> Result<(), WebError>;
-    /// Non-blocking write: how much of `data` went out now (over TLS, all
-    /// of it: what the connection does not take now waits, in order, for
-    /// the next write).
-    fn try_write(&mut self, data: &[u8]) -> Result<usize, WebError>;
     /// How long a blocking read may wait (`None`: forever).
     fn set_read_timeout(&mut self, timeout: Option<Duration>);
     /// How long a blocking write may wait (`None`: forever).
     fn set_write_timeout(&mut self, timeout: Option<Duration>);
-    /// The kernel object that becomes readable when data arrives (for
-    /// event loops).
-    fn handle(&self) -> RawHandle;
 }
 
 impl Connection for TcpStream {
@@ -137,16 +122,8 @@ impl Connection for TcpStream {
         TcpStream::read(self, buf).map_err(WebError::from)
     }
 
-    fn try_read(&mut self, buf: &mut [u8]) -> Result<Option<usize>, WebError> {
-        TcpStream::try_read(self, buf).map_err(WebError::from)
-    }
-
     fn write_all(&mut self, data: &[u8]) -> Result<(), WebError> {
         TcpStream::write_all(self, data).map_err(WebError::from)
-    }
-
-    fn try_write(&mut self, data: &[u8]) -> Result<usize, WebError> {
-        TcpStream::try_write(self, data).map_err(WebError::from)
     }
 
     fn set_read_timeout(&mut self, timeout: Option<Duration>) {
@@ -155,10 +132,6 @@ impl Connection for TcpStream {
 
     fn set_write_timeout(&mut self, timeout: Option<Duration>) {
         TcpStream::set_write_timeout(self, timeout);
-    }
-
-    fn handle(&self) -> RawHandle {
-        TcpStream::handle(self)
     }
 }
 
@@ -176,16 +149,8 @@ impl Connection for TlsStream<TcpStream> {
         TlsStream::read(self, buf).map_err(tls_error)
     }
 
-    fn try_read(&mut self, buf: &mut [u8]) -> Result<Option<usize>, WebError> {
-        TlsStream::try_read(self, buf).map_err(tls_error)
-    }
-
     fn write_all(&mut self, data: &[u8]) -> Result<(), WebError> {
         TlsStream::write_all(self, data).map_err(tls_error)
-    }
-
-    fn try_write(&mut self, data: &[u8]) -> Result<usize, WebError> {
-        TlsStream::try_write(self, data).map(|_| data.len()).map_err(tls_error)
     }
 
     fn set_read_timeout(&mut self, timeout: Option<Duration>) {
@@ -194,10 +159,6 @@ impl Connection for TlsStream<TcpStream> {
 
     fn set_write_timeout(&mut self, timeout: Option<Duration>) {
         self.transport_mut().set_write_timeout(timeout);
-    }
-
-    fn handle(&self) -> RawHandle {
-        self.transport().handle()
     }
 }
 
@@ -221,16 +182,8 @@ impl Connection for Conn {
         self.stream().read(buf)
     }
 
-    fn try_read(&mut self, buf: &mut [u8]) -> Result<Option<usize>, WebError> {
-        self.stream().try_read(buf)
-    }
-
     fn write_all(&mut self, data: &[u8]) -> Result<(), WebError> {
         self.stream().write_all(data)
-    }
-
-    fn try_write(&mut self, data: &[u8]) -> Result<usize, WebError> {
-        self.stream().try_write(data)
     }
 
     fn set_read_timeout(&mut self, timeout: Option<Duration>) {
@@ -240,28 +193,21 @@ impl Connection for Conn {
     fn set_write_timeout(&mut self, timeout: Option<Duration>) {
         self.stream().set_write_timeout(timeout);
     }
-
-    fn handle(&self) -> RawHandle {
-        match self {
-            Conn::Plain(s) => Connection::handle(s),
-            Conn::Tls(s) => Connection::handle(&**s),
-        }
-    }
 }
 
-/// What HTTPS and secure WebSocket connections trust and offer, built once.
+/// What HTTPS connections trust and offer, built once.
 static TLS_CONFIG: Mutex<Option<ClientConfig>> = Mutex::new(None);
 
 fn tls_config() -> ClientConfig {
     TLS_CONFIG.lock().get_or_insert_with(|| ClientConfig::with_alpn(&[b"http/1.1"])).clone()
 }
 
-/// Connects to the server of `url` (TCP, then TLS for `https`/`wss`), all
-/// within about `timeout`.
+/// Connects to the server of `url` (TCP, then TLS for `https`), all within
+/// about `timeout`.
 pub fn connect(url: &Url, timeout: Duration) -> Result<Conn, WebError> {
     let start = runtime::time::Instant::now();
     let mut tcp = TcpStream::connect_host(&url.host, url.port, timeout)?;
-    // Requests and WebSocket messages are small and latency matters.
+    // Requests are small and latency matters.
     let _ = tcp.set_nodelay(true);
     if !url.secure() {
         return Ok(Conn::Plain(tcp));
@@ -270,14 +216,6 @@ pub fn connect(url: &Url, timeout: Duration) -> Result<Conn, WebError> {
     let left = timeout.saturating_sub(start.elapsed()).max(Duration::from_secs(1));
     let tls = tls::connect_over(tcp, &url.host, left, &tls_config()).map_err(tls_error)?;
     Ok(Conn::Tls(Box::new(tls)))
-}
-
-/// Random bytes for WebSocket keys and masks.
-pub(crate) fn random_bytes(buf: &mut [u8]) {
-    #[cfg(not(test))]
-    runtime::object::random_bytes(buf);
-    #[cfg(test)]
-    tests::random_bytes(buf);
 }
 
 #[cfg(test)]

@@ -8,13 +8,13 @@ use alloc::string::ToString;
 
 #[test]
 fn parses_urls() {
-    let u = Url::parse("wss://agent.example.com/v1/agent/converse").unwrap();
+    let u = Url::parse("https://api.example.com/v1/messages").unwrap();
     assert_eq!(
         (u.scheme.as_str(), u.host.as_str(), u.port, u.path.as_str()),
-        ("wss", "agent.example.com", 443, "/v1/agent/converse")
+        ("https", "api.example.com", 443, "/v1/messages")
     );
     assert!(u.secure());
-    assert_eq!(u.host_header(), "agent.example.com");
+    assert_eq!(u.host_header(), "api.example.com");
     let u = Url::parse("http://10.0.2.2:8080").unwrap();
     assert_eq!((u.port, u.path.as_str(), u.host_header().as_str()), (8080, "/", "10.0.2.2:8080"));
     let u = Url::parse("HTTP://[::1]:81?x=1").unwrap();
@@ -26,9 +26,18 @@ fn parses_urls() {
     // The fragment is not part of what is fetched.
     assert_eq!(Url::parse("http://example.com:8080/a/b?q=1#frag").unwrap().path, "/a/b?q=1");
     assert_eq!(Url::parse("http://h#f").unwrap().path, "/");
-    for bad in
-        ["ftp://x", "http://", "http://a b/", "http://u@h/", "http://h:99999/", "http://h/a b", "nourl", "http://h:0/"]
-    {
+    for bad in [
+        "ftp://x",
+        "ws://x",
+        "wss://x",
+        "http://",
+        "http://a b/",
+        "http://u@h/",
+        "http://h:99999/",
+        "http://h/a b",
+        "nourl",
+        "http://h:0/",
+    ] {
         assert_eq!(Url::parse(bad), Err(WebError::BadUrl), "{bad}");
     }
 }

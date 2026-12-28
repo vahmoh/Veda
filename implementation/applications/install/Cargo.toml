@@ -23,7 +23,6 @@ bench = false
 [dependencies]
 proto = { workspace = true }
 ipc = { workspace = true }
-gfx = { workspace = true }
 ui = { workspace = true }
 # What a password of encrypted files can be.
 encryption = { workspace = true }

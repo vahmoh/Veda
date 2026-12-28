@@ -41,10 +41,10 @@ In Veda's terms:
 
 | Area | Crates | For |
 |------|--------|-----|
-| Networking | `smoltcp` (a port), `httparse`, `percent-encoding`, `base64ct` | TCP/IP; HTTP/1.x heads and chunk sizes; URL components; WebSocket keys |
-| TLS | `rustls`, `rustls-webpki`, `webpki-roots` | HTTPS and secure WebSockets, with `tls`'s `CryptoProvider` on RustCrypto |
+| Networking | `smoltcp` (a port), `httparse`, `percent-encoding` | TCP/IP; HTTP/1.x heads and chunk sizes; URL components |
+| TLS | `rustls`, `rustls-webpki`, `webpki-roots` | HTTPS, with `tls`'s `CryptoProvider` on RustCrypto |
 | Cryptography | RustCrypto: `sha1`, `sha2`, `hmac`, `pbkdf2`, `hkdf`, `aes`, `aes-gcm`, `ccm`, `cmac`, `aes-kw`, `chacha20`, `chacha20poly1305`, `blake2`, `p256`, `p384`, `crypto-bigint`, `base16ct`, `argon2` (with `password-hash`, `phc`); `x25519-dalek`, `ed25519-dalek`; `subtle`, `zeroize` | Wi-Fi security, TLS, the kernel's random numbers, Wi-Fi keys typed as hex; the accounts' passwords (Argon2id in the PHC string format); encrypted homes (AES-256 for their blocks, and their key locked by ChaCha20-Poly1305 under Argon2id); packages' SHA-256s and repositories' signatures (Ed25519) |
-| Data | `serde`, `serde_json`, `crc32fast`, `ruzstd`, `lzma-rust2` | The agent's protocols, applications' agent actions, saved settings, packages' manifests and repositories' indexes; checksums of the home disk's blocks, GPT headers and PNG chunks; the zstd stream in NVIDIA's driver installer; the LZMA2 blocks of NVIDIA's CUDA archives (its `Lzma2Reader` alone, with no feature that brings another crate) |
+| Data | `serde`, `serde_json`, `base64ct`, `crc32fast`, `ruzstd`, `lzma-rust2` | The agent's protocols, applications' agent actions, saved settings, packages' manifests and repositories' indexes; repositories' keys, and models' pictures and sound, in Base64; checksums of the home disk's blocks, GPT headers and PNG chunks; the zstd stream in NVIDIA's driver installer; the LZMA2 blocks of NVIDIA's CUDA archives (its `Lzma2Reader` alone, with no feature that brings another crate) |
 | Text | `ttf-parser`, `unicode-segmentation`, `unicode-width`, `vte` | Font files; grapheme boundaries and character widths; terminal escape sequences |
 | Numbers | `libm`, `num-traits`, `num-rational`, `num-integer`, `glam`, `rand`, `rand_pcg`, `rand_distr`, `fastnoise-lite` | Float functions; the Calculator's exact fractions; 3D maths; seeded random numbers, the same everywhere; noise |
 | Images | `zune-jpeg` (a port), `zune-png`, `zune-bmp`, `zune-inflate`, `qoi`, `fast_image_resize`, `bytemuck`, `jpeg-encoder`, `miniz_oxide` | Decoding and scaling pictures; encoding them (JPEG, and PNG's deflate); packages' and indexes' deflate |
@@ -131,7 +131,7 @@ libpsl and libidn2 ([curl on Veda](CURL.md)).
 
 | Code | Weighed, and why not |
 |------|----------------------|
-| The HTTP and WebSocket clients (`web`) | reqwless, edge-http: asynchronous; embedded-websocket: on older RustCrypto and `rand_core` generations; hyper, tungstenite: need `std` |
+| The HTTP client (`web`) | reqwless, edge-http: asynchronous; hyper: needs `std` |
 | The DNS resolver (`network::stack`) | smoltcp's DNS socket: no TTLs and fixed limits, so it cannot back a cache (its messages are used); hickory-proto: brings ICU, `url` and `tracing` |
 | `tls`'s `CryptoProvider` and RSA verification | rustls-rustcrypto: an alpha on the older RustCrypto generation; rsa 0.10: a release candidate, 0.9 the older generation |
 | The IPC codec (`ipc`) | postcard, serde: a message's kernel handles move out of it into a side table, which `Serialize(&self)` cannot do |

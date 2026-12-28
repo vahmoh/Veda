@@ -1837,7 +1837,7 @@ Libraries are crates named after their directory
 | `implementation/libraries/{hv,iommu}` | what the hypervisor and the IOMMU driver know that touches no hardware: the guests' platform, its ACPI tables and the bridge's ABI, and each architecture's virtual devices, boot protocol and IOMMU tables |
 | `implementation/libraries/net` | the networking API for applications |
 | `implementation/libraries/tls` | the TLS client for applications: rustls and its pure-Rust cryptography provider |
-| `implementation/libraries/web` | URLs, and HTTP/1.1 and WebSocket clients over TCP or TLS |
+| `implementation/libraries/web` | URLs, and an HTTP/1.1 client over TCP or TLS |
 | `implementation/libraries/bluetooth` | Bluetooth above L2CAP: SDP, AVDTP, the A2DP source, the SBC encoder, the paired devices' file, and the client API ([Bluetooth](BLUETOOTH.md)) |
 | `implementation/libraries/{disks,bootorder}` | what an installed Veda shares a computer by: GUID partition tables and where an installation goes on a disk, and the firmware's boot entries and Veda's loader's configuration, as the loader and the installer read and write them ([Installing Veda](INSTALLING.md)), with the firmware's variables, as the loader hands them on to [the driver VM](DRIVERVM.md) |
 | `implementation/libraries/encryption` | the encryption of a home: its blocks, its key locked with a password, and what a password can be ([Installing Veda](INSTALLING.md#encrypted-files)) |

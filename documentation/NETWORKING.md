@@ -32,7 +32,7 @@ are in this repository.
 | `implementation/libraries/proto/source/{net,wlan,netring}.rs` | The service protocols and frame rings |
 | `implementation/libraries/net` | `net`: blocking, `std::net`-like `TcpStream`, `TcpListener` and `UdpSocket`, name resolution, ping, `net::wifi` |
 | `implementation/libraries/tls` | `tls`: the TLS 1.3 and 1.2 client |
-| `implementation/libraries/web` | `web`: URLs, the HTTP/1.1 client (redirects followed) and the WebSocket client, over TCP or TLS |
+| `implementation/libraries/web` | `web`: URLs and the HTTP/1.1 client (redirects followed), over TCP or TLS |
 | `implementation/libraries/posix/source/inet.rs` | The POSIX layer's sockets, `network`'s too, for C programs and programs on Rust's standard library (see [C on Veda](C.md)) |
 | `implementation/shell/components/desktop/source/firewall.rs` | The firewall's question, as the desktop shows it |
 | `implementation/libraries/entropy`, `implementation/kernel/source/random` | The kernel's random number generator |
@@ -385,8 +385,8 @@ let n = tls.read(&mut buf)?; // Ok(0): the server closed the connection (close_n
 
 ## TLS
 
-`tls` is the TLS 1.3 and 1.2 client of Veda applications (HTTPS, secure
-WebSockets, anything else over TLS), running in the application's process
+`tls` is the TLS 1.3 and 1.2 client of Veda applications (HTTPS, and
+anything else over TLS), running in the application's process
 over a `net::TcpStream`. The web browser's engine has its own, as WebKit
 expects: OpenSSL, through GIO's glib-networking, trusting Mozilla's list
 of certificate authorities ([The web browser](BROWSER.md#webkit-on-veda),
@@ -404,8 +404,8 @@ libcurl, with OpenSSL of their own ([curl on Veda](CURL.md)).
   (`ClientConfigBuilder::session_cache` changes the limit; 0 disables
   resumption), each with one TLS 1.2 session and up to four TLS 1.3
   tickets, forgetting the oldest server when full. The `web` client keeps
-  one configuration, so its HTTPS and secure WebSocket connections share
-  the cache. `TlsStream::is_resumed()` says whether a handshake resumed a
+  one configuration, so its HTTPS connections share the cache.
+  `TlsStream::is_resumed()` says whether a handshake resumed a
   session; a ticket the server no longer knows falls back to a full
   handshake.
 * **Cryptography** is `tls`'s own rustls provider on pure-Rust crates (no

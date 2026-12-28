@@ -17,7 +17,6 @@ path = "source/main.rs"
 # What the generators share (a host library of implementation/generation/).
 gencommon = { path = "../../libraries" }
 audio = { workspace = true }
-image = { workspace = true, features = ["encode"] }
 
 [lints]
 workspace = true

@@ -1521,7 +1521,6 @@ name = "install"
 version = "0.2.0"
 dependencies = [
  "encryption",
- "gfx",
  "ipc",
  "proto",
  "runtime",
@@ -1672,7 +1671,6 @@ dependencies = [
  "elf",
  "linux-raw-sys",
  "posix",
- "proto",
  "runtime",
 ]
 
@@ -1844,7 +1842,6 @@ version = "0.2.0"
 dependencies = [
  "audio",
  "gencommon",
- "image",
 ]
 
 [[package]]
@@ -2660,7 +2657,6 @@ dependencies = [
  "audio",
  "files",
  "gfx",
- "image",
  "ipc",
  "net",
  "num-traits",
@@ -3120,13 +3116,10 @@ dependencies = [
 name = "web"
 version = "0.2.0"
 dependencies = [
- "abi",
- "base64ct",
  "httparse",
  "net",
  "percent-encoding",
  "runtime",
- "sha1",
  "tls",
 ]
 

@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! `tls` — TLS for Veda applications: HTTPS, secure WebSockets and any
-//! other protocol over TLS 1.3 or TLS 1.2.
+//! `tls` — TLS for Veda applications: HTTPS and any other protocol over
+//! TLS 1.3 or TLS 1.2.
 //!
 //! ```ignore
 //! let config = tls::ClientConfig::with_alpn(&[b"http/1.1"]);

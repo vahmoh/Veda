@@ -30,8 +30,8 @@
 //! ([`TcpStream::try_read`], [`TcpStream::poll_connect`]) when it is
 //! readable.
 //!
-//! HTTP and WebSocket clients, over plain or TLS connections, are the
-//! `web` crate's; TLS itself is `tls`'s, over a [`TcpStream`].
+//! The HTTP client, over plain or TLS connections, is the `web` crate's;
+//! TLS itself is `tls`'s, over a [`TcpStream`].
 
 #![no_std]
 

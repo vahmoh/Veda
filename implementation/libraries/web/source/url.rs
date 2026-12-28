@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! URLs for the web clients: `http`, `https`, `ws` and `wss`, and the
-//! references a server redirects to (RFC 3986).
+//! URLs for the web client: `http` and `https`, and the references a
+//! server redirects to (RFC 3986).
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -15,7 +15,7 @@ use crate::WebError;
 /// A parsed URL.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Url {
-    /// `http`, `https`, `ws` or `wss` (lower case).
+    /// `http` or `https` (lower case).
     pub scheme: String,
     /// Host name or address (IPv6 without brackets).
     pub host: String,
@@ -27,14 +27,14 @@ pub struct Url {
 impl Url {
     /// Parses `scheme://host[:port][/path][?query][#fragment]`. The fragment
     /// is dropped: it is never sent to a server. User information is not
-    /// accepted (these clients have no use for it, and it hides the host
-    /// from whoever reads the URL).
+    /// accepted (this client has no use for it, and it hides the host from
+    /// whoever reads the URL).
     pub fn parse(text: &str) -> Result<Url, WebError> {
         let (scheme, rest) = text.split_once("://").ok_or(WebError::BadUrl)?;
         let scheme = scheme.to_ascii_lowercase();
         let default_port = match scheme.as_str() {
-            "http" | "ws" => 80,
-            "https" | "wss" => 443,
+            "http" => 80,
+            "https" => 443,
             _ => return Err(WebError::BadUrl),
         };
         let rest = rest.split_once('#').map_or(rest, |(before, _)| before);
@@ -108,9 +108,9 @@ impl Url {
         Ok(Url { path, ..self.clone() })
     }
 
-    /// True for `https` and `wss`.
+    /// True for `https`.
     pub fn secure(&self) -> bool {
-        matches!(self.scheme.as_str(), "https" | "wss")
+        self.scheme == "https"
     }
 
     /// The `Host` header value (the port only when it is not the default).
