@@ -502,10 +502,18 @@ fetches it.
 * **No paths of the build machine.** Programs name the checkout, Cargo's
   home and the target directory `/veda`, `/cargo` and `/veda/target`
   (`--remap-path-prefix` through Cargo's configuration, so a build by hand
-  compiles again; `-ffile-prefix-map` for C and in
-  `implementation/ports/build.sh`).
-  `strings target/veda/veda.img | grep -F "$HOME"` finds nothing; a line
-  it finds is a leak to fix.
+  compiles again; `-ffile-prefix-map` for C). What the ports' builds make
+  names its sources from the build's own directory (`PREFIX_MAP` in
+  `implementation/ports/build.sh`, and in `libraries.sh` for the web
+  engine, Python, curl and the engines that run models; `linux/build.sh`
+  does the same for the driver VM's libraries and NVIDIA's modules). So
+  `strings target/veda/veda.img | grep -F "$HOME"` finds nothing.
+  Every build of an image checks that (`automation/source/leaks.rs`): it
+  fails if a file in the image names the home directory, the checkout,
+  Cargo's home or the target directory, and says which file, with a path
+  it names. A part built before its script kept them out has to be built
+  again; anything else is a leak to fix, where that path comes from.
+  Compressed files are not looked into, such as the driver VM's kernel.
 
 ## The system image
 

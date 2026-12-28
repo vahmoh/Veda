@@ -332,7 +332,9 @@ stage_gpu_linux_headers() {
 
 # The compiler makes shared libraries of GCC's runtime (libgcc_s,
 # libstdc++, and the OpenMP and atomic libraries programs built for Linux
-# ask for), which the GPU VM's image has.
+# ask for), which the GPU VM's image has: they name their sources from the
+# build's directory, never where that is on this machine (assertions' file
+# names).
 GPU_GCC_OPTIONS=(
 	--disable-nls --disable-multilib --enable-shared
 	--enable-threads=posix --enable-tls --enable-initfini-array --enable-default-pie
@@ -340,6 +342,7 @@ GPU_GCC_OPTIONS=(
 	--disable-libssp --disable-libquadmath --disable-libsanitizer --disable-libvtv --disable-libitm
 	--disable-lto --disable-plugin --disable-libcc1 --disable-libstdcxx-pch --without-isl --without-zstd
 	--disable-bootstrap
+	"CFLAGS_FOR_TARGET=-g -O2 -ffile-prefix-map=$ROOT=." "CXXFLAGS_FOR_TARGET=-g -O2 -ffile-prefix-map=$ROOT=."
 )
 
 stage_gpu_gcc() {
@@ -536,7 +539,10 @@ cp "$BUILD/linux/$LINUX_IMAGE_PATH" "$ROOT/kernel"
 # module built against another. The driver's own code, which knows nothing
 # of Linux, makes one object (nv-kernel.o) that the `nvidia` module links;
 # Linux's build then makes the modules. They are compiled as the kernel is,
-# by the same compiler, and kept without what only a debugger reads.
+# by the same compiler, and kept without what only a debugger reads. The
+# kernel's build keeps where its source is out of its own objects alone:
+# the modules are told to name its headers as it does (include/linux/...),
+# not where they are on this machine (warnings' file names).
 stage_nvidia_modules() {
 	local src=$SRC/nvidia-modules out=$ROOT/nvidia module
 	local tools=(CC="${LINUX_CROSS_COMPILE}gcc" LD="${LINUX_CROSS_COMPILE}ld" AR="${LINUX_CROSS_COMPILE}ar"
@@ -545,7 +551,7 @@ stage_nvidia_modules() {
 		kernel-open/nvidia/nv-kernel.o_binary
 	quiet "$BUILD/nvidia-modules.log" make -C "$src/kernel-open" -j"$JOBS" SYSSRC="$SRC/linux" \
 		SYSOUT="$BUILD/linux" ARCH="$LINUX_ARCH" TARGET_ARCH="$NVIDIA_ARCH" "${tools[@]}" \
-		NV_KERNEL_MODULES="$NVIDIA_MODULES" modules
+		KCPPFLAGS="-fmacro-prefix-map=$SRC/linux/=" NV_KERNEL_MODULES="$NVIDIA_MODULES" modules
 	rm -rf "$out" && mkdir -p "$out"
 	for module in $NVIDIA_MODULES; do
 		"${LINUX_CROSS_COMPILE}strip" --strip-debug -o "$out/$module.ko" "$src/kernel-open/$module.ko"

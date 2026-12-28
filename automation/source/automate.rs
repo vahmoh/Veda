@@ -168,7 +168,7 @@ fn find_line(
         return Err(false);
     }
     let mut at = from.min(log.len());
-    while let Some(i) = find(&log[at..], needle) {
+    while let Some(i) = util::find(&log[at..], needle) {
         let found = at + i..at + i + needle.len();
         if !claimed.iter().any(|c| c.start < found.end && found.start < c.end) {
             return if ended || log[found.end..].contains(&b'\n') { Ok(found) } else { Err(true) };
@@ -188,20 +188,6 @@ fn find_lines(log: &[u8], from: usize, needle: &str, ended: bool) -> Vec<Range<u
         found.push(place);
     }
     found
-}
-
-/// Where `needle` first is in `haystack`.
-fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    let first = *needle.first()?;
-    let mut at = 0;
-    while at + needle.len() <= haystack.len() {
-        let i = haystack[at..=haystack.len() - needle.len()].iter().position(|&b| b == first)?;
-        if haystack[at + i..].starts_with(needle) {
-            return Some(at + i);
-        }
-        at += i + 1;
-    }
-    None
 }
 
 /// A running headless VM under script control.
@@ -274,7 +260,7 @@ impl Session {
         let log = &self.log.bytes;
         for (pattern, searched) in &mut self.fail_patterns {
             let from = searched.saturating_sub(pattern.len());
-            if find(&log[from.min(log.len())..], pattern.as_bytes()).is_some() {
+            if util::find(&log[from.min(log.len())..], pattern.as_bytes()).is_some() {
                 return Some(format!("serial log contains failure pattern \"{pattern}\""));
             }
             *searched = log.len();
@@ -609,12 +595,12 @@ fn run_step(s: &mut Session, x: &mut Extras, step: &Step, disk: &Path, script: &
             s.machine.qmp.type_text(value.trim()).map_err(|e| format!("cannot type ${name}: {e}"))?;
         }
         Step::ExpectSerial(needle) => {
-            if find(s.recent(), needle.as_bytes()).is_none() {
+            if util::find(s.recent(), needle.as_bytes()).is_none() {
                 return Err(format!("serial log does not contain \"{needle}\""));
             }
         }
         Step::RejectSerial(needle) => {
-            if find(s.recent(), needle.as_bytes()).is_some() {
+            if util::find(s.recent(), needle.as_bytes()).is_some() {
                 return Err(format!("serial log contains \"{needle}\""));
             }
         }
@@ -787,14 +773,6 @@ mod tests {
         assert_eq!(find_lines(log, 0, "step to 0:1", true).len(), 3);
         assert_eq!(find_lines(log, 1, "step to 0:1", false).len(), 1);
         assert_eq!(find_lines(b"aaaa\n", 0, "aa", false).len(), 2);
-    }
-
-    #[test]
-    fn needles_are_found_where_they_first_are() {
-        assert_eq!(find(b"abcabd", b"abd"), Some(3));
-        assert_eq!(find(b"abc", b"abcd"), None);
-        assert_eq!(find(b"", b"a"), None);
-        assert_eq!(find(b"xxa", b"a"), Some(2));
     }
 
     #[test]

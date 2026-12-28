@@ -249,6 +249,9 @@ GPU_ENGINE_OPTIONS=(
 # own choice (that, and finished code for four more generations) makes a
 # library six times as large, which every computer would carry in memory
 # for the few seconds one with a card saves.
+#
+# NVIDIA's compiler hands PREFIX_MAP on to the compiler behind it, with one
+# for the toolkit's headers, which whoever builds may have anywhere.
 CUDA_HOST=$PORTS/llama.cpp/cuda-host
 CUDA_ARCHITECTURES=75-virtual
 CUDA_OPTIONS=(-DGGML_CUDA=OFF)
@@ -262,7 +265,7 @@ if [ -n "$CUDA" ]; then
 		-DGGML_CUDA=ON -DGGML_CUDA_NCCL=OFF -DCMAKE_CUDA_ARCHITECTURES="$CUDA_ARCHITECTURES"
 		-DCMAKE_CUDA_COMPILER="$CUDA/bin/nvcc" -DCUDAToolkit_ROOT="$CUDA"
 		-DCMAKE_CUDA_HOST_COMPILER="$GPU_TOOLCHAIN/bin/$GPU_TARGET-g++"
-		-DCMAKE_CUDA_FLAGS="-allow-unsupported-compiler -std=c++17 -I$CUDA_HOST"
+		-DCMAKE_CUDA_FLAGS="-allow-unsupported-compiler -std=c++17 -I$CUDA_HOST -Xcompiler ${PREFIX_MAP// /,},-ffile-prefix-map=$CUDA=cuda"
 	)
 	CUDA_FILES=("$CUDA_HOST/bits/c++config.h" "$CUDA/bin/nvcc")
 fi

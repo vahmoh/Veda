@@ -24,6 +24,7 @@ mod hostpci;
 mod hostweb;
 mod image;
 mod keys;
+mod leaks;
 #[cfg(test)]
 mod licence;
 mod lint;

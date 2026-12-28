@@ -62,7 +62,8 @@ source "$PORTS/common.sh"
 # TARGET and what the ports take from the architecture.
 source "$PORTS/architectures/$VEDA_ARCH/settings.sh"
 # VEDA_CFLAGS, the compilers, pkgconf (host_pkgconf), CMake's toolchain
-# file, cmake_veda and autoconf_veda: how libraries are built for Veda.
+# file, cmake_veda, autoconf_veda and openssl_veda: how libraries are
+# built for Veda.
 source "$PORTS/libraries.sh"
 
 # --- tools for this machine ---------------------------------------------------
@@ -218,7 +219,7 @@ relocate_cmake_packages() {
 # How the libraries are built for Veda, which every library's build
 # depends on: the cross file, the toolchain file, CMake's description of
 # the system, the helpers (above, and libraries.sh's), and the flags.
-declare -f meson_veda relocate_cmake_packages cmake_veda autoconf_veda > "$BUILD/helpers.sh"
+declare -f meson_veda relocate_cmake_packages cmake_veda autoconf_veda openssl_veda > "$BUILD/helpers.sh"
 CONFIG_FILES=("$MESON_CROSS" "$CMAKE_TOOLCHAIN" "$CMAKE_MODULES/Platform/Veda.cmake" "$BUILD/helpers.sh")
 
 # The stages of library PORT: its source as Veda patches it (`src_NAME`),
@@ -434,14 +435,7 @@ library libtasn1
 # certificates are the system's (/system/etc/ssl/cert.pem).
 OPENSSL_OPTIONS=(--prefix=/system --openssldir=/system/etc/ssl --libdir=lib no-shared no-dso no-engine no-module
 	no-tests no-docs no-apps no-afalgeng no-legacy no-ui-console)
-stage_openssl() {
-	local b=$BUILD/openssl
-	rm -rf "$b" && mkdir -p "$b" && cd "$b"
-	quiet configure.log env CC="$CC_VEDA" AR="$TARGET-ar" RANLIB="$TARGET-ranlib" \
-		perl "$SRC/openssl/Configure" "veda-$OPENSSL_ARCH" "${OPENSSL_OPTIONS[@]}" $VEDA_CFLAGS
-	quiet make.log make -j"$JOBS" build_libs
-	quiet install.log make install_dev DESTDIR="$ROOT"
-}
+stage_openssl() { openssl_veda "${OPENSSL_OPTIONS[@]}"; }
 library openssl @OPENSSL_OPTIONS @OPENSSL_ARCH
 
 # GIO's TLS on OpenSSL, as a static module that the program registers
@@ -588,9 +582,12 @@ library gstreamer glib
 # sources and sinks), and GIO's streams (Web Audio decodes sound files from
 # one); without OpenGL, X11 or ORC's run-time code.
 stage_gst_plugins_base() {
-	meson_veda gst-plugins-base -Dauto_features=disabled -Dapp=enabled -Daudioconvert=enabled \
-		-Daudioresample=enabled -Dplayback=enabled -Dtypefind=enabled -Dvideoconvertscale=enabled -Dvolume=enabled \
-		-Dogg=enabled -Dgio=enabled
+	# GIO's plugin keeps the directories of GIO's modules and of GVfs's
+	# mounts, which it takes from GIO's file: without the sysroot, as
+	# glib-networking does.
+	PKG_CONFIG_FDO_SYSROOT_RULES=1 meson_veda gst-plugins-base -Dauto_features=disabled -Dapp=enabled \
+		-Daudioconvert=enabled -Daudioresample=enabled -Dplayback=enabled -Dtypefind=enabled \
+		-Dvideoconvertscale=enabled -Dvolume=enabled -Dogg=enabled -Dgio=enabled
 }
 library gst-plugins-base gstreamer libogg zlib
 

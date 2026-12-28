@@ -161,17 +161,19 @@ fn musl(out: &Path, source: &Path) -> Result<Option<Files>> {
     c_flags(&mut cc);
     cc.arg("-static").arg(source);
     files.push(("checks-musl".to_string(), compile(cc, &out.join("checks-musl"), &[source, &gcc])?));
-    // musl's shared library, which is its dynamic linker too.
+    // musl's shared library, which is its dynamic linker too: without its
+    // symbols, as the tests are, and what the toolchain's own libraries say
+    // to a debugger of where they were built.
     let musl = crate::linux::root().join("src").join("musl");
     let build = out.join("musl");
     let library = build.join("lib").join("libc.so");
-    let recipe = Recipe::new(&library, &["musl shared".into()], &[&gcc, &musl.join("VERSION")]);
+    let recipe = Recipe::new(&library, &["musl shared, stripped".into()], &[&gcc, &musl.join("VERSION")]);
     if !recipe.fresh() {
         util::status("Building", "musl's dynamic linker, for the Linux tests");
         let _ = std::fs::remove_dir_all(&build);
         util::create_dir_all(&build)?;
         let mut configure = Command::new(musl.join("configure"));
-        configure.current_dir(&build).env("CC", &gcc).args(["--prefix=/", "--disable-static"]);
+        configure.current_dir(&build).env("CC", &gcc).args(["--prefix=/", "--disable-static", "LDFLAGS=-s"]);
         util::run(&mut configure)?;
         let jobs = std::thread::available_parallelism().map_or(4, |n| n.get());
         util::run(Command::new("make").current_dir(&build).arg(format!("-j{jobs}")).arg("lib/libc.so"))?;

@@ -2,15 +2,19 @@
 # SPDX-License-Identifier: GPL-3.0-only
 
 # How the ports' C and C++ libraries are built for Veda, static and
-# position-independent, for the programs that link them: what the web
-# engine's build (wpewebkit/build.sh) and Python's (python/build.sh) share.
-# They source it after common.sh and the architecture's settings, having
-# set ROOT (the build's directory), SRC, BUILD, STAMPS, HOST (the tools for
-# this machine), SYSTEM (the libraries for Veda, as /system would have
-# them: include/, lib/ and its pkg-config files, share/), CROSS (the
-# toolchain's cross compilers and C library) and JOBS. It gives them:
+# position-independent, for the programs that link them: what the builds of
+# the web engine (wpewebkit/build.sh), Python (python/build.sh), curl
+# (curl/build.sh) and the engines that run models (llama.cpp/build.sh)
+# share. They source it after common.sh and the architecture's settings,
+# having set ROOT (the build's directory), SRC, BUILD, STAMPS, HOST (the
+# tools for this machine), SYSTEM (the libraries for Veda, as /system would
+# have them: include/, lib/ and its pkg-config files, share/), TOOLCHAIN
+# (Veda's toolchain), CROSS (its cross compilers and C library, whose bin/
+# is on PATH) and JOBS. It gives them:
 #
-#   VEDA_CFLAGS      what every library for Veda is compiled with
+#   VEDA_CFLAGS      what every library for Veda is compiled with, and
+#                    PREFIX_MAP, the part of it that keeps this machine's
+#                    directories out of what is compiled
 #   CC_VEDA, CXX_VEDA
 #                    Veda's C and C++ compilers
 #   BUILD_TRIPLE     this machine, as Autoconf names it
@@ -21,6 +25,7 @@
 #                    the copy of cmake/ (CMake's description of Veda) it uses
 #   cmake_veda, autoconf_veda
 #                    build a library with CMake or Autoconf into SYSTEM
+#   openssl_veda     builds OpenSSL into SYSTEM
 
 if [ ! -x "$CROSS/bin/$TARGET-gcc" ]; then
 	echo "no cross toolchain in $CROSS: build it with \`cargo automation toolchain\`" >&2
@@ -30,8 +35,11 @@ fi
 BUILD_TRIPLE=$(gcc -dumpmachine)
 
 # What Veda gets of these libraries names their sources from the build's
-# directory, never where that is on this machine (assertions' file names).
-PREFIX_MAP="-ffile-prefix-map=$ROOT=."
+# directory, and the headers of the C and C++ libraries from the
+# toolchain's, never where those are on this machine (assertions' file
+# names). GCC takes the last of these that matches: a build in the
+# toolchain's directory (curl's) names its own sources from its own.
+PREFIX_MAP="-ffile-prefix-map=$TOOLCHAIN=. -ffile-prefix-map=$ROOT=."
 # Position-independent, for programs linked -static-pie; with stack
 # protection and stack clash protection, as befits code that parses what
 # web sites and files bring; each function and datum in a section of its
@@ -136,4 +144,19 @@ autoconf_veda() {
 		--disable-shared --enable-static "$@"
 	quiet make.log make -j"$JOBS"
 	quiet install.log make install DESTDIR="$ROOT"
+}
+
+# OpenSSL for Veda (the target its port's patch adds), configured with
+# OPTIONS and installed into system/. Its library keeps the command that
+# compiled it (`compiler: ...`), and every program that links it carries
+# that: so it is given the compiler by its name, which PATH finds, and the
+# flags without PREFIX_MAP, which names the very directories it keeps out.
+# OpenSSL needs no map: its build names its sources relative to itself.
+openssl_veda() {
+	local b=$BUILD/openssl
+	rm -rf "$b" && mkdir -p "$b" && cd "$b"
+	quiet configure.log env CC="$TARGET-gcc" AR="$TARGET-ar" RANLIB="$TARGET-ranlib" \
+		perl "$SRC/openssl/Configure" "veda-$OPENSSL_ARCH" "$@" ${VEDA_CFLAGS/"$PREFIX_MAP"/}
+	quiet make.log make -j"$JOBS" build_libs
+	quiet install.log make install_dev DESTDIR="$ROOT"
 }

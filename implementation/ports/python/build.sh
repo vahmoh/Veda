@@ -74,7 +74,8 @@ source "$PORTS/common.sh"
 # TARGET and what the ports take from the architecture.
 source "$PORTS/architectures/$VEDA_ARCH/settings.sh"
 # VEDA_CFLAGS, the compilers, pkgconf (host_pkgconf), CMake's toolchain
-# file, cmake_veda and autoconf_veda: how libraries are built for Veda.
+# file, cmake_veda, autoconf_veda and openssl_veda: how libraries are
+# built for Veda.
 source "$PORTS/libraries.sh"
 
 # Python's version as its library's directory names it (3.15).
@@ -109,7 +110,7 @@ stage host_python "$PORTS/zlib/port.toml" "$PORTS/python/port.toml" @ROOT @PYTHO
 # How the libraries are built for Veda, which every library's build
 # depends on: the toolchain file, CMake's description of the system,
 # the helpers of libraries.sh, and the flags.
-declare -f cmake_veda autoconf_veda > "$BUILD/helpers.sh"
+declare -f cmake_veda autoconf_veda openssl_veda > "$BUILD/helpers.sh"
 CONFIG_FILES=("$CMAKE_TOOLCHAIN" "$CMAKE_MODULES/Platform/Veda.cmake" "$BUILD/helpers.sh")
 
 # The stages of library PORT: its source as Veda patches it (`src_NAME`),
@@ -238,14 +239,7 @@ library sqlite @SQLITE_OPTIONS
 # (/system/etc/ssl/cert.pem).
 OPENSSL_OPTIONS=(--prefix=/system --openssldir=/system/etc/ssl --libdir=lib no-shared no-dso no-engine no-module
 	no-tests no-docs no-apps no-afalgeng no-legacy no-ui-console)
-stage_openssl() {
-	local b=$BUILD/openssl
-	rm -rf "$b" && mkdir -p "$b" && cd "$b"
-	quiet configure.log env CC="$CC_VEDA" AR="$TARGET-ar" RANLIB="$TARGET-ranlib" \
-		perl "$SRC/openssl/Configure" "veda-$OPENSSL_ARCH" "${OPENSSL_OPTIONS[@]}" $VEDA_CFLAGS
-	quiet make.log make -j"$JOBS" build_libs
-	quiet install.log make install_dev DESTDIR="$ROOT"
-}
+stage_openssl() { openssl_veda "${OPENSSL_OPTIONS[@]}"; }
 library openssl @OPENSSL_OPTIONS @OPENSSL_ARCH
 
 # libffi (`ctypes`), whose closures (callbacks into Python) are code made at
@@ -323,13 +317,20 @@ stage_python() {
 	local b=$BUILD/python image=$BUILD/python-image
 	rm -rf "$b" "$image" && mkdir -p "$b" && cd "$b"
 	printf '%s\n' "$MISSING_MODULES" > missing-modules.json
-	# Expat, which configure looks for without pkg-config.
+	# Python describes its build with where a user's packages go (sysconfig's
+	# `userbase`): in the home of Veda's first account, not in the home of
+	# whoever builds it.
+	local -x PYTHONUSERBASE=/home/user/.local
+	# Expat, which configure looks for without pkg-config. The script by its
+	# path from here ($SRC/python), which the interpreter keeps (VPATH, by
+	# which one that is not installed finds its library): in full, it would
+	# name directories of this machine's.
 	quiet configure.log env \
 		CONFIG_SITE="$PORTS/python/config.site $PORTS/python/architectures/$VEDA_ARCH/config.site" \
 		CC="$CC_VEDA" AR="$TARGET-ar" READELF="$TARGET-readelf" PKG_CONFIG="$TARGET-pkg-config" \
 		CFLAGS="$PYTHON_CFLAGS" LDFLAGS="$PYTHON_LDFLAGS" VEDA_LIBC_VERSION="$LIBC_VERSION" \
 		LIBEXPAT_CFLAGS="$("$TARGET-pkg-config" --cflags expat)" LIBEXPAT_LDFLAGS="$("$TARGET-pkg-config" --libs expat)" \
-		"$SRC/python/configure" "${PYTHON_OPTIONS[@]}" --with-build-python="$HOST/bin/python$PYTHON_VERSION" \
+		../../src/python/configure "${PYTHON_OPTIONS[@]}" --with-build-python="$HOST/bin/python$PYTHON_VERSION" \
 		--with-missing-stdlib-config="$b/missing-modules.json"
 	local module
 	for module in "${PYTHON_MODULES[@]}"; do
@@ -389,9 +390,9 @@ stage_python_image() {
 	# The build's configuration (sysconfig's), which builds of extension
 	# modules read, as Veda has it: its tools by the names Veda's own
 	# toolchain gives them (gcc, ar...), where a cross build names the cross
-	# toolchain's, and no directory of this machine's (nor the flag that
-	# keeps them out of the debugging information; the build's as ".").
-	# Its module and the same in JSON, which must agree.
+	# toolchain's, and no directory of this machine's (nor the flags that
+	# keep them out of what is compiled; the build's as "."). Its module and
+	# the same in JSON, which must agree.
 	local configuration=("$out/$lib"/_sysconfigdata_*.py)
 	local described
 	for described in "${configuration[@]}" "$out/$lib"/_sysconfig_vars_*.json; do

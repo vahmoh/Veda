@@ -254,6 +254,20 @@ pub fn files_in(dir: &Path, extensions: &[&str]) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
+/// Where `needle` first is in `haystack`.
+pub fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    let first = *needle.first()?;
+    let mut at = 0;
+    while at + needle.len() <= haystack.len() {
+        let i = haystack[at..=haystack.len() - needle.len()].iter().position(|&b| b == first)?;
+        if haystack[at + i..].starts_with(needle) {
+            return Some(at + i);
+        }
+        at += i + 1;
+    }
+    None
+}
+
 /// `bytes` in lower-case hexadecimal.
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -556,6 +570,14 @@ mod tests {
         assert!(files_in(&dir.join("absent"), &["c"]).is_err());
         assert_eq!(sha256_file(&path).unwrap(), hex(&Sha256::digest(b"second")));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn needles_are_found_where_they_first_are() {
+        assert_eq!(find(b"abcabd", b"abd"), Some(3));
+        assert_eq!(find(b"abc", b"abcd"), None);
+        assert_eq!(find(b"", b"a"), None);
+        assert_eq!(find(b"xxa", b"a"), Some(2));
     }
 
     #[test]

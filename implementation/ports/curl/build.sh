@@ -63,7 +63,8 @@ source "$PORTS/common.sh"
 # TARGET and what the ports take from the architecture.
 source "$PORTS/architectures/$VEDA_ARCH/settings.sh"
 # VEDA_CFLAGS, the compilers, pkgconf (host_pkgconf), CMake's toolchain
-# file, cmake_veda and autoconf_veda: how libraries are built for Veda.
+# file, cmake_veda, autoconf_veda and openssl_veda: how libraries are
+# built for Veda.
 source "$PORTS/libraries.sh"
 
 # libcurl is a shared library, and holds the libraries below: their code is
@@ -112,7 +113,7 @@ EOF
 # How the libraries are built for Veda, which every library's build
 # depends on: the cross file, the toolchain file, CMake's description of
 # the system, libraries.sh's helpers, and the flags.
-declare -f cmake_veda autoconf_veda > "$BUILD/helpers.sh"
+declare -f cmake_veda autoconf_veda openssl_veda > "$BUILD/helpers.sh"
 CONFIG_FILES=("$MESON_CROSS" "$CMAKE_TOOLCHAIN" "$CMAKE_MODULES/Platform/Veda.cmake" "$BUILD/helpers.sh")
 
 # What the libraries and curl are compiled by, which their builds depend
@@ -206,14 +207,7 @@ library libidn2
 # HTTP/3. Its certificates are the system's (/system/etc/ssl).
 OPENSSL_OPTIONS=(--prefix=/system --openssldir=/system/etc/ssl --libdir=lib no-shared no-dso no-engine no-module
 	no-tests no-docs no-apps no-afalgeng no-legacy no-ui-console no-quic)
-stage_openssl() {
-	local b=$BUILD/openssl
-	rm -rf "$b" && mkdir -p "$b" && cd "$b"
-	quiet configure.log env CC="$CC_VEDA" AR="$TARGET-ar" RANLIB="$TARGET-ranlib" \
-		perl "$SRC/openssl/Configure" "veda-$OPENSSL_ARCH" "${OPENSSL_OPTIONS[@]}" $VEDA_CFLAGS
-	quiet make.log make -j"$JOBS" build_libs
-	quiet install.log make install_dev DESTDIR="$ROOT"
-}
+stage_openssl() { openssl_veda "${OPENSSL_OPTIONS[@]}"; }
 library openssl @OPENSSL_OPTIONS @OPENSSL_ARCH
 
 # --- curl, for Veda -------------------------------------------------------------

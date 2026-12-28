@@ -22,6 +22,7 @@ use crate::architecture;
 use crate::cli::Options;
 use crate::components;
 use crate::image;
+use crate::leaks;
 use crate::linux;
 use crate::notices;
 use crate::ports;
@@ -322,6 +323,8 @@ pub fn build(o: &Options) -> Result<System> {
     if !bootloader.windows(mark.len()).any(|part| part == mark) {
         return Err("the loader does not say that it is Veda's (bootorder::MARK)".into());
     }
+    // Nothing that is given to others says who built it, or where.
+    leaks::check(initrd.files().chain([("the loader", bootloader.as_slice())]))?;
     // What the installer writes to a disk beside the image itself.
     if built.iter().any(|b| b == "/system/bin/installer") {
         initrd.add("installer/loader.efi", bootloader.clone());

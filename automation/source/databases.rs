@@ -23,7 +23,7 @@ pub const PORT: &str = "iana-etc";
 /// say) and its home (`files::path::HOME`).
 const USER: &str = "user";
 const ID: u32 = 1000;
-const HOME: &str = "/home/user";
+pub const HOME: &str = "/home/user";
 
 /// The databases for the image, with where the services' source is
 /// (`licences/iana-etc/SOURCE`); the port is fetched into `downloads` if
