@@ -448,10 +448,13 @@ pub mod nr {
     /// (page-aligned), with the access `flags` give (READ, WRITE,
     /// EXECUTE of [`map_flags`](crate::map_flags)), cached as the VMO is.
     /// Every page is committed and stays so while it is mapped;
-    /// `NotSupported` for a pager's memory.
+    /// `NotSupported` for a pager's memory, `Busy` where a device may still
+    /// reach what was unmapped (see [`GUEST_UNMAP`]).
     pub const GUEST_MAP: usize = 91;
     /// `guest_unmap(guest, gpa, len)`: removes the guest's memory in
-    /// `[gpa, gpa+len)`; no processor or device reaches it afterwards.
+    /// `[gpa, gpa+len)`; no processor or device reaches it afterwards. If the
+    /// IOMMU fails to confirm that no device does, the kernel keeps the
+    /// memory, so that nothing else is in it, until the IOMMU confirms it.
     pub const GUEST_UNMAP: usize = 92;
     /// `vcpu_create(guest, id, state: *const VcpuState) -> h`: virtual
     /// processor number `id` of the guest (as its interrupt controller

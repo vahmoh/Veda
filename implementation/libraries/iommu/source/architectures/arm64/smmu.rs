@@ -144,6 +144,8 @@ const STE_CONFIG_STAGE2: u64 = 6;
 /// Word 1, what a stream that bypasses keeps: its own shareability, as the
 /// device says it.
 const STE_SHCFG_INCOMING: u64 = 1 << 44;
+/// Word 3, where the stage 2 tables are.
+const STE_TABLES: u64 = 0x000F_FFFF_FFFF_FFF0;
 
 /// A stream that goes through untranslated.
 pub const fn ste_bypass() -> Ste {
@@ -174,7 +176,13 @@ pub fn ste_stage2(root: u64, vmid: u16, output: u32) -> Ste {
         | (output.min(5) as u64) << 48
         | 1 << 51 // S2AA64
         | 1 << 58; // S2R
-    [STE_VALID | STE_CONFIG_STAGE2 << STE_CONFIG, 0, word2, root & 0x000F_FFFF_FFFF_FFF0, 0, 0, 0, 0]
+    [STE_VALID | STE_CONFIG_STAGE2 << STE_CONFIG, 0, word2, root & STE_TABLES, 0, 0, 0, 0]
+}
+
+/// The stage 2 tables that translate a stream of entry `ste`, if any do.
+pub fn ste_tables(ste: &Ste) -> Option<u64> {
+    const CONFIGURATION: u64 = STE_VALID | 7 << STE_CONFIG;
+    (ste[0] & CONFIGURATION == STE_VALID | STE_CONFIG_STAGE2 << STE_CONFIG).then_some(ste[3] & STE_TABLES)
 }
 
 /// Commands.
@@ -211,6 +219,93 @@ pub mod command {
     /// Everything before is done when the queue has got past this.
     pub const fn sync() -> Command {
         [SYNC, 0]
+    }
+}
+
+/// `GERROR`: the SMMU stopped at a command that it refuses.
+const ERROR_COMMAND: u32 = 1 << 0;
+
+/// An SMMU's errors: one is noted by a change of its bit in `GERROR`, and
+/// acknowledged by the same change in `GERRORN`.
+pub trait Errors {
+    /// `GERROR` and `GERRORN`.
+    fn errors(&self) -> (u32, u32);
+    /// Sets `GERRORN`.
+    fn acknowledge(&self, errors: u32);
+}
+
+/// An SMMU's command queue, as [`Commands::give`] reaches it.
+pub trait Orders: Errors {
+    /// Writes `command` to the queue's entry at `index`, for the SMMU to read.
+    fn write(&self, index: u32, command: command::Command);
+    /// Sets `CMDQ_PROD`: the SMMU is to do what is before `given`.
+    fn give(&self, given: u32);
+    /// `CMDQ_CONS`: how far it has done it.
+    fn done(&self) -> u32;
+}
+
+/// How far the command queue has been filled, which has 2^`bits` entries.
+#[derive(Debug)]
+pub struct Commands {
+    bits: u32,
+    /// The next entry's index, with the wrap bit above it.
+    next: u32,
+}
+
+impl Commands {
+    pub fn new(bits: u32) -> Commands {
+        Commands { bits, next: 0 }
+    }
+
+    /// Has `smmu` do `commands` and then a sync, and waits until it has, as
+    /// long as `may_wait` says. After one that it refuses, or does not get to
+    /// in time, no more are given.
+    pub fn give(
+        &mut self,
+        smmu: &impl Orders,
+        commands: &[command::Command],
+        mut may_wait: impl FnMut() -> bool,
+    ) -> Result<(), &'static str> {
+        // First what it did not get to the last time, lest the queue fill up.
+        // (Whoever gave that was told that it failed.)
+        self.finish(smmu, &mut may_wait)?;
+        for &command in commands.iter().chain(&[command::sync()]) {
+            smmu.write(self.next & (self.entries() - 1), command);
+            self.next = (self.next + 1) & (self.entries() * 2 - 1);
+            smmu.give(self.next);
+            if !self.finish(smmu, &mut may_wait)? {
+                return Err("the SMMU refused a command");
+            }
+        }
+        Ok(())
+    }
+
+    fn entries(&self) -> u32 {
+        1 << self.bits
+    }
+
+    /// Waits until `smmu` is past the last command, the only one it may not
+    /// have done yet, and says whether it did that. If it refuses it, it stops
+    /// there, and reads the entry again once the error is acknowledged: for it
+    /// to go on, a sync takes the command's place.
+    fn finish(&self, smmu: &impl Orders, may_wait: &mut impl FnMut() -> bool) -> Result<bool, &'static str> {
+        let mut refused = false;
+        loop {
+            let at = smmu.done() & (self.entries() * 2 - 1);
+            if at == self.next {
+                return Ok(!refused);
+            }
+            let (noted, acknowledged) = smmu.errors();
+            let stopped = (noted ^ acknowledged) & ERROR_COMMAND != 0;
+            if stopped && !refused {
+                refused = true;
+                smmu.write(at & (self.entries() - 1), command::sync());
+                smmu.acknowledge(acknowledged ^ ERROR_COMMAND);
+            } else if stopped || !may_wait() {
+                // (It does not take even a sync, or not in time.)
+                return Err("the SMMU does not go through its commands");
+            }
+        }
     }
 }
 
@@ -253,19 +348,14 @@ pub fn event(words: [u64; 4]) -> Event {
     Event { kind: words[0] as u8, stream: (words[0] >> 32) as u32, address: words[2], write: words[1] & (1 << 35) != 0 }
 }
 
-/// An SMMU's event queue and errors, as [`Events::take`] reaches them.
-pub trait Notes {
+/// An SMMU's event queue, as [`Events::take`] reaches it.
+pub trait Notes: Errors {
     /// `EVENTQ_PROD`: how far the SMMU has filled the queue.
     fn filled(&self) -> u32;
     /// The queue's entry at `index`.
     fn entry(&self, index: u32) -> [u64; 4];
     /// Sets `EVENTQ_CONS`: what is before `taken` may be filled again.
     fn give_back(&self, taken: u32);
-    /// `GERROR` and `GERRORN`: an error is noted by a change of its bit in
-    /// the first, and acknowledged by the same change in the second.
-    fn errors(&self) -> (u32, u32);
-    /// Sets `GERRORN`.
-    fn acknowledge(&self, errors: u32);
 }
 
 /// How far the event queue has been read, which has 2^`bits` entries.
@@ -285,14 +375,16 @@ impl Events {
     /// back, then acknowledges the errors, until there is none of either or
     /// `admits` lets no more be taken. Returns whether there is none: the
     /// SMMU raises its interrupts as it fills an empty queue, and as it notes
-    /// an error it had not, so what is left has to be looked at again.
+    /// an error it had not, so what is left has to be looked at again. (Not
+    /// the error of a refused command, which is for [`Commands`] to see to.)
     pub fn take(&mut self, smmu: &impl Notes, mut admits: impl FnMut() -> bool, mut report: impl FnMut(Event)) -> bool {
         let entries = 1u32 << self.bits;
         let mask = entries * 2 - 1;
         loop {
             let queued = smmu.filled() & mask != self.next;
             let (noted, acknowledged) = smmu.errors();
-            if !queued && noted == acknowledged {
+            let errors = (noted ^ acknowledged) & !ERROR_COMMAND;
+            if !queued && errors == 0 {
                 return true;
             }
             if !admits() {
@@ -304,7 +396,7 @@ impl Events {
                 smmu.give_back(self.next);
                 report(event(entry));
             } else {
-                smmu.acknowledge(noted);
+                smmu.acknowledge(acknowledged ^ errors);
             }
         }
     }

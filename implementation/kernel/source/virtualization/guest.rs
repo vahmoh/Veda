@@ -9,18 +9,23 @@
 //! and stays the VMO's, which the mapping holds: devices given to the
 //! guest may reach any of them at any time, so none can come and go
 //! behind the guest's back. Unmapping makes every processor and device
-//! forget the pages before the mapping (and so perhaps the VMO) is dropped.
+//! forget the pages before the mapping (and so perhaps the VMO) is dropped;
+//! where the IOMMU does not confirm that the devices did, the guest holds the
+//! mapping until it does ([`Mappings`]).
 //!
 //! Devices given to the guest (`guest_attach_device`) are in an IOMMU
 //! domain of the guest's: its page tables mirror the guest's memory, so a
 //! device reaches exactly what the guest's processors reach, at the same
-//! addresses. The domain is made when the first device comes.
+//! addresses. The domain is made when the first device comes. When the guest
+//! ends, its devices reach nothing before its memory goes; where the IOMMU
+//! does not confirm that, the memory stays with the domain until it does.
 
-use alloc::collections::BTreeMap;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
+use core::ops::Range;
 
 use abi::Error;
+use kernel::virtualization::mappings::Mappings;
 
 use super::{Access, Vcpu};
 use crate::architecture::iommu::Domain;
@@ -32,22 +37,43 @@ use crate::synchronization::{SpinLock, SpinLockGuard};
 /// A guest may have at most this many processors.
 pub const MAX_VCPUS: u32 = 64;
 
+/// What guests that ended left and a device may still reach, as the IOMMU did
+/// not confirm that it reaches nothing: their domains, and the memory these
+/// lead to. It is asked again as the next guest is made.
+static KEPT: SpinLock<Vec<(Domain, Mappings<Mapping>)>> = SpinLock::new(Vec::new());
+
 struct Mapping {
-    len: u64,
     offset: u64,
     access: Access,
     vmo: Arc<Vmo>,
 }
 
 impl Mapping {
-    /// Mirrors the mapping, at `gpa`, into the devices' domain.
-    fn mirror(&self, domain: &mut Domain, gpa: u64) -> Result<(), Error> {
-        for off in (0..self.len).step_by(PAGE_SIZE as usize) {
+    /// Mirrors the mapping, in `range`, into the devices' domain.
+    fn mirror(&self, domain: &mut Domain, range: Range<u64>) -> Result<(), Error> {
+        for off in (0..range.end - range.start).step_by(PAGE_SIZE as usize) {
             let frame = self.vmo.page(self.offset + off, false).ok_or(Error::Internal)?;
-            domain.map(gpa + off, frame, self.access.read, self.access.write)?;
+            domain.map(range.start + off, frame, self.access.read, self.access.write)?;
         }
         Ok(())
     }
+}
+
+/// Takes the pages in `range` from the guest's processors and devices, which
+/// may remember them still.
+fn take_pages(tables: &mut GuestTables, domain: &mut Option<Domain>, range: Range<u64>) {
+    for gpa in range.step_by(PAGE_SIZE as usize) {
+        tables.unmap(gpa);
+        if let Some(d) = domain {
+            d.unmap(gpa);
+        }
+    }
+}
+
+/// Has the devices, if there are any, see their domain as it is now: what
+/// [`Mappings::commit`] needs.
+fn tell(domain: &Option<Domain>) -> impl FnOnce(bool) -> bool + '_ {
+    |unmapped| domain.as_ref().is_none_or(|d| d.commit(unmapped))
 }
 
 pub struct Guest {
@@ -55,8 +81,7 @@ pub struct Guest {
     /// How many processors the guest has (what the platform tells it).
     pub cpus: u32,
     tables: SpinLock<GuestTables>,
-    /// Mappings by guest-physical address.
-    mappings: SpinLock<BTreeMap<u64, Mapping>>,
+    mappings: SpinLock<Mappings<Mapping>>,
     /// The domain of the devices given to the guest, once there is one.
     domain: SpinLock<Option<Domain>>,
     vcpus: SpinLock<Vec<Weak<Vcpu>>>,
@@ -67,11 +92,15 @@ impl Guest {
         if cpus == 0 || cpus > MAX_VCPUS {
             return Err(Error::InvalidArgs);
         }
+        // What earlier guests left may go by now: first, as this one may need
+        // the memory.
+        let gone: Vec<_> = KEPT.lock().extract_if(.., |(domain, _)| domain.end()).collect();
+        drop(gone);
         Ok(Arc::new(Guest {
             koid: crate::capability::new_koid(),
             cpus,
             tables: SpinLock::new(GuestTables::new().ok_or(Error::NoMemory)?),
-            mappings: SpinLock::new(BTreeMap::new()),
+            mappings: SpinLock::new(Mappings::new()),
             domain: SpinLock::new(None),
             vcpus: SpinLock::new(Vec::new()),
         }))
@@ -83,7 +112,8 @@ impl Guest {
     }
 
     /// Maps `len` bytes of `vmo` from `offset` at `gpa`: `NotSupported` for
-    /// memory whose pages need not all be there.
+    /// memory whose pages need not all be there, `Busy` where a device may
+    /// still reach what was unmapped.
     pub fn map(&self, vmo: Arc<Vmo>, offset: u64, len: u64, gpa: u64, access: Access) -> Result<(), Error> {
         if matches!(vmo.kind(), VmoKind::Paged { .. } | VmoKind::Discardable(_)) {
             return Err(Error::NotSupported);
@@ -97,13 +127,11 @@ impl Guest {
         {
             return Err(Error::OutOfRange);
         }
+        let range = gpa..gpa + len;
         let mut mappings = self.mappings.lock();
-        let overlaps = mappings.range(..gpa + len).next_back().is_some_and(|(&start, m)| start + m.len > gpa);
-        if overlaps {
-            return Err(Error::AlreadyExists);
-        }
         let mut tables = self.tables.lock();
         let mut domain = self.domain.lock();
+        let mut gone = mappings.make_room(&range, tell(&domain))?;
         let mut done = 0;
         let mut mapped = Ok(());
         while done < len && mapped.is_ok() {
@@ -115,87 +143,67 @@ impl Guest {
                 done += PAGE_SIZE;
             }
         }
-        let mapping = Mapping { len, offset, access, vmo };
+        let mapping = Mapping { offset, access, vmo };
         if mapped.is_ok()
             && let Some(d) = domain.as_mut()
         {
-            mapped = mapping.mirror(d, gpa);
+            mapped = mapping.mirror(d, range.clone());
         }
-        if let Err(e) = mapped {
+        if mapped.is_ok() {
+            mappings.map(range, mapping);
+        } else {
             // A processor (or device) may have reached the pages already:
             // they are forgotten everywhere before the VMO can go.
-            for off in (0..done).step_by(PAGE_SIZE as usize) {
-                tables.unmap(gpa + off);
-            }
-            if let Some(d) = domain.as_mut() {
-                for off in (0..len).step_by(PAGE_SIZE as usize) {
-                    d.unmap(gpa + off);
-                }
-                d.commit(true);
-            }
-            drop((tables, domain, mappings));
+            take_pages(&mut tables, &mut domain, range.clone());
+            mappings.hold(range, mapping);
+        }
+        gone.extend(mappings.commit(tell(&domain)));
+        drop((tables, domain, mappings));
+        // (The processors forgot what was held before as it was unmapped.)
+        if mapped.is_err() {
             crate::architecture::tlb::shootdown_guest_memory();
-            return Err(e);
         }
-        if let Some(d) = domain.as_ref() {
-            d.commit(false);
-        }
-        mappings.insert(gpa, mapping);
-        Ok(())
+        drop(gone);
+        mapped
     }
 
     /// Removes the mappings inside `[gpa, gpa+len)`, which must be whole
     /// mappings.
     pub fn unmap(&self, gpa: u64, len: u64) -> Result<(), Error> {
         let end = gpa.checked_add(len).ok_or(Error::InvalidArgs)?;
-        let mut removed = Vec::new();
-        {
+        let gone = {
             let mut mappings = self.mappings.lock();
-            let starts: Vec<u64> = mappings.range(gpa..end).map(|(&s, _)| s).collect();
-            if starts.is_empty() {
-                return Err(Error::NotFound);
-            }
-            if starts.iter().any(|s| s + mappings[s].len > end) {
-                return Err(Error::InvalidArgs);
-            }
             let mut tables = self.tables.lock();
             let mut domain = self.domain.lock();
-            for s in starts {
-                let m = mappings.remove(&s).unwrap();
-                for off in (0..m.len).step_by(PAGE_SIZE as usize) {
-                    tables.unmap(s + off);
-                    if let Some(d) = domain.as_mut() {
-                        d.unmap(s + off);
-                    }
-                }
-                removed.push(m);
+            for range in mappings.unmap(gpa..end)? {
+                take_pages(&mut tables, &mut domain, range);
             }
-            // No device may still reach the pages when they are released.
-            if let Some(d) = domain.as_ref() {
-                d.commit(true);
-            }
-        }
+            // No device may still reach the pages when they are released:
+            // until none does, they are held.
+            mappings.commit(tell(&domain))
+        };
         // Nor any processor.
         crate::architecture::tlb::shootdown_guest_memory();
-        drop(removed);
+        drop(gone);
         Ok(())
     }
 
     /// Gives the guest PCI function `device` (a requester id): its DMA
     /// reaches the guest's memory from now on, and only that.
     pub fn attach_device(&self, device: u16) -> Result<(), Error> {
-        let mappings = self.mappings.lock();
+        let mut mappings = self.mappings.lock();
         let mut domain = self.domain.lock();
         if domain.is_none() {
             let mut d = Domain::new()?;
-            for (&gpa, m) in mappings.iter() {
-                m.mirror(&mut d, gpa)?;
+            for (range, m) in mappings.iter() {
+                m.mirror(&mut d, range)?;
             }
             *domain = Some(d);
         }
-        let d = domain.as_mut().ok_or(Error::Internal)?;
-        d.attach(device)?;
-        d.commit(false);
+        domain.as_mut().ok_or(Error::Internal)?.attach(device)?;
+        let gone = mappings.commit(tell(&domain));
+        drop((domain, mappings));
+        drop(gone);
         Ok(())
     }
 
@@ -221,8 +229,15 @@ impl Drop for Guest {
     fn drop(&mut self) {
         // The devices go first: they reach nothing from now on. Then the
         // tables go with the guest: no processor may keep translations of
-        // them (or of the pages, which the mappings release now).
-        drop(self.domain.lock().take());
+        // them (or of the pages, which the mappings release now, unless a
+        // device may still reach them).
+        let domain = self.domain.lock().take();
+        if let Some(mut domain) = domain
+            && !domain.end()
+        {
+            crate::kwarn!("guest {}: its memory is kept, as a device may still reach it", self.koid);
+            KEPT.lock().push((domain, core::mem::take(&mut *self.mappings.lock())));
+        }
         crate::architecture::tlb::shootdown_guest_memory();
     }
 }

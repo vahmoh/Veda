@@ -204,5 +204,5 @@ fn log_fault(iommu: &Iommu, e: Event) {
 /// Whether requester `device` is in a guest's domain, whose address of the
 /// ITS's doorbell is its messages'.
 pub(in crate::architecture) fn in_guest(device: u16) -> bool {
-    iommu().is_some_and(|i| i.iort.stream_of(device).is_some_and(|stream| i.unit.is_translated(stream)))
+    iommu().is_some_and(|i| i.iort.stream_of(device).is_some_and(|stream| i.unit.tables_of(stream).is_some()))
 }

@@ -24,6 +24,9 @@ pub struct Domain {
     root: u64,
     /// The devices in it (their requester ids) and their streams.
     streams: Vec<(u16, u32)>,
+    /// The SMMU may remember translations of the domain's: a stream was in
+    /// it since it last forgot them with none there.
+    remembered: bool,
 }
 
 /// A requester id as `bus:device.function`, as the log names devices.
@@ -51,7 +54,7 @@ impl Domain {
             return Err(Error::NoMemory);
         };
         publish(iommu, root, 4096);
-        let mut domain = Domain { vmid, root, streams: Vec::new() };
+        let mut domain = Domain { vmid, root, streams: Vec::new(), remembered: false };
         if let Some(doorbell) = its::doorbell_page() {
             domain.leaf(DOORBELL & !0xFFF, doorbell, DEVICE | WRITE)?;
         }
@@ -100,7 +103,7 @@ impl Domain {
     }
 
     /// Removes the mapping of the page at `address`, if any. The page may
-    /// be reused only after [`Domain::commit`].
+    /// be reused only once [`Domain::commit`] says that the SMMU forgot it.
     pub fn unmap(&mut self, address: u64) {
         let iommu = self.iommu();
         let mut t = self.root;
@@ -118,14 +121,21 @@ impl Domain {
     /// Makes the devices see the domain as it is now: the SMMU forgets
     /// what it cached of it. Needed after unmapping, before the pages are
     /// reused; the SMMU caches no absent entries.
-    pub fn commit(&self, unmapped: bool) {
+    ///
+    /// Says whether the SMMU did as it was told. If not, a device may still
+    /// reach what was unmapped, until a later commit after unmapping makes up
+    /// for it: each has the SMMU forget all of the domain.
+    #[must_use]
+    pub fn commit(&self, unmapped: bool) -> bool {
         if !unmapped {
-            return;
+            return true;
         }
         let iommu = self.iommu();
-        if let Err(e) = iommu.unit.command(&[command::forget_vmid(self.vmid)]) {
+        let done = iommu.unit.command(&[command::forget_vmid(self.vmid)]);
+        if let Err(e) = done {
             crate::kwarn!("iommu: unit at {:#x}: {}", iommu.address, e);
         }
+        done.is_ok()
     }
 
     /// Puts device `device` (a requester id on segment 0) in the domain. It
@@ -134,45 +144,71 @@ impl Domain {
     pub fn attach(&mut self, device: u16) -> Result<(), Error> {
         let iommu = self.iommu();
         let stream = iommu.iort.stream_of(device).ok_or(Error::NotSupported)?;
-        if iommu.unit.is_translated(stream) {
+        if iommu.unit.tables_of(stream).is_some() {
             return Err(Error::Busy);
         }
         let entry = ste_stage2(self.root, self.vmid, iommu.unit.capabilities.output_size);
-        iommu.unit.set_stream(stream, &entry).map_err(|e| {
+        // Recorded before the SMMU hears of it, so that the domain takes it
+        // out again whatever happens.
+        if !self.streams.contains(&(device, stream)) {
+            self.streams.push((device, stream));
+        }
+        self.remembered = true;
+        if let Err(e) = iommu.unit.set_stream(stream, &entry) {
             crate::kwarn!("iommu: unit at {:#x}: {}", iommu.address, e);
-            Error::Internal
-        })?;
-        iommu.unit.set_translated(stream, true);
-        self.streams.push((device, stream));
+            // At once, unless the SMMU does not confirm that either: then as
+            // the domain ends.
+            if iommu.unit.set_stream(stream, &ste_abort()).is_ok() {
+                self.streams.retain(|&(_, s)| s != stream);
+            }
+            return Err(Error::Internal);
+        }
         super::joined_guest(iommu, stream);
         crate::kinfo!("iommu: {} is in domain {} now (stream {:#x})", bdf(device), self.vmid, stream);
         Ok(())
+    }
+
+    /// Takes the devices out of the domain: they reach nothing from now on,
+    /// and then the SMMU forgets the domain's translations.
+    ///
+    /// Says whether the SMMU did as it was told. If not, a device may still
+    /// reach what the domain leads to, and this is to be called again.
+    #[must_use]
+    pub fn end(&mut self) -> bool {
+        let iommu = self.iommu();
+        let (vmid, root) = (self.vmid, self.root);
+        self.streams.retain(|&(device, stream)| {
+            // Another guest's by now, if this failed before: as it came
+            // there, the SMMU forgot the entry it had here.
+            if iommu.unit.tables_of(stream).is_some_and(|tables| tables != root) {
+                return false;
+            }
+            if let Err(e) = iommu.unit.set_stream(stream, &ste_abort()) {
+                crate::kwarn!("iommu: unit at {:#x}: {}; domain {} is kept", iommu.address, e, vmid);
+                return true;
+            }
+            super::left_guest(iommu, stream);
+            crate::kinfo!("iommu: {} left domain {}: it reaches nothing", bdf(device), vmid);
+            false
+        });
+        if self.streams.is_empty() && self.remembered {
+            match iommu.unit.command(&[command::forget_vmid(vmid)]) {
+                Ok(()) => self.remembered = false,
+                Err(e) => crate::kwarn!("iommu: unit at {:#x}: {}; domain {} is kept", iommu.address, e, vmid),
+            }
+        }
+        !self.remembered
     }
 }
 
 impl Drop for Domain {
     fn drop(&mut self) {
-        let iommu = self.iommu();
-        // The devices reach nothing from now on, and the SMMU forgets the
-        // domain's translations: then its tables can go. (If it could not be
-        // told, they stay, lest a device walk freed memory.)
-        let mut forgotten = true;
-        for &(device, stream) in &self.streams {
-            match iommu.unit.set_stream(stream, &ste_abort()) {
-                Ok(()) => {
-                    iommu.unit.set_translated(stream, false);
-                    super::left_guest(iommu, stream);
-                    crate::kinfo!("iommu: {} left domain {}: it reaches nothing", bdf(device), self.vmid);
-                }
-                Err(e) => {
-                    crate::kwarn!("iommu: unit at {:#x}: {}; domain {} is kept", iommu.address, e, self.vmid);
-                    forgotten = false;
-                }
-            }
-        }
-        if !forgotten || iommu.unit.command(&[command::forget_vmid(self.vmid)]).is_err() {
+        // (If the SMMU could not be told, the tables stay, lest a device walk
+        // freed memory.)
+        if !self.end() {
             return;
         }
+        let iommu = self.iommu();
         let mut tables: Vec<(u64, u32)> = alloc::vec![(self.root, 3)];
         while let Some((t, level)) = tables.pop() {
             if level > 0 {

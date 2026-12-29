@@ -371,6 +371,42 @@ pub fn invalidate_pages(domain: u16, start: u64, end: u64) -> Command {
     command(3, [0, domain as u32, address as u32 | SIZE | DIRECTORIES, (address >> 32) as u32])
 }
 
+/// What changed in a domain since its units were last told of it.
+#[derive(Debug, Default)]
+pub struct Changes {
+    /// The addresses `[start, end)` that hold what changed, if anything did.
+    range: Option<(u64, u64)>,
+    /// Whether a unit did not do the last command.
+    missed: bool,
+}
+
+impl Changes {
+    /// Notes that what is mapped in `[start, end)` changed (`start < end`).
+    pub fn add(&mut self, start: u64, end: u64) {
+        self.range = Some(self.range.map_or((start, end), |(s, e)| (s.min(start), e.max(end))));
+    }
+
+    /// Notes that a unit did not do the last command. It may still have
+    /// anything that command named, so the next one names the whole domain.
+    pub fn missed(&mut self) {
+        self.missed = true;
+    }
+
+    /// The command that has the units forget what they cached of what
+    /// changed in domain `domain`, if they need one: after pages were taken
+    /// away (`unmapped`), after others were added if a unit caches absent
+    /// entries (`np_cache`), and after a command that a unit did not do.
+    pub fn command(&mut self, domain: u16, unmapped: bool, np_cache: bool) -> Option<Command> {
+        let Changes { range, missed } = core::mem::take(self);
+        match range {
+            _ if missed => Some(invalidate_domain(domain)),
+            _ if !unmapped && !np_cache => None,
+            Some((start, end)) => Some(invalidate_pages(domain, start, end)),
+            None => unmapped.then(|| invalidate_domain(domain)),
+        }
+    }
+}
+
 /// Has the unit forget what it cached of device `sid`'s remapping table.
 pub fn invalidate_interrupt_table(sid: u16) -> Command {
     command(5, [sid as u32, 0, 0, 0])

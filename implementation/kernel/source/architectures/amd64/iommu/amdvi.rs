@@ -309,15 +309,9 @@ impl Iommu {
         self.devices.translation(sid)
     }
 
-    /// Sets what device `sid`'s requests reach (`None`: nothing), and has
-    /// `units` forget what was before. The device's interrupts are as they
-    /// were.
-    pub(super) fn set_translation(
-        &self,
-        units: &[usize],
-        sid: u16,
-        words: Option<[u64; 2]>,
-    ) -> Result<(), &'static str> {
+    /// Sets what device `sid`'s requests reach, and has `units` forget what
+    /// was before. The device's interrupts are as they were.
+    pub(super) fn set_translation(&self, units: &[usize], sid: u16, words: [u64; 2]) -> Result<(), &'static str> {
         let _change = self.devices.change.lock();
         let old = self.devices.translation(sid).ok_or("the device table does not reach the device")?;
         // The entry refuses everything first, and the old one is forgotten,
@@ -331,13 +325,8 @@ impl Iommu {
                 _ => self.invalidate(u, &[entry, amdvi::invalidate_domain(domain)])?,
             }
         }
-        if let Some(words) = words {
-            self.devices.write_translation(sid, words);
-            for &u in units {
-                self.invalidate(u, &[amdvi::invalidate_device_entry(sid)])?;
-            }
-        }
-        Ok(())
+        self.devices.write_translation(sid, words);
+        units.iter().try_for_each(|&u| self.invalidate(u, &[amdvi::invalidate_device_entry(sid)]))
     }
 
     /// Has device `sid`'s entry refuse everything, and `units` forget what

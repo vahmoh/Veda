@@ -345,6 +345,43 @@ fn page_invalidations_hold_their_range_and_no_more_than_needed() {
 }
 
 #[test]
+fn units_are_told_what_changed() {
+    let mut changes = Changes::default();
+    // Nothing did, as far as is known: if pages were taken away, all goes.
+    assert_eq!(changes.command(7, false, true), None);
+    assert_eq!(changes.command(7, true, false), Some(invalidate_domain(7)));
+    // What holds all that did, and once.
+    changes.add(0x5000, 0x6000);
+    changes.add(0x2000, 0x3000);
+    assert_eq!(changes.command(7, true, false), Some(invalidate_pages(7, 0x2000, 0x6000)));
+    assert_eq!(changes.command(7, false, true), None);
+    // Pages added matter to units that cache absent entries alone.
+    changes.add(0x5000, 0x6000);
+    assert_eq!(changes.command(7, false, false), None);
+    changes.add(0x8000, 0x9000);
+    assert_eq!(changes.command(7, false, true), Some(invalidate_pages(7, 0x8000, 0x9000)));
+}
+
+#[test]
+fn what_a_unit_did_not_do_is_made_up_for() {
+    for (unmapped, np_cache) in [(true, true), (true, false), (false, true), (false, false)] {
+        let mut changes = Changes::default();
+        changes.add(0x5000, 0x6000);
+        assert_eq!(changes.command(7, true, np_cache), Some(invalidate_pages(7, 0x5000, 0x6000)));
+        changes.missed();
+        // Whatever changes until the next command, and whatever that is
+        // for, it names the whole domain: until every unit has done it.
+        changes.add(0x9000, 0xA000);
+        assert_eq!(changes.command(7, unmapped, np_cache), Some(invalidate_domain(7)));
+        changes.missed();
+        assert_eq!(changes.command(7, unmapped, np_cache), Some(invalidate_domain(7)));
+        // From then on, it names what changed.
+        changes.add(0x9000, 0xA000);
+        assert_eq!(changes.command(7, true, np_cache), Some(invalidate_pages(7, 0x9000, 0xA000)));
+    }
+}
+
+#[test]
 fn interrupt_entries() {
     let irte = Irte { vector: 0x51, destination: 3, level: false };
     assert_eq!(irte.basic(), 0x0051_0301);

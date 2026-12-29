@@ -11,7 +11,7 @@ build = "source/link.rs"
 
 # What the kernel decides that takes neither the hardware nor its own state,
 # tested on the host: the searches of its bitmap of frames, the pages it can
-# take back, and the slabs of its heap.
+# take back, the slabs of its heap, and what a guest's devices may reach.
 [lib]
 path = "source/library.rs"
 

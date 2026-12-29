@@ -146,7 +146,7 @@ impl Domain {
     }
 
     /// Removes the mapping of the page at `address`, if any. The page may
-    /// be reused only after [`Domain::commit`].
+    /// be reused only once [`Domain::commit`] says that the units forgot it.
     pub fn unmap(&mut self, address: u64) {
         match self {
             Domain::Vtd(d) => d.unmap(address),
@@ -157,7 +157,12 @@ impl Domain {
     /// Makes the devices see the domain as it is now: the units forget
     /// what they cached of it. Needed after unmapping (before the pages are
     /// reused), and after mapping on units that cache absent entries.
-    pub fn commit(&self, unmapped: bool) {
+    ///
+    /// Says whether every unit did as it was told. If not, a device may
+    /// still reach what was unmapped, until a later commit after unmapping
+    /// makes up for it.
+    #[must_use]
+    pub fn commit(&self, unmapped: bool) -> bool {
         match self {
             Domain::Vtd(d) => d.commit(unmapped),
             Domain::AmdVi(d) => d.commit(unmapped),
@@ -171,6 +176,18 @@ impl Domain {
         match self {
             Domain::Vtd(d) => d.attach(sid),
             Domain::AmdVi(d) => d.attach(sid),
+        }
+    }
+
+    /// Takes the devices out of the domain: they reach nothing from now on.
+    ///
+    /// Says whether every unit did as it was told. If not, a device may
+    /// still reach what the domain leads to, and this is to be called again.
+    #[must_use]
+    pub fn end(&mut self) -> bool {
+        match self {
+            Domain::Vtd(d) => d.end(),
+            Domain::AmdVi(d) => d.end(),
         }
     }
 }

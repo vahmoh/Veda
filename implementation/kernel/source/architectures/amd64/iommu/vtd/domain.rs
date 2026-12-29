@@ -99,7 +99,7 @@ impl Domain {
     }
 
     /// Removes the mapping of the page at `address`, if any. The page may
-    /// be reused only after [`Domain::commit`].
+    /// be reused only once [`Domain::commit`] says that the units forgot it.
     pub fn unmap(&mut self, address: u64) {
         let iommu = self.iommu();
         let mut t = self.root;
@@ -117,19 +117,27 @@ impl Domain {
     /// Makes the devices see the domain as it is now: the units forget
     /// what they cached of it. Needed after unmapping (before the pages are
     /// reused), and after mapping on units that cache absent entries.
-    pub fn commit(&self, unmapped: bool) {
+    ///
+    /// Says whether every unit did as it was told. If not, a device may
+    /// still reach what was unmapped, until a later commit after unmapping
+    /// makes up for it: each has the units forget all of the domain.
+    #[must_use]
+    pub fn commit(&self, unmapped: bool) -> bool {
         let iommu = self.iommu();
         if !unmapped && !iommu.caching_mode {
-            return;
+            return true;
         }
         let mut units: Vec<usize> = self.devices.iter().map(|&(u, _)| u).collect();
         units.dedup();
+        let mut done = true;
         for u in units {
             let unit = &iommu.units[u];
             if let Err(e) = unit.invalidate(&[desc::iotlb_domain(self.id)]) {
                 crate::kwarn!("iommu: unit at {:#x}: {}", unit.base, e);
+                done = false;
             }
         }
+        done
     }
 
     /// Puts device `sid` (a requester id on segment 0) in the domain. It
@@ -189,50 +197,72 @@ impl Domain {
             if let Err(e) = unit.set_context(sid, Some(entry)) {
                 crate::kwarn!("iommu: unit at {:#x}: {}", unit.base, e);
                 // All of them or none: with the unit that is the device's
-                // untold, its requests would still pass untranslated.
-                for &u in &units[..told] {
+                // untold, its requests would still pass untranslated. A unit
+                // that does not confirm that either may lead the device here
+                // all the same: it stays recorded, for the domain to take it
+                // out again as it ends.
+                for &u in &units[..=told] {
                     if let Err(e) = iommu.units[u].set_context(sid, None) {
                         crate::kwarn!("iommu: unit at {:#x}: {}", iommu.units[u].base, e);
+                        self.devices.push((u, sid));
                     }
                 }
+                self.devices.sort_unstable();
+                self.devices.dedup();
                 return Err(Error::Internal);
             }
         }
         self.devices.extend(units.iter().map(|&u| (u, sid)));
         self.devices.sort_unstable();
+        self.devices.dedup();
         super::joined_guest(iommu, sid);
         crate::kinfo!("iommu: {:02x}:{:02x}.{} is in domain {} now", bus, dev, func, self.id);
         Ok(())
+    }
+
+    /// Takes the devices out of the domain: they reach nothing from now on,
+    /// and the units forget its translations.
+    ///
+    /// Says whether every unit did as it was told. If not, a device may
+    /// still reach what the domain leads to, and this is to be called again.
+    #[must_use]
+    pub fn end(&mut self) -> bool {
+        let iommu = self.iommu();
+        let (id, root) = (self.id, self.root);
+        let mut left: Vec<u16> = Vec::new();
+        self.devices.retain(|&(u, sid)| {
+            let unit = &iommu.units[u];
+            // Not here: another guest's by now, if this failed before (as it
+            // came there, the unit forgot the entry it had here), or the
+            // host's still, if there was no memory for an entry of its own.
+            if vtd::context_state(unit.context(sid)).is_some_and(|state| state != Translation::Tables(root)) {
+                return false;
+            }
+            let told = unit.set_context(sid, None);
+            match told {
+                Ok(()) if !left.contains(&sid) => left.push(sid),
+                Ok(()) => {}
+                Err(e) => crate::kwarn!("iommu: unit at {:#x}: {}; domain {} is kept", unit.base, e, id),
+            }
+            told.is_err()
+        });
+        for sid in left {
+            let (bus, dev, func) = (sid >> 8, (sid >> 3) & 0x1F, sid & 7);
+            super::left_guest(iommu, sid);
+            crate::kinfo!("iommu: {:02x}:{:02x}.{} left domain {}: it reaches nothing", bus, dev, func, id);
+        }
+        self.devices.is_empty()
     }
 }
 
 impl Drop for Domain {
     fn drop(&mut self) {
-        let iommu = self.iommu();
-        // The devices reach nothing from now on, and the units forget the
-        // domain's translations: then its tables can go. (If a unit could
-        // not be told, they stay, lest a device walk freed memory.)
-        let mut forgotten = true;
-        let mut left: Vec<u16> = Vec::new();
-        for &(u, sid) in &self.devices {
-            let unit = &iommu.units[u];
-            match unit.set_context(sid, None) {
-                Ok(()) if !left.contains(&sid) => left.push(sid),
-                Ok(()) => {}
-                Err(e) => {
-                    crate::kwarn!("iommu: unit at {:#x}: {}; domain {} is kept", unit.base, e, self.id);
-                    forgotten = false;
-                }
-            }
-        }
-        for sid in left {
-            let (bus, dev, func) = (sid >> 8, (sid >> 3) & 0x1F, sid & 7);
-            super::left_guest(iommu, sid);
-            crate::kinfo!("iommu: {:02x}:{:02x}.{} left domain {}: it reaches nothing", bus, dev, func, self.id);
-        }
-        if !forgotten {
+        // (If a unit could not be told, the tables stay, lest a device walk
+        // freed memory.)
+        if !self.end() {
             return;
         }
+        let iommu = self.iommu();
         let mut tables: Vec<(u64, u32)> = alloc::vec![(self.root, iommu.levels - 1)];
         while let Some((t, level)) = tables.pop() {
             if level > 0 {

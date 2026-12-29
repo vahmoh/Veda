@@ -158,9 +158,11 @@ What it reads that the installer or the file system service writes is in
 Parts of it that take neither the hardware nor the kernel's own state are its
 library (`source/library.rs`), tested on the host: `memory::frames`, the
 searches of the frame allocator's bitmap, a word at a time, and the record of
-discardable pages, which is kept in frames of theirs; and `memory::slabs`,
-the heap's small allocations. Those of the hypervisor and the IOMMUs are in
-`implementation/libraries/{hv,iommu}`, which other components use too.
+discardable pages, which is kept in frames of theirs; `memory::slabs`, the
+heap's small allocations; and `virtualization::mappings`, what is mapped in a
+guest's memory, and what was unmapped that its devices may still reach. Those
+of the hypervisor and the IOMMUs are in `implementation/libraries/{hv,iommu}`,
+which other components use too.
 
 - **Concurrency.** Kernel code runs with interrupts disabled under a big
   kernel lock (BKL): the kernel is effectively single-threaded while user

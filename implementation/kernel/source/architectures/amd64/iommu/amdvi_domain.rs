@@ -8,7 +8,7 @@
 use alloc::vec::Vec;
 
 use abi::Error;
-use iommu::amd64::amdvi::{self, ADDRESS, PRESENT, Translation};
+use iommu::amd64::amdvi::{self, ADDRESS, Changes, PRESENT, Translation};
 
 use super::amdvi::{Iommu, iommu, publish};
 use crate::memory::{phys, phys_to_virt};
@@ -23,9 +23,8 @@ pub struct Domain {
     devices: Vec<(usize, u16)>,
     /// Every page mapped so far is below this.
     mapped_end: u64,
-    /// The addresses `[start, end)` that hold what changed since the last
-    /// [`Domain::commit`], if anything did.
-    dirty: SpinLock<Option<(u64, u64)>>,
+    /// What changed since the last [`Domain::commit`].
+    changes: SpinLock<Changes>,
 }
 
 fn table(frame: u64) -> &'static mut [u64; 512] {
@@ -47,7 +46,7 @@ impl Domain {
             return Err(Error::NoMemory);
         };
         publish(root, 4096);
-        Ok(Domain { id, root, devices: Vec::new(), mapped_end: 0, dirty: SpinLock::new(None) })
+        Ok(Domain { id, root, devices: Vec::new(), mapped_end: 0, changes: SpinLock::new(Changes::default()) })
     }
 
     fn iommu(&self) -> &'static Iommu {
@@ -62,8 +61,7 @@ impl Domain {
 
     /// Notes that `[start, end)` changed, for the next commit.
     fn changed(&self, start: u64, end: u64) {
-        let mut dirty = self.dirty.lock();
-        *dirty = Some(dirty.map_or((start, end), |(s, e)| (s.min(start), e.max(end))));
+        self.changes.lock().add(start, end);
     }
 
     /// Maps the page at `address` to `frame`. The devices see it after
@@ -116,7 +114,7 @@ impl Domain {
     }
 
     /// Removes the mapping of the page at `address`, if any. The page may
-    /// be reused only after [`Domain::commit`].
+    /// be reused only once [`Domain::commit`] says that the units forgot it.
     pub fn unmap(&mut self, address: u64) {
         let Some(t) = self.last_table(address) else { return };
         let i = amdvi::index(address, 0);
@@ -143,21 +141,21 @@ impl Domain {
     /// Only what changed is named: a unit a hypervisor emulates for a device
     /// of its own (QEMU's) walks the tables over all it is told to forget,
     /// which for the whole of a guest's memory takes seconds.
-    pub fn commit(&self, unmapped: bool) {
+    ///
+    /// Says whether every unit did as it was told. If not, a device may
+    /// still reach what was unmapped, until a later commit makes up for it.
+    #[must_use]
+    pub fn commit(&self, unmapped: bool) -> bool {
         let iommu = self.iommu();
-        let changed = self.dirty.lock().take();
-        if !unmapped && !iommu.np_cache {
-            return;
-        }
-        let command = match changed {
-            Some((start, end)) => amdvi::invalidate_pages(self.id, start, end),
-            None if unmapped => amdvi::invalidate_domain(self.id),
-            None => return,
-        };
+        let Some(command) = self.changes.lock().command(self.id, unmapped, iommu.np_cache) else { return true };
+        let mut done = true;
         for u in self.units() {
-            // A failure is logged.
-            let _ = iommu.invalidate(u, &[command]);
+            done &= iommu.invalidate(u, &[command]).is_ok();
         }
+        if !done {
+            self.changes.lock().missed();
+        }
+        done
     }
 
     /// Puts device `sid` (a requester id on segment 0) in the domain. It
@@ -227,19 +225,20 @@ impl Domain {
         if already {
             // Not written again: that would refuse everything for a while,
             // and for good on failure, to the device that has it.
+            // (On failure it stays recorded: the unit may come to read it.)
             for &u in &new_units {
                 if iommu.invalidate(u, &[amdvi::invalidate_device_entry(alias)]).is_err() {
-                    self.devices.retain(|&(_, s)| s != sid);
                     return Err(Error::Internal);
                 }
             }
         } else {
             let entry = amdvi::entry_translated(self.root, iommu.levels, self.id);
-            if let Err(e) = iommu.set_translation(&units, alias, Some(entry)) {
+            if let Err(e) = iommu.set_translation(&units, alias, entry) {
                 crate::kwarn!("iommu: {:02x}:{:02x}.{}: {}", bus, dev, func, e);
                 // Unless the units could not be told: then it stays recorded,
-                // for the domain to revoke it again before its tables go.
-                if iommu.set_translation(&units, alias, None).is_ok() {
+                // for them to be told of what changes, and for the domain to
+                // revoke it again before its tables go.
+                if self.refuse(&units, alias).is_ok() {
                     self.devices.retain(|&(_, s)| s != sid);
                     iommu.left_guest(alias);
                 }
@@ -256,15 +255,26 @@ impl Domain {
         crate::kinfo!("iommu: {:02x}:{:02x}.{} is in domain {} now", bus, dev, func, self.id);
         Ok(())
     }
-}
 
-impl Drop for Domain {
-    fn drop(&mut self) {
+    /// Has the device of table entry `alias` reach nothing from now on, and
+    /// then `units`, which may be its, forget the domain's translations. Even
+    /// if the entry was refusing everything: a unit may have failed to forget
+    /// them as it came to.
+    fn refuse(&self, units: &[usize], alias: u16) -> Result<(), &'static str> {
         let iommu = self.iommu();
-        // The devices reach nothing from now on, and then the units forget
-        // the domain's translations, once, no device being in it any more:
-        // then its tables can go. (If a unit could not be told, they stay,
-        // lest a device walk freed memory.)
+        iommu.block(units, alias)?;
+        units.iter().try_for_each(|&u| iommu.invalidate(u, &[amdvi::invalidate_domain(self.id)]))
+    }
+
+    /// Takes the devices out of the domain: they reach nothing from now on,
+    /// and then the units forget the domain's translations, once, no device
+    /// being in it any more.
+    ///
+    /// Says whether every unit did as it was told. If not, a device may
+    /// still reach what the domain leads to, and this is to be called again.
+    #[must_use]
+    pub fn end(&mut self) -> bool {
+        let iommu = self.iommu();
         let mut forgotten = true;
         let mut sids: Vec<u16> = self.devices.iter().map(|&(_, s)| s).collect();
         sids.sort_unstable();
@@ -272,6 +282,12 @@ impl Drop for Domain {
         for sid in sids {
             let units: Vec<usize> = self.devices.iter().filter(|&&(_, s)| s == sid).map(|&(u, _)| u).collect();
             let alias = iommu.ivrs.effective_sid(0, sid);
+            // Another guest's by now, if this failed before: as it came
+            // there, its units forgot the entry it had here.
+            let entry = iommu.translation(alias).map(amdvi::translation);
+            if matches!(entry, Some(Translation::Tables(root)) if root != self.root) {
+                continue;
+            }
             let (bus, dev, func) = (sid >> 8, (sid >> 3) & 0x1F, sid & 7);
             if let Err(e) = iommu.block(&units, alias) {
                 crate::kwarn!("iommu: {:02x}:{:02x}.{}: {}; domain {} is kept", bus, dev, func, e, self.id);
@@ -284,9 +300,21 @@ impl Drop for Domain {
         for u in self.units() {
             forgotten &= iommu.invalidate(u, &[amdvi::invalidate_domain(self.id)]).is_ok();
         }
-        if !forgotten {
+        if forgotten {
+            self.devices.clear();
+        }
+        forgotten
+    }
+}
+
+impl Drop for Domain {
+    fn drop(&mut self) {
+        // (If a unit could not be told, the tables stay, lest a device walk
+        // freed memory.)
+        if !self.end() {
             return;
         }
+        let iommu = self.iommu();
         let mut tables: Vec<(u64, u32)> = alloc::vec![(self.root, iommu.levels - 1)];
         while let Some((t, level)) = tables.pop() {
             if level > 0 {

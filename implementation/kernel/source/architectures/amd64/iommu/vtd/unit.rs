@@ -273,14 +273,14 @@ impl Unit {
         let e = &mut table(frame)[(sid & 0xFF) as usize];
         let old = *e;
         let domain = |e: [u64; 2]| (e[1] >> 8) as u16;
-        // A present entry goes absent first, and is forgotten, so that the
-        // unit never reads half of the new one.
-        if vtd::context_state(old).is_some() {
-            // SAFETY (both blocks): the entry is the unit's, read by it.
-            unsafe { core::ptr::write_volatile(&mut e[0], 0) };
-            self.publish(at, 16);
-            self.invalidate(&[desc::context_device(domain(old), sid), desc::iotlb_domain(domain(old))])?;
-        }
+        // The entry goes absent first, and is forgotten, so that the unit
+        // never reads half of the new one. An absent one is forgotten too:
+        // the unit may have failed to forget what was there before, whose
+        // domain the other half still names.
+        // SAFETY (both blocks): the entry is the unit's, read by it.
+        unsafe { core::ptr::write_volatile(&mut e[0], 0) };
+        self.publish(at, 16);
+        self.invalidate(&[desc::context_device(domain(old), sid), desc::iotlb_domain(domain(old))])?;
         if let Some([low, high]) = entry {
             unsafe {
                 core::ptr::write_volatile(&mut e[1], high);

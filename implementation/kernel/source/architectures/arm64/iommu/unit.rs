@@ -3,12 +3,10 @@
 
 //! The SMMU itself: its registers, stream table and queues.
 
-use alloc::vec::Vec;
-
 use iommu::allowance::Allowance;
 use iommu::arm64::smmu::command::{self, Command};
 use iommu::arm64::smmu::register as reg;
-use iommu::arm64::smmu::{self, Capabilities, Event, Events, Notes, STE_BYTES, Ste};
+use iommu::arm64::smmu::{self, Capabilities, Commands, Errors, Event, Events, Notes, Orders, STE_BYTES, Ste};
 
 use crate::architecture::arm64::memory::flush_cache_range;
 use crate::memory::kvirt;
@@ -16,8 +14,10 @@ use crate::memory::paging::Cache;
 use crate::memory::{phys, phys_to_virt};
 use crate::synchronization::SpinLock;
 
-/// How long registers and the queue may keep the kernel waiting (spins).
+/// How long registers may keep the kernel waiting (spins).
 const SPINS: u32 = 10_000_000;
+/// How long the SMMU may take to do its commands.
+const TIMEOUT_NS: u64 = 1_000_000_000;
 /// The queues' sizes, at most: 256 commands, 256 events.
 const QUEUE_BITS: u32 = 8;
 const COMMAND_BYTES: u64 = 16;
@@ -35,20 +35,13 @@ pub struct Unit {
     /// The stream table, a frame's physical address, and its entries.
     table: u64,
     streams: u32,
-    /// Streams that are in a guest's domain.
-    translated: SpinLock<Vec<u32>>,
+    /// The command queue's frames, and how far it has been filled.
+    command_queue: u64,
     commands: SpinLock<Commands>,
     /// The event queue's frames, how far it has been read, and how many more
     /// of its events may be taken for now.
     event_queue: u64,
     events: SpinLock<(Events, Allowance)>,
-}
-
-struct Commands {
-    base: u64,
-    bits: u32,
-    /// Where the next one goes, with the wrap bit above.
-    prod: u32,
 }
 
 impl Unit {
@@ -127,8 +120,8 @@ impl Unit {
             flush: !(coherent && capabilities.coherent),
             table,
             streams,
-            translated: SpinLock::new(Vec::new()),
-            commands: SpinLock::new(Commands { base: commands, bits: command_bits, prod: 0 }),
+            command_queue: commands,
+            commands: SpinLock::new(Commands::new(command_bits)),
             event_queue: events,
             events: SpinLock::new((Events::new(event_bits), Allowance::default())),
         };
@@ -166,34 +159,14 @@ impl Unit {
         crate::kwarn!("iommu: the SMMU does not take its interrupts' control");
     }
 
-    /// Queues `commands` and a sync, and waits until the SMMU has done them.
+    /// Has the SMMU do `commands`, and waits until it has done them.
     pub fn command(&self, commands: &[Command]) -> Result<(), &'static str> {
-        let mut q = self.commands.lock();
-        let entries = 1u32 << q.bits;
-        let index = entries - 1;
-        for c in commands.iter().chain(&[command::sync()]) {
-            let at = q.base + ((q.prod & index) as u64) * COMMAND_BYTES;
-            // SAFETY: an entry of the queue, whose frames are the SMMU's
-            // and this code's.
-            unsafe { core::ptr::write_volatile(phys_to_virt(at) as *mut Command, *c) };
-            self.publish(at, COMMAND_BYTES);
-            // The index, then the wrap bit above it.
-            q.prod = (q.prod + 1) & (entries * 2 - 1);
-            self.write32(reg::CMDQ_PROD, q.prod);
-            // The SMMU keeps up: the queue is emptied before it can fill.
-            for spin in 0..=SPINS {
-                let cons = self.read32(reg::CMDQ_CONS) & (entries * 2 - 1);
-                if cons == q.prod {
-                    break;
-                }
-                if spin == SPINS {
-                    return Err("the SMMU does not go through its commands");
-                }
-                core::hint::spin_loop();
-            }
-        }
-        let error = self.read32(reg::GERROR) ^ self.read32(reg::GERRORN);
-        if error & 1 != 0 { Err("the SMMU refused a command") } else { Ok(()) }
+        let start = crate::time::now_ns();
+        let may_wait = || {
+            core::hint::spin_loop();
+            crate::time::now_ns() - start <= TIMEOUT_NS
+        };
+        self.commands.lock().give(self, commands, may_wait)
     }
 
     /// The entry of `stream`.
@@ -229,18 +202,13 @@ impl Unit {
         self.command(&[command::forget_stream(stream)])
     }
 
-    /// Whether `stream` is in a guest's domain.
-    pub fn is_translated(&self, stream: u32) -> bool {
-        self.translated.lock().contains(&stream)
-    }
-
-    /// Records whether `stream` is in a guest's domain.
-    pub fn set_translated(&self, stream: u32, translated: bool) {
-        let mut streams = self.translated.lock();
-        streams.retain(|&s| s != stream);
-        if translated {
-            streams.push(stream);
+    /// The tables of the guest's domain that `stream` is in, if it is in one.
+    pub fn tables_of(&self, stream: u32) -> Option<u64> {
+        if stream >= self.streams {
+            return None;
         }
+        // SAFETY: an entry of the table, of the frames the unit owns.
+        smmu::ste_tables(&unsafe { core::ptr::read_volatile(self.entry(stream)) })
     }
 
     /// Hands the events in the queue to `report` and acknowledges the SMMU's
@@ -278,7 +246,27 @@ impl Notes for Unit {
     fn give_back(&self, taken: u32) {
         self.write32(reg::EVENTQ_CONS, taken);
     }
+}
 
+impl Orders for Unit {
+    fn write(&self, index: u32, command: Command) {
+        let at = self.command_queue + index as u64 * COMMAND_BYTES;
+        // SAFETY: an entry of the queue, whose frames are the SMMU's and
+        // this code's.
+        unsafe { core::ptr::write_volatile(phys_to_virt(at) as *mut Command, command) };
+        self.publish(at, COMMAND_BYTES);
+    }
+
+    fn give(&self, given: u32) {
+        self.write32(reg::CMDQ_PROD, given);
+    }
+
+    fn done(&self) -> u32 {
+        self.read32(reg::CMDQ_CONS)
+    }
+}
+
+impl Errors for Unit {
     fn errors(&self) -> (u32, u32) {
         (self.read32(reg::GERROR), self.read32(reg::GERRORN))
     }

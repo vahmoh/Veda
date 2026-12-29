@@ -7,11 +7,16 @@
 //!
 //! * [`memory`]: the searches of the frame allocator's bitmap, the pages the
 //!   kernel can take back when memory is short, and the slabs of its heap.
+//! * [`virtualization`]: what is mapped in a guest's memory, and what was
+//!   unmapped that its devices may still reach.
 
 #![no_std]
 
+extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
 #[path = "memory/library.rs"]
 pub mod memory;
+#[path = "virtualization/library.rs"]
+pub mod virtualization;

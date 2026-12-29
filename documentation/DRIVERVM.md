@@ -264,6 +264,15 @@ invalidates the IOTLB before the pages are reused. Functions are attached
 before the guest runs; when it ends, their context entries go, so they
 reach nothing until another guest takes them.
 
+A unit that refuses an invalidation, or does not finish it, may lead a device
+to the old pages still. So nothing else gets them until every unit has
+confirmed that it forgot them. What was unmapped stays with the guest, and
+nothing can be mapped in its place (`Busy`), until the units confirm it with a
+later change; what a guest had when it ended stays with the kernel, which asks
+the units again as it makes the next guest. A unit stops at a command that it
+refuses, so the kernel takes that one out of its queue, and the unit goes on
+with those that follow.
+
 With AMD-Vi (the IVRS table's units) the same holds by other structures:
 one device table, with an entry for every requester id, which passes a
 device's requests through and aborts its interrupts until one is routed to
