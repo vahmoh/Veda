@@ -110,8 +110,7 @@ before it, **Settings → Agent**: *Voice* says what they are and under
 which licences, and that they came with the system. Where they did not,
 it fetches them, and *Voice files*, under *Advanced* there,
 removes them. `documentation/models.vts` takes the README's picture of
-Settings on this page, with Qwen3.5 4B fetched and thought with by the
-agent.
+Settings on this page, with Qwen3.5 4B suggested and ready to fetch.
 
 Once the agent thinks with a model on this computer, say "Hey Veda" and
 talk with it, or open Agentic Mode (Super+A), where you may write to it as

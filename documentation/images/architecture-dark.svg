@@ -1,0 +1,42 @@
+<!-- SPDX-FileCopyrightText: © 2026 Vahid Mohammadi -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="350" viewBox="0 0 760 350">
+  <title>How Veda is built</title>
+  <style>
+    rect { fill: #fff; fill-opacity: .045; stroke: #fff; stroke-opacity: .16 }
+    .agent { fill: url(#light); fill-opacity: 1; stroke: #8eb1ff; stroke-opacity: .55 }
+    .contained { stroke-dasharray: 6 5; stroke-opacity: .4 }
+    text { font: 16px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; fill: #9198a1 }
+    .name { font-size: 22px; font-weight: 600; fill: #f0f6fc }
+  </style>
+  <linearGradient id="light" x2="1" y2="1">
+    <stop stop-color="#5b7cff" stop-opacity=".34"/>
+    <stop offset="1" stop-color="#5b7cff" stop-opacity=".07"/>
+  </linearGradient>
+
+  <rect class="agent" x="1" y="1" width="262" height="92" rx="14"/>
+  <circle cx="46" cy="47" r="16" fill="none" stroke="#fff" stroke-width="5"/>
+  <text class="name" x="80" y="42">The agent</text>
+  <text x="80" y="68">part of the system</text>
+
+  <rect x="277" y="1" width="482" height="92" rx="14"/>
+  <text class="name" x="311" y="42">Applications</text>
+  <text x="311" y="68">each tells the agent what it can do</text>
+
+  <circle cx="270" cy="47" r="15" fill="#0d1117" stroke="#8eb1ff" stroke-opacity=".55"/>
+  <path d="M264 47h12m-5-5 5 5-5 5" fill="none" stroke="#8eb1ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <rect x="1" y="107" width="482" height="92" rx="14"/>
+  <text class="name" x="28" y="148">Services</text>
+  <text x="28" y="174">windows, files, network, sound, accounts</text>
+
+  <rect class="contained" x="497" y="107" width="262" height="92" rx="14"/>
+  <text class="name" x="524" y="148">Driver VM</text>
+  <text x="524" y="174">Linux's drivers, contained</text>
+
+  <rect x="1" y="213" width="758" height="92" rx="14"/>
+  <text class="name" x="28" y="254">Microkernel and hypervisor</text>
+  <text x="28" y="280">isolation, scheduling, memory, messages</text>
+
+  <text x="380" y="338" text-anchor="middle">x86-64 PCs, and ARM64 in QEMU</text>
+</svg>

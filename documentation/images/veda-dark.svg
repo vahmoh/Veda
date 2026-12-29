@@ -1,0 +1,15 @@
+<!-- SPDX-FileCopyrightText: © 2026 Vahid Mohammadi -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<!-- The letters are Inter's, as outlines: a picture in a README loads no font. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="260" height="204" viewBox="0 0 260 204">
+  <title>Veda</title>
+  <style>
+    .light{animation:breathe 5.2s linear infinite}
+    @keyframes breathe{0%{opacity:0.78}12.5%{opacity:0.936}25%{opacity:1}37.5%{opacity:0.936}50%{opacity:0.78}62.5%{opacity:0.624}75%{opacity:0.56}87.5%{opacity:0.624}100%{opacity:0.78}}
+    @media (prefers-reduced-motion:reduce){.light{animation:none}}
+  </style>
+  <radialGradient id="glow"><stop offset="17.9%" stop-color="#8eb1ff" stop-opacity="0.0"/><stop offset="25.6%" stop-color="#8eb1ff" stop-opacity="0.037"/><stop offset="33.3%" stop-color="#8eb1ff" stop-opacity="0.147"/><stop offset="39.9%" stop-color="#8eb1ff" stop-opacity="0.3"/><stop offset="51.3%" stop-color="#8eb1ff" stop-opacity="0.3"/><stop offset="61.5%" stop-color="#8eb1ff" stop-opacity="0.187"/><stop offset="71.8%" stop-color="#8eb1ff" stop-opacity="0.1"/><stop offset="82.1%" stop-color="#8eb1ff" stop-opacity="0.041"/><stop offset="92.3%" stop-color="#8eb1ff" stop-opacity="0.0075"/><stop offset="100%" stop-color="#8eb1ff" stop-opacity="0.0"/></radialGradient>
+  <circle class="light" cx="130" cy="76" r="74.1" fill="url(#glow)"/>
+  <circle cx="130" cy="76" r="33.778" fill="none" stroke="#fff" stroke-width="8.444"/>
+  <path fill="#fff" d="M56.39 143.98L45.69 143.98L64.64 197.8L76.67 197.8L95.64 143.98L84.92 143.98L70.94 186.34L70.39 186.34ZM112.52 198.58C121.94 198.58 128.39 193.98 130.08 186.97L121.19 185.97C119.91 189.39 116.75 191.17 112.66 191.17C106.5 191.17 102.44 187.12 102.36 180.22L130.47 180.22L130.47 177.3C130.47 163.14 121.95 156.91 112.03 156.91C100.47 156.91 92.92 165.39 92.92 177.84C92.92 190.52 100.36 198.58 112.52 198.58ZM102.38 173.8C102.67 168.66 106.48 164.31 112.16 164.31C117.62 164.31 121.3 168.31 121.36 173.8ZM150.15 198.5C157.09 198.5 160.23 194.38 161.71 191.44L162.29 191.44L162.29 197.8L171.65 197.8L171.65 143.98L162.12 143.98L162.12 164.11L161.71 164.11C160.28 161.19 157.31 156.91 150.18 156.91C140.86 156.91 133.53 164.22 133.53 177.67C133.53 190.97 140.65 198.5 150.15 198.5ZM152.81 190.7C146.53 190.7 143.21 185.19 143.21 177.61C143.21 170.09 146.48 164.72 152.81 164.72C158.93 164.72 162.29 169.78 162.29 177.61C162.29 185.45 158.89 190.7 152.81 190.7ZM190.11 198.61C196.45 198.61 200.23 195.64 201.96 192.25L202.28 192.25L202.28 197.8L211.42 197.8L211.42 170.78C211.42 160.11 202.71 156.91 195.03 156.91C186.53 156.91 180.01 160.69 177.92 168.05L186.79 169.31C187.75 166.55 190.42 164.19 195.07 164.19C199.5 164.19 201.9 166.45 201.9 170.42L201.9 170.58C201.9 173.31 199.04 173.44 191.92 174.2C184.09 175.05 176.61 177.38 176.61 186.47C176.61 194.41 182.4 198.61 190.11 198.61ZM192.57 191.62C188.61 191.62 185.78 189.81 185.78 186.31C185.78 182.66 188.95 181.14 193.21 180.53C195.7 180.19 200.7 179.56 201.93 178.56L201.93 183.31C201.93 187.81 198.31 191.62 192.57 191.62Z"/>
+</svg>
