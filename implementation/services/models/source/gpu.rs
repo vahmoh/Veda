@@ -162,6 +162,8 @@ fn kept_stat(about: kept::About) -> Stat {
         device: DEVICE,
         mode: Stat::usual_mode(about.folder, false, false),
         links: 1,
+        owner: runtime::process::UID,
+        group: runtime::process::UID,
         ..Stat::default()
     }
 }
@@ -423,6 +425,8 @@ impl Files {
             executable: file.executable,
             mode: Stat::usual_mode(false, file.executable, true),
             links: 1,
+            owner: runtime::process::UID,
+            group: runtime::process::UID,
             ..Stat::default()
         }
     }
@@ -437,6 +441,8 @@ impl Files {
             executable,
             mode: Stat::usual_mode(is_dir, executable, name != KEPT),
             links: 1,
+            owner: runtime::process::UID,
+            group: runtime::process::UID,
             ..DirEntry::default()
         };
         if directory.is_empty() {
@@ -456,7 +462,7 @@ impl vfs::Server for Files {
         if self.open.len() >= MAX_OPEN {
             return Err(FsError::TooMany);
         }
-        let changing = flags & !open_flags::READ != 0;
+        let changing = flags & (open_flags::WRITE | open_flags::CREATE | open_flags::TRUNCATE) != 0;
         let opened = match self.named(&path)? {
             Named::Directory(_) => return Err(FsError::IsDir),
             Named::File(_) if changing => return Err(FsError::ReadOnly),
@@ -546,6 +552,8 @@ impl vfs::Server for Files {
                 device: DEVICE,
                 mode: Stat::usual_mode(true, false, true),
                 links: 1,
+                owner: runtime::process::UID,
+                group: runtime::process::UID,
                 ..Stat::default()
             }),
         }
@@ -572,6 +580,8 @@ impl vfs::Server for Files {
                     inode: KEPT_NUMBERS + about.number,
                     mode: Stat::usual_mode(about.folder, false, false),
                     links: 1,
+                    owner: runtime::process::UID,
+                    group: runtime::process::UID,
                     ..DirEntry::default()
                 };
                 listed.into_iter().map(entry).collect()
@@ -969,8 +979,8 @@ pub struct Card {
     /// The first card NVIDIA's driver drives, as it is named; empty where
     /// there is none.
     pub name: String,
-    /// Its memory and what of it is in use (bytes); 0 until the driver
-    /// has started it.
+    /// The memory of all the cards it drives and what of it is in use
+    /// (bytes); 0 until the driver has started them.
     pub memory: u64,
     pub used: u64,
     /// NVIDIA's driver is here, and has a card and a GPU VM to drive.
@@ -996,6 +1006,11 @@ pub fn card() -> Card {
         (true, Driver::Fetching) => (false, "NVIDIA's driver is being fetched"),
         (true, Driver::Absent) => (false, "NVIDIA's driver has not been fetched (Settings, or `gpu install`)"),
     };
-    // The driver says megabytes.
-    Card { name: found.name.clone(), memory: found.memory << 20, used: found.used << 20, driven, note: note.into() }
+    // The engine spreads a model over every card driven. The driver says
+    // megabytes.
+    let driven_cards = status.cards.iter().filter(|c| c.support == Support::Driven);
+    let (memory, used) = driven_cards.fold((0u64, 0u64), |(memory, used), c| {
+        (memory.saturating_add(c.memory << 20), used.saturating_add(c.used << 20))
+    });
+    Card { name: found.name.clone(), memory, used, driven, note: note.into() }
 }
