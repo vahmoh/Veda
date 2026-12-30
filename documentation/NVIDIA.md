@@ -61,9 +61,9 @@ drives each, the driver (not here, being fetched, here) and the GPU VM.
 An administrator fetches the driver there, and removes it. Fetching asks
 first: the page shows where NVIDIA publishes its licence, and nothing is
 fetched until the person chooses "I agree, fetch it". Where the driver
-would have no card to drive, it is not offered. The driver stays until
-the computer is restarted, which the page says ([The
-driver](#the-driver)), and is fetched again after that, the same way.
+would have no card to drive, it is not offered. The driver stays after a
+restart where the computer has a home disk, which the page says ([The
+driver](#the-driver)).
 
 **The Terminal's `gpu` command** does the same, and runs programs:
 
@@ -183,19 +183,19 @@ unpacks to, that is 668 MiB on a computer with today's cards (625 MiB
 with only cards of the GeForce 16 and RTX 20 series, whose firmware is
 smaller).
 
-**Where the files are.** Under `/tmp/.private/compute/driver/`, which is
-the service's alone as its private directory in `/home` is
-([Architecture](ARCHITECTURE.md), Private directories), with a record of
-the installer they came out of and of each file's size, by which the
-service knows that the driver is here, whole. `/tmp` is emptied at every
-start. So the driver lasts until the computer is restarted, and is fetched
-again after that, on the person's word as the first time. (It was put there
-when all of `/home` was written again at every save; it could be kept in
-`/home` now.) The service fetches it only
-where the computer has the memory: for a GPU VM at all (4 GiB), and free
-at the moment for the files, their unpacking and Veda's own share (1.9
-GiB for NVIDIA's installer); a computer without is told so before
-anything is fetched.
+**Where the files are.** Under `/home/.private/compute/driver/`, the
+service's private directory ([Architecture](ARCHITECTURE.md), Private
+directories), with a record of the installer they came out of and of each
+file's size, by which the service knows that the driver is here, whole. On
+a computer with a home disk the driver stays across restarts. Without one,
+as on a live system, `/home` is in memory: the driver is fetched again
+after a restart, on the person's word as the first time. The service
+fetches it only where the computer has the memory for a GPU VM at all
+(4 GiB) and the room for the driver. On a home disk, the disk needs room
+for the files (twice the installer's size: 787 MiB for NVIDIA's), and
+memory has to be free for their unpacking and Veda's own share (1.1 GiB).
+Without one, memory has to be free for all of it (1.9 GiB). A computer
+without is told so before anything is fetched.
 
 **The licence.** The service fetches nothing unless the caller says the
 person has read NVIDIA's licence and agrees to it. Settings and the `gpu`
@@ -357,8 +357,8 @@ The registry says who a caller is; `compute::policy` decides.
   for them (`nvidia-smi`, run in the GPU VM as a user that is no one's)
   when someone asks and what it last said is five seconds old, and when
   a program on the card has ended, as the driver says them nowhere else.
-* The driver's files (668 MiB, with today's cards) are fetched again
-  after a restart ([The driver](#the-driver)).
+* Without a home disk the driver's files (668 MiB, with today's cards)
+  are fetched again after a restart ([The driver](#the-driver)).
 * CUDA's libraries are kept; OptiX (ray tracing) is not, nor what shares
   a picture with OpenGL or Vulkan, nor the encryption of confidential
   computing, which needs OpenSSL.
@@ -378,15 +378,14 @@ The registry says who a caller is; `compute::policy` decides.
   stand-in for NVIDIA's installer from the test's web server (`{driver}`,
   made by `automation/source/drivertest.rs` in NVIDIA's format: the same
   reader, the same checks). It covers the refusal without the agreement,
-  fetching, a program as its person in their home with their files
-  (`validation/linux/gpujob.rs` checks its own surroundings), a C++
-  program linked dynamically against the GPU VM's glibc and GCC's
-  libraries (`validation/linux/gpudynamic.cc`: exceptions, threads,
-  OpenMP, its account by name, the locales, and the stand-ins for
-  NVIDIA's libraries loaded by name), a program found by name, input and
-  output,
-  what a program leaves behind, Ctrl+C, the GPU VM stopping when idle and
-  starting again, and removing.
+  fetching, the driver still there after a restart, a program as its
+  person in their home with their files (`validation/linux/gpujob.rs`
+  checks its own surroundings), a C++ program linked dynamically against
+  the GPU VM's glibc and GCC's libraries (`validation/linux/gpudynamic.cc`:
+  exceptions, threads, OpenMP, its account by name, the locales, and the
+  stand-ins for NVIDIA's libraries loaded by name), a program found by
+  name, input and output, what a program leaves behind, Ctrl+C, the GPU VM
+  stopping when idle and starting again, and removing.
 * `validation/ui/settings-graphics.vts`: Settings → Graphics cards, the
   agreement (Enter alone agrees to nothing) and removal.
 

@@ -188,8 +188,8 @@ fn install(service: &compute::Client, agreed: bool) -> Result<(), Failed> {
             "The driver is NVIDIA's own software, not Veda's and not free software. It is fetched\n\
              from NVIDIA ({}) to this computer, and used under NVIDIA's licence:\n\
              \n  {address}\n\n\
-             `gpu licence` shows it here. The driver is kept in memory until this computer is\n\
-             restarted, and is fetched again after that.",
+             `gpu licence` shows it here. The driver is kept in /home: it stays after a restart\n\
+             where this computer has a home disk.",
             bytes(s.size)
         );
         if !agree("Have you read NVIDIA's licence, and do you agree to it?") {
@@ -203,7 +203,7 @@ fn install(service: &compute::Client, agreed: bool) -> Result<(), Failed> {
     let installed = answered(service.install(true, Some(theirs)));
     let _ = shower.join();
     installed?;
-    println!("NVIDIA's driver {} is here until this computer is restarted.", s.release);
+    println!("NVIDIA's driver {} is here.", s.release);
     println!("`gpu run PROGRAM` runs a program on the card.");
     Ok(())
 }

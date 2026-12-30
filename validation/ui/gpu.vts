@@ -10,11 +10,13 @@
 # licence, fetches it with it, and runs a Linux program in the GPU VM (a
 # second Linux VM, started for the first program): as its person, in their
 # home, with their files, its input and output on the terminal, its exit
-# status the command's. A program linked dynamically against glibc and
-# GCC's libraries finds them there, and loads NVIDIA's libraries by name.
-# A program is interrupted and ended from Veda; the GPU VM stops when
-# nothing has run for a while (twenty seconds here), and starts again for
-# the next program; and removing the driver leaves none.
+# status the command's. The driver is on the home disk, so it is still there
+# after a restart, and what follows runs with it. A program linked
+# dynamically against glibc and GCC's libraries finds them there, and loads
+# NVIDIA's libraries by name. A program is interrupted and ended from Veda;
+# the GPU VM stops when nothing has run for a while (twenty seconds here),
+# and starts again for the next program; and removing the driver leaves
+# none.
 # Results are checked with the shell's `logger` command, which writes to
 # the serial log.
 requires linux-programs
@@ -47,6 +49,21 @@ wait-serial "terminal: gpu-installed-0" 30
 type "gpu status > status.txt; grep 'is here' status.txt && logger gpu-is-here"
 key ret
 wait-serial "terminal: gpu-is-here" 30
+# After a restart it is still here: nothing is fetched again.
+type "sync && logger gpu-saved"
+key ret
+wait-serial "terminal: gpu-saved" 30
+reset
+wait-serial "desktop ready" 90
+wait-serial "compute: ready (NVIDIA's driver 620.73.04: 7 files" 60
+wait-serial "started terminal" 60
+wait 3
+key meta_l-up
+wait 2
+type "gpu status > status.txt; grep 'is here' status.txt && logger gpu-still-here"
+key ret
+wait-serial "terminal: gpu-still-here" 30
+reject-serial "compute: fetching NVIDIA's driver"
 # A program of the person's, in their home, with a file Veda wrote.
 type "cp /system/tests/linux/gpujob . && echo from-veda > given.txt && gpu run ./gpujob check from-veda > job.txt 2> job-errors.txt; logger gpu-job-$?"
 key ret

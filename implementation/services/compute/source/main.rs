@@ -42,7 +42,7 @@ use std::collections::BTreeMap;
 use abi::signals;
 use compute::options::Options;
 use compute::record::Record;
-use compute::sizing::Short;
+use compute::sizing::{Room, Short};
 use compute::{policy, sizing};
 use ipc::{Decode, Encode, WaitSet};
 use nvidia::chip::{Chip, Firmware, Support as Drives};
@@ -51,6 +51,7 @@ use proto::compute::compute as protocol;
 use proto::compute::{
     Card, CardStatus, ComputeError, Device, Driver, Failure, PROGRAM_ENDED, Program, Status, Support, VmState,
 };
+use proto::fs::vfs;
 use proto::init::ClientIdentity;
 use runtime::object::{Channel, Message};
 use runtime::println;
@@ -73,6 +74,8 @@ const MAX_PROGRAMS: usize = 64;
 /// runs a program of NVIDIA's there each time. It is asked at once when a
 /// program on the cards has ended.
 const MEASURE_AGE: u64 = 5_000_000_000;
+/// How long the file system has to say how full `/home` is (nanoseconds).
+const SPACE_TIME_NS: u64 = 10_000_000_000;
 
 /// The methods answered once the worker is done.
 const INSTALL: u32 = 3;
@@ -336,11 +339,12 @@ impl Service {
         if self.installed() {
             return Admitted::Now(Ok(()));
         }
-        // The files are kept in memory: a computer without the memory for
-        // them, or for a GPU VM to use them in, is told before they are
-        // fetched.
+        // The files are kept in `/home`: a computer without the room for
+        // them there, or without the memory to unpack them or for a GPU VM
+        // to use them in, is told before they are fetched.
         if let Ok(info) = runtime::object::system_info()
-            && let Err(short) = sizing::fetch(self.options.source.size, info.total_memory, info.free_memory)
+            && let Err(short) =
+                sizing::fetch(self.options.source.size, home_room(), info.total_memory, info.free_memory)
         {
             let why = match short {
                 Short::Ever(needed) => format!(
@@ -349,9 +353,12 @@ impl Service {
                     needed >> 30
                 ),
                 Short::Now(needed) => format!(
-                    "too little memory is free for NVIDIA's driver, which is kept in memory: {} MiB are free, and it \
-                     takes {} MiB",
+                    "too little memory is free to fetch NVIDIA's driver: {} MiB are free, and it takes {} MiB",
                     info.free_memory >> 20,
+                    needed >> 20
+                ),
+                Short::Disk(needed) => format!(
+                    "too little room is free on the home disk for NVIDIA's driver, which takes {} MiB there",
                     needed >> 20
                 ),
             };
@@ -736,6 +743,22 @@ impl Service {
             }
             self.idle();
         }
+    }
+}
+
+/// Where the driver's files would be kept: on the home disk, with what it
+/// has free, if that is where `/home` is; else in memory, as on a live
+/// system. A file system that does not say is taken to keep them in memory,
+/// which asks the most of the computer.
+fn home_room() -> Room {
+    let space = proto::connect(vfs::NAME).ok().and_then(|channel| {
+        let files = vfs::Client::new(channel);
+        files.set_timeout(SPACE_TIME_NS);
+        files.space("/home".into()).ok()?.ok()
+    });
+    match space {
+        Some(space) if space.persistent => Room::Disk(space.total.saturating_sub(space.used)),
+        _ => Room::Memory,
     }
 }
 

@@ -850,20 +850,21 @@ pub fn test_the_lock() -> TestResult {
 const PRIVATE: &str = "/home/.private";
 /// And those for what they do not keep, which is in memory.
 const UNKEPT: &str = "/tmp/.private";
-/// A place in one of those: where the compute service has NVIDIA's driver,
-/// which the GPU VM runs (there or not, the answer is the same).
+/// A place in one of those (there or not, the answer is the same).
 const UNKEPT_FILE: &str = "/tmp/.private/compute/driver/record";
 
 /// Files in them: the Wi-Fi service's saved networks (passphrases among
 /// them), the Bluetooth service's paired devices (their link keys among
 /// them), the firewall's settings, the accounts with their passwords'
-/// records and the agent's key for a language model service.
-const PRIVATE_FILES: [&str; 5] = [
+/// records, the agent's key for a language model service, and NVIDIA's
+/// driver, which the GPU VM runs (there or not, the answer is the same).
+const PRIVATE_FILES: [&str; 6] = [
     "/home/.private/wlan/networks",
     "/home/.private/bluetooth/devices",
     "/home/.private/network/firewall",
     "/home/.private/accounts/accounts",
     "/home/.private/agent/anthropic-key",
+    "/home/.private/compute/driver/record",
 ];
 
 /// What a build of the system has for one service alone, in its image: the
