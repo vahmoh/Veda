@@ -512,13 +512,17 @@ stage rust_stage0 @RUST_STAGE0 @ROOT
 # checkout, and Cargo reads the configuration of every directory above the
 # one it runs in: the checkout's (its .cargo/config.toml) is Veda's own and
 # must not reach Rust's build. Its Cargo runs from the root directory
-# instead, given the release's configuration (its vendored crates).
+# instead, given the release's configuration (its vendored crates) after
+# Cargo's command: x.py gives settings of its own there, and with those Cargo
+# forgets what `--config` gives before the command.
 stage_rust() {
 	local b=$BUILD/rust
 	rm -rf "$b" "$RUST" && mkdir -p "$b"
 	cat > "$b/cargo" <<-EOF
 	#!/bin/sh
-	cd / && exec "$BUILD/rust-stage0/bin/cargo" --config "$SRC/rust/.cargo/config.toml" "\$@"
+	command=\$1
+	shift
+	cd / && exec "$BUILD/rust-stage0/bin/cargo" "\$command" --config "$SRC/rust/.cargo/config.toml" "\$@"
 	EOF
 	chmod +x "$b/cargo"
 	cat > "$b/bootstrap.toml" <<-EOF
@@ -580,7 +584,7 @@ stage_rust() {
 	# Veda's checkout (see the Cargo above).
 	mkdir -p "$RUST/lib/rustlib/src/rust"
 	cp -a "$SRC/rust/library" "$RUST/lib/rustlib/src/rust/library"
-	# What built it (some 9 GB) is not needed once Rust is installed: this
+	# What built it (some 8 GB) is not needed once Rust is installed: this
 	# stage builds it all again when it runs again. The logs stay.
 	find "$b" -mindepth 1 -maxdepth 1 ! -name '*.log' -exec rm -rf {} +
 }

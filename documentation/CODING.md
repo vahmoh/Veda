@@ -8,7 +8,7 @@ dependencies to its errors, tests and licence headers.
 
 ## Language and dependencies
 
-* **Rust 2024 edition, stable toolchain** (tested with 1.99), on the
+* **Rust 2024 edition, stable toolchain** (tested with 1.101), on the
   development machine and in the toolchain, which builds the same release
   with Veda's target for the programs on the standard library
   ([Rust on Veda](RUST.md)). No nightly features, no `RUSTC_BOOTSTRAP`.

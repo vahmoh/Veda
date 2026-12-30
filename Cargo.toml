@@ -130,7 +130,6 @@ default-members = ["automation"]
 version = "0.2.0"
 edition = "2024"
 license = "GPL-3.0-only"
-authors = ["Vahid Mohammadi"]
 repository = "https://github.com/vahmoh/Veda"
 
 [workspace.dependencies]
@@ -398,6 +397,12 @@ new_without_default = "allow"
 # Drawing functions take a canvas, font, size, position, text and colour;
 # bundling those into structs would only obscure the call sites.
 too_many_arguments = "allow"
+
+# Cargo takes a dependency for unused if nothing that it builds uses it, and
+# `cargo test` builds a program's library alone ("Library crates" in
+# documentation/CODING.md), not the program that uses the dependency.
+[workspace.lints.cargo]
+unused_dependencies = "allow"
 
 # The OS is always built with `panic = "abort"`: there is no unwinder in
 # Veda. (Cargo ignores this for `cargo test`, which needs unwinding.)

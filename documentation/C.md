@@ -388,7 +388,7 @@ sudo apt install build-essential m4 bison flex curl git libgmp-dev libmpfr-dev l
 | `gcc` | 16.2.0 | Veda's target (`gcc/config/veda.h`: musl, `/system`, static linking by default, dynamic with `-pie`, shared libraries), libgcc's configuration, its runtime shared too (libgcc_s, and libstdc++ and libatomic through libtool, which `libtool.m4` teaches Veda), its unwinder on `dl_iterate_phdr`, libstdc++'s checks of the C library, libatomic; `x86_64-veda` (the System V x86-64 ABI) |
 | `gmp`, `mpfr`, `mpc` | 6.3.0, 4.2.2, 1.4.1 | `config.sub` knows Veda |
 | `musl` | 1.2.6 | Its hooks into the POSIX layer (system calls, `_start`, thread entry points, `__init_libc`, `posix_spawn`, the main thread's stack, the time zone), name lookups, its databases in `/system/etc`, the program in `dl_iterate_phdr` and `dladdr`; its dynamic linker in `libc.so` with the layer (the startup message, where libraries are found, how they are mapped) |
-| `rust` | 1.99.0 | Veda's target in the compiler, the standard library on the C library |
+| `rust` | 1.101.0 | Veda's target in the compiler, the standard library on the C library |
 | `dav1d` | 1.5.4 | None: built as released (meson) |
 | `checkasm` | 1.2.0 | None: dav1d's tests are built with it |
 | `ffmpeg` | 9.0.2 | `veda` as a target operating system in `configure`; only the demuxers, decoders and parsers the media decoder uses |

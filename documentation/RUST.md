@@ -204,7 +204,7 @@ Rust programs share the limits of C programs
 
 `cargo automation toolchain` builds Rust after the C toolchain
 ([C on Veda](C.md#the-toolchain)) from the `rust` port: the release's
-source, `rustc-1.99.0-src.tar.xz`, pinned by its SHA-256 (its signature
+source, `rustc-1.101.0-src.tar.xz`, pinned by its SHA-256 (its signature
 was checked against the Rust project's release key when it was pinned),
 and Veda's patches for the compiler's target, the standard library, the
 `libc` crate and the unwinder
@@ -226,9 +226,9 @@ Rust's build program, `x.py`, then works in `target/toolchain/build/rust`:
    where editors find its definitions).
 
 The build then links a program for Veda, checks it with Clippy, and
-removes what built Rust (some 9 GB), keeping the logs. Rust takes about a
+removes what built Rust (some 8 GB), keeping the logs. Rust takes about a
 quarter of an hour of the toolchain's half hour on a recent PC, LLVM half
-of it; the patched source stays in `target/toolchain/src/rust` (4.5 GB).
+of it; the patched source stays in `target/toolchain/src/rust` (4.6 GB).
 Rust's Cargo runs outside Veda's checkout, on the release's vendored
 crates, so that the checkout's `.cargo/config.toml` does not reach it.
 CMake (for LLVM) and Python 3 (for `x.py`) are among the toolchain's

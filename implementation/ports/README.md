@@ -58,7 +58,7 @@ the release vendors.
 | `gcc` | 16.2.0 | GPL-3.0-or-later WITH GCC-exception-3.1 | C and C++ (cross), C (native) |
 | `gmp`, `mpfr`, `mpc` | 6.3.0, 4.2.2, 1.4.1 | GMP LGPL-3.0-or-later OR GPL-2.0-or-later; MPFR and MPC LGPL-3.0-or-later | The native GCC's libraries |
 | `musl` | 1.2.6 | MIT | The C library |
-| `rust` | 1.99.0 | MIT OR Apache-2.0; its LLVM Apache-2.0 WITH LLVM-exception | Compiler, standard library for Veda's target, Clippy |
+| `rust` | 1.101.0 | MIT OR Apache-2.0; its LLVM Apache-2.0 WITH LLVM-exception | Compiler, standard library for Veda's target, Clippy |
 | `dav1d` | 1.5.4 | BSD-2-Clause | AV1, in FFmpeg |
 | `checkasm` | 1.2.0 | BSD-2-Clause | The tests of dav1d's assembly |
 | `ffmpeg` | 9.0.2 | LGPL-2.1-or-later | `media-decoder`, the sandboxed decoder of Videos |

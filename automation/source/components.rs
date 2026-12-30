@@ -260,7 +260,7 @@ fn build_std_programs(programs: &[Program], profile: Profile) -> Result<Vec<(Pro
     if !programs.is_empty() {
         let dir = toolchain::std_target_dir().join(std_target).join(profile.dir());
         // Linked again when the C library's POSIX layer has changed.
-        toolchain::forget_old_links(&dir, &programs.iter().map(|p| p.binary).collect::<Vec<_>>())?;
+        toolchain::forget_old_links(&dir, &programs.iter().map(|p| (p.package, p.binary)).collect::<Vec<_>>())?;
         util::status("Building", format!("{} programs on the standard library ({std_target})", programs.len()));
         let mut cmd = rust.cargo_for_programs();
         // Where the web engine is, for the programs linked with it.

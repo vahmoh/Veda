@@ -200,14 +200,12 @@ fn forget_other_builds(dir: &Path, now: &str) -> Result {
     util::write_atomically(&note, now)
 }
 
-/// Removes `binaries`, programs on the standard library linked in
-/// `profile_dir`, if they were linked with another POSIX layer than the C
-/// library has now, so that Cargo links them again with it: it does not see
-/// the C library change. What it linked is `deps/<binary>-<hash>`, which
-/// the binary is a copy of: without it, Cargo builds the program again (but
-/// not the crates the program depends on). A note in `profile_dir` says
-/// which layer they were linked with.
-pub fn forget_old_links(profile_dir: &Path, binaries: &[&str]) -> Result {
+/// Removes `programs`, on the standard library (each its package and its
+/// binary), linked in `profile_dir`, if they were linked with another POSIX
+/// layer than the C library has now, so that Cargo links them again with it:
+/// it does not see the C library change ([`remove_links`]). A note in
+/// `profile_dir` says which layer they were linked with.
+pub fn forget_old_links(profile_dir: &Path, programs: &[(&str, &str)]) -> Result {
     let note = profile_dir.join("posix-layer");
     let object = posix_layer_object();
     let meta = std::fs::metadata(&object).map_err(|e| format!("{}: {e}", object.display()))?;
@@ -216,32 +214,42 @@ pub fn forget_old_links(profile_dir: &Path, binaries: &[&str]) -> Result {
     if std::fs::read_to_string(&note).is_ok_and(|linked| linked == now) {
         return Ok(());
     }
-    let linked = |name: &str| -> bool {
-        // `<binary>-<hash>`, the crate's name as rustc has it.
+    remove_links(profile_dir, programs)?;
+    util::create_dir_all(profile_dir)?;
+    util::write_atomically(&note, &now)
+}
+
+/// Removes the binaries of `programs` (each its package and its binary) from
+/// `profile_dir`, and what Cargo linked, which they are copies of: without
+/// it, Cargo builds the program again (but not the crates the program
+/// depends on). That is `build/<package>/<hash>/out/<binary>`, and before
+/// Cargo 1.100 `deps/<binary>-<hash>`, the binary named as rustc names its
+/// crate. What another package's `out` has by that name may be what its
+/// build script wrote, which Cargo would not have it write again.
+fn remove_links(profile_dir: &Path, programs: &[(&str, &str)]) -> Result {
+    let crates: Vec<String> = programs.iter().map(|(_, binary)| binary.replace('-', "_")).collect();
+    let linked = |path: &PathBuf| {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
         name.rsplit_once('-').is_some_and(|(stem, hash)| {
-            hash.len() == 16
-                && hash.bytes().all(|b| b.is_ascii_hexdigit())
-                && binaries.iter().any(|b| b.replace('-', "_") == stem)
+            hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()) && crates.iter().any(|c| c == stem)
         })
     };
-    let deps = profile_dir.join("deps");
-    let mut gone: Vec<PathBuf> = binaries.iter().map(|b| profile_dir.join(b)).collect();
-    if let Ok(entries) = std::fs::read_dir(&deps) {
-        for entry in entries.flatten() {
-            if entry.file_name().to_str().is_some_and(linked) {
-                gone.push(entry.path());
-            }
-        }
+    // What a directory holds: nothing, if it is not there.
+    let entries = |dir: PathBuf| std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path());
+    let mut gone: Vec<PathBuf> = programs.iter().map(|(_, binary)| profile_dir.join(binary)).collect();
+    for ((package, _), name) in programs.iter().zip(&crates) {
+        let units = entries(profile_dir.join("build").join(package));
+        gone.extend(units.map(|unit| unit.join("out").join(name)));
     }
+    gone.extend(entries(profile_dir.join("deps")).filter(linked));
     for path in gone {
         match std::fs::remove_file(&path) {
             Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {}
             Err(e) => return Err(format!("removing {}: {e}", path.display())),
         }
     }
-    util::create_dir_all(profile_dir)?;
-    util::write_atomically(&note, &now)
+    Ok(())
 }
 
 /// Names the C toolchain's compilers and archiver for Veda's own target
@@ -1282,6 +1290,42 @@ mod tests {
         assert!(!build(&amd64, "AMD64's, built again"), "crates of another build of the toolchain stayed");
         assert!(build(&arm64, "ARM64's"), "AMD64's toolchain removed ARM64's");
         std::fs::remove_dir_all(&target).unwrap();
+    }
+
+    /// Where Cargo keeps what it links is its own affair, and 1.100 moved
+    /// it: programs would have kept the POSIX layer they were first linked
+    /// with, without a word.
+    #[test]
+    fn cargo_links_a_program_again_once_its_link_is_removed() {
+        let dir = std::env::temp_dir().join(format!("automation-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let write = |file: &str, text: &str| util::write(&dir.join(file), text).unwrap();
+        util::create_dir_all(&dir.join("src")).unwrap();
+        write(
+            "Cargo.toml",
+            "[package]\nname = \"a-package\"\nedition = \"2024\"\n\n[[bin]]\nname = \"a-program\"\n\
+             path = \"src/main.rs\"\n\n[workspace]\n",
+        );
+        write("src/main.rs", "fn main() {}\n");
+        let profile_dir = dir.join("target").join("debug");
+        // Builds it, and gives when Cargo linked what is there.
+        let build = || {
+            let mut cargo = util::cargo();
+            cargo.current_dir(&dir).env("CARGO_TARGET_DIR", dir.join("target")).args(["build", "--quiet", "--offline"]);
+            util::run(&mut cargo).unwrap();
+            std::fs::metadata(profile_dir.join("a-program")).unwrap().modified().unwrap()
+        };
+        let first = build();
+        assert_eq!(build(), first, "Cargo linked it again by itself");
+        remove_links(&profile_dir, &[("another-package", "another-program")]).unwrap();
+        assert_eq!(build(), first, "another program's link was not the one removed");
+        let written = profile_dir.join("build").join("a-crate").join("0123456789abcdef").join("out").join("a_program");
+        util::create_dir_all(written.parent().unwrap()).unwrap();
+        util::write(&written, "").unwrap();
+        remove_links(&profile_dir, &[("a-package", "a-program")]).unwrap();
+        assert!(build() > first, "Cargo has what it linked elsewhere, and copied it again");
+        assert!(written.exists(), "what a crate's build script wrote went too");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

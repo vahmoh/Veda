@@ -1,6 +1,6 @@
 --- a/compiler/rustc_target/src/spec/mod.rs
 +++ b/compiler/rustc_target/src/spec/mod.rs
-@@ -1557,6 +1557,8 @@
+@@ -1424,6 +1424,8 @@
      ("i686-unknown-hurd-gnu", i686_unknown_hurd_gnu),
      ("x86_64-unknown-hurd-gnu", x86_64_unknown_hurd_gnu),
  
@@ -43,10 +43,10 @@
 +}
 --- a/src/bootstrap/src/core/sanity.rs
 +++ b/src/bootstrap/src/core/sanity.rs
-@@ -36,6 +36,7 @@
+@@ -37,6 +37,7 @@
  const STAGE0_MISSING_TARGETS: &[&str] = &[
      // just a dummy comment so the list doesn't get onelined
-     "aarch64-unknown-l4re-uclibc",
+     "aarch64-unknown-qtee",
 +    "aarch64-unknown-veda",
  ];
  

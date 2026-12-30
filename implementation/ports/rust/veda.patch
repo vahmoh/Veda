@@ -1,6 +1,6 @@
 --- a/compiler/rustc_session/src/session.rs
 +++ b/compiler/rustc_session/src/session.rs
-@@ -640,6 +640,16 @@
+@@ -791,6 +791,16 @@
              // we use compiler options to determine the crate_type.
              // We can't check `#![crate_type = "proc-macro"]` here.
              false
@@ -19,7 +19,7 @@
          }
 --- a/compiler/rustc_target/src/spec/base/mod.rs
 +++ b/compiler/rustc_target/src/spec/base/mod.rs
-@@ -34,6 +34,7 @@
+@@ -36,6 +36,7 @@
  pub(crate) mod teeos;
  pub(crate) mod uefi_msvc;
  pub(crate) mod unikraft_linux_musl;
@@ -61,7 +61,7 @@
 +}
 --- a/compiler/rustc_target/src/spec/mod.rs
 +++ b/compiler/rustc_target/src/spec/mod.rs
-@@ -2014,6 +2014,7 @@
+@@ -1891,6 +1891,7 @@
          Trusty = "trusty",
          TvOs = "tvos",
          Uefi = "uefi",
@@ -152,7 +152,7 @@
      target_os = "cygwin"
  ))]
  use libc::MSG_NOSIGNAL;
-@@ -38,6 +39,7 @@
+@@ -41,6 +42,7 @@
      target_os = "haiku",
      target_os = "nto",
      target_os = "qnx",
@@ -162,10 +162,10 @@
  const MSG_NOSIGNAL: core::ffi::c_int = 0x0;
 --- a/library/std/src/os/unix/net/stream.rs
 +++ b/library/std/src/os/unix/net/stream.rs
-@@ -7,6 +7,7 @@
-         target_os = "solaris", target_os = "illumos",
-         target_os = "haiku", target_os = "nto",
-         target_os = "qnx", target_os = "cygwin",
+@@ -13,6 +13,7 @@
+         target_os = "nto",
+         target_os = "qnx",
+         target_os = "cygwin",
 +        target_os = "veda",
      ) => {
          use libc::MSG_NOSIGNAL;
@@ -341,7 +341,7 @@
      pub const FAMILY: &str = "";
 --- a/library/std/src/sys/fd/unix.rs
 +++ b/library/std/src/sys/fd/unix.rs
-@@ -103,6 +103,7 @@
+@@ -102,6 +102,7 @@
      target_os = "linux",
      target_os = "nto",
      target_os = "qnx",
@@ -349,7 +349,7 @@
  ))]
  const fn max_iov() -> usize {
      libc::UIO_MAXIOV as usize
-@@ -124,6 +125,7 @@
+@@ -123,6 +124,7 @@
      target_os = "vita",
      target_vendor = "apple",
      target_os = "cygwin",
@@ -357,7 +357,7 @@
  )))]
  const fn max_iov() -> usize {
      16 // The minimum value required by POSIX.
-@@ -248,6 +250,7 @@
+@@ -247,6 +249,7 @@
          target_os = "netbsd",
          target_os = "openbsd", // OpenBSD 2.7
          all(target_os = "macos", target_arch = "aarch64"),
@@ -365,7 +365,7 @@
      ))]
      pub fn read_vectored_at(&self, bufs: &mut [IoSliceMut<'_>], offset: u64) -> io::Result<usize> {
          let ret = cvt(unsafe {
-@@ -274,6 +277,7 @@
+@@ -273,6 +276,7 @@
          target_os = "netbsd",
          target_os = "openbsd",
          target_vendor = "apple",
@@ -373,7 +373,7 @@
      )))]
      pub fn read_vectored_at(&self, bufs: &mut [IoSliceMut<'_>], offset: u64) -> io::Result<usize> {
          io::default_read_vectored(|b| self.read_at(b, offset), bufs)
-@@ -444,6 +448,7 @@
+@@ -443,6 +447,7 @@
          target_os = "netbsd",
          target_os = "openbsd", // OpenBSD 2.7
          all(target_os = "macos", target_arch = "aarch64"),
@@ -381,7 +381,7 @@
      ))]
      pub fn write_vectored_at(&self, bufs: &[IoSlice<'_>], offset: u64) -> io::Result<usize> {
          let ret = cvt(unsafe {
-@@ -470,6 +475,7 @@
+@@ -469,6 +474,7 @@
          target_os = "netbsd",
          target_os = "openbsd",
          target_vendor = "apple",
@@ -391,35 +391,7 @@
          io::default_write_vectored(|b| self.write_at(b, offset), bufs)
 --- a/library/std/src/sys/fs/unix.rs
 +++ b/library/std/src/sys/fs/unix.rs
-@@ -15,9 +15,10 @@
-     target_os = "hurd",
-     target_os = "illumos",
-     target_vendor = "apple",
-+    target_os = "veda",
- ))]
- use libc::dirfd;
--#[cfg(any(target_os = "fuchsia", target_os = "illumos", target_vendor = "apple"))]
-+#[cfg(any(target_os = "fuchsia", target_os = "illumos", target_vendor = "apple", target_os = "veda"))]
- use libc::fstatat as fstatat64;
- #[cfg(any(all(target_os = "linux", not(target_env = "musl")), target_os = "hurd"))]
- use libc::fstatat64;
-@@ -1022,6 +1023,7 @@
-             target_os = "hurd",
-             target_os = "illumos",
-             target_vendor = "apple",
-+            target_os = "veda",
-         ),
-         not(miri) // no dirfd on Miri
-     ))]
-@@ -1053,6 +1055,7 @@
-             target_os = "hurd",
-             target_os = "illumos",
-             target_vendor = "apple",
-+            target_os = "veda",
-         )),
-         miri // no dirfd on Miri
-     ))]
-@@ -1295,6 +1298,7 @@
+@@ -1299,6 +1299,7 @@
              target_os = "qnx",
              target_os = "hurd",
              target_os = "l4re",
@@ -427,7 +399,7 @@
          ))]
          unsafe fn os_datasync(fd: c_int) -> c_int {
              libc::fdatasync(fd)
-@@ -1312,6 +1316,7 @@
+@@ -1316,6 +1317,7 @@
              target_os = "hurd",
              target_os = "l4re",
              target_vendor = "apple",
@@ -435,41 +407,41 @@
          )))]
          unsafe fn os_datasync(fd: c_int) -> c_int {
              libc::fsync(fd)
-@@ -1332,6 +1337,7 @@
-                 target_os = "aix",
+@@ -1338,6 +1340,7 @@
                  target_os = "android",
+                 target_os = "redox",
                  target_vendor = "apple",
 +                target_os = "veda",
              ) => {
                  cvt(unsafe { libc::flock(self.as_raw_fd(), libc::LOCK_EX) })?;
                  Ok(())
-@@ -1356,6 +1362,7 @@
-                 target_os = "aix",
+@@ -1362,6 +1365,7 @@
                  target_os = "android",
+                 target_os = "redox",
                  target_vendor = "apple",
 +                target_os = "veda",
              ) => {
                  cvt(unsafe { libc::flock(self.as_raw_fd(), libc::LOCK_SH) })?;
                  Ok(())
-@@ -1380,6 +1387,7 @@
-                 target_os = "aix",
+@@ -1386,6 +1390,7 @@
                  target_os = "android",
+                 target_os = "redox",
                  target_vendor = "apple",
 +                target_os = "veda",
              ) => {
-                 let result = cvt(unsafe { libc::flock(self.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) });
-                 if let Err(err) = result {
-@@ -1415,6 +1423,7 @@
-                 target_os = "aix",
+                 let result =
+                     cvt(unsafe { libc::flock(self.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) });
+@@ -1422,6 +1427,7 @@
                  target_os = "android",
+                 target_os = "redox",
                  target_vendor = "apple",
 +                target_os = "veda",
              ) => {
-                 let result = cvt(unsafe { libc::flock(self.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) });
-                 if let Err(err) = result {
-@@ -1450,6 +1459,7 @@
-                 target_os = "aix",
+                 let result =
+                     cvt(unsafe { libc::flock(self.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) });
+@@ -1458,6 +1464,7 @@
                  target_os = "android",
+                 target_os = "redox",
                  target_vendor = "apple",
 +                target_os = "veda",
              ) => {
@@ -487,9 +459,17 @@
      )]
 --- a/library/std/src/sys/net/connection/socket/mod.rs
 +++ b/library/std/src/sys/net/connection/socket/mod.rs
-@@ -73,6 +73,7 @@
-         target_os = "haiku",
-         target_os = "nto", target_os = "qnx",
+@@ -68,6 +68,7 @@
+         target_os = "linux",
+         target_os = "netbsd",
+         target_os = "openbsd",
++        target_os = "veda",
+     ) => c::SOCK_NONBLOCK,
+     _ => 0,
+ };
+@@ -109,6 +110,7 @@
+         target_os = "nto",
+         target_os = "qnx",
          target_os = "cygwin",
 +        target_os = "veda",
      ) => {
@@ -505,7 +485,7 @@
              ) => {
                  // On platforms that support it we pass the SOCK_CLOEXEC
                  // flag to atomically create the socket and set it as
-@@ -126,6 +127,7 @@
+@@ -130,6 +131,7 @@
                      target_os = "cygwin",
                      target_os = "nto",
                      target_os = "qnx",
@@ -513,14 +493,14 @@
                  ) => {
                      // Like above, set cloexec atomically
                      cvt(libc::socketpair(fam, ty | libc::SOCK_CLOEXEC, 0, fds.as_mut_ptr()))?;
-@@ -256,6 +258,7 @@
+@@ -250,6 +252,7 @@
                  target_os = "netbsd",
                  target_os = "openbsd",
                  target_os = "cygwin",
 +                target_os = "veda",
-             ) => {
-                 unsafe {
-                     let fd = cvt_r(|| libc::accept4(self.as_raw_fd(), storage, len, libc::SOCK_CLOEXEC))?;
+             ) => unsafe {
+                 let fd =
+                     cvt_r(|| libc::accept4(self.as_raw_fd(), storage, len, libc::SOCK_CLOEXEC))?;
 --- a/library/std/src/sys/pal/unix/sync/mod.rs
 +++ b/library/std/src/sys/pal/unix/sync/mod.rs
 @@ -6,6 +6,7 @@
@@ -533,7 +513,7 @@
  
 --- a/library/std/src/sys/paths/unix.rs
 +++ b/library/std/src/sys/paths/unix.rs
-@@ -370,6 +370,19 @@
+@@ -369,6 +369,19 @@
      Err(io::const_error!(io::ErrorKind::Unsupported, "not yet implemented!"))
  }
  
@@ -561,8 +541,8 @@
              target_os = "cygwin",
 +            target_os = "veda",
              target_os = "redox"
-         ) => {
-             unsafe {
+         ) => unsafe {
+             cvt(libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC))?;
 --- a/library/std/src/sys/process/unix/unix.rs
 +++ b/library/std/src/sys/process/unix/unix.rs
 @@ -432,6 +432,7 @@
@@ -581,7 +561,7 @@
      ))]
      fn posix_spawn(
          &mut self,
-@@ -603,7 +605,11 @@
+@@ -612,7 +614,11 @@
          /// Some platforms can set a new working directory for a spawned process in the
          /// `posix_spawn` path. This function looks up the function pointer for adding
          /// such an action to a `posix_spawn_file_actions_t` struct.
@@ -594,7 +574,7 @@
          fn get_posix_spawn_addchdir() -> Option<PosixSpawnAddChdirFn> {
              use crate::sys::weak::weak;
  
-@@ -639,7 +645,11 @@
+@@ -648,7 +654,11 @@
          /// of the symbol at compile time or know about it upfront.
          ///
          /// Cygwin doesn't support weak symbol, so just link it.
@@ -613,8 +593,8 @@
          mod hermit;
          pub use hermit::fill_bytes;
      }
--    any(target_os = "horizon", target_os = "cygwin") => {
-+    any(target_os = "horizon", target_os = "cygwin", target_os = "veda") => {
+-    any(target_os = "horizon", target_os = "cygwin", target_os = "redox") => {
++    any(target_os = "horizon", target_os = "cygwin", target_os = "redox", target_os = "veda") => {
          // FIXME(horizon): add arc4random_buf to shim-3ds
          mod getrandom;
          pub use getrandom::fill_bytes;
@@ -640,7 +620,16 @@
          pub use unix::*;
 --- a/library/std/src/sys/sync/futex/unix.rs
 +++ b/library/std/src/sys/sync/futex/unix.rs
-@@ -16,7 +16,7 @@
+@@ -11,7 +11,7 @@
+ /// Must be the underlying type of SmallFutex
+ pub type SmallPrimitive = u32;
+ 
+-#[cfg(any(target_os = "linux", target_os = "android"))]
++#[cfg(any(target_os = "linux", target_os = "android", target_os = "veda"))]
+ cfg_select! {
+     // riscv32 only exposes the `SYS_futex_time64` syscall,
+     // whereas other 32-bit targets also expose `SYS_futex`, which uses 32-bit time.
+@@ -28,7 +28,7 @@
  /// Returns directly if the futex doesn't hold the expected value.
  ///
  /// Returns false on timeout, and true in all other cases.
@@ -649,7 +638,7 @@
  pub fn futex_wait(futex: &Atomic<u32>, expected: u32, timeout: Option<Duration>) -> bool {
      use crate::ptr::null;
      use crate::sync::atomic::Ordering::Relaxed;
-@@ -57,7 +57,7 @@
+@@ -69,7 +69,7 @@
                          umtx_timeout_ptr as *mut _,
                      )
                  }
@@ -658,23 +647,23 @@
                      // Use FUTEX_WAIT_BITSET rather than FUTEX_WAIT to be able to give an
                      // absolute time rather than a relative time.
                      libc::syscall(
-@@ -90,7 +90,7 @@
+@@ -102,7 +102,7 @@
  /// or false if no thread was waiting on this futex.
  ///
  /// On some platforms, this always returns false.
 -#[cfg(any(target_os = "linux", target_os = "android"))]
 +#[cfg(any(target_os = "linux", target_os = "android", target_os = "veda"))]
  pub fn futex_wake(futex: &Atomic<u32>) -> bool {
-     let ptr = futex as *const Atomic<u32>;
+     let ptr = futex as *const Atomic<u32> as *const u32;
      let op = libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG;
-@@ -98,7 +98,7 @@
+@@ -110,7 +110,7 @@
  }
  
  /// Wakes up all threads that are waiting on `futex_wait` on this futex.
 -#[cfg(any(target_os = "linux", target_os = "android"))]
 +#[cfg(any(target_os = "linux", target_os = "android", target_os = "veda"))]
  pub fn futex_wake_all(futex: &Atomic<u32>) {
-     let ptr = futex as *const Atomic<u32>;
+     let ptr = futex as *const Atomic<u32> as *const u32;
      let op = libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG;
 --- a/library/std/src/sys/sync/mutex/mod.rs
 +++ b/library/std/src/sys/sync/mutex/mod.rs
@@ -718,7 +707,7 @@
          pub use futex::Parker;
 --- a/library/std/src/sys/thread/mod.rs
 +++ b/library/std/src/sys/thread/mod.rs
-@@ -59,6 +59,7 @@
+@@ -58,6 +58,7 @@
              target_os = "hurd",
              target_os = "aix",
              target_os = "wasi",
@@ -727,14 +716,14 @@
          pub use unix::set_name;
          #[cfg(any(
 @@ -73,6 +74,7 @@
-             target_os = "vxworks",
              target_os = "wasi",
              target_vendor = "apple",
+             target_os = "fuchsia",
 +            target_os = "veda",
          ))]
          pub use unix::sleep_until;
-         #[expect(dead_code)]
-@@ -85,6 +87,7 @@
+         pub use unix::{
+@@ -88,6 +90,7 @@
              target_os = "hurd",
              target_os = "aix",
              target_os = "wasi",
@@ -742,14 +731,14 @@
          ))]
          pub use unsupported::set_name;
      }
-@@ -134,6 +137,7 @@
-     target_os = "wasi",
-     target_vendor = "apple",
+@@ -150,6 +153,7 @@
      target_os = "motor",
+     target_os = "vexos",
+     target_os = "fuchsia",
 +    target_os = "veda",
-     target_os = "vexos"
  )))]
  pub fn sleep_until(deadline: crate::time::Instant) {
+     use crate::time::Instant;
 --- a/library/std/src/sys/thread/unix.rs
 +++ b/library/std/src/sys/thread/unix.rs
 @@ -6,6 +6,7 @@
@@ -760,7 +749,7 @@
  )))]
  use crate::ffi::CStr;
  use crate::mem::{self, DropGuard, ManuallyDrop};
-@@ -162,6 +163,7 @@
+@@ -166,6 +167,7 @@
              target_os = "cygwin",
              target_os = "redox",
              target_os = "wasi",
@@ -768,7 +757,7 @@
          ) => {
              #[allow(unused_assignments)]
              #[allow(unused_mut)]
-@@ -549,6 +551,7 @@
+@@ -565,6 +567,7 @@
              target_os = "hurd",
              target_os = "vxworks",
              target_os = "wasi",
@@ -776,7 +765,7 @@
          ) => {
              // POSIX specifies that `nanosleep` uses CLOCK_REALTIME, but is not
              // affected by clock adjustments. The timing of `sleep` however should
-@@ -646,6 +649,7 @@
+@@ -668,6 +671,7 @@
      target_os = "hurd",
      target_os = "vxworks",
      target_os = "wasi",
@@ -786,7 +775,7 @@
      use crate::time::Instant;
 --- a/library/unwind/src/lib.rs
 +++ b/library/unwind/src/lib.rs
-@@ -63,7 +63,7 @@
+@@ -59,7 +59,7 @@
  #[link(name = "unwind")]
  unsafe extern "C" {}
  
@@ -794,8 +783,8 @@
 +#[cfg(all(target_env = "musl", not(target_abi = "pauthtest"), not(target_os = "veda")))]
  cfg_select! {
      all(feature = "llvm-libunwind", feature = "system-llvm-libunwind") => {
-         compile_error!("`llvm-libunwind` and `system-llvm-libunwind` cannot be enabled at the same time");
-@@ -216,6 +216,17 @@
+         compile_error!(
+@@ -240,6 +240,17 @@
  #[link(name = "gcc_s")]
  unsafe extern "C" {}
  
@@ -815,7 +804,7 @@
  unsafe extern "C" {}
 --- a/src/librustdoc/clean/cfg.rs
 +++ b/src/librustdoc/clean/cfg.rs
-@@ -653,6 +653,7 @@
+@@ -698,6 +698,7 @@
          Trusty => "Trusty",
          TvOs => "tvOS",
          Uefi => "UEFI",
@@ -823,24 +812,32 @@
          VexOs => "VEXos",
          VisionOs => "visionOS",
          Vita => "Play Station Vita",
---- a/vendor/libc-0.2.189/build.rs
-+++ b/vendor/libc-0.2.189/build.rs
-@@ -152,10 +152,12 @@
-     let musl = target_env == "musl" || target_env == "ohos";
- 
-     // loongarch64, hexagon, ohos and pauthtest only exist with recent musl
-+    // (and Veda's C library is a recent musl)
-     if target_arch == "loongarch64"
+--- a/vendor/libc-0.2.191/build.rs
++++ b/vendor/libc-0.2.191/build.rs
+@@ -277,7 +277,9 @@
          || target_arch == "hexagon"
+         || target_arch == "riscv32"
          || target_env == "ohos"
-         || target_abi == "pauthtest"
-+        || target_os == "veda"
-     {
-         musl_v1_2_3 = true;
-     }
---- a/vendor/libc-0.2.189/src/macros.rs
-+++ b/vendor/libc-0.2.189/src/macros.rs
-@@ -108,7 +108,12 @@
+-        || target_abi == "pauthtest";
++        || target_abi == "pauthtest"
++        // Veda's C library is a recent musl.
++        || target_os == "veda";
+ 
+     // Single entry-point to enable `time64` on supported platforms.
+     let time64 = env_flag("CARGO_CFG_LIBC_UNSTABLE_TIME64");
+@@ -510,7 +512,8 @@
+                 )
+             }
+             Cfg::LinuxTimeBits64 => {
+-                assert_eq!(target_os, "linux", "{cfg:?} set on non-linux platform");
++                // Veda's C library has Linux's interface.
++                assert!(matches!(target_os, "linux" | "veda"), "{cfg:?} set on non-linux platform");
+             }
+             Cfg::MuslV1_2 => {
+                 assert!(
+--- a/vendor/libc-0.2.191/src/macros.rs
++++ b/vendor/libc-0.2.191/src/macros.rs
+@@ -121,7 +121,12 @@
              };
  
              #[allow(unused_imports)]
@@ -854,8 +851,8 @@
              pub(crate) use crate::types::u32_cast_ioctl;
              #[allow(unused_imports)]
              pub(crate) use crate::types::{
---- a/vendor/libc-0.2.189/src/new/common/linux_like/mod.rs
-+++ b/vendor/libc-0.2.189/src/new/common/linux_like/mod.rs
+--- a/vendor/libc-0.2.191/src/new/common/linux_like/mod.rs
++++ b/vendor/libc-0.2.191/src/new/common/linux_like/mod.rs
 @@ -4,6 +4,7 @@
      target_os = "android",
      target_os = "emscripten",
@@ -864,8 +861,8 @@
      target_os = "linux"
  ))]
  pub(crate) mod pthread;
---- a/vendor/libc-0.2.189/src/new/common/linux_like/pthread.rs
-+++ b/vendor/libc-0.2.189/src/new/common/linux_like/pthread.rs
+--- a/vendor/libc-0.2.191/src/new/common/linux_like/pthread.rs
++++ b/vendor/libc-0.2.191/src/new/common/linux_like/pthread.rs
 @@ -1,7 +1,7 @@
  use crate::prelude::*;
  
@@ -875,13 +872,16 @@
      pub fn pthread_getaffinity_np(
          thread: crate::pthread_t,
          cpusetsize: size_t,
-@@ -10,16 +10,16 @@
+@@ -10,19 +10,19 @@
  
      pub fn pthread_getattr_np(native: crate::pthread_t, attr: *mut crate::pthread_attr_t) -> c_int;
  
 -    #[cfg(target_os = "linux")]
 +    #[cfg(any(target_os = "linux", target_os = "veda"))]
      pub fn pthread_getname_np(thread: crate::pthread_t, name: *mut c_char, len: size_t) -> c_int;
+ 
+     #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+     pub fn pthread_gettid_np(thread: crate::pthread_t) -> crate::pid_t;
  
 -    #[cfg(any(target_os = "linux", target_os = "l4re"))]
 +    #[cfg(any(target_os = "linux", target_os = "veda", target_os = "l4re"))]
@@ -895,8 +895,8 @@
 +    #[cfg(any(target_os = "android", target_os = "linux", target_os = "veda"))]
      pub fn pthread_setname_np(thread: crate::pthread_t, name: *const c_char) -> c_int;
  }
---- a/vendor/libc-0.2.189/src/new/common/mod.rs
-+++ b/vendor/libc-0.2.189/src/new/common/mod.rs
+--- a/vendor/libc-0.2.191/src/new/common/mod.rs
++++ b/vendor/libc-0.2.191/src/new/common/mod.rs
 @@ -23,6 +23,7 @@
      target_os = "emscripten",
      target_os = "l4re",
@@ -905,8 +905,8 @@
  ))]
  pub(crate) mod linux_like;
  
---- a/vendor/libc-0.2.189/src/new/common/posix/mod.rs
-+++ b/vendor/libc-0.2.189/src/new/common/posix/mod.rs
+--- a/vendor/libc-0.2.191/src/new/common/posix/mod.rs
++++ b/vendor/libc-0.2.191/src/new/common/posix/mod.rs
 @@ -8,6 +8,7 @@
      target_os = "emscripten",
      target_os = "l4re",
@@ -915,8 +915,8 @@
      target_os = "qurt",
      target_vendor = "apple",
  ))]
---- a/vendor/libc-0.2.189/src/new/common/posix/pthread.rs
-+++ b/vendor/libc-0.2.189/src/new/common/posix/pthread.rs
+--- a/vendor/libc-0.2.191/src/new/common/posix/pthread.rs
++++ b/vendor/libc-0.2.191/src/new/common/posix/pthread.rs
 @@ -5,14 +5,14 @@
  use crate::prelude::*;
  
@@ -1280,9 +1280,9 @@
 +    #[cfg(any(target_os = "android", target_os = "l4re", target_os = "linux", target_os = "veda"))]
      pub fn pthread_spin_unlock(lock: *mut crate::pthread_spinlock_t) -> c_int;
  }
---- a/vendor/libc-0.2.189/src/new/mod.rs
-+++ b/vendor/libc-0.2.189/src/new/mod.rs
-@@ -87,7 +87,7 @@
+--- a/vendor/libc-0.2.191/src/new/mod.rs
++++ b/vendor/libc-0.2.191/src/new/mod.rs
+@@ -90,7 +90,7 @@
      } else if #[cfg(target_os = "l4re")] {
          mod l4re;
          // pub(crate) use l4re::*;
@@ -1291,16 +1291,16 @@
          mod linux_uapi;
          pub(crate) use linux_uapi::*;
      } else if #[cfg(target_os = "netbsd")] {
-@@ -176,7 +176,7 @@
+@@ -179,7 +179,7 @@
          use bionic_libc::kernel_uapi::linux;
          pub use linux::types::*;
          pub use sys::socket::*;
 -    } else if #[cfg(target_os = "linux")] {
 +    } else if #[cfg(any(target_os = "linux", target_os = "veda"))] {
+         pub use asm::socket::*;
          pub use linux::can::bcm::*;
          pub use linux::can::error::*;
-         pub use linux::can::j1939::*;
-@@ -249,6 +249,7 @@
+@@ -284,6 +284,7 @@
              target_os = "android",
              target_os = "emscripten",
              target_os = "l4re",
@@ -1308,8 +1308,8 @@
              target_os = "linux"
          ))]
          pub use pthread::*;
---- a/vendor/libc-0.2.189/src/types.rs
-+++ b/vendor/libc-0.2.189/src/types.rs
+--- a/vendor/libc-0.2.191/src/types.rs
++++ b/vendor/libc-0.2.191/src/types.rs
 @@ -108,7 +108,7 @@
  /// Used to avoid `overflowing_literals` when the value is in-range for the unsigned number but
  /// out-of-range for signed.
@@ -1319,9 +1319,9 @@
  pub(crate) const fn u32_cast_ioctl(x: u32) -> crate::Ioctl {
      assert!(size_of::<u32>() <= size_of::<crate::Ioctl>()); // Should always be true
      x as crate::Ioctl
---- a/vendor/libc-0.2.189/src/unix/linux_like/mod.rs
-+++ b/vendor/libc-0.2.189/src/unix/linux_like/mod.rs
-@@ -287,23 +287,23 @@
+--- a/vendor/libc-0.2.191/src/unix/linux_like/mod.rs
++++ b/vendor/libc-0.2.191/src/unix/linux_like/mod.rs
+@@ -290,23 +290,23 @@
                  pub stx_dio_offset_align: crate::__u32,
                  // The following fields are not available on Android as of
                  // 2026-06.
@@ -1354,7 +1354,7 @@
                  __statx_pad3: Padding<[crate::__u64; 12]>,
              }
  
-@@ -968,7 +968,7 @@
+@@ -972,7 +972,7 @@
  pub const TCP_MD5SIG: c_int = 14;
  cfg_if! {
      if #[cfg(all(
@@ -1363,7 +1363,7 @@
          any(target_env = "gnu", target_env = "musl", target_env = "ohos")
      ))] {
          // WARN: deprecated
-@@ -2215,7 +2215,7 @@
+@@ -2280,7 +2280,7 @@
      if #[cfg(target_os = "emscripten")] {
          mod emscripten;
          pub use self::emscripten::*;
@@ -1372,9 +1372,9 @@
          mod linux;
          pub use self::linux::*;
          mod linux_l4re_shared;
---- a/vendor/libc-0.2.189/src/unix/mod.rs
-+++ b/vendor/libc-0.2.189/src/unix/mod.rs
-@@ -784,17 +784,17 @@
+--- a/vendor/libc-0.2.191/src/unix/mod.rs
++++ b/vendor/libc-0.2.191/src/unix/mod.rs
+@@ -848,17 +848,17 @@
      pub fn snprintf(s: *mut c_char, n: size_t, format: *const c_char, ...) -> c_int;
      pub fn sprintf(s: *mut c_char, format: *const c_char, ...) -> c_int;
      #[cfg_attr(
@@ -1395,7 +1395,7 @@
          link_name = "__isoc99_sscanf"
      )]
      pub fn sscanf(s: *const c_char, format: *const c_char, ...) -> c_int;
-@@ -2471,6 +2471,7 @@
+@@ -2520,6 +2520,7 @@
          pub use self::newlib::*;
      } else if #[cfg(any(
          target_os = "linux",
