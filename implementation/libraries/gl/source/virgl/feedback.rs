@@ -125,8 +125,8 @@ impl VirglBackend {
             self.current_shadow(b);
         }
         let (mut sampled, mut texels) = (Vec::new(), Vec::new());
-        for i in 0..s.textures.len() {
-            let read = if samplers.contains(&(i as u32)) { self.read_back_texture(&s.textures[i]) } else { None };
+        for (i, bound) in s.textures.iter().enumerate() {
+            let read = if samplers.contains(&(i as u32)) { self.read_back_texture(bound) } else { None };
             let (one, its_texels) = read.map(|r| (r.sampled, r.texels)).unzip();
             sampled.push(one);
             texels.extend(its_texels);

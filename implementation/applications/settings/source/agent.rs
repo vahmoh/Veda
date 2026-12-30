@@ -174,12 +174,10 @@ fn serve(c: &agent::Client, req: Request, replies: &Sender<Reply>) -> bool {
             push(Reply::ConfigSaved(saved));
             true
         }
-        Request::Revoke(k) => {
-            if c.revoke(k).is_err() {
-                return false;
-            }
-            true
-        }
+        Request::Revoke(k) => match c.revoke(k) {
+            Ok(_) => true,
+            Err(_) => return false,
+        },
         Request::Trust(folder) => match c.trust(folder) {
             Ok(r) => {
                 push(Reply::Trusted(r));
@@ -187,12 +185,10 @@ fn serve(c: &agent::Client, req: Request, replies: &Sender<Reply>) -> bool {
             }
             Err(_) => return false,
         },
-        Request::Distrust(folder) => {
-            if c.distrust(folder).is_err() {
-                return false;
-            }
-            true
-        }
+        Request::Distrust(folder) => match c.distrust(folder) {
+            Ok(_) => true,
+            Err(_) => return false,
+        },
         Request::SetServiceKey(service, key) => match c.set_service_key(service.clone(), key) {
             Ok(r) => {
                 push(Reply::ServiceKeySaved(service, r, crate::models::one_is_here()));

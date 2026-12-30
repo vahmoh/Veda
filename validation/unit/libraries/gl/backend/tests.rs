@@ -56,7 +56,7 @@ fn clipped_blits_write_what_whole_ones_would() {
     let shown = |pixel: u32, s: [i32; 2], d: [i32; 2]| {
         let [s0, s1, d0, d1] = [s[0], s[1], d[0], d[1]].map(f64::from);
         let at = f64::from(pixel) + 0.5;
-        (at > d0.min(d1) && at < d0.max(d1) && s0 != s1).then(|| s0 + (at - d0) * (s1 - s0) / (d1 - d0))
+        (at > d0.min(d1) && at < d0.max(d1) && s0 != s1).then_some(s0 + (at - d0) * (s1 - s0) / (d1 - d0))
     };
     for _ in 0..200_000 {
         let (src, dst) = (1 + random(12), 1 + random(12));

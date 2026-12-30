@@ -522,8 +522,8 @@ impl Setup<'_> {
         for w in &win {
             a.push(w[3].to_bits());
         }
-        for k in 0..prog.varyings.len() {
-            if prog.varyings[k].interpolation == Interpolation::Flat || k >= MAX_VARYINGS {
+        for (k, varying) in prog.varyings.iter().enumerate() {
+            if varying.interpolation == Interpolation::Flat || k >= MAX_VARYINGS {
                 a.push(provoking.get(HEAD + k).copied().unwrap_or(0));
             } else {
                 for &i in &order {
@@ -600,8 +600,8 @@ impl Setup<'_> {
         a_att.push(wa[3].to_bits());
         a_att.push(wb[3].to_bits());
         let at = |v: &[u32], k: usize| f32::from_bits(v.get(HEAD + k).copied().unwrap_or(0));
-        for k in 0..self.prog.varyings.len() {
-            if self.prog.varyings[k].interpolation == Interpolation::Flat {
+        for (k, varying) in self.prog.varyings.iter().enumerate() {
+            if varying.interpolation == Interpolation::Flat {
                 a_att.push(provoking.get(HEAD + k).copied().unwrap_or(0));
             } else {
                 let (va, vb) = (at(a, k), at(b, k));

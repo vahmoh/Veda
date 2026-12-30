@@ -568,8 +568,8 @@ impl Tlsf {
             if self.fl_bitmap & (1 << fl) == 0 {
                 continue;
             }
-            for sl in 0..SL_COUNT {
-                let mut b = self.lists[fl][sl];
+            for &head in &self.lists[fl] {
+                let mut b = head;
                 while !b.is_null() {
                     // SAFETY: list entries are valid free blocks; only their
                     // flags and unused payload change here.

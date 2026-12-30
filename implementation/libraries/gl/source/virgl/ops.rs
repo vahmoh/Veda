@@ -415,8 +415,8 @@ impl VirglBackend {
         self.set_sample_mask(!0);
         self.bind_shaders(vs, fs);
         let mut w = vec![SHADER_FRAGMENT, 0];
-        for i in 0..8 {
-            w.extend_from_slice(&c.colors[i].unwrap_or([0; 4]));
+        for color in &c.colors {
+            w.extend_from_slice(&color.unwrap_or([0; 4]));
         }
         w.extend_from_slice(&[c.depth.unwrap_or(1.0).clamp(0.0, 1.0).to_bits(), 0, 0, 0]);
         self.emit(CMD_SET_CONSTANT_BUFFER, 0, &w);

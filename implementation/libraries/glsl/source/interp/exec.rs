@@ -341,8 +341,8 @@ fn read_word(data: &[u8], at: u64) -> u32 {
 /// The lanes whose bool register is true.
 fn truth(r: &Lanes) -> Mask {
     let mut m = 0;
-    for i in 0..LANES {
-        m |= u32::from(r.0[i] != 0) << i;
+    for (i, &lane) in r.0.iter().enumerate() {
+        m |= u32::from(lane != 0) << i;
     }
     m
 }

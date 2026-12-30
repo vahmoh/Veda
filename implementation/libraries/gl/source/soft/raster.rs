@@ -466,10 +466,10 @@ impl Worker {
                 && let Some(r) = o.regs[3]
             {
                 let alpha = self.exec.regs[r as usize];
-                for lane in 0..LANES {
+                for (lane, c) in b.cov.iter_mut().enumerate() {
                     let a = alpha.f32(lane).clamp(0.0, 1.0);
                     let n = (a * samples as f32 + 0.5) as u32;
-                    b.cov[lane] &= ((1u32 << n.min(samples)) - 1) as u8;
+                    *c &= ((1u32 << n.min(samples)) - 1) as u8;
                 }
             }
             if let Some((value, invert)) = s.sample_coverage {

@@ -773,7 +773,7 @@ fn progress_card(f: &mut Files, ui: &mut Ui, r: Rect, above_notice: bool) -> Opt
     // It moves on by itself: look again soon.
     let now = ui.now();
     ui.repaint_at(now + 250_000_000);
-    let fraction = (p.total > 0).then(|| p.done as f32 / p.total as f32);
+    let fraction = (p.total > 0).then_some(p.done as f32 / p.total as f32);
     Some(Busy { card, cancel, text, fraction, cancel_hovered: resp.hovered, cancelling: p.cancelling })
 }
 

@@ -708,8 +708,8 @@ impl Vcpu {
             write_register!("par_el1", s.par);
             write_register!("csselr_el1", s.csselr);
             write_register!("s3_4_c12_c11_7", s.vmcr); // ICH_VMCR_EL2
-            for at in 0..active_priority_registers() {
-                write_active_priorities(at, s.apr[at]);
+            for (at, &apr) in s.apr.iter().enumerate().take(active_priority_registers()) {
+                write_active_priorities(at, apr);
             }
             asm!("isb", options(nostack, preserves_flags));
         }
@@ -745,8 +745,8 @@ impl Vcpu {
         s.par = read_register!("par_el1");
         s.csselr = read_register!("csselr_el1");
         s.vmcr = read_register!("s3_4_c12_c11_7");
-        for at in 0..active_priority_registers() {
-            s.apr[at] = read_active_priorities(at);
+        for (at, apr) in s.apr.iter_mut().enumerate().take(active_priority_registers()) {
+            *apr = read_active_priorities(at);
         }
         // SAFETY: its timer goes with it, and the host's registers come
         // back.
