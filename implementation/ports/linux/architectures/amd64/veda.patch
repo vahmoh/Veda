@@ -315,7 +315,7 @@
 +#endif /* _ASM_X86_VEDA_PARA_H */
 --- /dev/null
 +++ b/arch/x86/kernel/cpu/veda.c
-@@ -0,0 +1,337 @@
+@@ -0,0 +1,343 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Veda's paravirtual platform: Linux as the driver VM of the Veda operating
@@ -348,6 +348,7 @@
 +#include <linux/irq.h>
 +#include <linux/irqdomain.h>
 +#include <linux/kernel.h>
++#include <linux/mutex.h>
 +#include <linux/notifier.h>
 +#include <linux/panic_notifier.h>
 +#include <linux/pm.h>
@@ -516,6 +517,8 @@
 +}
 +
 +static struct irq_domain *veda_gsi_domain;
++/* Functions that share a line may probe at once: one of them makes its IRQ. */
++static DEFINE_MUTEX(veda_gsi_lock);
 +
 +static void veda_gsi_route(struct irq_data *data, unsigned int vector)
 +{
@@ -604,16 +607,19 @@
 +
 +	if (!veda_gsi_domain || gsi >= VEDA_GSIS)
 +		return -EINVAL;
++	mutex_lock(&veda_gsi_lock);
 +	irq = irq_find_mapping(veda_gsi_domain, gsi);
-+	if (irq)
-+		return irq;
-+	init_irq_alloc_info(&info, NULL);
-+	info.hwirq = gsi;
-+	info.ioapic.is_level = trigger == ACPI_LEVEL_SENSITIVE;
-+	info.ioapic.active_low = polarity == ACPI_ACTIVE_LOW;
-+	irq = __irq_domain_alloc_irqs(veda_gsi_domain, gsi, 1, NUMA_NO_NODE, &info, false, NULL);
-+	if (irq < 0)
-+		pr_err("veda: no IRQ for GSI %u: %d\n", gsi, irq);
++	if (!irq) {
++		init_irq_alloc_info(&info, NULL);
++		info.hwirq = gsi;
++		info.ioapic.is_level = trigger == ACPI_LEVEL_SENSITIVE;
++		info.ioapic.active_low = polarity == ACPI_ACTIVE_LOW;
++		irq = __irq_domain_alloc_irqs(veda_gsi_domain, gsi, 1, NUMA_NO_NODE, &info,
++					      false, NULL);
++		if (irq < 0)
++			pr_err("veda: no IRQ for GSI %u: %d\n", gsi, irq);
++	}
++	mutex_unlock(&veda_gsi_lock);
 +	return irq;
 +}
 +
