@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! The store: what was fetched from NVIDIA, where the service alone
-//! writes (`/tmp/.private/compute`).
+//! writes (`/home/.private/compute`).
 //!
 //! ```text
-//! /tmp/.private/compute/driver/620.73.04/
+//! /home/.private/compute/driver/620.73.04/
 //!     firmware/gsp_ga10x.bin ...      the cards' firmware
 //!     lib/libcuda.so.620.73.04 ...    what programs compute through
 //!     bin/nvidia-smi ...
@@ -14,15 +14,13 @@
 //!     record                          what all this is, written last
 //! ```
 //!
-//! **In memory.** The store is some 670 MiB of files that never change and
-//! can be had again, and the home disk keeps `/home` whole, written anew
-//! at every save: there they would be written with every change to
-//! anything, and read back at every start. So the store is not in `/home`
-//! but in the service's private directory of `/tmp`, which is in memory
-//! and private in the same way (`filesystem::access`). It lasts until the
-//! computer is restarted: after that the driver is fetched again, on the
-//! person's word as the first time. `compute::sizing::fetch` says whether
-//! a computer has the memory for it, before anything is fetched.
+//! **Kept.** The store is some 670 MiB of files that never change, in the
+//! service's private directory of `/home` (`filesystem::access`): on a
+//! computer with a home disk it stays across restarts. Without one, as on
+//! a live system, `/home` is in memory and the driver is fetched again
+//! after a restart, on the person's word as the first time.
+//! `compute::sizing::fetch` says whether a computer has the room for it,
+//! before anything is fetched.
 //!
 //! **Fetching.** The installer is never kept: it is read as it arrives
 //! ([`compute::download`]), unpacked as it is read (`nvidia::installer`),
@@ -36,9 +34,7 @@
 //!
 //! **At the service's start** the record says what the store holds, and
 //! each file is checked to be there with its size ([`load`]); a store of
-//! another release, or half of one, is removed. (After a restart of the
-//! computer there is none; after a restart of the service alone, the
-//! store is still there.)
+//! another release, or half of one, is removed.
 
 use std::fmt::Display;
 use std::fs::{self, File};
@@ -55,8 +51,8 @@ use runtime::println;
 use runtime::time::Duration;
 use web::WebError;
 
-/// Where the releases' stores are: in memory, and the service's alone.
-const DRIVERS: &str = "/tmp/.private/compute/driver";
+/// Where the releases' stores are: kept, and the service's alone.
+const DRIVERS: &str = "/home/.private/compute/driver";
 
 /// The most bytes kept of an installer: several times what is kept of
 /// NVIDIA's, and what a file that is not NVIDIA's can fill before its

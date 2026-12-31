@@ -696,21 +696,20 @@ gives every other device to Linux in [the driver VM](DRIVERVM.md).
   can be run, and nothing else: who reaches a file goes by whose home it is
   in, and a link leads nobody to what they do not reach without it.
 - **Private directories.** `/home/.private/<service>` belongs to the system
-  service of that name: only it sees and changes what is inside. The VFS
-  makes `/home/.private` at every start, before any service, and moves the
-  directories of services renamed since the home was made (`netd`,
-  `packages`) to their new names, where nothing would be lost
-  (`filesystem::renamed`). A connection can give up that access for
-  good (`renounce_private`), as the agent's worker does.
+  service of that name: only it sees and changes what is inside, where
+  the compute service keeps NVIDIA's driver
+  ([NVIDIA](NVIDIA.md#the-driver)). The VFS makes `/home/.private` at every
+  start, before any service, and moves the directories of services renamed
+  since the home was made (`netd`, `packages`) to their new names, where
+  nothing would be lost (`filesystem::renamed`). A connection can give up
+  that access for good (`renounce_private`), as the agent's worker does.
   `/tmp/.private/<service>` is the same service's in the same way, for
   what it does not keep: like all of `/tmp` it is gone at the next start.
-  The compute service has its copy of NVIDIA's driver there
-  ([NVIDIA](NVIDIA.md#the-driver)). And `/system/.private/<service>` is
-  what a build of the system has for that service alone, in the image
-  whose other files everyone reads: the agent's keys in an image for
-  development ([The agent](AGENT.md#a-key-that-comes-with-the-system)).
-  The root, `/home`, `/tmp`,
-  `/home/.private`, `/tmp/.private` and `/home/packages` cannot be
+  And `/system/.private/<service>` is what a build of the system has for
+  that service alone, in the image whose other files everyone reads: the
+  agent's keys in an image for development ([The
+  agent](AGENT.md#a-key-that-comes-with-the-system)). The root, `/home`,
+  `/tmp`, `/home/.private`, `/tmp/.private` and `/home/packages` cannot be
   removed, moved or replaced.
 - **Homes.** Each account's home, `/home/<name>`, is its own
   (`filesystem::access`): a program that runs as an account (as its

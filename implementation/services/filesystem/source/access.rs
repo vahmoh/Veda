@@ -20,12 +20,11 @@
 //! connection (`vfs::renounce_private`), which is then treated as an
 //! application's. `/tmp/.private/<service>` is the same service's in the
 //! same way, for what it does not keep: like all of `/tmp` it is empty
-//! after the next start. What can be had again belongs there (the compute
-//! service's copy of NVIDIA's driver). And `/system/.private/<service>` is
-//! the same service's in the system image, whose other files everyone
-//! reads: what whoever built the system put in it for that service alone
-//! (a development image's keys, which the agent asks language models
-//! with). Nobody changes it, as nobody changes the image.
+//! after the next start. And `/system/.private/<service>` is the same
+//! service's in the system image, whose other files everyone reads: what
+//! whoever built the system put in it for that service alone (a
+//! development image's keys, which the agent asks language models with).
+//! Nobody changes it, as nobody changes the image.
 //!
 //! **Installed packages.** `/home/packages` holds the files of the packages
 //! installed: every program reads them (and runs the programs among them),

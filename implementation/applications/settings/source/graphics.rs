@@ -59,8 +59,8 @@ const ADMINISTRATOR: &str = "An administrator of this computer fetches the drive
 const NOTHING_TO_DRIVE: &str = "It would have no card to drive on this computer, so it is not fetched.";
 /// What the driver is, whatever its state.
 const NVIDIAS_OWN: &str = "It is NVIDIA's own software, under NVIDIA's licence, and no part of Veda.";
-/// How long the driver stays once it is fetched.
-const UNTIL_RESTART: &str = "It is kept in memory until this computer is restarted, and is fetched again after that.";
+/// Whether the driver stays once it is fetched.
+const KEPT: &str = "It is kept after a restart where this computer has a home disk.";
 /// What choosing to fetch says.
 const AGREEMENT: &str = "By choosing \u{201c}I agree, fetch it\u{201d} you say that you have read NVIDIA's licence \
                          and that you agree to it.";
@@ -198,18 +198,18 @@ fn driver_title(driver: Driver, offer: Offer, release: &str) -> String {
 
 /// What is said of the driver under the title: whose it is, where it
 /// comes from (`size`: what fetching it takes from NVIDIA, in bytes), and
-/// how long it stays: it is kept in memory, so a restart takes it away.
+/// how long it stays: across restarts, where there is a home disk.
 fn driver_words(driver: Driver, offer: Offer, size: u64) -> String {
     match (offer, driver) {
         (Offer::Progress, _) | (_, Driver::Fetching) => {
             format!("{NVIDIAS_OWN} It comes from NVIDIA, and is checked and unpacked once it has arrived.")
         }
         (_, Driver::Installed) => {
-            format!("{NVIDIAS_OWN} Programs compute on the card through it. {UNTIL_RESTART}")
+            format!("{NVIDIAS_OWN} Programs compute on the card through it. {KEPT}")
         }
         (Offer::NothingToDrive, Driver::Absent) => String::from(NVIDIAS_OWN),
         (_, Driver::Absent) => {
-            format!("{NVIDIAS_OWN} It is fetched from NVIDIA: {}. {UNTIL_RESTART}", bytes(size))
+            format!("{NVIDIAS_OWN} It is fetched from NVIDIA: {}. {KEPT}", bytes(size))
         }
     }
 }

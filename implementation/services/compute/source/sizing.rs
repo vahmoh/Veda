@@ -11,10 +11,10 @@
 //! computer can spare, and the service stops the GPU VM when nothing has
 //! run for a while.
 //!
-//! The driver's files are kept in memory too (the service's `store` says
-//! why), from when they are fetched until the computer is restarted or
-//! they are removed: [`fetch`] says whether a computer has the memory for
-//! them, before hundreds of megabytes are fetched to find out.
+//! The driver's files are kept in `/home` (the service's `store`): on the
+//! home disk, or in memory where there is none, as on a live system.
+//! [`fetch`] says whether a computer has the room for them, before hundreds
+//! of megabytes are fetched to find out.
 
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
@@ -42,13 +42,22 @@ pub fn memory(total: u64, free: u64) -> Option<u64> {
 /// (`nvidia::installer::limits::WINDOW`).
 const UNPACKING: u64 = 128 * MIB;
 
-/// The memory the driver's files take at the most, kept in memory as they
-/// are, of an installer of `installer` bytes: twice its size. Of release
-/// 620.73.04, whose installer is 393 MiB, 696 MiB are kept on a computer
-/// with cards of both families: 1.8 times. `cargo automation nvidia` fails
-/// for a release that keeps more.
+/// The room the driver's files take at the most, kept as they are, of an
+/// installer of `installer` bytes: twice its size. Of release 620.73.04,
+/// whose installer is 393 MiB, 696 MiB are kept on a computer with cards of
+/// both families: 1.8 times. `cargo automation nvidia` fails for a release
+/// that keeps more.
 pub fn store(installer: u64) -> u64 {
     installer.saturating_mul(2)
+}
+
+/// Where the driver's files are to be kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Room {
+    /// On the home disk, which has this many bytes free.
+    Disk(u64),
+    /// In memory, where `/home` is without a home disk.
+    Memory,
 }
 
 /// Why a computer cannot take the driver.
@@ -61,18 +70,27 @@ pub enum Short {
     /// Too little of its memory is free now (how much has to be, in
     /// bytes).
     Now(u64),
+    /// Its home disk has too little room free (how much has to be, in
+    /// bytes).
+    Disk(u64),
 }
 
 /// Whether the driver can be fetched, from an installer of `installer`
-/// bytes, on a computer with `total` bytes of memory of which `free` are
-/// free: the computer has to be one that can give a GPU VM its least, and
-/// has to have free what the files take ([`store`]), what unpacking them
-/// takes, and what stays Veda's ([`KEPT`]).
-pub fn fetch(installer: u64, total: u64, free: u64) -> Result<(), Short> {
+/// bytes and kept in `room`, on a computer with `total` bytes of memory of
+/// which `free` are free: the computer has to be one that can give a GPU VM
+/// its least; a home disk has to have room for the files ([`store`]); and
+/// memory has to be free for what unpacking them takes, for what stays
+/// Veda's ([`KEPT`]) and, without a home disk, for the files.
+pub fn fetch(installer: u64, room: Room, total: u64, free: u64) -> Result<(), Short> {
     if total / 2 < LEAST {
         return Err(Short::Ever(2 * LEAST));
     }
-    let needed = store(installer).saturating_add(UNPACKING).saturating_add(KEPT);
+    let in_memory = match room {
+        Room::Disk(room) if room < store(installer) => return Err(Short::Disk(store(installer))),
+        Room::Disk(_) => 0,
+        Room::Memory => store(installer),
+    };
+    let needed = in_memory.saturating_add(UNPACKING).saturating_add(KEPT);
     if free < needed {
         return Err(Short::Now(needed));
     }

@@ -6,8 +6,8 @@
 //! The installer holds NVIDIA's whole driver for Linux: what draws on a
 //! screen (OpenGL, Vulkan, X and Wayland), video, ray tracing, the kernel
 //! modules' own source, documentation: 1.2 GiB of release 620.73.04. The
-//! GPU VM computes, and what is kept is kept in memory (the service's
-//! `store` says why), so the service keeps only:
+//! GPU VM computes, and what is kept takes room on the home disk, or memory
+//! where there is none (the service's `store`), so the service keeps only:
 //!
 //! - **firmware** (`firmware/`), for the families of cards this computer
 //!   has: the driver starts no card without it;
