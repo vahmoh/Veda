@@ -1,15 +1,37 @@
-# SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+# SPDX-FileCopyrightText: 2027 Vahid Mohammadi
 # SPDX-License-Identifier: GPL-3.0-only
+
+# Package manifest of the complete, dependency-free ACPI library.
 
 [package]
 name = "acpi"
-description = "ACPI for Veda's device manager: the firmware's tables, an AML interpreter for the devices they describe, and resource templates"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.101.0"
+authors = ["Vahid Mohammadi"]
+description = "The complete Advanced Configuration and Power Interface: read, execute and write everything the specification defines, without dependencies, allocation or panics."
+license = "GPL-3.0-only"
+keywords = ["acpi", "aml", "asl", "firmware", "kernel"]
+categories = ["hardware-support", "embedded", "no-std::no-alloc", "parser-implementations", "encoding"]
 
 [lib]
 path = "source/library.rs"
 
-[lints]
-workspace = true
+[[test]]
+name = "library"
+path = "../../../validation/unit/libraries/acpi/library.rs"
+
+[lints.rust]
+missing_debug_implementations = "warn"
+trivial_casts = "warn"
+trivial_numeric_casts = "warn"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+missing_errors_doc = "allow"
+redundant_pub_crate = "allow"
+struct_excessive_bools = "allow"

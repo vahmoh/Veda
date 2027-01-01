@@ -156,9 +156,10 @@ What it reads that the installer or the file system service writes is in
 | `diagnostics` | the kernel log, which user space reads and the serial console shows (`log`), and panics (`panic`) |
 
 Parts of it that take neither the hardware nor the kernel's own state are its
-library (`source/library.rs`), tested on the host: `memory::frames`, the
-searches of the frame allocator's bitmap, a word at a time, and the record of
-discardable pages, which is kept in frames of theirs; `memory::slabs`, the
+library (`source/library.rs`), tested on the host: `firmware::sleep`, the
+sleep types that turn the machine off, as its DSDT has them; `memory::frames`,
+the searches of the frame allocator's bitmap, a word at a time, and the record
+of discardable pages, which is kept in frames of theirs; `memory::slabs`, the
 heap's small allocations; and `virtualization::mappings`, what is mapped in a
 guest's memory, and what was unmapped that its devices may still reach. Those
 of the hypervisor and the IOMMUs are in `implementation/libraries/{hv,iommu}`,
@@ -584,13 +585,15 @@ gives every other device to Linux in [the driver VM](DRIVERVM.md).
   every offset a device reports against the memory it is in, and refuse a
   device that describes itself wrongly.
 - **ACPI.** Some devices exist only in the ACPI tables (a laptop's touchpad
-  and speaker amplifiers, the GPIO pins wired to them). `acpi`
-  (`implementation/libraries/acpi`) evaluates them with a small, bounded
-  AML interpreter that initialises devices as ACPICA does but changes
-  nothing and reads no I/O port or embedded controller. A driver can ask
-  for the devices described below its PCI function, with their resources;
-  `cargo automation acpi` shows, on the host, what `device-manager` makes of
-  a machine's tables.
+  and speaker amplifiers, the GPIO pins wired to them). `device-manager`
+  runs the code in them on the `acpi` library's AML machine
+  (`implementation/libraries/acpi`), for a bounded time, and initialises
+  the devices as ACPICA does. The code reads memory and PCI configuration
+  space, but no I/O port or embedded controller, and changes nothing: what
+  it writes, only it reads back. A driver can ask for the devices described
+  below its PCI function, with their resources. What the tables say is
+  worked out in the device manager's library (`acpi`), tested on the host,
+  where `cargo automation acpi` shows what it makes of a machine's tables.
 - **A driver that ends**, however it does, has its device reset before
   anything else, or at least its DMA turned off: what it had its device do
   would go on otherwise, in memory that is others' by then.
@@ -1834,7 +1837,7 @@ Libraries are crates named after their directory
 | `implementation/libraries/files` | files for applications: paths, file types and the apps that open them, formatting, VFS access, archives, checksums, thumbnails |
 | `implementation/libraries/{glsl,gl,egl}` | the GLSL ES compiler (with its TGSI back end), OpenGL ES 3.0 with its software and GPU (virgl) renderers, and EGL and OpenGL ES's C functions over it |
 | `implementation/libraries/audio` | audio formats, resampling, mixing, FFT, the synthesiser, echo cancellation, voice activity detection and level metering |
-| `implementation/libraries/acpi` | the ACPI tables, the AML interpreter and resource templates |
+| `implementation/libraries/acpi` | ACPI: the tables, AML and the machine that runs it, devices and their resources, and a compiler for ASL |
 | `implementation/libraries/{hv,iommu}` | what the hypervisor and the IOMMU driver know that touches no hardware: the guests' platform, its ACPI tables and the bridge's ABI, and each architecture's virtual devices, boot protocol and IOMMU tables |
 | `implementation/libraries/net` | the networking API for applications |
 | `implementation/libraries/tls` | the TLS client for applications: rustls and its pure-Rust cryptography provider |

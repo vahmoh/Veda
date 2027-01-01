@@ -268,7 +268,8 @@ needed. Always build the OS with optimisations (`--release`,
 
 ## Formatting and testing
 
-* `cargo fmt` (`rustfmt.toml`: `max_width = 120`).
+* `cargo fmt` (`rustfmt.toml`: `max_width = 120`; the ACPI library and its
+  tests keep rustfmt's own style, with a `rustfmt.toml` beside each).
 * `cargo automation clippy`: Clippy over every crate as Veda builds it,
   warnings as errors (the programs on the standard library with the
   toolchain's Clippy, which knows Veda's target).
@@ -278,7 +279,9 @@ needed. Always build the OS with optimisations (`--release`,
   those of `implementation/libraries/image/source/exif.rs` are
   `validation/unit/libraries/image/exif/tests.rs`, and those of a
   `library.rs` or a `mod.rs` are its directory's `tests.rs`. Their stand-ins
-  and their data are beside them.
+  and their data are beside them. The ACPI library's are a crate of their
+  own instead (`validation/unit/libraries/acpi/library.rs`, which its
+  manifest names) and use it as other crates do.
 * **A unit test is a module of the code it tests**, so that it reaches what
   is private there. The code names the file of its tests at its end:
 

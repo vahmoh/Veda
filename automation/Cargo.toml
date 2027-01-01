@@ -53,6 +53,10 @@ models = { path = "../implementation/services/models" }
 # The keys for language model services a development image has: what they
 # are and where the agent looks for them is the agent's to say.
 agent = { path = "../implementation/services/agent" }
+# What the device manager makes of a PC's ACPI tables (`acpi DIR`), by the
+# code that reads them on Veda, in the terms its drivers get it in.
+device-manager = { path = "../implementation/services/device-manager" }
+proto = { workspace = true }
 
 [dev-dependencies]
 # The checks of screenshots are tested on pictures the tests make.

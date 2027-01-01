@@ -12,7 +12,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use hv::acpi::{self, Child, Function, Gpio, GpioInterrupt, HID_OVER_I2C, Resource};
+use hv::acpi::{Child, Function, Gpio, GpioInterrupt, HID_OVER_I2C, Resource};
 use proto::pci::{AcpiDevice, AcpiResource, IntxLine, pcidev};
 use runtime::println;
 
@@ -113,12 +113,14 @@ fn child(f: &mut Given, index: u32, d: &AcpiDevice) -> Option<Child> {
         }
     }
     let hid_over_i2c = HID_OVER_I2C_IDS.iter().any(|id| d.hid == *id || d.cids.iter().any(|c| c == id));
-    let hid_descriptor = acpi::uuid(HID_OVER_I2C).filter(|_| hid_over_i2c).and_then(|uuid| {
-        match pci.acpi_dsm(index, uuid.to_vec(), 1, 1) {
+    let hid_descriptor = if hid_over_i2c {
+        match pci.acpi_dsm(index, HID_OVER_I2C.bytes().to_vec(), 1, 1) {
             Ok(Ok(address)) => u16::try_from(address).ok(),
             _ => None,
         }
-    });
+    } else {
+        None
+    };
     let data = match pci.acpi_data(index, String::from("_DSD")) {
         Ok(Ok(aml)) => alloc::vec![(String::from("_DSD"), aml)],
         _ => Vec::new(),

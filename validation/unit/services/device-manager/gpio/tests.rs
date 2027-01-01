@@ -6,7 +6,7 @@
 
 use core::cell::RefCell;
 use std::collections::BTreeMap;
-use std::string::ToString;
+use std::string::{String, ToString};
 use std::vec::Vec;
 
 use super::*;
@@ -198,6 +198,55 @@ fn a_simulated_controller() {
     pads.write(0, true).unwrap();
     pads.clear_interrupt(1).unwrap();
     assert!(!c.line());
+}
+
+#[test]
+fn a_devices_pins_are_counted_across_its_connections() {
+    let connection = |interrupt, pins: &[u16], edge, polarity| AcpiResource::Gpio {
+        interrupt,
+        pins: pins.to_vec(),
+        controller: "\\_SB.GPI0".to_string(),
+        pull: 0,
+        restriction: 0,
+        shared: false,
+        edge,
+        polarity,
+        wake: false,
+        debounce: 0,
+    };
+    let device = AcpiDevice {
+        path: "\\_SB.SPK1".to_string(),
+        hid: "CSC3551".to_string(),
+        cids: Vec::new(),
+        uid: String::new(),
+        sub: String::new(),
+        status: 0xF,
+        resources: Vec::from([
+            connection(false, &[23, 305], true, 1),
+            AcpiResource::Io { base: 0x60, length: 1 },
+            connection(true, &[1], false, 1),
+            connection(true, &[2], false, 0),
+            connection(true, &[3], true, 0),
+            connection(true, &[4], true, 1),
+            connection(true, &[5], true, 2),
+        ]),
+        resource_error: String::new(),
+    };
+    let edge = |rising, falling| Some(Trigger::Edge { rising, falling });
+    let level = |active_low| Some(Trigger::Level { active_low });
+    let pins = [
+        (23, None),
+        (305, None),
+        (1, level(true)),
+        (2, level(false)),
+        (3, edge(true, false)),
+        (4, edge(false, true)),
+        (5, edge(true, true)),
+    ];
+    for (index, (number, trigger)) in pins.into_iter().enumerate() {
+        assert_eq!(pin(&device, index), Some(Pin { controller: "\\_SB.GPI0", number, trigger }), "{index}");
+    }
+    assert_eq!(pin(&device, pins.len()), None);
 }
 
 #[test]

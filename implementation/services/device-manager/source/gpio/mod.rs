@@ -25,14 +25,13 @@
 //! its pins.
 
 use alloc::collections::BTreeMap;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
 
 use abi::{RawHandle, Rights, cache_policy, map_flags, signals};
-use acpi::name::Path;
-use acpi::resource::{Gpio as Connection, Resource as AcpiResource};
 use device_manager::gpio::{self, Change, Layout, Pads, Registers, Trigger};
-use proto::pci::PciError;
+use proto::pci::{AcpiDevice, AcpiResource, PciError};
 use runtime::object::{Event, Interrupt, Resource, Vmo};
 use runtime::println;
 
@@ -113,7 +112,7 @@ impl Controller {
 
 /// A pin's interrupt, given to someone.
 struct PinInterrupt {
-    controller: Path,
+    controller: String,
     pin: u16,
     /// Raised here (the handle with `SIGNAL`).
     irq: Interrupt,
@@ -126,9 +125,9 @@ struct PinInterrupt {
 pub struct Gpio {
     /// What their registers are mapped with.
     mmio: Resource,
-    controllers: BTreeMap<Path, Option<Controller>>,
+    controllers: BTreeMap<String, Option<Controller>>,
     /// Pads already set up (logged once).
-    set_up: Vec<(Path, u16)>,
+    set_up: Vec<(String, u16)>,
     /// The pins' interrupts given out, by the key their ending is waited
     /// on with.
     interrupts: BTreeMap<u64, PinInterrupt>,
@@ -140,16 +139,6 @@ fn error(e: gpio::Error) -> PciError {
         gpio::Error::NoSuchPin => PciError::NotFound,
         gpio::Error::Registers => PciError::Unsupported,
         gpio::Error::Busy => PciError::Busy,
-    }
-}
-
-/// How a connection's pin interrupts, as the library says it.
-pub fn trigger(c: &Connection) -> Trigger {
-    match (c.edge, c.polarity) {
-        (false, p) => Trigger::Level { active_low: p == 1 },
-        (true, 0) => Trigger::Edge { rising: true, falling: false },
-        (true, 1) => Trigger::Edge { rising: false, falling: true },
-        (true, _) => Trigger::Edge { rising: true, falling: true },
     }
 }
 
@@ -165,17 +154,20 @@ impl Gpio {
 
     /// The controller at `path`, mapped on first use; `None` if the device
     /// manager cannot drive it.
-    fn controller(&mut self, acpi: &Acpi, path: &Path) -> Option<&mut Controller> {
+    fn controller(&mut self, acpi: &Acpi, path: &str) -> Option<&mut Controller> {
         if !self.controllers.contains_key(path) {
             let key = self.key();
             let c = Self::open(acpi, &self.mmio, path, key);
-            self.controllers.insert(path.clone(), c);
+            self.controllers.insert(path.into(), c);
         }
         self.controllers.get_mut(path)?.as_mut()
     }
 
-    fn open(acpi: &Acpi, mmio: &Resource, path: &Path, key: u64) -> Option<Controller> {
-        let hid = acpi.identify(path).hid.unwrap_or_default();
+    fn open(acpi: &Acpi, mmio: &Resource, path: &str, key: u64) -> Option<Controller> {
+        let Some(AcpiDevice { hid, resources, resource_error, .. }) = acpi.namespace.describe(path) else {
+            println!("gpio: {} is no controller the firmware describes", path);
+            return None;
+        };
         if hid == SIMULATED {
             let layout = gpio::layout("INTC1055")?;
             println!("gpio: {} ({}) is a simulated controller with {}'s pads", path, hid, layout.name);
@@ -186,17 +178,14 @@ impl Gpio {
             println!("gpio: {} ({}) is a controller the device manager does not drive", path, hid);
             return None;
         };
-        let resources = match acpi.resources(path) {
-            Ok(r) => r,
-            Err(e) => {
-                println!("gpio: {} ({}): {}", path, hid, e);
-                return None;
-            }
-        };
+        if !resource_error.is_empty() {
+            println!("gpio: {} ({}): {}", path, hid, resource_error);
+            return None;
+        }
         let windows: Vec<(u64, u64)> = resources
             .iter()
             .filter_map(|r| match r {
-                AcpiResource::Memory { base, length, .. } => Some((*base, *length)),
+                AcpiResource::Memory { base, length } => Some((*base, *length)),
                 _ => None,
             })
             .collect();
@@ -219,14 +208,14 @@ impl Gpio {
             };
             communities.push(Window { address, len, _vmo: vmo });
         }
-        let bases: Vec<alloc::string::String> = windows.iter().map(|(b, _)| alloc::format!("{:#x}", b)).collect();
+        let bases: Vec<String> = windows.iter().map(|(b, _)| alloc::format!("{:#x}", b)).collect();
         println!("gpio: {} ({}, {}): communities at {}", path, hid, layout.name, bases.join(", "));
         Some(Controller { layout, bank: Bank::Mapped(communities), line: None, key })
     }
 
     /// Reads a pin: the level it drives if it is an output, else the level
     /// on it.
-    pub fn read(&mut self, acpi: &Acpi, controller: &Path, pin: u16) -> Result<bool, PciError> {
+    pub fn read(&mut self, acpi: &Acpi, controller: &str, pin: u16) -> Result<bool, PciError> {
         let c = self.controller(acpi, controller).ok_or(PciError::Unsupported)?;
         let (level, change) = c.with_pads(|p| p.read(pin)).map_err(error)?;
         self.note(controller, pin, change);
@@ -234,7 +223,7 @@ impl Gpio {
     }
 
     /// Drives a pin high or low, making it a GPIO output if it is not one.
-    pub fn write(&mut self, acpi: &Acpi, controller: &Path, pin: u16, high: bool) -> Result<(), PciError> {
+    pub fn write(&mut self, acpi: &Acpi, controller: &str, pin: u16, high: bool) -> Result<(), PciError> {
         let c = self.controller(acpi, controller).ok_or(PciError::Unsupported)?;
         let change = c.with_pads(|p| p.write(pin, high)).map_err(error)?;
         self.note(controller, pin, change);
@@ -243,7 +232,7 @@ impl Gpio {
     }
 
     /// Makes a pin an input.
-    pub fn input(&mut self, acpi: &Acpi, controller: &Path, pin: u16) -> Result<(), PciError> {
+    pub fn input(&mut self, acpi: &Acpi, controller: &str, pin: u16) -> Result<(), PciError> {
         let c = self.controller(acpi, controller).ok_or(PciError::Unsupported)?;
         let change = c.with_pads(|p| p.input(pin)).map_err(error)?;
         self.note(controller, pin, change);
@@ -251,7 +240,7 @@ impl Gpio {
     }
 
     /// Whether a pin is an output.
-    pub fn is_output(&mut self, acpi: &Acpi, controller: &Path, pin: u16) -> Result<bool, PciError> {
+    pub fn is_output(&mut self, acpi: &Acpi, controller: &str, pin: u16) -> Result<bool, PciError> {
         let c = self.controller(acpi, controller).ok_or(PciError::Unsupported)?;
         c.with_pads(|p| p.is_output(pin)).map_err(error)
     }
@@ -263,20 +252,20 @@ impl Gpio {
     pub fn interrupt(
         &mut self,
         acpi: &Acpi,
-        controller: &Path,
+        controller: &str,
         pin: u16,
         trigger: Trigger,
         owner: u64,
         line: impl FnOnce(u32, bool, bool) -> Result<Interrupt, PciError>,
     ) -> Result<Interrupt, PciError> {
-        if self.interrupts.values().any(|i| i.controller == *controller && i.pin == pin) {
+        if self.interrupts.values().any(|i| i.controller == controller && i.pin == pin) {
             return Err(PciError::Busy);
         }
         let key = self.key();
         let c = self.controller(acpi, controller).ok_or(PciError::Unsupported)?;
         if c.line.is_none() && c.simulated().is_none() {
-            let crs = acpi.resources(controller).unwrap_or_default();
-            let Some((gsi, level, active_low)) = crs.iter().find_map(|r| match r {
+            let resources = acpi.namespace.describe(controller).map_or_else(Vec::new, |d| d.resources);
+            let Some((gsi, level, active_low)) = resources.iter().find_map(|r| match r {
                 AcpiResource::Irq { irqs, edge, active_low, .. } => Some((*irqs.first()?, !*edge, *active_low)),
                 _ => None,
             }) else {
@@ -298,7 +287,7 @@ impl Gpio {
         c.with_pads(|p| p.enable_interrupt(pin, true)).map_err(error)?;
         self.note(controller, pin, change);
         println!("gpio: {} pin {} interrupts ({:?})", controller, pin, trigger);
-        self.interrupts.insert(key, PinInterrupt { controller: controller.clone(), pin, irq, ended, owner });
+        self.interrupts.insert(key, PinInterrupt { controller: controller.into(), pin, irq, ended, owner });
         self.look_at_simulated(controller);
         Ok(given)
     }
@@ -347,9 +336,9 @@ impl Gpio {
 
     /// Raises the interrupts of the pins of controller `path` that are
     /// pending; a level-triggered one is masked until it is ended.
-    fn pending(&mut self, path: &Path) {
+    fn pending(&mut self, path: &str) {
         let Some(Some(c)) = self.controllers.get(path) else { return };
-        for i in self.interrupts.values().filter(|i| i.controller == *path) {
+        for i in self.interrupts.values().filter(|i| i.controller == path) {
             let fired = c.with_pads(|p| {
                 if p.interrupt_pending(i.pin) != Ok(true) {
                     return false;
@@ -367,7 +356,7 @@ impl Gpio {
 
     /// A simulated controller has no line: whether it would raise it is
     /// looked at after its pins change.
-    fn look_at_simulated(&mut self, path: &Path) {
+    fn look_at_simulated(&mut self, path: &str) {
         let raised = matches!(self.controllers.get(path), Some(Some(c)) if c.simulated().is_some_and(|s| s.line()));
         if raised {
             self.pending(path);
@@ -387,9 +376,9 @@ impl Gpio {
     }
 
     /// Logs a pad's set-up the first time it changes.
-    fn note(&mut self, controller: &Path, pin: u16, change: Option<Change>) {
+    fn note(&mut self, controller: &str, pin: u16, change: Option<Change>) {
         let Some(c) = change else { return };
-        let key = (controller.clone(), pin);
+        let key = (String::from(controller), pin);
         if self.set_up.contains(&key) {
             return;
         }

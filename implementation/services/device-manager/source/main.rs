@@ -64,12 +64,9 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::ops::Range;
 
-use ::acpi::Memory;
-use ::acpi::device::PciPlace;
-use ::acpi::name::Path;
-use ::acpi::resource::Resource as FirmwareResource;
-use ::acpi::value::Value;
 use abi::{cache_policy, irq_flags, signals};
+use device_manager::acpi::PciPlace;
+use device_manager::gpio::Pin;
 use ipc::WaitSet;
 use proto::audio::audiodev;
 use proto::compute::{Card, VmState, gpuvm};
@@ -84,6 +81,7 @@ use proto::startup::{
 };
 use runtime::object::{Channel, Interrupt, Process, Resource, Vmo};
 use runtime::println;
+use runtime::time::Duration;
 
 use acpi::Acpi;
 use architecture::config::ConfigAccess;
@@ -107,11 +105,10 @@ const CLASS_DRIVERS: &[(u8, u8, u8, &str)] = &[
 /// has said where (documentation/INSTALLING.md).
 const DISK_DRIVERS: [&str; 1] = ["nvme"];
 
-/// What the firmware's AML may spend in all as the devices are placed and
-/// described at the start: steps, and bytes of values made or copied (each
-/// evaluation has its own bound too, a million steps). Sixteen times what
-/// loading a table may spend.
-const STARTUP_AML: (u64, u64) = (16_000_000, 256 << 20);
+/// How long the firmware's AML may take in all as the devices are placed
+/// and described at the start (each question it answers has its own bound
+/// too, a second).
+const STARTUP_AML: Duration = Duration::from_secs(10);
 
 /// The driver for a device, if any.
 fn driver_for(info: &DeviceInfo) -> Option<&'static str> {
@@ -169,8 +166,8 @@ struct Bound {
     place: PciPlace,
     /// Its ACPI companion, and the devices the firmware describes below
     /// it.
-    companion: Option<Path>,
-    acpi: Vec<::acpi::device::Described>,
+    companion: Option<String>,
+    acpi: Vec<AcpiDevice>,
     /// The virtual machine that has it, if one does.
     guest: Option<Kind>,
     /// How many MSIs it can raise (`ConfigSpace::msi_vectors`): its driver
@@ -185,8 +182,8 @@ struct GuestDevice {
     info: DeviceInfo,
     placement: Placement,
     place: PciPlace,
-    companion: Option<Path>,
-    acpi: Vec<::acpi::device::Described>,
+    companion: Option<String>,
+    acpi: Vec<AcpiDevice>,
     /// How many MSIs it can raise.
     msi_vectors: u32,
 }
@@ -209,51 +206,6 @@ struct Manager {
 /// `A` for INTA# (pin 1) to `D`.
 fn intx_letter(pin: u8) -> char {
     (b'A' + pin.saturating_sub(1)) as char
-}
-
-/// A resource of the device at `scope`, as the `pcidev` protocol carries
-/// it: the controllers of its connections resolved where they can be.
-fn wire(r: &FirmwareResource, acpi: &Acpi, scope: &Path) -> AcpiResource {
-    let controller = |name: &str| {
-        let resolved = ::acpi::name::NameString::parse(name).and_then(|n| acpi.ns.resolve(scope, &n));
-        resolved.map_or_else(|| String::from(name), |p| alloc::format!("{}", p))
-    };
-    match r {
-        FirmwareResource::Memory { base, length, .. } => AcpiResource::Memory { base: *base, length: *length },
-        FirmwareResource::Io { base, length } => AcpiResource::Io { base: *base, length: *length },
-        FirmwareResource::Irq { irqs, edge, active_low, shared, .. } => {
-            AcpiResource::Irq { irqs: irqs.clone(), edge: *edge, active_low: *active_low, shared: *shared }
-        }
-        FirmwareResource::Gpio(g) => AcpiResource::Gpio {
-            interrupt: g.interrupt,
-            pins: g.pins.clone(),
-            controller: controller(&g.controller),
-            pull: g.pull,
-            restriction: g.restriction,
-            shared: g.shared,
-            edge: g.edge,
-            polarity: g.polarity,
-            wake: g.wake,
-            debounce: g.debounce,
-        },
-        FirmwareResource::Spi(s) => AcpiResource::Spi {
-            controller: controller(&s.controller),
-            chip_select: s.chip_select,
-            speed_hz: s.speed_hz,
-            bits: s.bits,
-            cpol: s.cpol,
-            cpha: s.cpha,
-            cs_active_high: s.cs_active_high,
-        },
-        FirmwareResource::I2c(i) => AcpiResource::I2c {
-            controller: controller(&i.controller),
-            address: i.address,
-            speed_hz: i.speed_hz,
-            ten_bit: i.ten_bit,
-        },
-        FirmwareResource::Window { .. } => AcpiResource::Other { kind: 0x87 },
-        FirmwareResource::Other { kind } => AcpiResource::Other { kind: *kind },
-    }
 }
 
 struct DeviceSession<'a> {
@@ -363,8 +315,8 @@ impl pcidev::Server for DeviceSession<'_> {
         if !(1..=4).contains(&pin) {
             return Err(PciError::NotFound);
         }
-        let route = self.mgr.acpi.as_ref().and_then(|acpi| acpi.pci_interrupt(&self.dev.place, pin));
-        let Some(route) = route else {
+        let line = self.mgr.acpi.as_ref().and_then(|acpi| acpi.namespace.pci_interrupt(&self.dev.place, pin));
+        let Some(line) = line else {
             println!(
                 "{:02x}:{:02x}.{}: the firmware does not say where INT{}# goes",
                 a.bus,
@@ -374,17 +326,16 @@ impl pcidev::Server for DeviceSession<'_> {
             );
             return Err(PciError::NotFound);
         };
-        let line = IntxLine { pin, gsi: route.gsi, level: route.level, active_low: route.active_low };
-        let irq = self.line(route.gsi, route.level, route.active_low)?;
+        let irq = self.line(line.gsi, line.level, line.active_low)?;
         println!(
             "{:02x}:{:02x}.{}: INT{}# on GSI {} ({}, active {})",
             a.bus,
             a.slot,
             a.function,
             intx_letter(pin),
-            route.gsi,
-            if route.level { "level" } else { "edge" },
-            if route.active_low { "low" } else { "high" }
+            line.gsi,
+            if line.level { "level" } else { "edge" },
+            if line.active_low { "low" } else { "high" }
         );
         Ok((irq, line))
     }
@@ -419,7 +370,7 @@ impl pcidev::Server for DeviceSession<'_> {
         let acpi = self.mgr.acpi.as_ref().ok_or(PciError::NotFound)?;
         let at = self.mgr.config.read(self.dev.address, hv::pci::intel_graphics::ASLS, 4) as u64;
         let mut opregion = alloc::vec![0; hv::igd::OPREGION_SIZE];
-        if at == 0 || !acpi.memory.read(at, &mut opregion) || !hv::igd::is_opregion(&opregion) {
+        if at == 0 || !acpi.memory.read(at, 4, &mut opregion) || !hv::igd::is_opregion(&opregion) {
             return Err(PciError::NotFound);
         }
         // Its raw VBT, if it keeps that outside, and if it can be read.
@@ -427,7 +378,7 @@ impl pcidev::Server for DeviceSession<'_> {
             .filter(|&(_, size)| size <= hv::igd::OPREGION_ROOM)
             .and_then(|(vbt_at, size)| {
                 let mut vbt = alloc::vec![0; size];
-                acpi.memory.read(vbt_at, &mut vbt).then_some(vbt)
+                acpi.memory.read(vbt_at, 4, &mut vbt).then_some(vbt)
             })
             .unwrap_or_default();
         Ok(OpRegion { opregion, vbt })
@@ -451,38 +402,13 @@ impl pcidev::Server for DeviceSession<'_> {
     }
 
     fn acpi_devices(&mut self) -> Vec<AcpiDevice> {
-        let Some(acpi) = self.mgr.acpi.as_ref() else { return Vec::new() };
-        self.dev
-            .acpi
-            .iter()
-            .map(|d| AcpiDevice {
-                path: alloc::format!("{}", d.path),
-                hid: d.identity.hid.clone().unwrap_or_default(),
-                cids: d.identity.cids.clone(),
-                uid: d.identity.uid.clone().unwrap_or_default(),
-                sub: d.identity.sub.clone().unwrap_or_default(),
-                status: d.identity.status as u32,
-                resources: d
-                    .resources
-                    .as_ref()
-                    .map(|r| r.iter().map(|r| wire(r, acpi, &d.path)).collect())
-                    .unwrap_or_default(),
-                resource_error: d.resources.as_ref().err().map(|e| alloc::format!("{}", e)).unwrap_or_default(),
-            })
-            .collect()
+        self.dev.acpi.clone()
     }
 
     fn acpi_dsm(&mut self, device: u32, uuid: Vec<u8>, revision: u64, function: u64) -> Result<u64, PciError> {
         let acpi = self.mgr.acpi.as_ref().ok_or(PciError::NotFound)?;
         let d = self.dev.acpi.get(device as usize).ok_or(PciError::NotFound)?;
-        let dsm = d.path.join("_DSM").ok_or(PciError::NotFound)?;
-        let args =
-            [Value::Buffer(uuid), Value::Integer(revision), Value::Integer(function), Value::Package(Vec::new())];
-        let answer = acpi.ns.evaluate(&dsm, &args, &acpi.memory).map_err(|_| PciError::NotFound)?;
-        match answer {
-            Value::Integer(v) => Ok(v),
-            _ => Err(PciError::NotFound),
-        }
+        acpi.namespace.dsm(&d.path, &uuid, revision, function).ok_or(PciError::NotFound)
     }
 
     fn acpi_data(&mut self, device: u32, name: String) -> Result<Vec<u8>, PciError> {
@@ -492,28 +418,22 @@ impl pcidev::Server for DeviceSession<'_> {
             d => self.dev.acpi.get(d as usize).map(|d| &d.path),
         };
         let owner = owner.ok_or(PciError::NotFound)?;
-        let value = acpi.ns.evaluate_child(owner, &name, &acpi.memory).ok_or(PciError::NotFound)?;
-        let value = value.map_err(|_| PciError::Unsupported)?;
-        ::acpi::asm::constant(&value).ok_or(PciError::Unsupported)
+        let data = acpi.namespace.data(owner, &name).map_err(|_| PciError::Unsupported)?;
+        data.ok_or(PciError::NotFound)
     }
 
     fn acpi_interrupt(&mut self, device: u32, index: u32) -> Result<(Interrupt, InterruptLine), PciError> {
         let d = self.dev.acpi.get(device as usize).ok_or(PciError::NotFound)?;
         let line = d
             .resources
-            .as_ref()
-            .ok()
-            .and_then(|r| {
-                r.iter()
-                    .flat_map(|r| match r {
-                        FirmwareResource::Irq { irqs, edge, active_low, .. } => irqs
-                            .iter()
-                            .map(|&gsi| InterruptLine { gsi, level: !*edge, active_low: *active_low })
-                            .collect(),
-                        _ => Vec::new(),
-                    })
-                    .nth(index as usize)
+            .iter()
+            .flat_map(|r| match r {
+                AcpiResource::Irq { irqs, edge, active_low, .. } => {
+                    irqs.iter().map(|&gsi| InterruptLine { gsi, level: !*edge, active_low: *active_low }).collect()
+                }
+                _ => Vec::new(),
             })
+            .nth(index as usize)
             .ok_or(PciError::NotFound)?;
         println!(
             "{}: interrupt {} on GSI {} ({}, active {})",
@@ -527,44 +447,41 @@ impl pcidev::Server for DeviceSession<'_> {
     }
 
     fn gpio_read(&mut self, device: u32, index: u32) -> Result<bool, PciError> {
-        let (acpi, controller, pin, _) = self.gpio_pin(device, index)?;
-        self.mgr.gpio.borrow_mut().read(acpi, &controller, pin)
+        let (acpi, pin) = self.gpio_pin(device, index)?;
+        self.mgr.gpio.borrow_mut().read(acpi, pin.controller, pin.number)
     }
 
     fn gpio_write(&mut self, device: u32, index: u32, high: bool) -> Result<(), PciError> {
-        let (acpi, controller, pin, _) = self.gpio_pin(device, index)?;
-        self.mgr.gpio.borrow_mut().write(acpi, &controller, pin, high)
+        let (acpi, pin) = self.gpio_pin(device, index)?;
+        self.mgr.gpio.borrow_mut().write(acpi, pin.controller, pin.number, high)
     }
 
     fn gpio_input(&mut self, device: u32, index: u32) -> Result<(), PciError> {
-        let (acpi, controller, pin, _) = self.gpio_pin(device, index)?;
-        self.mgr.gpio.borrow_mut().input(acpi, &controller, pin)
+        let (acpi, pin) = self.gpio_pin(device, index)?;
+        self.mgr.gpio.borrow_mut().input(acpi, pin.controller, pin.number)
     }
 
     fn gpio_is_output(&mut self, device: u32, index: u32) -> Result<bool, PciError> {
-        let (acpi, controller, pin, _) = self.gpio_pin(device, index)?;
-        self.mgr.gpio.borrow_mut().is_output(acpi, &controller, pin)
+        let (acpi, pin) = self.gpio_pin(device, index)?;
+        self.mgr.gpio.borrow_mut().is_output(acpi, pin.controller, pin.number)
     }
 
     fn gpio_interrupt(&mut self, device: u32, index: u32) -> Result<Interrupt, PciError> {
-        let (acpi, controller, pin, connection) = self.gpio_pin(device, index)?;
-        if !connection.interrupt {
-            return Err(PciError::NotFound);
-        }
-        let trigger = gpio::trigger(&connection);
+        let (acpi, pin) = self.gpio_pin(device, index)?;
+        let trigger = pin.trigger.ok_or(PciError::NotFound)?;
         let line = |gsi, level, active_low| self.line(gsi, level, active_low);
-        self.mgr.gpio.borrow_mut().interrupt(acpi, &controller, pin, trigger, self.key, line)
+        self.mgr.gpio.borrow_mut().interrupt(acpi, pin.controller, pin.number, trigger, self.key, line)
     }
 }
 
 impl DeviceSession<'_> {
     /// GPIO pin `index` of ACPI device `device` below this driver's PCI
-    /// function: its controller, the pin, and the connection it is of.
-    fn gpio_pin(&self, device: u32, index: u32) -> Result<(&Acpi, Path, u16, ::acpi::resource::Gpio), PciError> {
+    /// function.
+    fn gpio_pin(&self, device: u32, index: u32) -> Result<(&Acpi, Pin<'_>), PciError> {
         let acpi = self.mgr.acpi.as_ref().ok_or(PciError::NotFound)?;
         let d = self.dev.acpi.get(device as usize).ok_or(PciError::NotFound)?;
-        let (controller, pin, connection) = d.gpio(&acpi.ns, index as usize).ok_or(PciError::NotFound)?;
-        Ok((acpi, controller, pin, connection.clone()))
+        let pin = device_manager::gpio::pin(d, index as usize).ok_or(PciError::NotFound)?;
+        Ok((acpi, pin))
     }
 }
 
@@ -634,18 +551,14 @@ fn boot_info() -> Option<abi::KernelBootInfo> {
 
 /// The devices the firmware describes below PCI function `a`, which is at
 /// `place`; logs them.
-fn described_below(
-    acpi: Option<&Acpi>,
-    a: Address,
-    place: &PciPlace,
-) -> (Option<Path>, Vec<::acpi::device::Described>) {
+fn described_below(acpi: Option<&Acpi>, a: Address, place: &PciPlace) -> (Option<String>, Vec<AcpiDevice>) {
     let Some(acpi) = acpi else { return (None, Vec::new()) };
-    let Some(companion) = acpi.pci_companion(place) else { return (None, Vec::new()) };
-    let below = acpi.children(&companion);
+    let Some(companion) = acpi.namespace.pci_companion(place) else { return (None, Vec::new()) };
+    let below = acpi.namespace.children(&companion);
     if !below.is_empty() {
         let names: Vec<String> = below
             .iter()
-            .map(|d| alloc::format!("{} ({})", d.path, d.identity.hid.as_deref().unwrap_or("no id")))
+            .map(|d| alloc::format!("{} ({})", d.path, if d.hid.is_empty() { "no id" } else { &d.hid }))
             .collect();
         println!("acpi: {:02x}:{:02x}.{} is {}, with {}", a.bus, a.slot, a.function, companion, names.join(", "));
     }
@@ -1388,10 +1301,10 @@ fn main() -> i32 {
     }
     // What the firmware's AML answers as devices are placed and described
     // here, all of it, is bounded: a firmware whose objects each take long
-    // cannot make all of them take long (every evaluation is bounded on
-    // its own too).
+    // cannot make all of them take long (every question is bounded on its
+    // own too).
     if let Some(acpi) = &mgr.acpi {
-        acpi.ns.limit(Some(STARTUP_AML));
+        acpi.namespace.limit(Some(STARTUP_AML));
     }
     placement::place(&mgr.config, &functions, mgr.acpi.as_ref());
     // What each function is, and the memory each one's BARs decode, as
@@ -1410,7 +1323,7 @@ fn main() -> i32 {
     for (a, info) in infos {
         let info = pci::own_pages(a, info, &decoded);
         let place = mgr.config.place(a, &functions);
-        let companion = mgr.acpi.as_ref().and_then(|acpi| acpi.pci_companion(&place));
+        let companion = mgr.acpi.as_ref().and_then(|acpi| acpi.namespace.pci_companion(&place));
         println!(
             "pci {:02x}:{:02x}.{} {:04x}:{:04x} {}{}",
             a.bus,
@@ -1498,10 +1411,10 @@ fn main() -> i32 {
     }
 
     if let Some(acpi) = &mgr.acpi {
-        if acpi.ns.left().is_some_and(|(steps, bytes)| steps == 0 || bytes == 0) {
+        if acpi.namespace.exhausted() {
             println!("acpi: the firmware's code took all the time it has as devices start: some are described less");
         }
-        acpi.ns.limit(None);
+        acpi.namespace.limit(None);
     }
 
     // The PC's own devices go too (`architecture::platform`: the keyboard

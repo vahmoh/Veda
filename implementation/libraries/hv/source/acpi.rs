@@ -34,19 +34,31 @@
 
 use alloc::format;
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 use core::ops::Range;
 
-use acpi::asm::{
-    DEVICE_PROPERTIES, OEM_ID, cat, checksum, device, dsm, dword_memory, eisa, i2c_descriptor, int, interrupt_of, name,
-    package, qword_memory, resource_template, scope, spi_descriptor_of, string, table, try_device,
-    try_gpio_descriptor_of, try_name, try_string, word_bus_number,
+use acpi::Object;
+use acpi::bytecode::assembly::{Buffer, Package, Term};
+use acpi::bytecode::operation::{Argument, Operation};
+use acpi::bytecode::token::Token;
+use acpi::device::configuration::property::PropertySection;
+use acpi::foundation::checksum::complement as checksum;
+use acpi::foundation::identifier::{CompressedIdentifier, UniversallyUniqueIdentifier};
+use acpi::foundation::list::List;
+use acpi::foundation::name::Segment;
+use acpi::foundation::writer::Writer;
+use acpi::resource::address::{AddressRange, MemoryAttributes, RangeForm, RangeKind};
+use acpi::resource::descriptor::Descriptor;
+use acpi::resource::interrupt::{ExtendedInterrupts, Polarity, Signaling, Trigger};
+use acpi::resource::pin::{PinConnection, PinMode, PinUsage};
+use acpi::resource::serial::{
+    Addressing, ClockPhase, ClockPolarity, InterIntegratedCircuit, PeripheralInterface, PeripheralTiming, SerialBus,
+    SerialFlags, SerialProtocol, SerialTarget, Wiring,
 };
-use acpi::resource::Spi;
-use acpi::tables::HEADER_LEN as HEADER;
-
-/// A GPIO connection, as [`Resource::Gpio`] holds it.
-pub use acpi::resource::Gpio;
+use acpi::resource::source::Source;
+use acpi::resource::template::Template;
+use acpi::table::system::header::HEADER_LENGTH as HEADER;
 
 /// A PCI function as the guest has it.
 #[derive(Debug, Clone)]
@@ -94,6 +106,30 @@ pub enum Resource {
     Gpio(Gpio),
 }
 
+/// A GPIO connection (`GpioIo` or `GpioInt`), as [`Resource::Gpio`] holds
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gpio {
+    /// Whether it is an interrupt's (`GpioInt`).
+    pub interrupt: bool,
+    pub pins: Vec<u16>,
+    /// Its controller's path.
+    pub controller: String,
+    /// 0 as the firmware set it, 1 up, 2 down, 3 none.
+    pub pull: u8,
+    /// `GpioIo`'s: 0 none, 1 input only, 2 output only, 3 as the firmware
+    /// left it.
+    pub restriction: u8,
+    /// `GpioInt`'s: on an edge, or while the pin is at a level.
+    pub edge: bool,
+    /// `GpioInt`'s: 0 active high, 1 active low, 2 both.
+    pub polarity: u8,
+    pub shared: bool,
+    pub wake: bool,
+    /// How long the pin has to be steady, in hundredths of a millisecond.
+    pub debounce: u16,
+}
+
 /// The hardware id of the platform's GPIO controllers.
 pub const GPIO_CONTROLLER: &str = "VEDA0001";
 
@@ -122,10 +158,8 @@ pub struct GpioInterrupt {
 }
 
 /// HID over I2C's `_DSM` (function 1: the HID descriptor's address).
-pub use acpi::asm::HID_OVER_I2C;
-
-/// The bytes `ToUUID` makes of a UUID's text.
-pub use acpi::asm::uuid;
+pub const HID_OVER_I2C: UniversallyUniqueIdentifier =
+    UniversallyUniqueIdentifier::new(0x3CDF_F6F7_4267_4555_AD05_B30A_3D89_38DE);
 
 /// What the architecture's machine adds to the tables.
 #[derive(Debug, Clone, Default)]
@@ -153,6 +187,7 @@ pub struct Machine<'a> {
     pub firmware_tables: &'a [Vec<u8>],
 }
 
+const OEM_ID: &[u8; 6] = b"VEDA  ";
 const OEM_TABLE_ID: &[u8; 8] = b"DRIVERVM";
 /// The FADT of ACPI 6.5, whole.
 const FADT_LENGTH: usize = 276;
@@ -179,7 +214,7 @@ pub fn describe(m: &Machine) -> Description {
     let xsdt_length = HEADER + 8 * (1 + m.firmware_tables.len());
     let fadt_at = (xsdt_at + xsdt_length as u64).next_multiple_of(16);
     let dsdt_at = (fadt_at + FADT_LENGTH as u64).next_multiple_of(16);
-    let dsdt = table(b"DSDT", 2, OEM_TABLE_ID, &dsdt(m, &mut left_out));
+    let dsdt = table(b"DSDT", 2, &dsdt(m, &mut left_out));
     let mut end = dsdt_at + dsdt.len() as u64;
     let firmware_at: Vec<u64> = m
         .firmware_tables
@@ -195,9 +230,9 @@ pub fn describe(m: &Machine) -> Description {
     let mut out = Vec::new();
     out.extend_from_slice(&rsdp(xsdt_at));
     out.resize((xsdt_at - m.at) as usize, 0);
-    out.extend_from_slice(&table(b"XSDT", 1, OEM_TABLE_ID, &listed));
+    out.extend_from_slice(&table(b"XSDT", 1, &listed));
     out.resize((fadt_at - m.at) as usize, 0);
-    out.extend_from_slice(&table(b"FACP", 6, OEM_TABLE_ID, &fadt(m, dsdt_at)));
+    out.extend_from_slice(&table(b"FACP", 6, &fadt(m, dsdt_at)));
     out.resize((dsdt_at - m.at) as usize, 0);
     out.extend_from_slice(&dsdt);
     for (t, at) in m.firmware_tables.iter().zip(firmware_at) {
@@ -213,6 +248,22 @@ pub fn is_table(bytes: &[u8]) -> bool {
     bytes.len() >= HEADER
         && u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize == bytes.len()
         && checksum(bytes) == 0
+}
+
+/// A whole table: its header, then `body`.
+fn table(signature: &[u8; 4], revision: u8, body: &[u8]) -> Vec<u8> {
+    let mut t = Vec::with_capacity(HEADER + body.len());
+    t.extend_from_slice(signature);
+    t.extend_from_slice(&((HEADER + body.len()) as u32).to_le_bytes());
+    t.extend_from_slice(&[revision, 0]);
+    t.extend_from_slice(OEM_ID);
+    t.extend_from_slice(OEM_TABLE_ID);
+    t.extend_from_slice(&1u32.to_le_bytes());
+    t.extend_from_slice(b"VEDA");
+    t.extend_from_slice(&1u32.to_le_bytes());
+    t.extend_from_slice(body);
+    t[9] = checksum(&t);
+    t
 }
 
 /// The RSDP of ACPI 2.0 and later, which points to the XSDT.
@@ -244,107 +295,140 @@ fn fadt(m: &Machine, dsdt_at: u64) -> Vec<u8> {
     f[HEADER..].to_vec()
 }
 
+/// AML that is there already, to go as it is where a term does.
+struct Assembled<'a>(&'a [u8]);
+
+impl Term for Assembled<'_> {
+    fn assemble(&self, _: Argument, writer: &mut Writer<'_>) -> acpi::Result<()> {
+        writer.append(self.0)
+    }
+}
+
+/// The AML of `term`, a statement or several: an error if AML cannot hold
+/// it (a string with a NUL in it, a device past 256 MiB).
+fn assemble(term: impl Term) -> acpi::Result<Vec<u8>> {
+    let mut length = Writer::measuring();
+    term.assemble(Argument::Terms, &mut length)?;
+    let mut aml = vec![0; length.position()];
+    term.assemble(Argument::Terms, &mut Writer::new(&mut aml))?;
+    Ok(aml)
+}
+
+/// The AML of `term`, a definition of the platform's own. Panics if AML
+/// cannot hold it.
+pub(crate) fn define(term: impl Term) -> Vec<u8> {
+    assemble(term).expect("a definition AML can hold")
+}
+
+/// `Name (n, value)`.
+pub(crate) fn name(n: &str, value: impl Term) -> impl Term {
+    Operation::Name.of((n, value))
+}
+
 /// The DSDT's definitions; what cannot be described goes to `left_out`.
 fn dsdt(m: &Machine, left_out: &mut Vec<String>) -> Vec<u8> {
     let mut sb = pci_root(m, left_out);
     for c in m.gpio {
         match gpio_controller(c) {
-            Some(d) => sb.extend_from_slice(&d),
-            None => left_out.push(format!("the GPIO controller {:?}: its name is no ACPI name", c.name)),
+            Ok(d) => sb.extend(d),
+            Err(_) => left_out.push(format!("the GPIO controller {:?}: its name is no ACPI name", c.name)),
         }
     }
     sb.extend_from_slice(&m.platform.devices);
-    scope("\\_SB", &sb)
-}
-
-/// Whether `text` is a name a device or an object of one can have: one
-/// segment.
-fn is_name(text: &str) -> bool {
-    acpi::name::seg(text).is_some()
+    define(Operation::Scope.of(("\\_SB", Assembled(&sb))))
 }
 
 /// The PCI root: bus 0, the windows the BARs are in, the functions and
 /// where their INTx go.
 fn pci_root(m: &Machine, left_out: &mut Vec<String>) -> Vec<u8> {
-    let crs = cat(&[
-        &word_bus_number(0, 0),
-        &dword_memory(m.pci_low.start as u32, (m.pci_low.end - 1) as u32),
-        &qword_memory(m.pci_high.start, m.pci_high.end - 1),
-    ]);
-    let mut body = cat(&[
-        &name("_HID", &eisa("PNP0A03")),
-        &name("_UID", &int(0)),
-        &name("_SEG", &int(0)),
-        &name("_BBN", &int(0)),
-        &name("_CRS", &resource_template(&crs)),
-    ]);
-    let routes: Vec<Vec<u8>> = m
-        .functions
-        .iter()
-        .filter_map(|f| {
-            let (pin, gsi) = f.intx?;
-            if !(1..=4).contains(&pin) {
-                let (slot, function) = (f.devfn >> 3, f.devfn & 7);
-                left_out.push(format!("00:{slot:02x}.{function}'s INTx: pin {pin} is none of INTA# to INTD#"));
-                return None;
-            }
-            let all_functions = (f.devfn as u64 >> 3) << 16 | 0xFFFF;
-            Some(package(&[int(all_functions), int(pin as u64 - 1), int(0), int(gsi as u64)]))
-        })
-        .collect();
+    let memory = RangeKind::Memory(MemoryAttributes { is_writable: true, ..MemoryAttributes::default() });
+    let windows = [
+        window(RangeForm::Word, RangeKind::BusNumbers, &(0..1)),
+        window(RangeForm::DoubleWord, memory, &m.pci_low),
+        window(RangeForm::QuadWord, memory, &m.pci_high),
+    ];
+    let mut body = define((
+        name("_HID", id("PNP0A03")),
+        name("_UID", 0_u8),
+        name("_SEG", 0_u8),
+        name("_BBN", 0_u8),
+        name("_CRS", Template::new(&windows)),
+    ));
+    let mut routes = Vec::new();
+    for f in m.functions {
+        let Some((pin, gsi)) = f.intx else { continue };
+        if !(1..=4).contains(&pin) {
+            let (slot, function) = (f.devfn >> 3, f.devfn & 7);
+            left_out.push(format!("00:{slot:02x}.{function}'s INTx: pin {pin} is none of INTA# to INTD#"));
+            continue;
+        }
+        let all_functions = (f.devfn as u32 >> 3) << 16 | 0xFFFF;
+        routes.push(Package((all_functions, pin - 1, 0_u8, gsi)));
+    }
     if !routes.is_empty() {
-        body.extend_from_slice(&name("_PRT", &package(&routes)));
+        body.extend(define(name("_PRT", Package(routes.as_slice()))));
     }
     for f in m.functions {
-        let path = format!("\\_SB.PCI0.{}", function_name(f.devfn));
-        let address = (f.devfn as u64 >> 3) << 16 | (f.devfn as u64 & 7);
-        let mut fd = name("_ADR", &int(address));
+        let own = function_name(f.devfn);
+        let path = format!("\\_SB.PCI0.{own}");
+        let address = (f.devfn as u32 >> 3) << 16 | (f.devfn as u32 & 7);
+        let mut fd = define(name("_ADR", address));
         data(&mut fd, &f.data, &path, left_out);
         for c in &f.children {
             match child(c, &path, left_out) {
-                Some(d) => fd.extend_from_slice(&d),
-                None => left_out.push(format!("a device below {path}: {:?} is no ACPI name", c.name)),
+                Ok(d) => fd.extend(d),
+                Err(_) => left_out.push(format!("a device below {path}: {:?} is no ACPI name", c.name)),
             }
         }
-        body.extend_from_slice(&device(&function_name(f.devfn), &fd));
+        body.extend(define(Operation::Device.of((own.as_str(), Assembled(&fd)))));
     }
-    device("PCI0", &body)
+    define(Operation::Device.of(("PCI0", Assembled(&body))))
+}
+
+/// What a bridge passes on to its bus: all of `range`, where it is.
+fn window(form: RangeForm, kind: RangeKind, range: &Range<u64>) -> Descriptor<'static> {
+    Descriptor::Addresses(AddressRange {
+        form,
+        kind,
+        is_minimum_fixed: true,
+        is_maximum_fixed: true,
+        minimum: range.start,
+        maximum: range.end - 1,
+        length: range.end - range.start,
+        ..AddressRange::default()
+    })
 }
 
 /// Constant objects (`name`, AML term) of the device at `path`, added to
 /// `body` as names of its, but those whose name is no ACPI name.
 fn data(body: &mut Vec<u8>, data: &[(String, Vec<u8>)], path: &str, left_out: &mut Vec<String>) {
     for (n, value) in data {
-        match try_name(n, value).filter(|_| is_name(n)) {
-            Some(d) => body.extend_from_slice(&d),
-            None => left_out.push(format!("{path}'s data {n:?}: no ACPI name")),
+        match Segment::parse(n).and_then(|n| assemble(Operation::Name.of((n, Assembled(value))))) {
+            Ok(d) => body.extend(d),
+            Err(_) => left_out.push(format!("{path}'s data {n:?}: no ACPI name")),
         }
     }
 }
 
-/// A GPIO controller of the platform's: `None` if its name is no ACPI
+/// A GPIO controller of the platform's: an error if its name is no ACPI
 /// name.
-fn gpio_controller(c: &GpioController) -> Option<Vec<u8>> {
-    if !is_name(&c.name) {
-        return None;
-    }
-    let lines: Vec<u8> =
-        c.interrupts.iter().flat_map(|i| interrupt_of(i.gsi, i.edge, i.active_low, false, false)).collect();
-    let numbers = |pins: &mut dyn Iterator<Item = u16>| package(&pins.map(|p| int(p as u64)).collect::<Vec<_>>());
-    let properties = package(&[
-        package(&[string("veda,pins"), numbers(&mut c.pins.iter().copied())]),
-        package(&[string("veda,interrupt-pins"), numbers(&mut c.interrupts.iter().map(|i| i.pin))]),
-    ]);
-    let dsd = package(&[acpi::asm::buffer(&uuid(DEVICE_PROPERTIES).unwrap_or_default()), properties]);
-    try_device(
-        &c.name,
-        &cat(&[
-            &name("_HID", &string(GPIO_CONTROLLER)),
-            &name("_UID", &int(c.uid as u64)),
-            &name("_CRS", &resource_template(&lines)),
-            &name("_DSD", &dsd),
-        ]),
-    )
+fn gpio_controller(c: &GpioController) -> acpi::Result<Vec<u8>> {
+    let lines: Vec<Descriptor> =
+        c.interrupts.iter().map(|i| interrupt(&i.gsi, i.edge, i.active_low, false, false)).collect();
+    let interrupt_pins: Vec<u16> = c.interrupts.iter().map(|i| i.pin).collect();
+    let properties = Package((
+        Package(("veda,pins", Package(c.pins.as_slice()))),
+        Package(("veda,interrupt-pins", Package(interrupt_pins.as_slice()))),
+    ));
+    assemble(Operation::Device.of((
+        Segment::parse(&c.name)?,
+        (
+            name("_HID", GPIO_CONTROLLER),
+            name("_UID", c.uid),
+            name("_CRS", Template::new(&lines)),
+            name("_DSD", Package((PropertySection::PROPERTIES, properties))),
+        ),
+    )))
 }
 
 /// The name of the device of function `devfn` (`S18` for 00:03.0).
@@ -352,82 +436,159 @@ fn function_name(devfn: u8) -> String {
     format!("S{:02X}", devfn)
 }
 
-/// An id: compressed when it is an EISA one (`PNP0C50`), else a string;
-/// `None` if it has a NUL, which no AML string can hold.
-fn id(text: &str) -> Option<Vec<u8>> {
-    let b = text.as_bytes();
-    let eisa_form =
-        b.len() == 7 && b[..3].iter().all(u8::is_ascii_uppercase) && b[3..].iter().all(u8::is_ascii_hexdigit);
-    if eisa_form { Some(eisa(text)) } else { try_string(text) }
+/// An id: compressed when it is an EISA one (`PNP0C50`), else a string.
+pub(crate) fn id(text: &str) -> Object<'_> {
+    match CompressedIdentifier::parse(text) {
+        Ok(id) => Object::Integer(id.value().into()),
+        Err(_) => text.into(),
+    }
 }
 
-/// A described device below the function at `parent`: `None` if its name
+/// A described device below the function at `parent`: an error if its name
 /// is no ACPI name. What of it cannot be described goes to `left_out`.
-fn child(c: &Child, parent: &str, left_out: &mut Vec<String>) -> Option<Vec<u8>> {
-    if !is_name(&c.name) {
-        return None;
-    }
+fn child(c: &Child, parent: &str, left_out: &mut Vec<String>) -> acpi::Result<Vec<u8>> {
+    let own = Segment::parse(&c.name)?;
     let path = format!("{parent}.{}", c.name);
     let mut say = |what: &str| left_out.push(format!("{path}: {what} cannot be described"));
     let mut body = Vec::new();
     if let Some(hid) = &c.hid {
-        match id(hid) {
-            Some(v) => body.extend_from_slice(&name("_HID", &v)),
-            None => say(&format!("its _HID {hid:?}")),
+        match assemble(name("_HID", id(hid))) {
+            Ok(d) => body.extend(d),
+            Err(_) => say(&format!("its _HID {hid:?}")),
         }
     }
     let mut cids = Vec::new();
     for cid in &c.cids {
-        match id(cid) {
-            Some(v) => cids.push(v),
-            None => say(&format!("its _CID {cid:?}")),
+        match assemble(name("_CID", id(cid))) {
+            Ok(_) => cids.push(id(cid)),
+            Err(_) => say(&format!("its _CID {cid:?}")),
         }
     }
     match cids.as_slice() {
         [] => {}
-        [one] => body.extend_from_slice(&name("_CID", one)),
-        many => body.extend_from_slice(&name("_CID", &package(many))),
+        [one] => body.extend(assemble(name("_CID", one))?),
+        many => body.extend(assemble(name("_CID", Package(many)))?),
     }
     if let Some(uid) = &c.uid {
-        match uid.parse::<u64>().map(int).ok().or_else(|| try_string(uid)) {
-            Some(v) => body.extend_from_slice(&name("_UID", &v)),
-            None => say(&format!("its _UID {uid:?}")),
+        let value = uid.parse().map_or_else(|_| uid.as_str().into(), Object::Integer);
+        match assemble(name("_UID", value)) {
+            Ok(d) => body.extend(d),
+            Err(_) => say(&format!("its _UID {uid:?}")),
         }
     }
     if let Some(sub) = &c.sub {
-        match try_string(sub) {
-            Some(v) => body.extend_from_slice(&name("_SUB", &v)),
-            None => say(&format!("its _SUB {sub:?}")),
+        match assemble(name("_SUB", sub.as_str())) {
+            Ok(d) => body.extend(d),
+            Err(_) => say(&format!("its _SUB {sub:?}")),
         }
     }
     let mut descriptors = Vec::new();
     for r in &c.resources {
+        let d = descriptor(r, parent);
         match r {
-            &Resource::I2c { address, speed_hz, ten_bit } => {
-                descriptors.extend(i2c_descriptor(address, speed_hz, ten_bit, parent));
+            Resource::Gpio(g) if Writer::measuring().write(&d).is_err() => {
+                say(&format!("its GPIO connection to {:?}", g.controller));
             }
-            &Resource::Spi { chip_select, speed_hz, bits, cpol, cpha, cs_active_high, three_wire } => {
-                let controller = parent.into();
-                let spi = Spi { controller, chip_select, speed_hz, bits, cpol, cpha, cs_active_high, three_wire };
-                descriptors.extend(spi_descriptor_of(&spi));
-            }
-            &Resource::Interrupt { gsi, edge, active_low, shared, wake } => {
-                descriptors.extend(interrupt_of(gsi, edge, active_low, shared, wake));
-            }
-            Resource::Gpio(g) => match try_gpio_descriptor_of(g) {
-                Some(d) => descriptors.extend(d),
-                None => say(&format!("its GPIO connection to {:?}", g.controller)),
-            },
+            _ => descriptors.push(d),
         }
     }
-    body.extend_from_slice(&name("_CRS", &resource_template(&descriptors)));
-    if let (Some(address), Some(hid)) = (c.hid_descriptor, uuid(HID_OVER_I2C)) {
-        body.extend_from_slice(&dsm(&hid, 1, &int(address as u64)));
+    body.extend(assemble(name("_CRS", Template::new(&descriptors)))?);
+    if let Some(address) = c.hid_descriptor {
+        body.extend(define(hid_over_i2c(address)));
     }
     data(&mut body, &c.data, &path, left_out);
-    try_device(&c.name, &body)
+    assemble(Operation::Device.of((own, Assembled(&body))))
+}
+
+/// HID over I2C's `_DSM`: function 1 answers with the HID descriptor's
+/// address, function 0 with the functions there are (a bit each), anything
+/// else with nothing.
+fn hid_over_i2c(address: u16) -> impl Term {
+    let function = Token::Argument(2);
+    let known = (
+        Operation::If.of((Operation::LogicalEqual.of((function, 0_u8)), Operation::Return.of((Buffer(&[0b11]),)))),
+        Operation::If.of((Operation::LogicalEqual.of((function, 1_u8)), Operation::Return.of((address,)))),
+    );
+    let asked = Operation::LogicalEqual.of((Token::Argument(0), HID_OVER_I2C));
+    let nothing = Operation::Return.of((Buffer(&[0]),));
+    Operation::Method.of(("_DSM", 4_u8, (Operation::If.of((asked, known)), nothing)))
+}
+
+/// The descriptor of resource `r` of a device below the function at
+/// `parent`.
+fn descriptor<'a>(r: &'a Resource, parent: &'a str) -> Descriptor<'a> {
+    match r {
+        &Resource::I2c { address, speed_hz, ten_bit } => {
+            let addressing = Addressing { is_ten_bit: ten_bit, ..Addressing::default() };
+            let target = SerialTarget { hertz: speed_hz, address };
+            serial_bus(SerialProtocol::InterIntegratedCircuit(InterIntegratedCircuit { addressing, target }), parent)
+        }
+        &Resource::Spi { chip_select, speed_hz, bits, cpol, cpha, cs_active_high, three_wire } => {
+            let wiring = Wiring { is_three_wire: three_wire, is_selected_high: cs_active_high };
+            let timing = PeripheralTiming {
+                hertz: speed_hz,
+                data_bits: bits,
+                phase: if cpha { ClockPhase::Second } else { ClockPhase::First },
+                polarity: if cpol { ClockPolarity::StartsHigh } else { ClockPolarity::StartsLow },
+                selection: chip_select,
+            };
+            serial_bus(SerialProtocol::PeripheralInterface(PeripheralInterface { wiring, timing }), parent)
+        }
+        Resource::Interrupt { gsi, edge, active_low, shared, wake } => {
+            interrupt(gsi, *edge, *active_low, *shared, *wake)
+        }
+        Resource::Gpio(g) => gpio_connection(g),
+    }
+}
+
+/// A device's place on the bus of `controller`.
+fn serial_bus(protocol: SerialProtocol, controller: &str) -> Descriptor<'_> {
+    Descriptor::SerialBus(SerialBus {
+        flags: SerialFlags { is_consumer: true, ..SerialFlags::default() },
+        protocol,
+        source: provider(controller),
+        ..SerialBus::default()
+    })
+}
+
+/// The interrupt line `gsi`.
+fn interrupt(gsi: &u32, edge: bool, active_low: bool, shared: bool, wake: bool) -> Descriptor<'_> {
+    let polarity = if active_low { Polarity::ActiveLow } else { Polarity::ActiveHigh };
+    Descriptor::ExtendedInterrupts(ExtendedInterrupts {
+        signaling: signaling(edge, polarity, shared, wake),
+        is_consumer: true,
+        numbers: List::new(core::slice::from_ref(gsi)),
+        source: None,
+    })
+}
+
+/// The `GpioIo` or `GpioInt` of `g`.
+fn gpio_connection(g: &Gpio) -> Descriptor<'_> {
+    let mode = if g.interrupt {
+        PinMode::Interrupt(signaling(g.edge, g.polarity.into(), g.shared, g.wake))
+    } else {
+        PinMode::InputOutput { restriction: g.restriction.into(), is_shared: g.shared }
+    };
+    Descriptor::PinConnection(PinConnection {
+        usage: PinUsage { mode, is_consumer: true },
+        pull: g.pull.into(),
+        debounce_timeout: g.debounce,
+        pins: List::new(&g.pins),
+        source: provider(&g.controller),
+        ..PinConnection::default()
+    })
+}
+
+fn signaling(edge: bool, polarity: Polarity, shared: bool, wake: bool) -> Signaling {
+    let trigger = if edge { Trigger::Edge } else { Trigger::Level };
+    Signaling { trigger, polarity, is_shared: shared, is_wake_capable: wake }
+}
+
+/// The device at `path`, as what a resource is of.
+fn provider(path: &str) -> Source<'_> {
+    Source { index: 0, path: Some(path.into()) }
 }
 
 #[cfg(test)]
 #[path = "../../../../validation/unit/libraries/hv/acpi/tests.rs"]
-mod tests;
+pub(crate) mod tests;

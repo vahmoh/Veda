@@ -5,6 +5,8 @@
 //! own state, apart from the kernel itself (`main.rs`), so that it can be
 //! tested on the host.
 //!
+//! * [`firmware`]: the sleep types that turn the machine off, as its DSDT
+//!   has them.
 //! * [`memory`]: the searches of the frame allocator's bitmap, the pages the
 //!   kernel can take back when memory is short, and the slabs of its heap.
 //! * [`virtualization`]: what is mapped in a guest's memory, and what was
@@ -16,6 +18,8 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+#[path = "firmware/library.rs"]
+pub mod firmware;
 #[path = "memory/library.rs"]
 pub mod memory;
 #[path = "virtualization/library.rs"]

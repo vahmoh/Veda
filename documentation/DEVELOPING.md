@@ -447,17 +447,17 @@ Linux's first commit kept the firmware's setup if it logs
 | `driver-virtual-machine` | Linux and Veda's drivers for Linux (the display `kms` drives, its mode, whether it copies or scales the compositor's pictures; the GPU `gpu` serves; what `input` and `net` attach), and what the monitor gives the guest: GPIO pins, the firmware's variables and tables (`... comes with the firmware's NHLT`), an Intel GPU's OpRegion and host bridge |
 | `compositor` | The display attaching |
 | `snd_hda`, `cs35l41`, `alsa` | Linux's sound controllers and codecs; a laptop's speaker amplifiers; Veda's sound driver for Linux (the card, underruns, the device it records) |
-| `device-manager` | The ACPI tables (`device-manager: acpi: N tables, ...`, and the conditional definitions left out), each driver's device's devices in them (`acpi: 00:1e.3 is \_SB.PC00.SPI1, ...`), and `gpio:` a controller's register windows, the pads set up for drivers and the pins that interrupt |
+| `device-manager` | What went wrong as the ACPI tables' code ran (`device-manager: acpi: N fault(s) as ...`: QEMU's asks an I/O port for its processors and the HPET for itself, which it does not get), the tables (`acpi: N tables, ...`), each driver's device's devices in them (`acpi: 00:1e.3 is \_SB.PC00.SPI1, ...`), and `gpio:` a controller's register windows, the pads set up for drivers and the pins that interrupt |
 
-`cargo automation acpi DIR` runs the device manager's interpreter on the
-host over a PC's ACPI tables (`sudo cp -r /sys/firmware/acpi/tables DIR`):
-the PCI root bridges' windows (where the device manager places BARs the
-firmware left unplaced), what the motherboard reserves, and each root bus
-function's ACPI device, INTx route and devices below it. The firmware's
-variables read as zeros unless set with `--set NAME=VALUE`, so devices they
-enable may be missing; PCI configuration space comes from `DIR/pci/BB:DD.F`
-files (copies of `/sys/bus/pci/devices/*/config`, whole as root), else
-from this machine.
+`cargo automation acpi DIR` runs the device manager's own code
+(`device_manager::acpi`) on the host over a PC's ACPI tables (`sudo cp -r
+/sys/firmware/acpi/tables DIR`): the PCI root bridges' windows (where the
+device manager places BARs the firmware left unplaced), what the motherboard
+reserves, and each root bus function's ACPI device, INTx route and devices
+below it. The firmware's variables read as zeros unless set with `--set
+NAME=VALUE`, so devices they enable may be missing; PCI configuration space
+comes from `DIR/pci/BB:DD.F` files (copies of `/sys/bus/pci/devices/*/config`,
+whole as root), else from this machine.
 
 `cargo automation nvidia FILE` reads NVIDIA's installer on the host with
 the code the compute service reads it with, without running it: whether

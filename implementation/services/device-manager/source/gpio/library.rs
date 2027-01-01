@@ -30,6 +30,8 @@ pub mod sim;
 #[path = "../../../../../validation/unit/services/device-manager/gpio/tests.rs"]
 mod tests;
 
+use proto::pci::{AcpiDevice, AcpiResource};
+
 /// A community's registers.
 pub trait Registers {
     fn read(&self, offset: usize) -> u32;
@@ -213,6 +215,34 @@ impl Layout {
         }
         None
     }
+}
+
+/// A pin that a device is wired to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pin<'a> {
+    /// The path of its controller.
+    pub controller: &'a str,
+    pub number: u16,
+    /// How it interrupts, if that is what it is for.
+    pub trigger: Option<Trigger>,
+}
+
+/// The `index`-th pin that `device` is wired to, counting those of its
+/// connections (`GpioIo` and `GpioInt`) in order.
+pub fn pin(device: &AcpiDevice, index: usize) -> Option<Pin<'_>> {
+    let connections = device.resources.iter().filter_map(|r| match r {
+        AcpiResource::Gpio { interrupt, pins, controller, edge, polarity, .. } => {
+            let trigger = interrupt.then_some(match (edge, polarity) {
+                (false, p) => Trigger::Level { active_low: *p == 1 },
+                (true, 0) => Trigger::Edge { rising: true, falling: false },
+                (true, 1) => Trigger::Edge { rising: false, falling: true },
+                (true, _) => Trigger::Edge { rising: true, falling: true },
+            });
+            Some(pins.iter().map(move |&number| Pin { controller, number, trigger }))
+        }
+        _ => None,
+    });
+    connections.flatten().nth(index)
 }
 
 /// Why a pin cannot be used.

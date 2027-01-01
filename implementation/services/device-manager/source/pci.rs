@@ -8,7 +8,7 @@
 use alloc::vec::Vec;
 use core::ops::Range;
 
-use acpi::device::PciPlace;
+use device_manager::acpi::PciPlace;
 use proto::pci::{Bar, Capabilities, DeviceInfo, cap};
 use runtime::println;
 use runtime::time::{Duration, sleep};

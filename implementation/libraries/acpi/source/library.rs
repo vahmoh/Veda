@@ -1,106 +1,363 @@
-// SPDX-FileCopyrightText: © 2026 Vahid Mohammadi
+// SPDX-FileCopyrightText: 2027 Vahid Mohammadi
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! `acpi` — ACPI for Veda's device manager.
-//!
-//! Firmware describes the devices that are not on an enumerable bus, and
-//! how the ones on PCI are wired to the rest of the board, in ACPI tables.
-//! The DSDT and the SSDTs hold AML: bytecode that builds a namespace of
-//! devices whose identity and resources (`_HID`, `_ADR`, `_STA`, `_CRS`)
-//! are often computed by small methods from the firmware's settings.
-//!
-//! * [`tables`]: finding the tables from the RSDP;
-//! * [`aml`]: loading the AML into a [`aml::Namespace`], initialising its
-//!   devices and evaluating its objects. The interpreter reads firmware
-//!   memory and PCI configuration space and never writes them: what a
-//!   method stores stays inside that evaluation (what the devices' `_INI`
-//!   methods store, in every evaluation after);
-//! * [`device`]: what a device is (`_HID`, `_ADR`, `_STA`...) and the
-//!   resources it uses;
-//! * [`resource`]: the resource templates `_CRS` returns;
-//! * [`asm`]: an AML assembler for tables written by hand (tests, simulated
-//!   boards).
-//!
-//! Everything the firmware hands over is untrusted: malformed AML or
-//! templates give errors, never panics, and every evaluation is bounded.
+// The crate root: the complete map of the library and the laws every line of it obeys.
 
 #![no_std]
+#![forbid(unsafe_code)]
+#![deny(
+    clippy::arithmetic_side_effects,
+    clippy::as_conversions,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::string_slice,
+    clippy::todo,
+    clippy::unimplemented,
+    clippy::unreachable,
+    clippy::unwrap_used
+)]
 
-extern crate alloc;
-#[cfg(test)]
-extern crate std;
+pub mod bytecode {
+    pub(crate) mod arithmetic;
+    pub mod assembly;
+    pub mod attribute;
+    pub mod decoder;
+    pub mod field;
+    pub mod length;
+    pub mod operation;
+    pub mod token;
+}
 
-pub mod aml;
-pub mod asm;
-pub mod device;
-pub mod name;
-pub mod resource;
-pub mod tables;
-pub mod value;
-
-#[cfg(test)]
-#[path = "../../../../validation/unit/libraries/acpi/tests.rs"]
-mod tests;
-
-/// The machine as the caller can read it: physical memory (the tables, and
-/// the firmware variables and device registers that AML reads through
-/// `SystemMemory` operation regions), and the configuration space of PCI
-/// functions (`PCI_Config` regions), which on PCI Express is memory too.
-pub trait Memory {
-    /// Reads `buf.len()` bytes at physical `address`. False if that memory
-    /// cannot be read.
-    fn read(&self, address: u64, buf: &mut [u8]) -> bool;
-
-    /// Reads a field of a `SystemMemory` region: the `buf.len()` bytes at
-    /// physical `address`, as accesses of `width` bytes each (1, 2, 4 or 8,
-    /// as the field's access type says: a device's registers may answer
-    /// only to accesses of their own width), one after the other from
-    /// `address`. `buf.len()` is a multiple of `width`; `address` is too
-    /// unless the region itself is not (the accesses are aligned within
-    /// it). By default, as [`Memory::read`] reads.
-    fn read_field(&self, address: u64, width: usize, buf: &mut [u8]) -> bool {
-        let _ = width;
-        self.read(address, buf)
+pub mod device {
+    pub mod configuration {
+        pub mod bridge;
+        pub mod capability;
+        pub mod dependency;
+        pub mod function;
+        pub mod interrupt;
+        pub mod locality;
+        pub mod property;
+        pub mod removal;
+        pub mod resource;
+        pub mod routing;
+        pub mod status;
     }
 
-    /// Reads `buf.len()` bytes at `offset` in the configuration space of
-    /// PCI function `function`. False if it cannot be read (none can, but
-    /// where the caller says so).
-    fn read_pci(&self, function: PciFunction, offset: u16, buf: &mut [u8]) -> bool {
-        let _ = (function, offset, buf);
-        false
+    pub mod display {
+        pub mod adapter;
+        pub mod output;
     }
 
-    /// Reads a field of a `PCI_Config` region, as [`Memory::read_field`]
-    /// does a `SystemMemory` region's: accesses of `width` bytes at
-    /// `offset` in the configuration space of `function`. By default, as
-    /// [`Memory::read_pci`] reads.
-    fn read_pci_field(&self, function: PciFunction, offset: u16, width: usize, buf: &mut [u8]) -> bool {
-        let _ = width;
-        self.read_pci(function, offset, buf)
+    pub mod identity {
+        pub mod address;
+        pub mod description;
+        pub mod identifier;
+        pub mod kind;
+        pub mod location;
+        pub mod notification;
+    }
+
+    pub mod platform {
+        pub mod bandwidth;
+        pub mod bus;
+        pub mod clock;
+        pub mod event;
+        pub mod indicator;
+        pub mod inventory;
+        pub mod management;
+        pub mod port;
+    }
+
+    pub mod power {
+        pub mod battery;
+        pub mod meter;
+        pub mod radio;
+        pub mod reference;
+        pub mod resource;
+        pub mod source;
+        pub mod state;
+    }
+
+    pub mod processor {
+        pub mod aggregator;
+        pub mod continuous;
+        pub mod coordination;
+        pub mod idle;
+        pub mod performance;
+        pub mod quantity;
+        pub mod throttling;
+    }
+
+    pub mod sensor {
+        pub mod button;
+        pub mod light;
+        pub mod presence;
+    }
+
+    pub mod storage {
+        pub mod controller;
+        pub mod drive;
+        pub mod floppy;
+        pub mod health;
+        pub mod label;
+        pub mod scrubbing;
+    }
+
+    pub mod thermal {
+        pub mod fan;
+        pub mod relation;
+        pub mod sensor;
+        pub mod temperature;
+        pub mod zone;
+    }
+
+    pub use crate::machine::query::Device;
+}
+
+mod execution {
+    pub(crate) mod aggregate;
+    pub(crate) mod availability;
+    pub(crate) mod conversion;
+    pub(crate) mod declaration;
+    pub(crate) mod engine;
+    pub(crate) mod field;
+    pub(crate) mod initialization;
+    pub(crate) mod loading;
+    pub(crate) mod operator;
+    pub(crate) mod region;
+    pub(crate) mod service;
+    pub(crate) mod storage;
+    pub(crate) mod synchronization;
+}
+
+pub mod foundation {
+    pub mod address;
+    pub(crate) mod bits;
+    pub mod checksum;
+    pub mod decimal;
+    pub mod error;
+    pub mod identifier;
+    pub mod layout;
+    pub mod list;
+    pub mod name;
+    pub(crate) mod numeral;
+    pub mod platform;
+    pub mod reader;
+    pub(crate) mod record;
+    pub(crate) mod slice;
+    pub mod text;
+    pub(crate) mod variant;
+    pub mod writer;
+}
+
+pub mod hardware {
+    pub(crate) mod action;
+    pub mod bus;
+    pub mod channel;
+    pub mod clock;
+    pub mod control;
+    pub mod controller;
+    pub mod event;
+    pub mod fixed;
+    pub mod injection;
+    #[cfg(target_has_atomic = "32")]
+    pub mod lock;
+    pub mod mailbox;
+    pub mod map;
+    pub mod memory;
+    pub mod processor;
+    pub mod record;
+    pub mod register;
+    pub mod signal;
+    pub mod sleep;
+    pub mod source;
+    pub mod timer;
+    pub mod watchdog;
+}
+
+pub mod language {
+    pub mod document {
+        pub mod definition;
+        pub mod diagnostic;
+        pub mod inclusion;
+        pub mod program;
+    }
+
+    pub(crate) mod grammar {
+        pub(crate) mod construct;
+        pub(crate) mod field;
+        pub(crate) mod resource;
+        pub(crate) mod style;
+        pub(crate) mod template;
+    }
+
+    pub(crate) mod lexicon {
+        pub(crate) mod lexeme;
+        pub(crate) mod literal;
+        pub(crate) mod notation;
+        pub(crate) mod predefined;
+        pub(crate) mod vocabulary;
+    }
+
+    pub(crate) mod semantics {
+        pub(crate) mod binding;
+        pub(crate) mod constant;
+        pub(crate) mod external;
+        pub(crate) mod flow;
+        pub(crate) mod inspection;
+        pub(crate) mod surroundings;
+        pub(crate) mod symbol;
+        pub(crate) mod typing;
+    }
+
+    pub(crate) mod syntax {
+        pub(crate) mod builder;
+        pub(crate) mod encoder;
+        pub(crate) mod lowering;
+        pub(crate) mod parser;
+        pub(crate) mod printer;
+        pub(crate) mod tree;
     }
 }
 
-/// A PCI function: its segment, bus, device and function numbers.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub struct PciFunction {
-    pub segment: u16,
-    pub bus: u8,
-    pub device: u8,
-    pub function: u8,
+pub mod machine {
+    pub(crate) mod collector;
+    pub mod declaration;
+    pub mod definition;
+    pub mod host;
+    pub(crate) mod memory;
+    pub mod namespace;
+    pub mod object;
+    pub mod query;
+    pub mod sequence;
+    pub mod shape;
+    pub mod state;
+    pub mod task;
+    pub(crate) mod value;
 }
 
-impl core::fmt::Display for PciFunction {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{:04x}:{:02x}:{:02x}.{}", self.segment, self.bus, self.device, self.function)
+pub mod resource {
+    pub mod address;
+    pub mod channel;
+    pub mod clock;
+    pub mod descriptor;
+    pub mod interrupt;
+    pub mod pin;
+    pub mod range;
+    pub mod serial;
+    pub mod source;
+    pub mod template;
+    pub mod vendor;
+}
+
+pub mod table {
+    pub mod device {
+        pub mod audio;
+        pub mod battery;
+        pub mod channel;
+        pub mod counter;
+        pub mod embedded;
+        pub mod encryption;
+        pub mod express;
+        pub mod guest;
+        pub mod isolation;
+        pub mod mapping;
+        pub mod remapping;
+        pub mod secure;
+        pub mod sound;
+        pub mod translation;
+        pub mod unified;
+        pub mod virtualization;
+    }
+
+    pub mod diagnosis {
+        pub mod action;
+        pub mod console;
+        pub mod dump;
+        pub mod health;
+        pub mod injection;
+        pub mod node;
+        pub mod performance;
+        pub mod polling;
+        pub mod port;
+        pub mod record;
+        pub mod serialization;
+        pub mod source;
+        pub mod status;
+        pub mod trigger;
+        pub mod watchdog;
+    }
+
+    pub mod firmware {
+        pub mod alert;
+        pub mod boot;
+        pub mod data;
+        pub mod emulation;
+        pub mod fabric;
+        pub mod graphic;
+        pub mod internet;
+        pub mod license;
+        pub mod management;
+        pub mod program;
+        pub mod runtime;
+        pub mod service;
+    }
+
+    pub mod memory {
+        pub mod affinity;
+        pub mod attribute;
+        pub mod coherent;
+        pub mod distance;
+        pub mod link;
+        pub mod module;
+        pub mod persistent;
+        pub mod power;
+        pub mod proximity;
+        pub mod region;
+        pub mod reliability;
+        pub mod scrubbing;
+    }
+
+    pub mod processor {
+        pub mod allocation;
+        pub mod capability;
+        pub mod exception;
+        pub mod idle;
+        pub mod interrupt;
+        pub mod partition;
+        pub mod performance;
+        pub mod quality;
+        pub mod resource;
+        pub mod timer;
+        pub mod topology;
+    }
+
+    pub mod security {
+        pub mod alliance;
+        pub mod key;
+        pub mod launch;
+        pub mod measurement;
+        pub mod mitigation;
+        pub mod module;
+        pub mod processor;
+        pub mod protection;
+    }
+
+    pub mod system {
+        pub mod control;
+        pub mod directory;
+        pub mod fixed;
+        pub mod header;
+        pub mod pointer;
     }
 }
 
-/// Memory that cannot be read at all (for evaluating AML that needs none).
-pub struct NoMemory;
-
-impl Memory for NoMemory {
-    fn read(&self, _address: u64, _buf: &mut [u8]) -> bool {
-        false
-    }
-}
+pub use foundation::error::{Error, Result};
+pub use foundation::platform::Platform;
+pub use language::document::program::Program;
+pub use machine::host::Host;
+pub use machine::namespace::Node;
+pub use machine::object::Object;
+pub use machine::state::Machine;
+pub use table::system::header::Table;

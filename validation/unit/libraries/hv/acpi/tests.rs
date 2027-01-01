@@ -3,16 +3,77 @@
 
 //! Tests of `hv::acpi`.
 
+use alloc::string::ToString;
+
+use acpi::Node;
+use acpi::device::Device;
+use acpi::device::configuration::function::FunctionInterface;
+use acpi::device::configuration::routing::{InterruptPin, InterruptRoute, InterruptSource, PeripheralBus};
+use acpi::device::identity::address::SlotAddress;
+use acpi::device::identity::identifier::{Search, UniqueIdentifier};
+use acpi::machine::host::Fault;
+use acpi::resource::pin::{PinPull, PinRestriction};
+
 use super::*;
-use acpi::NoMemory;
-use acpi::aml::Namespace;
-use acpi::device;
-use acpi::name::Path;
-use acpi::resource::Resource as Resource2;
 
 /// Where a test machine has its tables, and the room they have.
-pub(crate) const AT: u64 = 0xE_0000;
+const AT: u64 = 0xE_0000;
 const ROOM: usize = 0x2_0000;
+
+/// The guest's OS as its tables see it: one that reaches no hardware, and
+/// finds no fault in them.
+struct System;
+
+impl acpi::Platform for System {
+    fn time(&mut self) -> u64 {
+        0
+    }
+}
+
+impl acpi::Host for System {
+    fn diagnose(&mut self, fault: Fault) {
+        panic!("{fault:?}");
+    }
+}
+
+/// What the guest's OS finds in its DSDT.
+pub(crate) struct Guest(acpi::Machine<'static>);
+
+impl Guest {
+    /// With `tables`, which are at `at`.
+    pub(crate) fn new(tables: &[u8], at: u64) -> Guest {
+        let dsdt = (u64::from_le_bytes(tables[96 + 140..96 + 148].try_into().unwrap()) - at) as usize;
+        let len = u32::from_le_bytes(tables[dsdt + 4..dsdt + 8].try_into().unwrap()) as usize;
+        let mut machine = acpi::Machine::new(vec![0; 1 << 20].leak()).unwrap();
+        machine.load(&mut System, &tables[dsdt..dsdt + len]).unwrap();
+        Guest(machine)
+    }
+
+    fn node(&self, path: &str) -> Node {
+        self.0.find(Node::ROOT, path).unwrap()
+    }
+
+    /// The ids of the device at `path`: its `_HID` and its `_CID`s.
+    pub(crate) fn ids(&mut self, path: &str) -> Vec<String> {
+        let device = Device::new(self.node(path));
+        let hid = device.hardware_identifier(&mut self.0, &mut System).unwrap().map(|id| id.to_string());
+        let cids = device.compatible_identifiers(&mut self.0, &mut System).unwrap().unwrap_or_default();
+        hid.into_iter().chain(cids.iter().map(|id| id.unwrap().to_string())).collect()
+    }
+
+    fn uid(&mut self, path: &str) -> Option<UniqueIdentifier<'_>> {
+        Device::new(self.node(path)).unique_identifier(&mut self.0, &mut System).unwrap()
+    }
+
+    pub(crate) fn resources(&mut self, path: &str) -> Vec<Descriptor<'_>> {
+        let crs = Device::new(self.node(path)).resources(&mut self.0, &mut System).unwrap().unwrap();
+        crs.descriptors.iter().map(Result::unwrap).collect()
+    }
+
+    fn value(&mut self, path: &str) -> Object<'_> {
+        self.0.evaluate(&mut System, self.node(path), &[]).unwrap()
+    }
+}
 
 fn function(devfn: u8, intx: Option<(u8, u32)>) -> Function {
     Function { devfn, intx, data: Vec::new(), children: Vec::new() }
@@ -43,18 +104,23 @@ fn the_tables_add_up() {
     let dsdt = (u64::from_le_bytes(t[96 + 140..96 + 148].try_into().unwrap()) - AT) as usize;
     assert_eq!(&t[dsdt..dsdt + 4], b"DSDT");
 
-    // What an OS finds in the DSDT.
-    let len = u32::from_le_bytes(t[dsdt + 4..dsdt + 8].try_into().unwrap()) as usize;
-    let mut ns = Namespace::new();
-    ns.load(&t[dsdt + HEADER..dsdt + len], &NoMemory).unwrap();
-    let roots = device::pci_roots(&ns, &NoMemory);
-    assert_eq!(roots.len(), 1);
-    let intx = |slot| device::pci_interrupt(&ns, &roots, &device::PciPlace::on_root(0, slot, 0), 1, &NoMemory);
-    assert_eq!(intx(3), Some(device::IntxRoute { gsi: 22, level: true, active_low: true }));
-    assert_eq!(intx(16), None);
-    let at = |p| Path::parse(p).unwrap();
-    let place = device::PciPlace::on_root(0, 16, 0);
-    assert_eq!(device::pci_companion(&ns, &roots, &place, &NoMemory), Some(at("\\_SB.PCI0.S80")));
+    // What an OS finds in the DSDT: one root, bus 0; INTA# of slot 3
+    // alone on a line; the function in slot 16.
+    let mut guest = Guest::new(&t, AT);
+    let mut roots = Search::new(&["PNP0A03"]);
+    let root = roots.next(&mut guest.0, &mut System).unwrap().unwrap();
+    assert_eq!(root.node(), guest.node("\\_SB.PCI0"));
+    assert_eq!(roots.next(&mut guest.0, &mut System), Ok(None));
+    assert_eq!(root.base_bus(&mut guest.0, &mut System), Ok(Some(0)));
+    let routes = PeripheralBus::new(root.node()).interrupt_routes(&mut guest.0, &mut System).unwrap().unwrap();
+    let route = InterruptRoute {
+        address: SlotAddress { slot: 3, function: SlotAddress::EVERY_FUNCTION },
+        pin: InterruptPin::A,
+        source: InterruptSource::Global(22),
+    };
+    assert_eq!(routes.iter().collect::<Vec<_>>(), [Ok(route)]);
+    let s80 = Device::new(guest.node("\\_SB.PCI0.S80"));
+    assert_eq!(s80.address(&mut guest.0, &mut System), Ok(Some(SlotAddress { slot: 16, function: 0 })));
 }
 
 #[test]
@@ -64,22 +130,23 @@ fn a_touchpad_below_its_i2c_controller() {
     let touchpad = Child {
         name: String::from("ETPD"),
         hid: Some(String::from("ASUP1413")),
-        cids: alloc::vec![String::from("PNP0C50")],
+        cids: vec![String::from("PNP0C50")],
         uid: Some(String::from("1")),
         sub: None,
-        resources: alloc::vec![
+        resources: vec![
             Resource::I2c { address: 0x15, speed_hz: 400_000, ten_bit: false },
             Resource::Interrupt { gsi: 40, edge: false, active_low: true, shared: false, wake: true },
         ],
         hid_descriptor: Some(0x20),
         data: Vec::new(),
     };
-    let fmcn = package(&[int(0x64), int(0xD6), int(0x1C)]);
+    let timing = [0x64, 0xD6, 0x1C].map(Object::Integer);
+    let fmcn = [0x12, 0x08, 0x03, 0x0A, 0x64, 0x0A, 0xD6, 0x0A, 0x1C].to_vec();
     let i2c = Function {
         devfn: 0xA9,
         intx: Some((2, 52)),
-        data: alloc::vec![(String::from("FMCN"), fmcn)],
-        children: alloc::vec![touchpad],
+        data: vec![(String::from("FMCN"), fmcn)],
+        children: vec![touchpad],
     };
     let functions = [i2c];
     let m = Machine {
@@ -91,25 +158,42 @@ fn a_touchpad_below_its_i2c_controller() {
         pci_high: 0..1,
         firmware_tables: &[],
     };
-    let t = describe(&m).tables;
-    let dsdt = (u64::from_le_bytes(t[96 + 140..96 + 148].try_into().unwrap()) - AT) as usize;
-    let len = u32::from_le_bytes(t[dsdt + 4..dsdt + 8].try_into().unwrap()) as usize;
-    let mut ns = Namespace::new();
-    ns.load(&t[dsdt + HEADER..dsdt + len], &NoMemory).unwrap();
-    let at = |p| Path::parse(p).unwrap();
-    let tp = at("\\_SB.PCI0.SA9.ETPD");
-    let id = device::identify(&ns, &tp, &NoMemory);
-    assert!(id.is("ASUP1413") && id.is("PNP0C50"));
-    assert_eq!(id.uid.as_deref(), Some("1"));
-    let r = device::resources(&ns, &tp, &NoMemory).unwrap();
-    assert!(matches!(&r[0], Resource2::I2c(i) if i.address == 0x15 && i.controller == "\\_SB.PCI0.SA9"));
-    assert!(matches!(&r[1], Resource2::Irq { irqs, edge: false, active_low: true, wake: true, .. } if irqs == &[40]));
-    let hid = acpi::value::Value::Buffer(uuid(HID_OVER_I2C).unwrap().to_vec());
-    let args =
-        [hid, acpi::value::Value::Integer(1), acpi::value::Value::Integer(1), acpi::value::Value::Package(Vec::new())];
-    assert_eq!(ns.evaluate(&at("\\_SB.PCI0.SA9.ETPD._DSM"), &args, &NoMemory), Ok(acpi::value::Value::Integer(0x20)));
-    let timing = ns.evaluate(&at("\\_SB.PCI0.SA9.FMCN"), &[], &NoMemory).unwrap();
-    assert!(matches!(timing, acpi::value::Value::Package(p) if p.len() == 3));
+    let mut guest = Guest::new(&describe(&m).tables, AT);
+    let tp = "\\_SB.PCI0.SA9.ETPD";
+    assert_eq!(guest.ids(tp), ["ASUP1413", "PNP0C50"]);
+    assert_eq!(guest.uid(tp), Some(UniqueIdentifier::Number(1)));
+    let address = Descriptor::SerialBus(SerialBus {
+        flags: SerialFlags { is_device_initiated: false, is_consumer: true, is_shared: false },
+        protocol: SerialProtocol::InterIntegratedCircuit(InterIntegratedCircuit {
+            addressing: Addressing { is_ten_bit: false, legacy_register: 0 },
+            target: SerialTarget { hertz: 400_000, address: 0x15 },
+        }),
+        source: Source { index: 0, path: Some("\\_SB.PCI0.SA9".into()) },
+        ..SerialBus::default()
+    });
+    let line = Descriptor::ExtendedInterrupts(ExtendedInterrupts {
+        signaling: Signaling {
+            trigger: Trigger::Level,
+            polarity: Polarity::ActiveLow,
+            is_shared: false,
+            is_wake_capable: true,
+        },
+        is_consumer: true,
+        numbers: List::new(&[40]),
+        source: None,
+    });
+    assert_eq!(guest.resources(tp), [address, line]);
+    // HID over I2C's _DSM: the functions there are, and the descriptor's
+    // address; nothing to another interface.
+    let device = Device::new(guest.node(tp));
+    let hid = FunctionInterface { identifier: HID_OVER_I2C, revision: 1 };
+    let other = FunctionInterface { identifier: PropertySection::PROPERTIES, revision: 1 };
+    let functions = device.functions(&mut guest.0, &mut System, &hid).unwrap().unwrap();
+    assert_eq!([0, 1, 2].map(|f| functions.contains(f)), [true, true, false]);
+    assert_eq!(device.invoke(&mut guest.0, &mut System, &hid, 1, &[]), Ok(Some(0x20_u64)));
+    let functions = device.functions(&mut guest.0, &mut System, &other).unwrap().unwrap();
+    assert!(!functions.contains(0));
+    assert_eq!(guest.value("\\_SB.PCI0.SA9.FMCN"), Object::from(timing.as_slice()));
 }
 
 #[test]
@@ -119,7 +203,7 @@ fn amplifiers_below_their_spi_controller_and_their_pins() {
     // interrupt a pin's, on the platform's line 256.
     let pin = |interrupt: bool, pin: u16| Gpio {
         interrupt,
-        pins: alloc::vec![pin],
+        pins: vec![pin],
         controller: String::from("\\_SB.GPI0"),
         pull: 0,
         restriction: 0,
@@ -144,7 +228,7 @@ fn amplifiers_below_their_spi_controller_and_their_pins() {
         cids: Vec::new(),
         uid: Some(String::from("1")),
         sub: Some(String::from("10431F62")),
-        resources: alloc::vec![
+        resources: vec![
             spi(0),
             spi(1),
             Resource::Gpio(pin(false, 23)),
@@ -155,12 +239,12 @@ fn amplifiers_below_their_spi_controller_and_their_pins() {
         hid_descriptor: None,
         data: Vec::new(),
     };
-    let functions = [Function { devfn: 0xF3, intx: Some((4, 37)), data: Vec::new(), children: alloc::vec![amps] }];
+    let functions = [Function { devfn: 0xF3, intx: Some((4, 37)), data: Vec::new(), children: vec![amps] }];
     let gpio = [GpioController {
         name: String::from("GPI0"),
         uid: 0,
-        pins: alloc::vec![23, 302, 303, 305],
-        interrupts: alloc::vec![GpioInterrupt { pin: 303, gsi: 256, edge: false, active_low: true }],
+        pins: vec![23, 302, 303, 305],
+        interrupts: vec![GpioInterrupt { pin: 303, gsi: 256, edge: false, active_low: true }],
     }];
     let m = Machine {
         functions: &functions,
@@ -171,35 +255,64 @@ fn amplifiers_below_their_spi_controller_and_their_pins() {
         pci_high: 0..1,
         firmware_tables: &[],
     };
-    let t = describe(&m).tables;
-    let dsdt = (u64::from_le_bytes(t[96 + 140..96 + 148].try_into().unwrap()) - AT) as usize;
-    let len = u32::from_le_bytes(t[dsdt + 4..dsdt + 8].try_into().unwrap()) as usize;
-    let mut ns = Namespace::new();
-    ns.load(&t[dsdt + HEADER..dsdt + len], &NoMemory).unwrap();
-    let at = |p| Path::parse(p).unwrap();
-    let r = device::resources(&ns, &at("\\_SB.PCI0.SF3.SPK1"), &NoMemory).unwrap();
-    assert!(matches!(&r[1], Resource2::Spi(s) if s.chip_select == 1 && s.controller == "\\_SB.PCI0.SF3"));
-    let gpios: Vec<_> =
-        r[2..].iter().filter_map(|r| if let Resource2::Gpio(g) = r { Some(g.clone()) } else { None }).collect();
-    assert_eq!(gpios, [pin(false, 23), pin(false, 305), pin(false, 302), pin(true, 303)]);
-    assert_eq!(device::identify(&ns, &at("\\_SB.PCI0.SF3.SPK1"), &NoMemory).sub.as_deref(), Some("10431F62"));
-    // The controller: its id and number, its pins, its line.
-    let controller = at("\\_SB.GPI0");
-    let id = device::identify(&ns, &controller, &NoMemory);
-    assert_eq!((id.hid.as_deref(), id.uid.as_deref()), (Some(GPIO_CONTROLLER), Some("0")));
-    let lines = device::resources(&ns, &controller, &NoMemory).unwrap();
-    assert!(matches!(&lines[..], [Resource2::Irq { irqs, edge: false, active_low: true, .. }] if irqs == &[256]));
-    use acpi::value::Value;
-    let Ok(Value::Package(dsd)) = ns.evaluate(&at("\\_SB.GPI0._DSD"), &[], &NoMemory) else { panic!() };
-    assert_eq!(dsd[0], Value::Buffer(uuid(DEVICE_PROPERTIES).unwrap().to_vec()));
-    let numbers = |v: &[u16]| Value::Package(v.iter().map(|&p| Value::Integer(p as u64)).collect());
+    let mut guest = Guest::new(&describe(&m).tables, AT);
+    let spk1 = "\\_SB.PCI0.SF3.SPK1";
+    assert_eq!(guest.ids(spk1), ["CSC3551"]);
+    assert_eq!(guest.value("\\_SB.PCI0.SF3.SPK1._SUB"), "10431F62".into());
+    let chip_select = |selection| {
+        Descriptor::SerialBus(SerialBus {
+            flags: SerialFlags { is_device_initiated: false, is_consumer: true, is_shared: false },
+            protocol: SerialProtocol::PeripheralInterface(PeripheralInterface {
+                wiring: Wiring { is_three_wire: false, is_selected_high: false },
+                timing: PeripheralTiming {
+                    hertz: 4_000_000,
+                    data_bits: 8,
+                    phase: ClockPhase::First,
+                    polarity: ClockPolarity::StartsLow,
+                    selection,
+                },
+            }),
+            source: Source { index: 0, path: Some("\\_SB.PCI0.SF3".into()) },
+            ..SerialBus::default()
+        })
+    };
+    let active_low =
+        Signaling { trigger: Trigger::Level, polarity: Polarity::ActiveLow, is_shared: false, is_wake_capable: false };
+    let wired = |mode, pin: &'static u16| {
+        Descriptor::PinConnection(PinConnection {
+            usage: PinUsage { mode, is_consumer: true },
+            pull: PinPull::Default,
+            debounce_timeout: 0,
+            pins: List::new(core::slice::from_ref(pin)),
+            source: Source { index: 0, path: Some("\\_SB.GPI0".into()) },
+            ..PinConnection::default()
+        })
+    };
+    let io = PinMode::InputOutput { restriction: PinRestriction::Unrestricted, is_shared: false };
     assert_eq!(
-        dsd[1],
-        Value::Package(alloc::vec![
-            Value::Package(alloc::vec![Value::String("veda,pins".into()), numbers(&[23, 302, 303, 305])]),
-            Value::Package(alloc::vec![Value::String("veda,interrupt-pins".into()), numbers(&[303])]),
-        ])
+        guest.resources(spk1),
+        [
+            chip_select(0),
+            chip_select(1),
+            wired(io, &23),
+            wired(io, &305),
+            wired(io, &302),
+            wired(PinMode::Interrupt(active_low), &303),
+        ]
     );
+    // The controller: its id and number, its pins, its line.
+    let controller = "\\_SB.GPI0";
+    assert_eq!(guest.ids(controller), [GPIO_CONTROLLER]);
+    assert_eq!(guest.uid(controller), Some(UniqueIdentifier::Number(0)));
+    let line =
+        ExtendedInterrupts { signaling: active_low, is_consumer: true, numbers: List::new(&[256]), source: None };
+    assert_eq!(guest.resources(controller), [Descriptor::ExtendedInterrupts(line)]);
+    let (pins, interrupt_pins) = ([23, 302, 303, 305].map(Object::Integer), [Object::Integer(303)]);
+    let pins = ["veda,pins".into(), Object::from(pins.as_slice())];
+    let interrupt_pins = ["veda,interrupt-pins".into(), Object::from(interrupt_pins.as_slice())];
+    let properties = [Object::from(pins.as_slice()), Object::from(interrupt_pins.as_slice())];
+    let dsd = [PropertySection::PROPERTIES.as_bytes().into(), Object::from(properties.as_slice())];
+    assert_eq!(guest.value("\\_SB.GPI0._DSD"), Object::from(dsd.as_slice()));
 }
 
 #[test]
@@ -210,7 +323,7 @@ fn what_cannot_be_described_is_left_out_and_said() {
     // 300 pins.
     let many_pins = Gpio {
         interrupt: false,
-        pins: alloc::vec![1; 40_000],
+        pins: vec![1; 40_000],
         controller: String::from("\\_SB.GPI0"),
         pull: 0,
         restriction: 0,
@@ -223,25 +336,22 @@ fn what_cannot_be_described_is_left_out_and_said() {
     let touchpad = Child {
         name: String::from("TPD0"),
         hid: Some(String::from("ELAN\0")),
-        cids: alloc::vec![String::from("PNP0C50"), String::from("A\0B")],
+        cids: vec![String::from("PNP0C50"), String::from("A\0B")],
         uid: Some(String::from("x\0")),
         sub: None,
-        resources: alloc::vec![
-            Resource::Gpio(many_pins),
-            Resource::I2c { address: 0x15, speed_hz: 400_000, ten_bit: false }
-        ],
+        resources: vec![Resource::Gpio(many_pins), Resource::I2c { address: 0x15, speed_hz: 400_000, ten_bit: false }],
         hid_descriptor: None,
-        data: alloc::vec![(String::from("BAD-"), int(1)), (String::from("_DSD"), int(2))],
+        data: vec![(String::from("BAD-"), vec![1]), (String::from("_DSD"), vec![0x0A, 2])],
     };
     let unnamed = Child { name: String::from("toolong"), ..touchpad.clone() };
     let functions = [Function {
         devfn: 0x18,
         intx: Some((0, 22)),
-        data: alloc::vec![(String::from("\\XYZ"), int(3))],
-        children: alloc::vec![touchpad, unnamed],
+        data: vec![(String::from("\\XYZ"), vec![0x0A, 3])],
+        children: vec![touchpad, unnamed],
     }];
     let gpio = [
-        GpioController { name: String::from("GP100"), uid: 256, pins: alloc::vec![1], interrupts: Vec::new() },
+        GpioController { name: String::from("GP100"), uid: 256, pins: vec![1], interrupts: Vec::new() },
         GpioController { name: String::from("GPI0"), uid: 0, pins: (0..300).collect(), interrupts: Vec::new() },
     ];
     let m = Machine {
@@ -269,28 +379,30 @@ fn what_cannot_be_described_is_left_out_and_said() {
         ]
     );
     // The rest is there, as an OS reads it.
-    let t = &d.tables;
-    let dsdt = (u64::from_le_bytes(t[96 + 140..96 + 148].try_into().unwrap()) - AT) as usize;
-    let len = u32::from_le_bytes(t[dsdt + 4..dsdt + 8].try_into().unwrap()) as usize;
-    let mut ns = Namespace::new();
-    ns.load(&t[dsdt + HEADER..dsdt + len], &NoMemory).unwrap();
-    let at = |p| Path::parse(p).unwrap();
-    let tp = at("\\_SB.PCI0.S18.TPD0");
-    let id = device::identify(&ns, &tp, &NoMemory);
-    assert_eq!((id.hid, id.cids, id.uid), (None, alloc::vec![String::from("PNP0C50")], None));
-    let r = device::resources(&ns, &tp, &NoMemory).unwrap();
-    assert!(matches!(&r[..], [Resource2::I2c(i)] if i.address == 0x15));
-    assert_eq!(ns.evaluate(&at("\\_SB.PCI0.S18.TPD0._DSD"), &[], &NoMemory), Ok(acpi::value::Value::Integer(2)));
-    assert!(ns.get(&at("\\_SB.PCI0._PRT")).is_none());
-    let Ok(acpi::value::Value::Package(dsd)) = ns.evaluate(&at("\\_SB.GPI0._DSD"), &[], &NoMemory) else { panic!() };
-    let acpi::value::Value::Package(properties) = &dsd[1] else { panic!() };
-    let acpi::value::Value::Package(pins) = &properties[0] else { panic!() };
-    assert!(matches!(&pins[1], acpi::value::Value::Package(p) if p.len() == 300));
+    let mut guest = Guest::new(&d.tables, AT);
+    let tp = "\\_SB.PCI0.S18.TPD0";
+    assert_eq!((guest.ids(tp), guest.uid(tp)), (vec![String::from("PNP0C50")], None));
+    assert!(matches!(
+        guest.resources(tp)[..],
+        [Descriptor::SerialBus(SerialBus {
+            protocol: SerialProtocol::InterIntegratedCircuit(InterIntegratedCircuit {
+                target: SerialTarget { address: 0x15, .. },
+                ..
+            }),
+            ..
+        })]
+    ));
+    assert_eq!(guest.value("\\_SB.PCI0.S18.TPD0._DSD"), Object::Integer(2));
+    assert_eq!(guest.0.find(Node::ROOT, "\\_SB.PCI0._PRT"), Err(acpi::Error::UndefinedName));
+    let dsd = guest.value("\\_SB.GPI0._DSD").package().unwrap();
+    let properties = dsd.get(1).unwrap().package().unwrap();
+    let pins = properties.get(0).unwrap().package().unwrap();
+    assert_eq!(pins.get(1).unwrap().package().unwrap().length(), 300);
 }
 
 #[test]
 fn the_firmwares_tables_come_whole() {
-    let nhlt = table(b"NHLT", 0, b"TESTNHLT", &[1, 2, 3, 4, 5]);
+    let nhlt = table(b"NHLT", 0, &[1, 2, 3, 4, 5]);
     assert!(is_table(&nhlt));
     let (mut cut, mut wrong) = (nhlt.clone(), nhlt.clone());
     cut.pop();

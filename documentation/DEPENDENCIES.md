@@ -119,8 +119,8 @@ libpsl and libidn2 ([curl on Veda](CURL.md)).
 | The loader's UEFI bindings | r-efi 7 (std's): declares the firmware's inputs as mutable pointers, so every GUID and string passed would be cast |
 | `elf` | object 0.40: would replace only about 400 lines of header decoding |
 | XTS, the mode that a home's blocks are encrypted in (`encryption`) | xts-mode: one more crate for some 50 lines over `aes`, which IEEE 1619's examples and OpenSSL check |
-| `acpi`, the AML interpreter | acpi 6.1: panics on GPIO and serial-bus resources, which Veda's devices need, and sets no step or depth limits, so firmware could stop the device manager |
-| The hypervisor's ACPI tables (`hv`, `acpi::asm`) | acpi_tables 0.2: no GPIO, I2C or SPI descriptors, which the guest's DSDT uses |
+| `acpi`, the AML machine | acpi 6.1: panics on GPIO and serial-bus resources, which Veda's devices need, and sets no step or depth limits, so firmware could stop the device manager |
+| The hypervisor's ACPI tables (`hv`, `acpi::bytecode`) | acpi_tables 0.2: no GPIO, I2C or SPI descriptors, which the guest's DSDT uses |
 | `iommu`, `device_manager::gpio`, `hv`'s devices, `initrd`, `bootinfo`, `abi` | No crate drives VT-d, AMD-Vi or Intel's GPIO pads; linux-loader: needs `std`; cpio, tar: the initrd's files are page-aligned for mapping in place; the rest is Veda's ABI |
 | The kernel's heap (`kernel::memory::slabs`), frame allocator, locks and x86 structures | buddy_system_allocator, bitmap-allocator: the frame allocator works before the heap and keeps DMA's address limits; lru, for the order in which discardable pages go: keeps its entries on the heap, whose own need for memory may be what takes them back; slabmalloc 0.11: blocks over 256 bytes come from 2 MiB of contiguous memory, which memory fragmented by use may not have, and empty pages go back only when asked; spin 0.12: the locks detect recursion per processor and serve TLB shootdowns while spinning; x86_64 0.15: no EPT, VT-d or VMX |
 | Calendar arithmetic (`runtime::time`, the kernel's own) | time 0.3: two short functions (Howard Hinnant's) do |

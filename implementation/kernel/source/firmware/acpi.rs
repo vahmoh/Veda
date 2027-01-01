@@ -2,17 +2,19 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! The firmware's ACPI tables, as far as the kernel reads them: the tables
-//! the root table lists (`acpi::tables`, over the direct map: what a
-//! table says is beyond it is not read), PCI Express configuration space
-//! (MCFG) and power control (FADT, `\_S5`). The tables that describe the architecture's own devices
-//! (its processors, interrupt controllers and IOMMU) are read by its code.
-//! The kernel loads no AML namespace (the device manager does): `\_S5`'s
-//! package is found and decoded where the DSDT defines it
-//! (`acpi::aml::sleep_type`).
+//! the root table lists (the `acpi` library's `Directory`, over the direct
+//! map: what a table says is beyond it is not read), PCI Express
+//! configuration space (MCFG) and power control (FADT, `\_S5`). The tables
+//! that describe the architecture's own devices (its processors, interrupt
+//! controllers and IOMMU) are read by its code. The kernel loads no AML
+//! namespace (the device manager does): `\_S5`'s package is found and
+//! decoded where the DSDT defines it (`kernel::firmware::sleep`).
 
 use alloc::vec::Vec;
 
-use acpi::tables::{self, Entry};
+use acpi::table::system::directory::Directory;
+use acpi::table::system::header::HEADER_LENGTH;
+use kernel::firmware::sleep;
 
 use crate::memory::phys_to_virt;
 use crate::synchronization::Once;
@@ -69,35 +71,20 @@ pub struct AcpiInfo {
 
 pub static ACPI: Once<AcpiInfo> = Once::new();
 
-/// The firmware's memory, as the direct map has it: the tables are in RAM,
-/// and what a table says is beyond the direct map cannot be read.
-struct Firmware {
-    /// The end of the direct map (physical).
-    limit: u64,
-}
+/// Tables larger than this are not believed (a DSDT is under 1 MiB).
+const MAX_TABLE: usize = 8 << 20;
 
-impl Firmware {
-    /// The `len` bytes at physical `address`, if the direct map has them.
-    fn bytes(&self, address: u64, len: usize) -> Option<&'static [u8]> {
-        let end = address.checked_add(len as u64)?;
-        // SAFETY: the direct map covers [0, limit), and the firmware's
-        // tables stay where they are.
-        (end <= self.limit).then(|| unsafe { core::slice::from_raw_parts(phys_to_virt(address) as *const u8, len) })
+/// The `len` bytes at physical `address`, if the direct map, which ends at
+/// `limit`, has them: the firmware's tables are in RAM, and what a table
+/// says is beyond the direct map cannot be read.
+fn firmware_bytes(address: u64, len: usize, limit: u64) -> Option<&'static [u8]> {
+    let end = address.checked_add(len as u64)?;
+    if len > MAX_TABLE || end > limit {
+        return None;
     }
-
-    /// The table whose header is `entry`, if it is all in the direct map.
-    fn table(&self, entry: Entry) -> Option<Table> {
-        let bytes = self.bytes(entry.address, entry.length as usize)?;
-        Some(Table { signature: entry.signature, bytes })
-    }
-}
-
-impl acpi::Memory for Firmware {
-    fn read(&self, address: u64, buf: &mut [u8]) -> bool {
-        let Some(bytes) = self.bytes(address, buf.len()) else { return false };
-        buf.copy_from_slice(bytes);
-        true
-    }
+    // SAFETY: the direct map covers [0, limit), and the firmware's tables
+    // stay where they are.
+    Some(unsafe { core::slice::from_raw_parts(phys_to_virt(address) as *const u8, len) })
 }
 
 /// The byte at `at` of a table, if it has it.
@@ -132,7 +119,7 @@ fn parse_mcfg(t: &[u8], info: &mut AcpiInfo) {
     }
 }
 
-fn parse_fadt(fw: &Firmware, t: &[u8], info: &mut AcpiInfo) {
+fn parse_fadt(t: &[u8], info: &mut AcpiInfo) {
     info.power.pm1a_cnt = u32_at(t, 64).unwrap_or(0) as u16;
     info.power.pm1b_cnt = u32_at(t, 68).unwrap_or(0) as u16;
     let flags = u32_at(t, 112).unwrap_or(0);
@@ -141,11 +128,11 @@ fn parse_fadt(fw: &Firmware, t: &[u8], info: &mut AcpiInfo) {
     {
         info.power.reset = Some((GenericAddressRaw { space, address }, value));
     }
-    // `\_S5`'s package, where the DSDT defines it.
-    let dsdt = tables::dsdt_address(t).and_then(|a| Entry::at(fw, a)).and_then(|e| fw.table(e));
-    if let Some(dsdt) = dsdt.filter(|d| &d.signature == b"DSDT")
-        && let Some((a, b)) = acpi::aml::sleep_type(dsdt.bytes, 5)
-    {
+}
+
+/// `\_S5`'s sleep types, from the DSDT.
+fn parse_dsdt(t: &[u8], info: &mut AcpiInfo) {
+    if let Some((a, b)) = sleep::soft_off(t.get(HEADER_LENGTH..).unwrap_or_default()) {
         info.power.slp_typ_a = a;
         info.power.slp_typ_b = b;
         info.power.s5_found = true;
@@ -155,17 +142,23 @@ fn parse_fadt(fw: &Firmware, t: &[u8], info: &mut AcpiInfo) {
 /// Parses the ACPI tables reachable from the RSDP, reading only what the
 /// direct map, which ends at `direct_map_limit`, has.
 pub fn init(rsdp: u64, direct_map_limit: u64) {
-    let fw = Firmware { limit: direct_map_limit };
     let mut info = AcpiInfo::default();
-    match tables::entries(&fw, rsdp) {
-        Ok(entries) => info.tables = entries.filter_map(|e| fw.table(e)).collect(),
-        Err(e) => crate::kwarn!("acpi: {}", e),
+    match Directory::open(|address, len| firmware_bytes(address, len, direct_map_limit), rsdp) {
+        Ok(directory) => {
+            let entries = directory.entries().flatten();
+            info.tables = entries.map(|e| Table { signature: e.header.signature.bytes(), bytes: e.bytes }).collect();
+            // The first of the definition blocks is the DSDT.
+            if let Some(Ok(dsdt)) = directory.definition_blocks().next() {
+                parse_dsdt(dsdt.bytes, &mut info);
+            }
+        }
+        Err(e) => crate::kwarn!("acpi: the firmware's tables cannot be found: {}", e),
     }
     for i in 0..info.tables.len() {
         let t = info.tables[i];
         match &t.signature {
             b"MCFG" => parse_mcfg(t.bytes, &mut info),
-            b"FACP" => parse_fadt(&fw, t.bytes, &mut info),
+            b"FACP" => parse_fadt(t.bytes, &mut info),
             _ => {}
         }
     }

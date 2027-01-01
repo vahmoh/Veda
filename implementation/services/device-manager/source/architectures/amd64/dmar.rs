@@ -9,17 +9,19 @@
 use alloc::vec::Vec;
 use core::ops::Range;
 
-use acpi::tables::Table;
+use acpi::table::system::directory::Entry;
 use iommu::amd64::{dmar, ivrs};
 use runtime::println;
+
+use crate::acpi::find;
 
 /// The memory the firmware keeps for devices: each range, with the
 /// requester ids of the functions it is for (on segment 0). Of the two
 /// tables, the DMAR table's if there is one, as the kernel drives it then.
-pub fn reserved_memory(tables: &[Table]) -> Vec<(Vec<u16>, Range<u64>)> {
-    match tables.iter().find(|t| t.is(b"DMAR")) {
-        Some(t) => rmrrs(&t.data),
-        None => tables.iter().find(|t| t.is(b"IVRS")).map_or_else(Vec::new, |t| ivmds(&t.data)),
+pub fn reserved_memory(tables: &[Entry<'static>]) -> Vec<(Vec<u16>, Range<u64>)> {
+    match find(tables, b"DMAR") {
+        Some(t) => rmrrs(t.bytes),
+        None => find(tables, b"IVRS").map_or_else(Vec::new, |t| ivmds(t.bytes)),
     }
 }
 

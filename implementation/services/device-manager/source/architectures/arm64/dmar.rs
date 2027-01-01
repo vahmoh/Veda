@@ -8,10 +8,10 @@
 use alloc::vec::Vec;
 use core::ops::Range;
 
-use acpi::tables::Table;
+use acpi::table::system::directory::Entry;
 
 /// The memory the firmware keeps for devices: each range, with the
 /// requester ids of the functions it is for (on segment 0).
-pub fn reserved_memory(_tables: &[Table]) -> Vec<(Vec<u16>, Range<u64>)> {
+pub fn reserved_memory(_tables: &[Entry<'static>]) -> Vec<(Vec<u16>, Range<u64>)> {
     Vec::new()
 }

@@ -10,8 +10,9 @@ license.workspace = true
 build = "../../libraries/build/source/program.rs"
 
 # What the device manager decides that takes no device, tested on the host:
-# which pad of a GPIO controller a pin is, who may use it, and how it
-# interrupts.
+# what the firmware's ACPI tables say of the machine (`cargo automation
+# acpi` says it of a computer's own tables), and which pad of a GPIO
+# controller a pin is, who may use it, and how it interrupts.
 [lib]
 path = "source/library.rs"
 

@@ -3,13 +3,8 @@
 
 //! Tests of `hv::amd64::acpi`.
 
-use acpi::NoMemory;
-use acpi::aml::Namespace;
-use acpi::device;
-use acpi::name::Path;
-use acpi::resource::Resource;
-
 use super::*;
+use crate::acpi::tests::Guest;
 use crate::acpi::{Machine, describe};
 
 #[test]
@@ -32,15 +27,16 @@ fn a_pcs_keyboard_controller() {
     let flags = u16::from_le_bytes([t[96 + IAPC_BOOT_ARCH], t[96 + IAPC_BOOT_ARCH + 1]]);
     assert_eq!(flags, BOOT_8042 | BOOT_VGA_NOT_PRESENT | BOOT_CMOS_RTC_NOT_PRESENT);
     // What an OS finds in the DSDT.
-    let dsdt = (u64::from_le_bytes(t[96 + 140..96 + 148].try_into().unwrap()) - at) as usize;
-    let len = u32::from_le_bytes(t[dsdt + 4..dsdt + 8].try_into().unwrap()) as usize;
-    let mut ns = Namespace::new();
-    ns.load(&t[dsdt + 36..dsdt + len], &NoMemory).unwrap();
-    let path = |p| Path::parse(p).unwrap();
-    let keyboard = device::resources(&ns, &path("\\_SB.PS2K"), &NoMemory).unwrap();
-    assert_eq!(keyboard[..2], [Resource::Io { base: 0x60, length: 1 }, Resource::Io { base: 0x64, length: 1 }]);
-    assert!(matches!(&keyboard[2], Resource::Irq { irqs, edge: true, .. } if irqs == &[1]));
-    assert!(device::identify(&ns, &path("\\_SB.PS2M"), &NoMemory).is("PNP0F13"));
+    let mut guest = Guest::new(&t, at);
+    assert_eq!(guest.ids("\\_SB.PS2K"), ["PNP0303"]);
+    let keyboard = guest.resources("\\_SB.PS2K");
+    let [Descriptor::Ports(data), Descriptor::Ports(command), Descriptor::Interrupts(line)] = keyboard[..] else {
+        panic!("{keyboard:?}")
+    };
+    assert_eq!([data, command].map(|p| (p.minimum, p.maximum, p.length)), [(0x60, 0x60, 1), (0x64, 0x64, 1)]);
+    assert_eq!((line.lines, line.signaling.trigger), (1 << 1, Trigger::Edge));
+    assert_eq!(guest.ids("\\_SB.PS2M"), ["PNP0F13"]);
+    assert!(matches!(guest.resources("\\_SB.PS2M")[..], [Descriptor::Interrupts(Interrupts { lines: 0x1000, .. })]));
     // Without the controller, the flags say so.
     let flags = platform(false).boot_flags.map(|(_, f)| f);
     assert_eq!(flags, Some(BOOT_VGA_NOT_PRESENT | BOOT_CMOS_RTC_NOT_PRESENT));

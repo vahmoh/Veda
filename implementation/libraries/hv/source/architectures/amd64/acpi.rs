@@ -9,9 +9,13 @@
 
 use alloc::vec::Vec;
 
-use acpi::asm::{cat, device, eisa, io, irq_no_flags, name, resource_template};
+use acpi::bytecode::operation::Operation;
+use acpi::resource::descriptor::Descriptor;
+use acpi::resource::interrupt::{Interrupts, Polarity, Signaling, Trigger};
+use acpi::resource::range::{PortDecoding, PortForm, PortRange};
+use acpi::resource::template::Template;
 
-use crate::acpi::Platform;
+use crate::acpi::{Platform, define, id, name};
 
 /// The PC's keyboard controller: its data port, its status and command
 /// port, and the keyboard's and the mouse's interrupt lines (GSIs).
@@ -31,19 +35,33 @@ const BOOT_CMOS_RTC_NOT_PRESENT: u16 = 1 << 5;
 pub fn platform(i8042: bool) -> Platform {
     let mut devices = Vec::new();
     if i8042 {
-        let keyboard = cat(&[&io(I8042_DATA, 1), &io(I8042_COMMAND, 1), &irq_no_flags(KEYBOARD_GSI as u8)]);
-        let mouse = irq_no_flags(MOUSE_GSI as u8);
-        devices.extend_from_slice(&device(
-            "PS2K",
-            &cat(&[&name("_HID", &eisa("PNP0303")), &name("_CRS", &resource_template(&keyboard))]),
-        ));
-        devices.extend_from_slice(&device(
-            "PS2M",
-            &cat(&[&name("_HID", &eisa("PNP0F13")), &name("_CRS", &resource_template(&mouse))]),
+        let keyboard = [port(I8042_DATA), port(I8042_COMMAND), line(KEYBOARD_GSI)];
+        let mouse = [line(MOUSE_GSI)];
+        devices = define((
+            Operation::Device.of(("PS2K", (name("_HID", id("PNP0303")), name("_CRS", Template::new(&keyboard))))),
+            Operation::Device.of(("PS2M", (name("_HID", id("PNP0F13")), name("_CRS", Template::new(&mouse))))),
         ));
     }
     let flags = BOOT_VGA_NOT_PRESENT | BOOT_CMOS_RTC_NOT_PRESENT | if i8042 { BOOT_8042 } else { 0 };
     Platform { devices, boot_flags: Some((IAPC_BOOT_ARCH, flags)) }
+}
+
+/// `IO (Decode16, port, port, 1, 1)`.
+fn port(port: u16) -> Descriptor<'static> {
+    Descriptor::Ports(PortRange {
+        form: PortForm::Relocatable,
+        decoding: PortDecoding::Bits16,
+        minimum: port,
+        maximum: port,
+        alignment: 1,
+        length: 1,
+    })
+}
+
+/// `IRQNoFlags () { line }`: an ISA interrupt (an edge, active high).
+fn line(line: u32) -> Descriptor<'static> {
+    let signaling = Signaling { trigger: Trigger::Edge, polarity: Polarity::ActiveHigh, ..Signaling::default() };
+    Descriptor::Interrupts(Interrupts { lines: 1 << line, signaling, is_brief: true })
 }
 
 #[cfg(test)]

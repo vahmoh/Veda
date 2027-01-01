@@ -23,7 +23,7 @@ dependencies = [
 
 [[package]]
 name = "acpi"
-version = "0.2.0"
+version = "1.0.0"
 
 [[package]]
 name = "adler2"
@@ -237,6 +237,7 @@ dependencies = [
  "build",
  "compute",
  "crc32fast",
+ "device-manager",
  "elf",
  "gencommon",
  "getrandom 0.4.3",
@@ -248,6 +249,7 @@ dependencies = [
  "models",
  "nvidia",
  "packages",
+ "proto",
  "serde_json",
  "sha2",
  "testvoice",

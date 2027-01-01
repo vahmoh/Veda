@@ -477,7 +477,7 @@ since:
   legacy interrupt line, though it uses none. Where the firmware says
   nothing of a bridge's own lines, a device behind it has the line the
   bridge's slot gives it on the bus above, turned by its own slot
-  (`acpi::device::pci_interrupt`).
+  (`device_manager::acpi`).
 * **The card's memory**, which the GPU VM's program reads from NVIDIA's
   tool ([Limits](#limits)).
 
